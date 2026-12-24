@@ -818,7 +818,7 @@
 /* Responsive Breakpoints (1120px / 1024px / 768px / 390px) */
 @media (max-width: 1120px) {
   .detail-sections {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .pipeline-stepper {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -870,7 +870,32 @@
     grid-template-columns: 1fr;
   }
   .detail-hero__grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail-hero__grid .t-display,
+  .detail-sections .info-banner {
+    overflow-wrap: anywhere;
+  }
+  .download-hero-box {
+    padding: var(--space-4);
+  }
+  .download-hero-box .app-btn {
+    max-width: 100%;
+    padding-inline: var(--space-4);
+  }
+  .download-hero-box .segmented {
+    flex-wrap: wrap;
+  }
+  .download-hero-box .segmented__btn {
+    flex: 1 1 auto;
+  }
+  .detail-sections .opencode-update-banner > .od-fill,
+  .detail-sections .info-banner > .od-fill {
+    flex-basis: 100%;
+  }
+  .terminal-console__bar .app-btn {
+    max-width: 100%;
+    white-space: normal;
   }
   .detail-hero__poster {
     width: 150px;
