@@ -57,6 +57,8 @@ export const RecompilerrTestTags = {
   MAIN_GAME_DETAIL_BTN_COMPILE_MISSING: 'main_game_detail_btn_compile_missing',
   MAIN_GAME_DETAIL_PARTIAL_FAILURE: 'main_game_detail_partial_failure',
   MAIN_GAME_DETAIL_BTN_RECOMPILE: 'main_game_detail_btn_recompile',
+  MAIN_GAME_DETAIL_BTN_CANCEL_BUILD: 'main_game_detail_btn_cancel_build',
+  MAIN_GAME_DETAIL_STALL_NOTICE: 'main_game_detail_stall_notice',
   MAIN_GAME_DETAIL_BTN_SEARCH: 'main_game_detail_btn_search',
   MAIN_GAME_DETAIL_BTN_EDIT: 'main_game_detail_btn_edit',
   MAIN_GAME_DETAIL_BTN_DELETE: 'main_game_detail_btn_delete',

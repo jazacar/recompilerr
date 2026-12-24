@@ -130,6 +130,19 @@ export class FakeGameRepository implements GameRepository {
     return { ...this.games[idx] };
   }
 
+  async cancelBuild(id: string): Promise<Game> {
+    const idx = this.games.findIndex((g) => g.id === id);
+    if (idx < 0) throw new ApiError(404, 'Game not found');
+    const { has_build } = this.games[idx];
+    this.games[idx] = {
+      ...this.games[idx],
+      status: has_build ? 'ready' : 'uncompiled',
+      progress: has_build ? 100 : 0,
+      stalled_since: null,
+    };
+    return { ...this.games[idx] };
+  }
+
   getDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {
     return `/api/v1/games/${gameId}/download?os=${os}${artifactId ? `&artifact_id=${artifactId}` : ''}`;
   }

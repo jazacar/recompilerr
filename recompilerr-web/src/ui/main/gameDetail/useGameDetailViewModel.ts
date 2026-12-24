@@ -30,6 +30,8 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     exportingArtifactId: null,
     deleteConfirmOpen: false,
     isDeleting: false,
+    cancelBuildConfirmOpen: false,
+    isCancellingBuild: false,
   });
 
   const loadGame = useCallback(async () => {
@@ -148,6 +150,30 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     },
     [gameRepository, showToast, state.game, t],
   );
+
+  const openCancelBuildConfirm = useCallback(() => {
+    setState((prev) => ({ ...prev, cancelBuildConfirmOpen: true }));
+  }, []);
+
+  const closeCancelBuildConfirm = useCallback(() => {
+    setState((prev) => ({ ...prev, cancelBuildConfirmOpen: false }));
+  }, []);
+
+  const confirmCancelBuild = useCallback(async () => {
+    if (!state.game) return;
+    AppLogger.debug(TAG, `confirmCancelBuild - gameId=${state.game.id}`);
+    setState((prev) => ({ ...prev, isCancellingBuild: true }));
+    try {
+      const updated = await gameRepository.cancelBuild(state.game.id);
+      setState((prev) => ({ ...prev, game: updated }));
+      showToast(t('main_game_detail_toast_build_cancelled', { title: updated.title }), 'warning');
+    } catch (err) {
+      AppLogger.error(TAG, 'confirmCancelBuild - failed', err);
+      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+    } finally {
+      setState((prev) => ({ ...prev, isCancellingBuild: false, cancelBuildConfirmOpen: false }));
+    }
+  }, [gameRepository, showToast, state.game, t]);
 
   const toggleLogsExpanded = useCallback(() => {
     setState((prev) => ({ ...prev, logsExpanded: !prev.logsExpanded }));
@@ -276,5 +302,8 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     openDeleteConfirm,
     closeDeleteConfirm,
     confirmDelete,
+    openCancelBuildConfirm,
+    closeCancelBuildConfirm,
+    confirmCancelBuild,
   };
 }

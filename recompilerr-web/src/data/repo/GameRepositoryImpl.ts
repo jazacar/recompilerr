@@ -105,6 +105,13 @@ export class GameRepositoryImpl implements GameRepository {
     });
   }
 
+  async cancelBuild(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `cancelBuild - id=${id}`);
+    return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    });
+  }
+
   getDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {
     return this.apiClient.buildDownloadUrl(gameId, os, artifactId);
   }

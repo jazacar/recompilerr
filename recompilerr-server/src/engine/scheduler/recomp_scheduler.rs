@@ -35,8 +35,9 @@ use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
-use crate::engine::scheduler::work_locks::WorkLocks;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
+use crate::engine::scheduler::running_job::RunningJob;
+use crate::engine::scheduler::work_locks::WorkLocks;
 use crate::util::app_logger;
 use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
 use crate::util::file_storage::compute_storage_stats;
@@ -46,11 +47,11 @@ use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
 pub const MAX_JOB_INTERRUPTIONS: u32 = 3;
 
 #[derive(Debug, Clone)]
-struct QueuedJob {
-    game_id: String,
-    force: bool,
+pub(super) struct QueuedJob {
+    pub(super) game_id: String,
+    pub(super) force: bool,
     /// `None` is every enabled platform.
-    targets: Option<Vec<TargetOs>>,
+    pub(super) targets: Option<Vec<TargetOs>>,
 }
 
 impl QueuedJob {
@@ -60,22 +61,30 @@ impl QueuedJob {
     }
 }
 
+/// Where a job for the queue comes from.
+enum JobOrigin {
+    Request,
+    /// A search that left the game in `preparing`. The job is dropped if it was cancelled meanwhile.
+    Search,
+    /// A restart. The job is already stored, and its interruptions count. With its log note.
+    Restart(String),
+}
+
 pub struct RecompScheduler {
-    config: Arc<ServerConfig>,
-    game_repo: Arc<dyn GameRepository>,
-    artifact_repo: Arc<dyn ArtifactRepository>,
+    pub(super) config: Arc<ServerConfig>,
+    pub(super) game_repo: Arc<dyn GameRepository>,
+    pub(super) artifact_repo: Arc<dyn ArtifactRepository>,
     settings_repo: Arc<dyn SettingsRepository>,
     cloud_registry: Arc<CloudStorageRegistry>,
     ai_provider: Arc<dyn AiProvider>,
-    discovery_service: Arc<DiscoveryService>,
+    pub(super) discovery_service: Arc<DiscoveryService>,
     build_runner: Arc<dyn BuildRunner>,
-    sse_tx: broadcast::Sender<SseEvent>,
-    queue: Mutex<VecDeque<QueuedJob>>,
+    pub(super) sse_tx: broadcast::Sender<SseEvent>,
+    pub(super) queue: Mutex<VecDeque<QueuedJob>>,
     active_jobs: AtomicUsize,
     work_locks: Arc<WorkLocks>,
-    /// Jobs taken from the queue until `close_job`, by game id. `targets` loses the platforms that
-    /// are already built.
-    running: std::sync::Mutex<HashMap<String, QueuedJob>>,
+    /// Jobs taken from the queue until `close_job`, by game id.
+    pub(super) running: std::sync::Mutex<HashMap<String, RunningJob>>,
     notify: Notify,
 }
 
@@ -244,7 +253,7 @@ impl RecompScheduler {
             force,
             targets,
         };
-        if let Err(err) = self.push_job(job, None).await {
+        if let Err(err) = self.push_job(job, JobOrigin::Search).await {
             app_logger::error(
                 "RecompScheduler::enqueue_after_discovery",
                 &format!("could not queue {}: {}", game_id, err),
@@ -276,11 +285,7 @@ impl RecompScheduler {
         Some((idx as u32 + 1, q[idx].clone()))
     }
 
-    fn running_job(&self, game_id: &str) -> Option<QueuedJob> {
-        self.running.lock().unwrap().get(game_id).cloned()
-    }
-
-    async fn enabled_platforms(&self) -> TargetOsFlags {
+    pub(super) async fn enabled_platforms(&self) -> TargetOsFlags {
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
         settings.target_os
     }
@@ -300,7 +305,7 @@ impl RecompScheduler {
     }
 
     /// Deletes the stored job, unless the game is in the queue again.
-    async fn forget_job(&self, game_id: &str) {
+    pub(super) async fn forget_job(&self, game_id: &str) {
         let q = self.queue.lock().await;
         if q.iter().any(|j| j.game_id == game_id) {
             return;
@@ -399,7 +404,7 @@ impl RecompScheduler {
             "RecompScheduler::requeue_interrupted",
             &format!("game={} {}", game_id, note),
         );
-        if let Err(err) = self.push_job(job, Some(note)).await {
+        if let Err(err) = self.push_job(job, JobOrigin::Restart(note)).await {
             app_logger::error(
                 "RecompScheduler::requeue_interrupted",
                 &format!("game={} was queued with errors: {}", game_id, err),
@@ -439,7 +444,7 @@ impl RecompScheduler {
             force,
             targets: None,
         };
-        self.push_job(job, None).await
+        self.push_job(job, JobOrigin::Request).await
     }
 
     /// Queues a build of only these platforms. The builds of the others stay as they are.
@@ -454,16 +459,15 @@ impl RecompScheduler {
             force,
             targets: Some(targets),
         };
-        self.push_job(job, None).await
+        self.push_job(job, JobOrigin::Request).await
     }
 
     /// Queues a job, or adds it to the one that the game has in the queue. If the game is being
     /// built, the new job waits for that build to end.
-    /// `recovered` is the log note of a job that is already stored, and whose interruptions count.
     async fn push_job(
         self: &Arc<Self>,
         mut job: QueuedJob,
-        recovered: Option<String>,
+        origin: JobOrigin,
     ) -> Result<Game, String> {
         let game_id = job.game_id.clone();
         let mut owners = self.discovery_service.lock_owners().await;
@@ -473,6 +477,9 @@ impl RecompScheduler {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("game {} not found", game_id))?;
+        if matches!(origin, JobOrigin::Search) && !game.status.is_working() {
+            return Ok(game);
+        }
 
         let settings = self
             .settings_repo
@@ -491,12 +498,13 @@ impl RecompScheduler {
             } else {
                 q.push_back(job.clone());
             }
-            let running = self.running_job(&game_id);
-            if recovered.is_none() {
+            // A cancelled job no longer has the status, so the new one is shown at once
+            let running = self.running_job(&game_id).filter(|j| !j.is_released());
+            if !matches!(origin, JobOrigin::Restart(_)) {
                 // One row per game: until the running job ends, it has to cover both
                 let mut stored = job.clone();
                 if let Some(running) = &running {
-                    stored.merge(running);
+                    stored.merge(&running.request);
                 }
                 self.persist_job(&stored).await;
             }
@@ -513,6 +521,7 @@ impl RecompScheduler {
                 progress: game.progress,
                 progress_label: game.progress_label.clone(),
                 phase_index: game.phase_index,
+                stalled_since: game.stalled_since.clone(),
                 new_logs: vec![JobLog::now(
                     "info",
                     format!(
@@ -526,7 +535,7 @@ impl RecompScheduler {
             self.broadcast_server_status().await;
             return Ok(game);
         }
-        if let Some(note) = recovered {
+        if let JobOrigin::Restart(note) = origin {
             game.logs.push(JobLog::now("warn", note));
         }
 
@@ -594,8 +603,8 @@ impl RecompScheduler {
                 });
                 let job = candidate.and_then(|(idx, lock)| Some((q.remove(idx)?, lock)));
                 if let Some((job, _)) = &job {
-                    let mut running = self.running.lock().unwrap();
-                    running.insert(job.game_id.clone(), job.clone());
+                    // Before releasing the queue, so that a cancellation always finds the job
+                    self.register_job(job.clone());
                 }
                 job
             };
@@ -629,6 +638,8 @@ impl RecompScheduler {
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
         let (quiet_active, resume_time) =
             is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+        // A cancelled job was already closed: a working status is of a newer search or request
+        let released = self.running_job(game_id).is_some_and(|j| j.is_released());
         loop {
             let next = self.queued_job(game_id).await;
             self.discovery_service
@@ -638,10 +649,11 @@ impl RecompScheduler {
                         show_as_queued(game, *pos, paused, resume_time.as_deref());
                         return true;
                     }
-                    let stuck = matches!(
-                        game.status,
-                        GameStatus::Queued | GameStatus::Preparing | GameStatus::Recompiling
-                    );
+                    let stuck = !released
+                        && matches!(
+                            game.status,
+                            GameStatus::Queued | GameStatus::Preparing | GameStatus::Recompiling
+                        );
                     if stuck {
                         game.settle_status(&settings.target_os);
                         game.logs.push(JobLog::now(
@@ -664,6 +676,7 @@ impl RecompScheduler {
                     owners.remove(game_id);
                     self.persist_job(&job).await; // no longer covers the job that ended
                 }
+                None if released && owners.contains_key(game_id) => {} // stored by the new search
                 None => self.forget_job(game_id).await,
             }
             self.running.lock().unwrap().remove(game_id);
@@ -687,15 +700,33 @@ impl RecompScheduler {
         result
     }
 
-    /// Builds the platforms of the running job, or every enabled one if there is none, and cleans up
-    /// however it ends. A second job of the same game waits.
+    /// Builds every enabled platform without going through the queue, and cleans up however it
+    /// ends. A second job of the same game waits.
     pub async fn execute_build_job(&self, game_id: String) {
         let _using_folder = self.work_locks.lock(&game_id).await;
+        self.register_job(QueuedJob {
+            game_id: game_id.clone(),
+            force: true,
+            targets: None,
+        });
         self.run_and_clean(&game_id).await;
+        self.running.lock().unwrap().remove(&game_id);
     }
 
-    /// Needs the work lock of the game.
+    /// Needs the work lock of the game, and its job in `running`.
     async fn run_and_clean(&self, game_id: &str) {
+        let Some(job) = self.running_job(game_id) else {
+            return;
+        };
+        self.prepare_and_run(game_id, &job).await;
+        job.settled.cancel();
+        // If this fails, the next startup or job tries again
+        let _ = self
+            .with_work_folder(game_id, work_cleaner::clean_game)
+            .await;
+    }
+
+    async fn prepare_and_run(&self, game_id: &str, job: &RunningJob) {
         let Ok(Some(mut game)) = self.game_repo.find_by_id(game_id).await else {
             return;
         };
@@ -703,7 +734,7 @@ impl RecompScheduler {
             .with_work_folder(game_id, work_cleaner::prepare_job)
             .await
         {
-            Ok(()) => self.run_build_job(game_id.to_string()).await,
+            Ok(()) => self.run_build_job(game_id.to_string(), job).await,
             Err(err) => {
                 let msg = format!("The work folder could not be prepared for the build: {}", err);
                 game.logs
@@ -711,10 +742,6 @@ impl RecompScheduler {
                 self.save_failed(&mut game, msg).await;
             }
         }
-        // If this fails, the next startup or job tries again
-        let _ = self
-            .with_work_folder(game_id, work_cleaner::clean_game)
-            .await;
     }
 
     /// Removes what an interrupted run left behind. Call it before the loops start and requests
@@ -772,7 +799,21 @@ impl RecompScheduler {
         }
     }
 
-    async fn run_build_job(&self, game_id: String) {
+    /// Returns when nothing of the job is running any more, also if it is cancelled.
+    async fn run_build_job(&self, game_id: String, job: &RunningJob) {
+        tokio::select! {
+            biased;
+            _ = job.cancel.cancelled() => {}
+            _ = self.build_game(game_id, job) => {}
+        }
+        if job.cancel.is_cancelled() {
+            self.finish_cancelled_job(job).await;
+        }
+    }
+
+    /// Cancelling the job drops this future at any `await`: what must reach its end regardless
+    /// runs in its own task with `job.hold()`.
+    async fn build_game(&self, game_id: String, job: &RunningJob) {
         let Some(mut game) = self.game_repo.find_by_id(&game_id).await.ok().flatten() else {
             return;
         };
@@ -802,7 +843,7 @@ impl RecompScheduler {
         }
 
         let mut settings = self.settings_repo.get_settings().await.unwrap_or_default();
-        let requested = self.running_job(&game_id).and_then(|job| job.targets);
+        let requested = self.running_job(&game_id).and_then(|job| job.request.targets);
         let mut target_oses = settings.target_os.enabled_targets();
         if let Some(requested) = &requested {
             target_oses.retain(|os| requested.contains(os));
@@ -920,7 +961,9 @@ impl RecompScheduler {
                 let plain_tmp = job_rom_dir.join("rom_build_plain.zip");
                 let src_clone = p.clone();
                 let dst_clone = plain_tmp.clone();
+                let work = job.hold();
                 let dec_res = tokio::task::spawn_blocking(move || {
+                    let _work = work;
                     decrypt_zip_to_plain_streaming(&src_clone, &dst_clone, &pw)
                 })
                 .await
@@ -945,6 +988,7 @@ impl RecompScheduler {
         game.progress_label = Some("Compiling · 10%".to_string());
         game.phase_index = 3;
         game.queue_position = None;
+        game.stalled_since = None;
         game.error_diagnosis = None;
         game.updated_at = Utc::now().to_rfc3339();
         game.logs.push(JobLog::now(
@@ -1002,8 +1046,12 @@ impl RecompScheduler {
             let gid_prog = game.id.clone();
             let target_short = target_os.short_label();
 
+            let stall_warning = self.config.build_stall_warning;
+            let work = job.hold();
             let progress_task = tokio::spawn(async move {
-                let mut writer = BuildProgressWriter::new(game_repo_prog, sse_prog, gid_prog);
+                let _work = work;
+                let mut writer =
+                    BuildProgressWriter::new(game_repo_prog, sse_prog, gid_prog, stall_warning);
                 while let Some(ev) = writer.next_event(&mut prog_rx).await {
                     let scaled_progress = if total_targets > 1 {
                         let base = (target_idx as u32 * 100) / total_targets as u32;
@@ -1028,6 +1076,7 @@ impl RecompScheduler {
                             progress: scaled_progress,
                             progress_label: Some(label),
                             phase_index: ev.phase_index,
+                            stalled_since: None,
                             new_logs: ev.log.into_iter().collect(),
                         })
                         .await;
@@ -1058,9 +1107,18 @@ impl RecompScheduler {
                 target_os,
                 cpu_cores,
                 simulate: self.config.simulate_pipeline,
+                cancel: job.cancel.clone(),
             };
 
-            let build_res = self.build_runner.run_build(req, prog_tx).await;
+            let runner = Arc::clone(&self.build_runner);
+            let work = job.hold();
+            let build_task = tokio::spawn(async move {
+                let _work = work;
+                runner.run_build(req, prog_tx).await
+            });
+            let build_res = build_task
+                .await
+                .unwrap_or_else(|e| Err(format!("build task failed: {}", e)));
             let unsaved_logs = progress_task.await.unwrap_or_default();
 
             // Reload latest game after progress updates
@@ -1115,6 +1173,7 @@ impl RecompScheduler {
                         .config
                         .uploads_dir()
                         .join(format!("cloud_pkg_{}", Uuid::new_v4().simple()));
+                    let _remove_if_cancelled = RemoveOnDrop(tmp_pkg_dir.clone());
                     let packaged = match package_portable_zip(
                         &game.id,
                         &game.title,
@@ -1272,7 +1331,17 @@ impl RecompScheduler {
                 created_at: now_iso.clone(),
             };
 
-            if let Err(err) = self.artifact_repo.insert_and_mark_current(&artifact).await {
+            // The package is ready: record it even if the job is cancelled now
+            let artifact_repo = Arc::clone(&self.artifact_repo);
+            let (work, to_insert) = (job.hold(), artifact.clone());
+            let insert_task = tokio::spawn(async move {
+                let _work = work;
+                artifact_repo.insert_and_mark_current(&to_insert).await
+            });
+            let inserted = insert_task
+                .await
+                .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
+            if let Err(err) = inserted {
                 // No row points to the new file, so nothing else would ever remove it.
                 match self.artifact_repo.find_by_id(&artifact.id).await {
                     Ok(None) => {
@@ -1369,7 +1438,7 @@ impl RecompScheduler {
 
     fn mark_target_built(&self, game_id: &str, target_os: TargetOs) {
         let mut running = self.running.lock().unwrap();
-        let targets = running.get_mut(game_id).and_then(|j| j.targets.as_mut());
+        let targets = running.get_mut(game_id).and_then(|j| j.request.targets.as_mut());
         if let Some(targets) = targets {
             targets.retain(|os| *os != target_os);
         }
@@ -1447,7 +1516,7 @@ impl RecompScheduler {
 
     /// Needs the platforms of the running job, so call it before `close_job`.
     async fn save_failed(&self, game: &mut Game, diagnosis: String) {
-        let targets = self.running_job(&game.id).and_then(|job| job.targets);
+        let targets = self.running_job(&game.id).and_then(|job| job.request.targets);
         let enabled = self.enabled_platforms().await;
         show_as_failed(game, targets.as_deref(), diagnosis, &enabled);
         game.updated_at = Utc::now().to_rfc3339();
@@ -1461,8 +1530,26 @@ impl RecompScheduler {
         const MAX_ATTEMPTS: u32 = 30;
         let mut attempt = 1;
         loop {
-            match self.game_repo.update_build_state(game).await {
-                Ok(None) => return None, // deleted during the job
+            // In its own task, so that it ends even if the job is cancelled, which waits for it
+            let job = self.running_job(&game.id);
+            let work = job.as_ref().map(|job| job.hold());
+            let (game_repo, to_save) = (Arc::clone(&self.game_repo), game.clone());
+            let save_task = tokio::spawn(async move {
+                let _work = work;
+                let _saving = match &job {
+                    Some(job) => match job.start_saving().await {
+                        Some(saving) => Some(saving),
+                        None => return Ok(None), // cancelled: the status is not of this job any more
+                    },
+                    None => None,
+                };
+                game_repo.update_build_state(&to_save).await
+            });
+            let result = save_task
+                .await
+                .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
+            match result {
+                Ok(None) => return None, // deleted or cancelled during the job
                 Ok(Some(saved)) => {
                     let _ = self
                         .sse_tx
@@ -1560,6 +1647,15 @@ impl RecompScheduler {
                 }
             }
         }
+    }
+}
+
+/// Deletes a folder even if the job is cancelled while it is in use.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

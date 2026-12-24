@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
@@ -14,7 +15,7 @@ use crate::util::app_logger;
 const WRITE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Sends every progress update of a build over SSE, but groups them into about one database write
-/// per second.
+/// per second. Also warns once when the build prints nothing for `stall_warning`.
 pub struct BuildProgressWriter {
     game_repo: Arc<dyn GameRepository>,
     sse_tx: broadcast::Sender<SseEvent>,
@@ -23,6 +24,10 @@ pub struct BuildProgressWriter {
     /// Last game sent, used when the stored one cannot be read
     last_sent: Option<Game>,
     next_write: Instant,
+    stall_warning: Option<Duration>,
+    last_event: Instant,
+    last_event_time: String,
+    stalled: bool,
 }
 
 impl BuildProgressWriter {
@@ -30,6 +35,7 @@ impl BuildProgressWriter {
         game_repo: Arc<dyn GameRepository>,
         sse_tx: broadcast::Sender<SseEvent>,
         game_id: String,
+        stall_warning: Option<Duration>,
     ) -> Self {
         Self {
             game_repo,
@@ -38,6 +44,10 @@ impl BuildProgressWriter {
             pending: None,
             last_sent: None,
             next_write: Instant::now(),
+            stall_warning,
+            last_event: Instant::now(),
+            last_event_time: Utc::now().to_rfc3339(),
+            stalled: false,
         }
     }
 
@@ -47,14 +57,66 @@ impl BuildProgressWriter {
             if self.pending.is_some() && Instant::now() >= self.next_write {
                 self.write_pending().await;
             }
+            let stall_at = self.stall_warning.map(|limit| self.last_event + limit);
             tokio::select! {
-                event = events.recv() => return event,
+                event = events.recv() => {
+                    self.last_event = Instant::now();
+                    self.last_event_time = Utc::now().to_rfc3339();
+                    return event;
+                }
                 _ = tokio::time::sleep_until(self.next_write), if self.pending.is_some() => {}
+                _ = tokio::time::sleep_until(stall_at.unwrap_or(self.last_event)),
+                    if stall_at.is_some() && !self.stalled =>
+                {
+                    self.report_stall().await;
+                }
             }
         }
     }
 
-    pub async fn record(&mut self, mut update: BuildProgressUpdate) {
+    pub async fn record(&mut self, update: BuildProgressUpdate) {
+        self.stalled = false;
+        self.apply(update).await;
+    }
+
+    async fn report_stall(&mut self) {
+        self.stalled = true;
+        let Some(mut update) = self.current_progress().await else {
+            return;
+        };
+        let minutes = self.last_event.elapsed().as_secs() / 60;
+        let step = update.progress_label.as_deref().unwrap_or("unknown");
+        update.new_logs.push(JobLog::now(
+            "warn",
+            format!(
+                "[Scheduler] No build output for {} min. Current step: {}. Long compilations can be \
+                 silent, so the build goes on; cancel it if it does not move.",
+                minutes, step
+            ),
+        ));
+        update.stalled_since = Some(self.last_event_time.clone());
+        self.apply(update).await;
+    }
+
+    /// The last known progress, without log lines.
+    async fn current_progress(&self) -> Option<BuildProgressUpdate> {
+        if let Some(pending) = &self.pending {
+            return Some(BuildProgressUpdate {
+                new_logs: Vec::new(),
+                ..pending.clone()
+            });
+        }
+        let game = self.game_repo.find_by_id(&self.game_id).await.ok()??;
+        Some(BuildProgressUpdate {
+            progress: game.progress,
+            progress_label: game.progress_label,
+            phase_index: game.phase_index,
+            stalled_since: None,
+            new_logs: Vec::new(),
+        })
+    }
+
+    async fn apply(&mut self, mut update: BuildProgressUpdate) {
         let latest = update.clone();
         if let Some(previous) = self.pending.take() {
             let new_logs = std::mem::replace(&mut update.new_logs, previous.new_logs);
@@ -89,6 +151,12 @@ impl BuildProgressWriter {
     /// Writes what is left. Returns the log lines that could not be stored, for the caller to save
     /// them with the result of the build.
     pub async fn finish(mut self) -> Vec<JobLog> {
+        if self.stalled {
+            if let Some(mut update) = self.current_progress().await {
+                update.stalled_since = None;
+                self.apply(update).await;
+            }
+        }
         self.write_pending().await;
         self.pending.map(|p| p.new_logs).unwrap_or_default()
     }

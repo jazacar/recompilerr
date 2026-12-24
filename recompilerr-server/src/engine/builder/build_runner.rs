@@ -9,6 +9,8 @@ use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::game::Game;
@@ -20,6 +22,7 @@ use crate::engine::builder::docker_containers::{
 };
 use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, list_staged_files};
 use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
+use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
 
 #[derive(Debug, Clone)]
@@ -40,7 +43,11 @@ pub struct BuildRequest {
     pub target_os: TargetOs,
     pub cpu_cores: u32,
     pub simulate: bool,
+    /// Stops the build with all its processes.
+    pub cancel: CancellationToken,
 }
+
+const BUILD_CANCELLED: &str = "build cancelled";
 
 #[derive(Debug, Clone)]
 pub struct BuildProgress {
@@ -187,7 +194,10 @@ async fn run_simulated_pipeline(
     ];
 
     for (pct, phase, label, msg) in steps {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::select! {
+            _ = req.cancel.cancelled() => return Err(BUILD_CANCELLED.to_string()),
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
         let entry = JobLog::now("info", msg);
         logs.push(entry.clone());
         let _ = progress_tx
@@ -331,8 +341,10 @@ async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
     normalize_git_url(&actual) == normalize_git_url(expected_url)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_logged_command(
     mut cmd: Command,
+    cancel: &CancellationToken,
     progress_tx: &mpsc::Sender<BuildProgress>,
     logs: &mut Vec<JobLog>,
     progress_pct: u8,
@@ -345,8 +357,10 @@ async fn execute_logged_command(
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
+    if cancel.is_cancelled() {
+        return Err(BUILD_CANCELLED.to_string());
+    }
+    let (mut child, tree) = ProcessTree::spawn(&mut cmd)
         .map_err(|e| format!("failed to spawn build process: {}", e))?;
 
     let stdout_pipe = child.stdout.take();
@@ -416,19 +430,28 @@ async fn execute_logged_command(
         collected
     });
 
-    let status = match timeout_secs {
-        Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), child.wait()).await {
-            Ok(Ok(st)) => st,
-            Ok(Err(e)) => return Err(format!("failed waiting for build process: {}", e)),
-            Err(_) => {
-                let _ = child.kill().await;
-                return Err(format!("build process timed out after {}s", secs));
-            }
-        },
-        None => child
-            .wait()
-            .await
-            .map_err(|e| format!("failed waiting for build process: {}", e))?,
+    let timeout = async {
+        match timeout_secs {
+            Some(secs) => tokio::time::sleep(Duration::from_secs(secs)).await,
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        result = child.wait() => {
+            Ok(result.map_err(|e| format!("failed waiting for build process: {}", e))?)
+        }
+        _ = cancel.cancelled() => Err(BUILD_CANCELLED.to_string()),
+        _ = timeout => {
+            Err(format!("build process timed out after {}s", timeout_secs.unwrap_or_default()))
+        }
+    };
+    let status = match result {
+        Ok(status) => status,
+        Err(reason) => {
+            tree.stop().await;
+            let _ = child.kill().await;
+            return Err(reason);
+        }
     };
 
     let out_logs = out_task.await.unwrap_or_default();
@@ -845,6 +868,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 ]);
                 let fetched = execute_logged_command(
                     fetch_cmd,
+                    &req.cancel,
                     &progress_tx,
                     &mut logs,
                     27,
@@ -866,6 +890,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         reset_cmd,
+                        &req.cancel,
                         &progress_tx,
                         &mut logs,
                         29,
@@ -881,6 +906,9 @@ impl BuildRunner for LocalSubprocessRunner {
             } else {
                 false
             };
+            if req.cancel.is_cancelled() {
+                return Err(BUILD_CANCELLED.to_string()); // keep the incremental cache
+            }
 
             if !reused_repo {
                 let _ = progress_tx
@@ -911,6 +939,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 ]);
                 if execute_logged_command(
                     git_cmd,
+                    &req.cancel,
                     &progress_tx,
                     &mut logs,
                     28,
@@ -933,6 +962,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         plain_clone,
+                        &req.cancel,
                         &progress_tx,
                         &mut logs,
                         30,
@@ -1008,6 +1038,7 @@ impl BuildRunner for LocalSubprocessRunner {
 
                 match execute_logged_command(
                     cmd,
+                    &req.cancel,
                     &progress_tx,
                     &mut logs,
                     65,
@@ -1081,6 +1112,7 @@ impl BuildRunner for LocalSubprocessRunner {
 
             execute_logged_command(
                 cmd,
+                &req.cancel,
                 &progress_tx,
                 &mut logs,
                 70,
@@ -1177,10 +1209,13 @@ impl BuildRunner for DockerRunner {
         )];
 
         let cores = req.cpu_cores.max(1);
+        let container = format!("recompilerr-build-{}", Uuid::new_v4().simple());
         let mut cmd = Command::new("docker");
         cmd.args([
             "run",
             "--rm",
+            "--name",
+            &container,
             "--label",
             &self.server_id.as_deref().map_or("recompilerr.server".to_string(), container_label),
             "--cpus",
@@ -1209,8 +1244,9 @@ impl BuildRunner for DockerRunner {
             &build_command,
         ]);
 
-        execute_logged_command(
+        let result = execute_logged_command(
             cmd,
+            &req.cancel,
             &progress_tx,
             &mut logs,
             65,
@@ -1218,7 +1254,15 @@ impl BuildRunner for DockerRunner {
             "Building in container...",
             configured_build_timeout(),
         )
-        .await?;
+        .await;
+        if result.is_err() {
+            // Stopping the docker client does not always stop its container
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &container])
+                .output()
+                .await;
+        }
+        result?;
 
         verify_staged_portable_output(&staged_dir, req.target_os)?;
 

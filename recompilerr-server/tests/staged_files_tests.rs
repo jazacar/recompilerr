@@ -17,6 +17,7 @@ use recompilerr_server::engine::builder::portable_packager::{
 use recompilerr_server::engine::builder::staged_files::{create_staged_dir, list_staged_files};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 struct Fixture {
     tmp: TempDir,
@@ -305,5 +306,6 @@ fn request(dir: &Path) -> BuildRequest {
         target_os: TargetOs::Linux,
         cpu_cores: 1,
         simulate: false,
+        cancel: CancellationToken::new(),
     }
 }
