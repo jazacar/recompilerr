@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -31,6 +31,7 @@ use crate::engine::builder::portable_packager::package_portable_zip;
 use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::engine::scheduler::work_locks::WorkLocks;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::util::app_logger;
 use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
@@ -55,7 +56,7 @@ pub struct RecompScheduler {
     sse_tx: broadcast::Sender<SseEvent>,
     queue: Mutex<VecDeque<QueuedJob>>,
     active_jobs: AtomicUsize,
-    work_locks: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    work_locks: Arc<WorkLocks>,
     notify: Notify,
 }
 
@@ -317,37 +318,44 @@ impl RecompScheduler {
         }
     }
 
-    /// Held by whoever uses or cleans the work folder of a game.
-    fn work_lock(&self, game_id: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.work_locks.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(locks.entry(game_id.to_string()).or_default())
-    }
-
     async fn with_work_folder(
         &self,
         game_id: &str,
         action: fn(&ServerConfig, &str) -> Result<(), String>,
-    ) {
+    ) -> Result<(), String> {
         let config = Arc::clone(&self.config);
         let id = game_id.to_string();
         let result = tokio::task::spawn_blocking(move || action(&config, &id))
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-        if let Err(err) = result {
-            app_logger::warn("RecompScheduler::with_work_folder", &err);
+        if let Err(err) = &result {
+            app_logger::warn("RecompScheduler::with_work_folder", err);
         }
+        result
     }
 
     /// Runs a job and cleans up after it, however it ends. A second job of the same game waits.
     pub async fn execute_build_job(&self, game_id: String) {
-        let lock = self.work_lock(&game_id);
-        let _using_folder = lock.lock().await;
-        if !matches!(self.game_repo.find_by_id(&game_id).await, Ok(Some(_))) {
+        let _using_folder = self.work_locks.lock(&game_id).await;
+        let Ok(Some(mut game)) = self.game_repo.find_by_id(&game_id).await else {
             return;
+        };
+        match self
+            .with_work_folder(&game_id, work_cleaner::prepare_job)
+            .await
+        {
+            Ok(()) => self.run_build_job(game_id.clone()).await,
+            Err(err) => {
+                let msg = format!("The work folder could not be prepared for the build: {}", err);
+                game.logs
+                    .push(JobLog::now("error", format!("[Scheduler] {}", msg)));
+                self.save_failed(&mut game, msg).await;
+            }
         }
-        self.with_work_folder(&game_id, work_cleaner::prepare_job).await;
-        self.run_build_job(game_id.clone()).await;
-        self.with_work_folder(&game_id, work_cleaner::clean_game).await;
+        // If this fails, the next startup or job tries again
+        let _ = self
+            .with_work_folder(&game_id, work_cleaner::clean_game)
+            .await;
     }
 
     /// Removes what an interrupted run left behind. Call it before the loops start and requests
@@ -368,18 +376,18 @@ impl RecompScheduler {
 
     /// Deletes the work folder of a deleted game, once no job is using it.
     pub async fn remove_work_folder(self: &Arc<Self>, game_id: String) {
-        let lock = self.work_lock(&game_id);
-        if let Ok(_free) = lock.try_lock() {
-            self.with_work_folder(&game_id, work_cleaner::remove_game).await;
+        if let Some(_free) = self.work_locks.try_lock(&game_id) {
+            let _ = self
+                .with_work_folder(&game_id, work_cleaner::remove_game)
+                .await;
             return;
         }
         let sched = Arc::clone(self);
         tokio::spawn(async move {
-            let lock = sched.work_lock(&game_id);
-            let _free = lock.lock().await;
+            let _free = sched.work_locks.lock(&game_id).await;
             // The same name may have been uploaded again meanwhile
             if matches!(sched.game_repo.find_by_id(&game_id).await, Ok(None)) {
-                sched
+                let _ = sched
                     .with_work_folder(&game_id, work_cleaner::remove_game)
                     .await;
             }
@@ -446,7 +454,13 @@ impl RecompScheduler {
         if !self.has_disk_space(&mut game, rom_download_bytes).await {
             return;
         }
-        let job_work_dir = self.config.work_dir.join(&game.id);
+        // Created empty by `prepare_job`. No build of this job has run yet, so nothing in it can be
+        // a link planted to redirect these copies.
+        let job_rom_dir = self
+            .config
+            .work_dir
+            .join(&game.id)
+            .join(work_cleaner::ROM_DIR);
         let effective_rom_path: Option<PathBuf> = match game.rom_path.as_deref() {
             Some(raw_path) if !raw_path.trim().is_empty() => {
                 if let Some((provider_id, file_id)) = parse_cloud_uri(raw_path) {
@@ -466,7 +480,7 @@ impl RecompScheduler {
                             return;
                         }
                     };
-                    let tmp_cloud_rom = job_work_dir.join("rom_cloud_tmp.zip");
+                    let tmp_cloud_rom = job_rom_dir.join("rom_cloud_tmp.zip");
                     game.logs.push(JobLog::now(
                         "info",
                         format!(
@@ -474,11 +488,8 @@ impl RecompScheduler {
                             provider.name()
                         ),
                     ));
-                    if let Ok(saved) = self.game_repo.upsert(&game).await {
+                    if let Some(saved) = self.save_build_state(&game).await {
                         game = saved;
-                        let _ = self
-                            .sse_tx
-                            .send(SseEvent::GameUpdated(Box::new(game.clone())));
                     }
                     if let Err(err) = provider
                         .download_file_to_path(&creds, &file_id, &tmp_cloud_rom)
@@ -524,7 +535,7 @@ impl RecompScheduler {
                     }
                     return;
                 }
-                let plain_tmp = job_work_dir.join("rom_build_plain.zip");
+                let plain_tmp = job_rom_dir.join("rom_build_plain.zip");
                 let src_clone = p.clone();
                 let dst_clone = plain_tmp.clone();
                 let dec_res = tokio::task::spawn_blocking(move || {
@@ -722,7 +733,11 @@ impl RecompScheduler {
                         return;
                     };
 
-                    let tmp_pkg_dir = job_work_dir.join("cloud_pkg_tmp");
+                    // The build has already run: do not write where it could have left a link
+                    let tmp_pkg_dir = self
+                        .config
+                        .uploads_dir()
+                        .join(format!("cloud_pkg_{}", Uuid::new_v4().simple()));
                     let packaged = match package_portable_zip(
                         &game.id,
                         &game.title,
@@ -1049,11 +1064,9 @@ impl RecompScheduler {
         const MAX_ATTEMPTS: u32 = 30;
         let mut attempt = 1;
         loop {
-            if matches!(self.game_repo.find_by_id(&game.id).await, Ok(None)) {
-                return None; // deleted during the job: do not bring it back
-            }
-            match self.game_repo.upsert(game).await {
-                Ok(saved) => {
+            match self.game_repo.update_build_state(game).await {
+                Ok(None) => return None, // deleted during the job
+                Ok(Some(saved)) => {
                     let _ = self
                         .sse_tx
                         .send(SseEvent::GameUpdated(Box::new(saved.clone())));

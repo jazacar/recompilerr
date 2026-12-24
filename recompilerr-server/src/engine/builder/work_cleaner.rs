@@ -1,13 +1,15 @@
 //! Removes what builds leave in `<WORK_DIR>/<game>` and keeps the caches that make the next build
 //! incremental. Everything here deletes files, so it follows three rules: only inside a checked
 //! game folder, never through a symlink, and only while holding the game's lock (see
-//! `RecompScheduler::work_lock`).
+//! `WorkLocks`). Builds run third-party code that can write anywhere in that folder, so nothing in
+//! it is trusted: neither links, nor marks, nor the configuration of its repositories.
 
 use std::collections::HashSet;
-use std::fs::{DirEntry, File};
+use std::fs::{File, FileType};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use crate::config::ServerConfig;
 use crate::util::app_logger;
@@ -15,10 +17,11 @@ use crate::util::app_logger;
 const REPO_DIR: &str = "repo";
 pub const CACHE_DIR: &str = "cache";
 pub const TMP_DIR: &str = "tmp";
-/// Present while nothing needs cleaning, so a restart does not scan every repository again.
-const CLEAN_MARKER: &str = ".clean";
+/// Downloaded or decrypted copies of the ROM. Not in `tmp`, which a build may empty between targets.
+pub const ROM_DIR: &str = "rom";
 
-/// Creates the folders of a job. Anything a previous job left in `tmp` is removed first.
+/// Creates the folders of a job, after removing the temporary files a previous one may have left.
+/// Those are under the control of builds, so an existing `tmp` or a link is never reused.
 pub fn prepare_job(config: &ServerConfig, game_id: &str) -> Result<(), String> {
     let new_dir = config.work_dir.join(game_id);
     if is_plain_name(game_id) && std::fs::symlink_metadata(&new_dir).is_err() {
@@ -26,13 +29,22 @@ pub fn prepare_job(config: &ServerConfig, game_id: &str) -> Result<(), String> {
             .map_err(|e| format!("failed to create {:?}: {}", new_dir, e))?;
     }
     let Some(dir) = game_folder(config, game_id)? else {
-        return Ok(());
+        return Err(format!("{:?} does not exist", new_dir));
     };
-    remove_path(&dir.join(CLEAN_MARKER))?;
-    remove_path(&dir.join(TMP_DIR))?;
-    for name in [TMP_DIR, CACHE_DIR] {
+    for entry in read_dir(&dir)? {
+        let name = entry.name.as_str();
+        let replaced = matches!(name, REPO_DIR | CACHE_DIR) && !is_dir(&entry);
+        if replaced || is_temporary(name) {
+            remove_path(&entry.path)?;
+        }
+    }
+    for name in [TMP_DIR, ROM_DIR, CACHE_DIR] {
         let path = dir.join(name);
-        std::fs::create_dir_all(&path).map_err(|e| format!("failed to create {:?}: {}", path, e))?;
+        match std::fs::create_dir(&path) {
+            Err(e) if name == CACHE_DIR && e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("failed to create {:?}: {}", path, e)),
+            Ok(()) => {}
+        }
     }
     Ok(())
 }
@@ -45,28 +57,19 @@ pub fn clean_game(config: &ServerConfig, game_id: &str) -> Result<(), String> {
     };
     let mut errors = Vec::new();
     for entry in read_dir(&dir)? {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let result = match name.as_ref() {
-            CLEAN_MARKER => Ok(()),
-            // A symlink here was set up by the administrator: do not follow it or remove it.
-            REPO_DIR | CACHE_DIR if is_symlink(&entry) => Ok(()),
-            REPO_DIR | CACHE_DIR if is_dir(&entry) => remove_game_data(&path, None),
-            _ if is_dir(&entry) && !is_temporary(&name) => keep_only_caches(&path).map(|_| ()),
-            _ => remove_path(&path),
+        let path = &entry.path;
+        let result = match entry.name.as_str() {
+            REPO_DIR | CACHE_DIR if is_dir(&entry) => remove_game_data(&dir, path),
+            _ if is_dir(&entry) && !is_temporary(&entry.name) => {
+                keep_only_caches(&dir, path)
+            }
+            _ => remove_path(path),
         };
         if let Err(err) = result {
             errors.push(err);
         }
     }
-    if errors.is_empty() {
-        let marker = dir.join(CLEAN_MARKER);
-        File::create(&marker).map_err(|e| format!("failed to create {:?}: {}", marker, e))?;
-        Ok(())
-    } else {
-        Err(errors.join(" | "))
-    }
+    joined(errors)
 }
 
 pub fn remove_game(config: &ServerConfig, game_id: &str) -> Result<(), String> {
@@ -76,17 +79,19 @@ pub fn remove_game(config: &ServerConfig, game_id: &str) -> Result<(), String> {
     }
 }
 
-/// Cleans what an earlier run of the server left. Call it before accepting uploads and jobs.
+/// Cleans what an earlier run of the server left. Call it before accepting uploads and jobs. It
+/// checks every game each time: a build could forge any mark saying that its folder is clean.
 pub fn clean_on_startup(config: &ServerConfig, game_ids: &[String]) {
     let warn = |err: String| app_logger::warn("work_cleaner::clean_on_startup", &err);
 
     // Uploads are tracked in memory only, so none of these can be resumed.
     for entry in read_dir(&config.uploads_dir()).unwrap_or_default() {
-        let name = entry.file_name().to_string_lossy().to_string();
+        let name = entry.name.as_str();
+        let package = name.starts_with("cloud_pkg_") && is_dir(&entry);
         let ours = (name.starts_with("up-") && name.ends_with(".part"))
             || (name.starts_with("cloud_") && name.ends_with(".zip"));
-        if ours && is_file(&entry) {
-            remove_path(&entry.path()).unwrap_or_else(warn);
+        if package || (ours && is_file(&entry)) {
+            remove_path(&entry.path).unwrap_or_else(warn);
         }
     }
 
@@ -94,15 +99,13 @@ pub fn clean_on_startup(config: &ServerConfig, game_ids: &[String]) {
         let builds = config.builds_dir.join(id);
         if std::fs::symlink_metadata(&builds).is_ok_and(|m| m.is_dir()) {
             for entry in read_dir(&builds).unwrap_or_default() {
-                let unfinished = entry.file_name().to_string_lossy().ends_with(".zip.part");
+                let unfinished = entry.name.ends_with(".zip.part");
                 if unfinished && is_file(&entry) {
-                    remove_path(&entry.path()).unwrap_or_else(warn);
+                    remove_path(&entry.path).unwrap_or_else(warn);
                 }
             }
         }
-        if !config.work_dir.join(id).join(CLEAN_MARKER).exists() {
-            clean_game(config, id).unwrap_or_else(warn);
-        }
+        clean_game(config, id).unwrap_or_else(warn);
     }
 }
 
@@ -155,38 +158,60 @@ fn is_plain_name(name: &str) -> bool {
 }
 
 fn is_temporary(name: &str) -> bool {
-    name == TMP_DIR || name == "cloud_pkg_tmp" || name.starts_with("staged-")
+    // The last three were used by older versions
+    name == TMP_DIR
+        || name == ROM_DIR
+        || name.starts_with("staged-")
+        || matches!(name, "cloud_pkg_tmp" | "rom_cloud_tmp.zip" | "rom_build_plain.zip")
 }
 
 /// For folders the server does not know: older versions let the agent create its own, with
 /// extracted game data next to compiled objects. Folders that hold a build cache stay where they
-/// are, because CMake caches contain absolute paths. Returns whether anything was kept.
-fn keep_only_caches(dir: &Path) -> Result<bool, String> {
-    if is_build_cache(dir)? {
-        remove_game_data(dir, None)?;
-        return Ok(true);
+/// are, because CMake caches contain absolute paths.
+fn keep_only_caches(game_dir: &Path, dir: &Path) -> Result<(), String> {
+    let mut errors = Vec::new();
+    let mut visited = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = match read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
+        if is_build_cache(&entries) {
+            errors.extend(remove_game_data(game_dir, &dir).err());
+            continue;
+        }
+        for entry in entries {
+            if is_dir(&entry) {
+                pending.push(entry.path);
+            } else {
+                errors.extend(remove_path(&entry.path).err());
+            }
+        }
+        visited.push(dir);
     }
-    let mut kept = false;
-    for entry in read_dir(dir)? {
-        if is_dir(&entry) {
-            kept |= keep_only_caches(&entry.path())?;
-        } else {
-            remove_path(&entry.path())?;
+    // Parents were visited before their children. The ones that hold a cache are not empty.
+    for dir in visited.iter().rev() {
+        match std::fs::remove_dir(dir) {
+            Err(e) if e.kind() != ErrorKind::DirectoryNotEmpty => {
+                errors.push(format!("failed to remove {:?}: {}", dir, e));
+            }
+            _ => {}
         }
     }
-    if !kept {
-        remove_path(dir)?;
-    }
-    Ok(kept)
+    joined(errors)
 }
 
-fn is_build_cache(dir: &Path) -> Result<bool, String> {
-    Ok(read_dir(dir)?.iter().any(|entry| {
+fn is_build_cache(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| {
         matches!(
-            entry.file_name().to_string_lossy().as_ref(),
+            entry.name.as_str(),
             ".git" | "CMakeCache.txt" | "build.ninja" | "CACHEDIR.TAG" | ".rustc_info.json"
-        ) || (is_file(entry) && is_object(&entry.path()))
-    }))
+        ) || (is_file(entry) && is_object(&entry.path))
+    })
 }
 
 struct TrackedFiles {
@@ -195,42 +220,55 @@ struct TrackedFiles {
 }
 
 /// Deletes the game data found in a folder that is kept, except files tracked by git.
-/// `tracked` belongs to the closest repository above `dir`.
-fn remove_game_data(dir: &Path, tracked: Option<&TrackedFiles>) -> Result<(), String> {
-    let own = if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
-        Some(tracked_files(dir)?)
-    } else {
-        None
-    };
-    let tracked = own.as_ref().or(tracked);
-
+fn remove_game_data(game_dir: &Path, dir: &Path) -> Result<(), String> {
     let mut errors = Vec::new();
-    for entry in read_dir(dir)? {
-        let path = entry.path();
-        let result = if is_dir(&entry) {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == ".git" {
-                Ok(())
-            } else if matches!(name.as_str(), "romfs" | "exefs")
-                && !tracked.is_some_and(|t| t.folders.contains(&path))
-                && !has_build_files(&path)
-            {
-                remove_path(&path)
-            } else {
-                remove_game_data(&path, tracked)
+    // Each folder goes with the files tracked by the closest repository above it
+    let mut pending: Vec<(PathBuf, Option<Arc<TrackedFiles>>)> = vec![(dir.to_path_buf(), None)];
+    while let Some((dir, mut tracked)) = pending.pop() {
+        if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+            match tracked_files(game_dir, &dir) {
+                Ok(own) => tracked = Some(Arc::new(own)),
+                Err(err) => {
+                    errors.push(err);
+                    continue;
+                }
             }
-        } else if is_file(&entry)
-            && !tracked.is_some_and(|t| t.files.contains(&path))
-            && is_game_file(&path)
-        {
-            remove_path(&path)
-        } else {
-            Ok(())
+        }
+        let entries = match read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
         };
-        if let Err(err) = result {
-            errors.push(err);
+        for entry in entries {
+            let tracks = |paths: fn(&TrackedFiles) -> &HashSet<PathBuf>| {
+                tracked
+                    .as_ref()
+                    .is_some_and(|t| paths(t).contains(&entry.path))
+            };
+            if is_dir(&entry) {
+                let name = entry.name.to_ascii_lowercase();
+                if name == ".git" {
+                    continue;
+                }
+                if matches!(name.as_str(), "romfs" | "exefs")
+                    && !tracks(|t| &t.folders)
+                    && !has_build_files(&entry.path)
+                {
+                    errors.extend(remove_path(&entry.path).err());
+                } else {
+                    pending.push((entry.path, tracked.clone()));
+                }
+            } else if is_file(&entry) && !tracks(|t| &t.files) && is_game_file(&entry.path) {
+                errors.extend(remove_path(&entry.path).err());
+            }
         }
     }
+    joined(errors)
+}
+
+fn joined(errors: Vec<String>) -> Result<(), String> {
     if errors.is_empty() {
         Ok(())
     } else {
@@ -240,25 +278,38 @@ fn remove_game_data(dir: &Path, tracked: Option<&TrackedFiles>) -> Result<(), St
 
 /// Whether a folder contains objects or a repository at any depth. Unreadable counts as yes.
 fn has_build_files(dir: &Path) -> bool {
-    let Ok(entries) = read_dir(dir) else {
-        return true;
-    };
-    entries.iter().any(|entry| {
-        entry.file_name() == ".git"
-            || (is_file(entry) && is_object(&entry.path()))
-            || (is_dir(entry) && has_build_files(&entry.path()))
-    })
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries {
+            if entry.name == ".git" || (is_file(&entry) && is_object(&entry.path)) {
+                return true;
+            }
+            if is_dir(&entry) {
+                pending.push(entry.path);
+            }
+        }
+    }
+    false
 }
 
-fn tracked_files(repo: &Path) -> Result<TrackedFiles, String> {
+/// Lists the index of `repo` with an empty repository of our own as git's folder. The build could
+/// write the configuration of the original, and git runs commands found there.
+fn tracked_files(game_dir: &Path, repo: &Path) -> Result<TrackedFiles, String> {
+    let index = index_path(game_dir, repo)?;
+    let git_dir = EmptyGitDir::new()?;
     let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        // The repository is third-party: do not run its fsmonitor, nor reject another owner.
-        .args(["-c", "core.fsmonitor=false", "-c", "safe.directory=*"])
+        .env_clear()
+        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_INDEX_FILE", &index)
+        .env("GIT_DIR", &git_dir.0)
+        .current_dir(&git_dir.0)
         .args(["ls-files", "-z"])
         .output()
-        .map_err(|e| format!("failed to run git in {:?}: {}", repo, e))?;
+        .map_err(|e| format!("failed to run git for {:?}: {}", repo, e))?;
     if !out.status.success() {
         return Err(format!(
             "git could not list {:?}: {}",
@@ -280,6 +331,58 @@ fn tracked_files(repo: &Path) -> Result<TrackedFiles, String> {
         tracked.files.insert(file);
     }
     Ok(tracked)
+}
+
+/// The index of a repository. In a submodule `.git` is a file that says where its data is, which
+/// must be in the same game folder.
+fn index_path(game_dir: &Path, repo: &Path) -> Result<PathBuf, String> {
+    const MAX_GIT_FILE_BYTES: u64 = 4096;
+    let refuse = |why: &str| Err(format!("not reading the git index of {:?}: {}", repo, why));
+    let dot_git = repo.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).map_err(|e| format!("{:?}: {}", dot_git, e))?;
+    let git_dir = if meta.is_dir() {
+        dot_git
+    } else if meta.is_file() && meta.len() <= MAX_GIT_FILE_BYTES {
+        let text = std::fs::read(&dot_git).map_err(|e| format!("{:?}: {}", dot_git, e))?;
+        let Some(target) = text.trim_ascii().strip_prefix(b"gitdir: ") else {
+            return refuse("invalid .git file");
+        };
+        repo.join(path_from_bytes(target))
+    } else {
+        return refuse(".git is not a folder or a small file");
+    };
+    let git_dir = std::fs::canonicalize(&git_dir).map_err(|e| format!("{:?}: {}", git_dir, e))?;
+    if !git_dir.starts_with(game_dir) {
+        return refuse("it is outside the game folder");
+    }
+    let index = git_dir.join("index");
+    match std::fs::symlink_metadata(&index) {
+        Ok(meta) if !meta.is_file() => refuse("the index is not a file"),
+        // A repository without an index tracks nothing
+        Err(e) if e.kind() != ErrorKind::NotFound => refuse(&e.to_string()),
+        _ => Ok(index),
+    }
+}
+
+struct EmptyGitDir(PathBuf);
+
+impl EmptyGitDir {
+    fn new() -> Result<Self, String> {
+        let name = format!("recompilerr-git-{}", uuid::Uuid::new_v4().simple());
+        let dir = Self(std::env::temp_dir().join(name));
+        std::fs::create_dir(&dir.0)
+            .and_then(|_| std::fs::create_dir(dir.0.join("objects")))
+            .and_then(|_| std::fs::create_dir(dir.0.join("refs")))
+            .and_then(|_| std::fs::write(dir.0.join("HEAD"), "ref: refs/heads/none\n"))
+            .map_err(|e| format!("failed to create {:?}: {}", dir.0, e))?;
+        Ok(dir)
+    }
+}
+
+impl Drop for EmptyGitDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[cfg(unix)]
@@ -332,28 +435,42 @@ fn has_game_header(path: &Path) -> std::io::Result<bool> {
     Ok(&magic == b"HEAD")
 }
 
-fn read_dir(dir: &Path) -> Result<Vec<DirEntry>, String> {
+/// `DirEntry` keeps its folder open, which would use one descriptor per level of a deep tree.
+struct Entry {
+    path: PathBuf,
+    name: String,
+    kind: Option<FileType>,
+}
+
+fn read_dir(dir: &Path) -> Result<Vec<Entry>, String> {
     std::fs::read_dir(dir)
-        .and_then(|entries| entries.collect())
+        .and_then(|entries| {
+            entries
+                .map(|entry| {
+                    entry.map(|e| Entry {
+                        path: e.path(),
+                        name: e.file_name().to_string_lossy().to_string(),
+                        kind: e.file_type().ok(),
+                    })
+                })
+                .collect()
+        })
         .map_err(|e| format!("failed to read {:?}: {}", dir, e))
 }
 
-fn is_dir(entry: &DirEntry) -> bool {
-    entry.file_type().is_ok_and(|t| t.is_dir())
+/// Links are neither folders nor files here.
+fn is_dir(entry: &Entry) -> bool {
+    entry.kind.is_some_and(|k| k.is_dir())
 }
 
-fn is_file(entry: &DirEntry) -> bool {
-    entry.file_type().is_ok_and(|t| t.is_file())
-}
-
-fn is_symlink(entry: &DirEntry) -> bool {
-    entry.file_type().is_ok_and(|t| t.is_symlink())
+fn is_file(entry: &Entry) -> bool {
+    entry.kind.is_some_and(|k| k.is_file())
 }
 
 /// Removes a file, a folder, or a symlink without touching its target.
 fn remove_path(path: &Path) -> Result<(), String> {
     let result = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(meta) if meta.is_dir() => remove_tree(path),
         Ok(_) => std::fs::remove_file(path),
         Err(e) => Err(e),
     };
@@ -363,4 +480,26 @@ fn remove_path(path: &Path) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+/// `std::fs::remove_dir_all` is recursive, and a build can nest folders deep enough to overflow the
+/// stack, which would stop the whole server. `rm` handles any depth and does not follow links.
+#[cfg(unix)]
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    let out = Command::new("rm").arg("-rf").arg("--").arg(path).output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .next()
+            .unwrap_or("rm failed")
+            .to_string(),
+    ))
+}
+
+#[cfg(not(unix))]
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(path)
 }

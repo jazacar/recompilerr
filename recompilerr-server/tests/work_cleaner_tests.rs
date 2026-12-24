@@ -17,7 +17,9 @@ use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
+use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::builder::build_runner::{
     BuildOutput, BuildProgress, BuildRequest, BuildRunner,
@@ -28,6 +30,7 @@ use recompilerr_server::engine::builder::work_cleaner::{
 use recompilerr_server::engine::cloud::cloud_storage_provider::CloudStorageProvider;
 use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
+use recompilerr_server::engine::scheduler::work_locks::WorkLocks;
 use recompilerr_server::util::disk_space::{check_space, free_disk_bytes, parse_df, SpaceCheck};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -118,7 +121,6 @@ fn test_old_layout_keeps_compiled_objects_and_loses_game_data() {
     assert_eq!(
         files_under(&f.game),
         [
-            ".clean",
             "build-linux/CMakeCache.txt",
             "build-linux/src/b.o",
             "work/gamelib-obj/a.o",
@@ -170,7 +172,6 @@ fn test_unreadable_repository_is_left_alone() {
     put(f.game.join("repo/maybe-tracked.nso"), b"NSO0");
     assert!(clean_game(&f.config, GAME).is_err());
     assert!(f.game.join("repo/maybe-tracked.nso").exists());
-    assert!(!f.game.join(".clean").exists());
 }
 
 #[cfg(unix)]
@@ -186,7 +187,7 @@ fn test_symlinks_are_never_followed() {
     symlink(&f.config.roms_dir, f.game.join("repo")).unwrap();
     clean_game(&f.config, GAME).unwrap();
     assert!(rom.exists());
-    assert!(f.game.join("repo").exists());
+    assert_eq!(files_under(&f.game), ["cache/roms-link"]);
 
     // The folder of a game that is itself a link
     symlink(&f.config.roms_dir, f.config.work_dir.join("linked")).unwrap();
@@ -234,14 +235,14 @@ fn test_startup_removes_orphans_only() {
     clean_on_startup(c, &[GAME.to_string()]);
     assert_eq!(files_under(&c.uploads_dir()), ["other.txt"]);
     assert_eq!(files_under(&c.builds_dir), [format!("{GAME}/a.zip")]);
-    assert_eq!(files_under(&f.game), [".clean", "cache/a.o"]);
+    assert_eq!(files_under(&f.game), ["cache/a.o"]);
     assert!(c.work_dir.join("not-a-game/tmp/file").exists());
 
     // A job that the server did not see end is cleaned the next time
     prepare_job(c, GAME).unwrap();
     put(f.game.join("tmp/program.nca"), b"x");
     clean_on_startup(c, &[GAME.to_string()]);
-    assert_eq!(files_under(&f.game), [".clean", "cache/a.o"]);
+    assert_eq!(files_under(&f.game), ["cache/a.o"]);
 }
 
 #[tokio::test]
@@ -408,7 +409,7 @@ async fn test_only_the_cache_remains_after_each_build() {
     let h = Harness::new(false, false, |_| {}).await;
     for n in 1..=2 {
         assert_eq!(h.build().await.status, GameStatus::Ready);
-        assert_eq!(h.work(), [".clean", "cache/a.o"]);
+        assert_eq!(h.work(), ["cache/a.o"]);
         assert_eq!(h.builds(), n);
     }
 }
@@ -417,14 +418,14 @@ async fn test_only_the_cache_remains_after_each_build() {
 async fn test_failed_build_leaves_no_game_data() {
     let h = Harness::new(true, false, |_| {}).await;
     assert_eq!(h.build().await.status, GameStatus::Failed);
-    assert_eq!(h.work(), [".clean", "cache/a.o"]);
+    assert_eq!(h.work(), ["cache/a.o"]);
 }
 
 #[tokio::test]
 async fn test_cloud_build_leaves_no_game_data() {
     let h = Harness::new(false, true, |_| {}).await;
     assert_eq!(h.build().await.status, GameStatus::Ready);
-    assert_eq!(h.work(), [".clean", "cache/a.o"]);
+    assert_eq!(h.work(), ["cache/a.o"]);
     assert_eq!(h.builds(), 0);
 }
 
@@ -434,7 +435,7 @@ async fn test_jobs_of_one_game_never_clean_each_other() {
     let h = Harness::new(false, false, |_| {}).await;
     tokio::join!(h.build(), h.build());
     assert_eq!(h.builds(), 2);
-    assert_eq!(h.work(), [".clean", "cache/a.o"]);
+    assert_eq!(h.work(), ["cache/a.o"]);
 }
 
 #[tokio::test]
@@ -475,4 +476,189 @@ async fn test_build_without_space_fails_with_the_numbers() {
     let error = game.error_diagnosis.unwrap();
     assert!(error.starts_with("Not enough disk space"), "{error}");
     assert!(error.contains("1152921505.1 GB needed"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_links_and_marks_left_by_a_build_are_harmless() {
+    use std::os::unix::fs::symlink;
+    let f = fixture();
+    let outside = f.config.data_dir.join("jwt.secret");
+    let secret = std::fs::read(&outside).unwrap();
+    let targets = f.config.data_dir.join("elsewhere");
+    std::fs::create_dir(&targets).unwrap();
+
+    // Whatever a build leaves to look clean, startup still cleans it
+    for round in 0..2 {
+        put(f.game.join("work/gamedata/level.szs"), b"x");
+        if round == 0 {
+            symlink(&outside, f.game.join(".clean")).unwrap();
+        } else {
+            put(f.game.join(".clean"), b"");
+        }
+        clean_on_startup(&f.config, &[GAME.to_string()]);
+        assert!(files_under(&f.game).is_empty());
+        assert_eq!(std::fs::read(&outside).unwrap(), secret);
+    }
+
+    // Links where the server is about to create its own files, one of them dangling
+    for name in ["tmp", "rom", "cache", "staged-linux", "rom_build_plain.zip"] {
+        symlink(&targets, f.game.join(name)).unwrap();
+    }
+    symlink(f.config.data_dir.join("missing"), f.game.join("repo")).unwrap();
+    prepare_job(&f.config, GAME).unwrap();
+    for name in ["tmp", "rom", "cache"] {
+        assert!(std::fs::symlink_metadata(f.game.join(name)).unwrap().is_dir());
+    }
+    assert_eq!(std::fs::read_dir(&f.game).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(&targets).unwrap().count(), 0);
+}
+
+#[test]
+fn test_git_never_uses_the_configuration_of_the_build() {
+    let f = fixture();
+    let repo = f.game.join("repo");
+    put(repo.join("fixture.nso"), b"NSO0");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    let ran = f.config.data_dir.join("ran");
+    let config = format!(
+        "[core]\n\tfsmonitor = touch {}\n\tworktree = /etc\n[include]\n\tpath = /missing\n",
+        ran.display()
+    );
+    put(repo.join(".git/config"), config.as_bytes());
+    put(repo.join("dump.nso"), b"NSO0");
+
+    // A submodule keeps its data in the parent repository
+    put(repo.join("sub/fixture.nca"), b"x");
+    git(&repo.join("sub"), &["init", "-q"]);
+    git(&repo.join("sub"), &["add", "."]);
+    std::fs::create_dir_all(repo.join(".git/modules")).unwrap();
+    std::fs::rename(repo.join("sub/.git"), repo.join(".git/modules/sub")).unwrap();
+    put(repo.join("sub/.git"), b"gitdir: ../.git/modules/sub\n");
+    put(repo.join("sub/dump.nca"), b"x");
+
+    clean_game(&f.config, GAME).unwrap();
+    assert_eq!(files_under(&repo), ["fixture.nso", "sub/.git", "sub/fixture.nca"]);
+    assert!(!ran.exists());
+
+    // Data of a repository outside the game folder is not read
+    let other = f.config.data_dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    let link = format!("gitdir: {}", other.join(".git").display());
+    put(repo.join("sub/.git"), link.as_bytes());
+    let err = clean_game(&f.config, GAME).unwrap_err();
+    assert!(err.contains("outside the game folder"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_very_deep_folders_neither_crash_nor_block_the_cleanup() {
+    let f = fixture();
+    // The deepest a path can name: kept as a cache, walked, or removed as extracted data
+    for top in ["cache", "work"] {
+        let mut deep = f.game.join(top);
+        while deep.as_os_str().len() < 3900 {
+            deep.push("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        put(deep.join("a.nca"), b"x");
+    }
+    // Deeper than any path, as a build can do by entering each folder, if the disk allows it
+    let made = Command::new("perl")
+        .args(["-e", "for (1..20000) { mkdir 'd' or last; chdir 'd' or last }"])
+        .current_dir({
+            std::fs::create_dir_all(f.game.join("tmp")).unwrap();
+            f.game.join("tmp")
+        })
+        .status()
+        .unwrap();
+    assert!(made.success());
+    clean_game(&f.config, GAME).unwrap();
+    assert!(files_under_is_empty(&f.game.join("cache")));
+    assert!(!f.game.join("tmp").exists());
+    assert!(!f.game.join("work").exists());
+    remove_game(&f.config, GAME).unwrap();
+}
+
+/// Like `files_under`, without recursion.
+#[cfg(unix)]
+fn files_under_is_empty(dir: &Path) -> bool {
+    let out = Command::new("find")
+        .arg(dir)
+        .args(["-type", "f"])
+        .output()
+        .unwrap();
+    out.status.success() && out.stdout.is_empty()
+}
+
+#[tokio::test]
+async fn test_job_fails_if_its_folder_cannot_be_prepared() {
+    let h = Harness::new(false, false, |_| {}).await;
+    put(h.tmp.path().join("work").join(GAME), b"a file, not a folder");
+    let game = h.build().await;
+    assert_eq!(game.status, GameStatus::Failed);
+    let error = game.error_diagnosis.unwrap();
+    assert!(error.starts_with("The work folder could not be prepared"), "{error}");
+    assert_eq!(h.builds(), 0);
+}
+
+#[tokio::test]
+async fn test_saving_a_build_never_creates_a_game_or_undoes_an_edit() {
+    let tmp = TempDir::new().unwrap();
+    let pool = init_database(&tmp.path().join("test.db")).await.unwrap();
+    let repo = GameRepositoryImpl::new(pool);
+    let mut in_build = repo.upsert(&sample_game()).await.unwrap();
+    let mut edited = in_build.clone();
+    edited.title = "New title".to_string();
+    repo.upsert(&edited).await.unwrap();
+
+    in_build.status = GameStatus::Ready;
+    in_build.progress = 100;
+    in_build.has_build = true;
+    in_build.latest_build_size_bytes = 7;
+    in_build.os_ready.windows = true;
+    let saved = repo.update_build_state(&in_build).await.unwrap().unwrap();
+    assert_eq!(saved.title, "New title");
+    assert_eq!(saved.status, GameStatus::Ready);
+    assert_eq!((saved.progress, saved.latest_build_size_bytes), (100, 7));
+    assert!(saved.has_build && saved.os_ready.windows);
+
+    repo.delete(GAME).await.unwrap();
+    assert!(repo.update_build_state(&in_build).await.unwrap().is_none());
+    assert!(repo.find_by_id(GAME).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_work_locks_are_exclusive_and_pruned() {
+    let locks = Arc::new(WorkLocks::default());
+    let inside = Arc::new(AtomicU32::new(0));
+    let mut tasks = Vec::new();
+    for n in 0..400 {
+        let (locks, inside) = (Arc::clone(&locks), Arc::clone(&inside));
+        tasks.push(tokio::spawn(async move {
+            let lock = if n % 4 == 0 {
+                locks.try_lock(GAME)
+            } else {
+                Some(locks.lock(GAME).await)
+            };
+            if let Some(_held) = lock {
+                assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0);
+                tokio::task::yield_now().await;
+                inside.fetch_sub(1, Ordering::SeqCst);
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert!(locks.is_empty());
+
+    let held = locks.lock(GAME).await;
+    assert!(locks.try_lock(GAME).is_none());
+    assert!(locks.try_lock("other").is_some());
+    assert_eq!(locks.len(), 1);
+    drop(held);
+    assert!(locks.is_empty());
 }

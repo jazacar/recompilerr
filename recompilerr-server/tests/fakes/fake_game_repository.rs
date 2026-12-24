@@ -92,6 +92,14 @@ impl GameRepository for FakeGameRepository {
     }
 
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
+        self.games
+            .lock()
+            .unwrap()
+            .insert(game.id.clone(), game.clone());
+        Ok(game.clone())
+    }
+
+    async fn update_build_state(&self, game: &Game) -> Result<Option<Game>, RepoError> {
         if matches!(game.status, GameStatus::Ready | GameStatus::Failed)
             && self
                 .busy_final_saves
@@ -100,11 +108,25 @@ impl GameRepository for FakeGameRepository {
         {
             return Err(RepoError::Busy("database is locked".to_string()));
         }
-        self.games
-            .lock()
-            .unwrap()
-            .insert(game.id.clone(), game.clone());
-        Ok(game.clone())
+        let mut games = self.games.lock().unwrap();
+        let Some(stored) = games.get_mut(&game.id) else {
+            return Ok(None);
+        };
+        *stored = Game {
+            title: stored.title.clone(),
+            initials: stored.initials.clone(),
+            title_id: stored.title_id.clone(),
+            cover_url: stored.cover_url.clone(),
+            cover_path: stored.cover_path.clone(),
+            rom_path: stored.rom_path.clone(),
+            rom_file_name: stored.rom_file_name.clone(),
+            rom_size_bytes: stored.rom_size_bytes,
+            repo: stored.repo.clone(),
+            strategy: stored.strategy.clone(),
+            improvements: stored.improvements.clone(),
+            ..game.clone()
+        };
+        Ok(Some(stored.clone()))
     }
 
     async fn append_build_progress(
