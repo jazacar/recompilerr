@@ -2,7 +2,11 @@ use std::path::{Path, PathBuf};
 
 use crate::util::crypto::load_or_create_jwt_secret;
 
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Set from the release tag at image build time; local builds report the `Cargo.toml` placeholder.
+pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {

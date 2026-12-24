@@ -41,11 +41,10 @@ This project applies the Android Playbook philosophy directly to React + TypeScr
 
 ```text
 recompilerr-web/
-├── package.json                      # Dependencies and scripts (version synced from VERSION)
-├── VERSION                           # Semantic version x.x.x
-├── CHANGELOG.md                      # Version history in [x.x.x] format + "> ..." lines
+├── package.json                      # Dependencies and scripts (placeholder version, never edited)
+├── CHANGELOG.md                      # History up to the switch to GitHub Releases (frozen)
 ├── Dockerfile / nginx.conf           # Multi-stage: node:22-alpine -> nginx:1.27-alpine (SPA + /api/ proxy + SSE)
-├── export-docker.sh / .command       # Syncs VERSION -> package.json, builds linux/amd64 and exports .tar.gz
+├── export-docker.sh / .command       # Builds linux/amd64 and exports .tar.gz (version from the git tag)
 ├── public/assets/                    # Branding (logos) and static SVG icons
 ├── src/
 │   ├── main.tsx / App.tsx            # Startup: ThemeProvider, I18nProvider, AppContainerProvider, ToastProvider, SessionProvider
@@ -129,12 +128,7 @@ npm run typecheck && npm test && npm run build
 ```
 - **0 TypeScript errors** (`tsc --noEmit`), **100% passing Vitest tests** and a clean production build (`vite build`).
 
-### 5.3 Versioning, `CHANGELOG.md` and Docker Export
-- When preparing a new release:
-  1. Bump `VERSION` in `x.x.x` format.
-  2. Add the entry at the very top of `CHANGELOG.md`, following the format:
-     ```markdown
-     [0.0.5]
-     > Clear description of the change or fix
-     ```
-  3. Export the image with `./export-docker.sh` (syncs `package.json`, builds `recompilerr-web:<ver>` for `linux/amd64` and saves the `.tar.gz` to `dist-docker/`, excluded from Git).
+### 5.3 Versioning
+- The version comes from the `web-vX.Y.Z` git tag and reaches the build through the `APP_VERSION` build argument. Never edit the placeholder in `package.json` or bump versions in a PR.
+- Release notes live in GitHub Releases, generated from PR titles. `CHANGELOG.md` is frozen: do not add entries.
+- `./export-docker.sh` builds a local image and saves it to `dist-docker/` (excluded from Git).

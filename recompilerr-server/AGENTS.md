@@ -35,11 +35,10 @@ This project adapts the Playbook's philosophy of pragmatic simplicity:
 
 ```text
 recompilerr-server/
-├── Cargo.toml / Cargo.lock           # Rust manifest (synced from VERSION on export)
-├── VERSION                           # Semantic version x.x.x (source of truth for Docker)
-├── CHANGELOG.md                      # Version history in [x.x.x] format + "> ..." lines
+├── Cargo.toml / Cargo.lock           # Rust manifest (placeholder version, never edited)
+├── CHANGELOG.md                      # History up to the switch to GitHub Releases (frozen)
 ├── Dockerfile                        # Multi-stage: rust:bookworm -> debian:bookworm-slim + toolchains + OpenCode CLI v2
-├── export-docker.sh / .command       # Syncs VERSION -> Cargo.toml, builds linux/amd64 and exports .tar.gz
+├── export-docker.sh / .command       # Builds linux/amd64 and exports .tar.gz (version from the git tag)
 ├── migrations/
 │   └── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
 ├── src/
@@ -130,17 +129,12 @@ recompilerr-server/
 
 ### 5.1 Dockerfile and Layer Cache
 - The final image (`debian:bookworm-slim`) includes C/C++ compilers (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), a **Rust toolchain + `x86_64-pc-windows-gnu` target**, archive utilities (`unzip`, `zip`, `p7zip-full`, `jq`, `git`) and **OpenCode CLI v2**.
-- **Cache rule:** keep `ARG APP_VERSION` and `LABEL` **after** the heavy layers (`apt-get`, `rustup`, `opencode install`) so version changes do not invalidate the toolchain cache.
+- **Cache rule:** in the runtime stage, keep `ARG APP_VERSION` and `LABEL` **after** the heavy layers (`apt-get`, `rustup`, `opencode install`) so version changes do not invalidate the toolchain cache.
 
-### 5.2 Versioning and `CHANGELOG.md` Rules
-- When preparing a new release:
-  1. Bump `VERSION` in `x.x.x` format (e.g. `0.0.7`).
-  2. Add the entry at the very top of `CHANGELOG.md`, following the exact format:
-     ```markdown
-     [0.0.7]
-     > Clear description of the change or fix
-     ```
-  3. Export the image with `./export-docker.sh` (automatically syncs `Cargo.toml` and creates `dist-docker/recompilerr-server-<ver>-linux-amd64.tar.gz`, excluded from Git).
+### 5.2 Versioning
+- The version comes from the `server-vX.Y.Z` git tag and reaches the build through the `APP_VERSION` build argument. Never edit the placeholder in `Cargo.toml` or bump versions in a PR.
+- Release notes live in GitHub Releases, generated from PR titles. `CHANGELOG.md` is frozen: do not add entries.
+- `./export-docker.sh` builds a local image and saves it to `dist-docker/` (excluded from Git).
 
 ### 5.3 Mandatory Validation Before Delivering Changes
 ```bash

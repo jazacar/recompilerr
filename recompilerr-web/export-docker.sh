@@ -12,27 +12,32 @@ PUSH_PREFIX=""
 API_URL=""
 EXPORT_TAR="true"
 DRY_RUN="false"
+VERSION=""
 
 usage() {
   cat <<'EOF'
 Usage: ./export-docker.sh [options]
 
-Reads the version (x.x.x) from ./VERSION, syncs it to package.json,
-builds the Docker image tagged with that version + latest, and exports it
+Builds the Docker image tagged with the version + latest, and exports it
 as a .tar.gz file in ./dist-docker/, ready to copy to your server/VM.
 
 Options:
+  --version <x.x.x>   Version to build (default: derived from the latest web-v* git tag)
   --platform <arch>   Target platform (default: linux/amd64; use "native" for the host's)
   --api-url <url>     Optional backend base URL (VITE_API_BASE_URL; empty uses the /api/ proxy)
   --push <prefix>     Publish to a registry instead of exporting .tar.gz (e.g. ghcr.io/myuser)
   --no-tar            Only load the image into local Docker (no .tar.gz)
-  --dry-run           Validate VERSION, sync package.json and show the commands without running Docker
+  --dry-run           Show the commands without running Docker
   -h, --help          Show this help
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --version)
+      VERSION="${2:?Missing value for --version}"
+      shift 2
+      ;;
     --platform)
       PLATFORM="${2:?Missing value for --platform}"
       shift 2
@@ -66,29 +71,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -f "VERSION" ]]; then
-  echo "Error: ./VERSION file not found" >&2
+# Without --version: 0.1.0 on the tagged commit, 0.1.0-5-gabc1234 five commits later.
+if [[ -z "$VERSION" ]]; then
+  VERSION="$(git describe --tags --match 'web-v*' 2>/dev/null || true)"
+  VERSION="${VERSION#web-v}"
+fi
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "Error: could not resolve a valid version ('$VERSION'). Pass it with --version x.x.x" >&2
   exit 1
 fi
 
-VERSION="$(tr -d '[:space:]' < VERSION)"
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Error: VERSION must use the semver format x.x.x (e.g. 1.0.0). Current value: '$VERSION'" >&2
-  exit 1
-fi
-
-echo "==> Version found in VERSION: $VERSION"
-
-# Sync "version" in package.json, keeping the original format
-node -e '
-const fs = require("node:fs");
-const ver = process.argv[1];
-const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-pkg.version = ver;
-fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-' "$VERSION"
-
-echo "==> package.json synced to \"version\": \"$VERSION\""
+echo "==> Version: $VERSION"
 
 if [[ -n "$PUSH_PREFIX" ]]; then
   PUSH_PREFIX="${PUSH_PREFIX%/}"

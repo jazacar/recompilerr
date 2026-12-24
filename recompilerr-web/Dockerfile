@@ -8,11 +8,12 @@ RUN npm ci || npm install
 COPY . .
 ARG VITE_API_BASE_URL=""
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
-RUN npm run build
+ARG APP_VERSION=""
+RUN APP_VERSION="${APP_VERSION}" npm run build
 
 # Stage 2: Serve with Nginx + /api proxy
 FROM nginx:1.27-alpine AS runtime
-ARG APP_VERSION=1.0.0
+ARG APP_VERSION=""
 LABEL org.opencontainers.image.title="recompilerr-web" \
       org.opencontainers.image.description="Recompilerr web frontend" \
       org.opencontainers.image.version="${APP_VERSION}"

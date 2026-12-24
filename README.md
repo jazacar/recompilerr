@@ -26,6 +26,7 @@ recompilerr/
 ├── recompilerr-server/   # Rust backend (Axum + SQLite WAL + OpenAPI 3.1 + SSE + OpenCode CLI)
 ├── recompilerr-web/      # Decoupled web frontend (React 19 + TypeScript + Vite + Nginx)
 ├── docker-compose.yml    # Production-ready deployment from GHCR
+├── docker-compose.next.yml  # Pre-release environment (:next / :X.Y.Z-rc.N)
 ├── LICENSE               # MIT license (OSI-approved)
 ├── CONTRIBUTING.md       # Guide for contributors and new adapters
 ├── SECURITY.md           # Security policy and AES-256 encryption
@@ -66,6 +67,23 @@ Open `http://<server-ip>:3000` to complete the setup wizard (administrator accou
 - Backend: `ghcr.io/jazacar/recompilerr/server:latest`
 - Frontend: `ghcr.io/jazacar/recompilerr/web:latest`
 
+| Image tag | Content |
+|---|---|
+| `latest`, `X.Y.Z` | Stable releases |
+| `X.Y.Z-rc.N` | Release candidates |
+| `next` | Latest `develop` build; may break at any time |
+
+### Trying pre-releases
+
+[`docker-compose.next.yml`](docker-compose.next.yml) runs next to production with its own data (`./data-next`) and port (`3001`, only reachable from the same machine by default):
+
+```bash
+curl -O https://raw.githubusercontent.com/jazacar/recompilerr/main/docker-compose.next.yml
+docker compose -f docker-compose.next.yml up -d
+```
+
+Never point it at your production `data/` folder: database migrations cannot be undone.
+
 ---
 
 ## Local development
@@ -85,22 +103,11 @@ npm run dev
 
 ---
 
-## Publishing releases (GitHub Actions → GHCR)
+## Publishing releases
 
-The workflows in `.github/workflows/` verify and publish each image independently:
+A maintainer publishes a release from **GitHub → Releases** by creating a `server-vX.Y.Z` or `web-vX.Y.Z` tag. No file needs editing: the version comes from the tag. See [Releases](CONTRIBUTING.md#releases-maintainers).
 
-```bash
-# Publish a new backend version
-git tag server-vX.Y.Z && git push origin server-vX.Y.Z
-
-# Publish a new frontend version
-git tag web-vX.Y.Z && git push origin web-vX.Y.Z
-
-# Publish both at once with a unified tag
-git tag vX.Y.Z && git push origin vX.Y.Z
-```
-
-You can also run either one manually from **GitHub → Actions → Run workflow**, or export offline `.tar.gz` bundles with `./recompilerr-server/export-docker.sh` and `./recompilerr-web/export-docker.sh`.
+You can also export offline `.tar.gz` bundles with `./recompilerr-server/export-docker.sh` and `./recompilerr-web/export-docker.sh`.
 
 ---
 

@@ -113,22 +113,22 @@ docker run -d \
 
 ### Automatic publishing to GitHub Container Registry (GHCR)
 
-Whenever you push a `server-vX.Y.Z` (or `vX.Y.Z`) tag to the monorepo, GitHub Actions runs `cargo clippy` + `cargo test` and automatically publishes `ghcr.io/jazacar/recompilerr/server:X.Y.Z` and `:latest` (`linux/amd64`):
+GitHub Actions runs `cargo clippy` + `cargo test` and publishes `ghcr.io/jazacar/recompilerr/server` (`linux/amd64`):
 
-```bash
-git tag server-vX.Y.Z && git push origin server-vX.Y.Z
-```
+| Trigger | Image tags |
+|---|---|
+| Merge to `develop` | `next` |
+| `server-vX.Y.Z-rc.N` tag | `X.Y.Z-rc.N` |
+| `server-vX.Y.Z` tag on `main` | `X.Y.Z` and `latest` |
 
-You can also publish manually from **Actions → Server Release (GHCR) → Run workflow**.
+See [Releases](../CONTRIBUTING.md#releases-maintainers) for the steps.
 
-### Versioning (`VERSION`) and local export in 1 click / 1 command
-
-Rust's equivalent of `build.gradle` is **`Cargo.toml`**, but for convenience you only need to edit the **`VERSION`** file (`x.x.x` format, e.g. `1.0.0`) and run the exporter:
+### Local export in 1 click / 1 command
 
 - **1 command (terminal):** `./export-docker.sh`
 - **1 click (Finder on macOS):** double-click **`export-docker.command`**
 
-The script validates the `x.x.x` format, automatically syncs `Cargo.toml` (and with it the binary and OpenAPI version), builds the image tagged `recompilerr-server:<version>` + `latest` for `linux/amd64`, and writes the portable package to `./dist-docker/recompilerr-server-<version>-linux-amd64.tar.gz`.
+The script takes the version from the latest `server-v*` git tag (or from `--version`), builds the image tagged `recompilerr-server:<version>` + `latest` for `linux/amd64`, and writes the portable package to `./dist-docker/recompilerr-server-<version>-linux-amd64.tar.gz`.
 
 ```bash
 # Export a .tar.gz file to copy to your Linux VM (linux/amd64 by default)
@@ -138,7 +138,8 @@ The script validates the `x.x.x` format, automatically syncs `Cargo.toml` (and w
 docker load -i recompilerr-server-1.0.0-linux-amd64.tar.gz
 
 # Useful options:
+./export-docker.sh --version 1.0.0                # Set the version by hand
 ./export-docker.sh --platform native              # Build for the local architecture
 ./export-docker.sh --push ghcr.io/<your-user>     # Publish directly to a Docker registry
-./export-docker.sh --dry-run                      # Validate VERSION and show commands without Docker
+./export-docker.sh --dry-run                      # Show the commands without running Docker
 ```

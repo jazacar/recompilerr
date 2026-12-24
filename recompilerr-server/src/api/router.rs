@@ -10,6 +10,7 @@ use crate::api::handlers::{
     auth_handler, cloud_handler, consoles_handler, downloads_handler, events_handler,
     games_handler, settings_handler, upload_handler, users_handler,
 };
+use crate::config::APP_VERSION;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
@@ -161,7 +162,9 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
 pub struct ApiDoc;
 
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
+    let mut doc = ApiDoc::openapi();
+    doc.info.version = APP_VERSION.to_string();
+    Json(doc)
 }
 
 pub fn build_router(state: AppState) -> Router {

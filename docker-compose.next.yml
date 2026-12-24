@@ -1,0 +1,26 @@
+# Pre-release environment. Runs next to production with its own project, data and port:
+#   docker compose -f docker-compose.next.yml up -d
+#
+# RECOMPILERR_TAG selects the image: "next" (latest develop build, default) or a candidate such as
+# "0.1.0-rc.1". Server and web can be pinned separately with RECOMPILERR_SERVER_TAG / RECOMPILERR_WEB_TAG.
+#
+# Only reachable from this machine by default, because builds run third-party code. To open it to a
+# private network, set RECOMPILERR_NEXT_BIND to that interface's IP. Never expose it to the internet.
+name: recompilerr-next
+
+services:
+  recompilerr-server:
+    image: ghcr.io/jazacar/recompilerr/server:${RECOMPILERR_SERVER_TAG:-${RECOMPILERR_TAG:-next}}
+    pull_policy: always
+    restart: unless-stopped
+    volumes:
+      - ./data-next:/data
+
+  recompilerr-web:
+    image: ghcr.io/jazacar/recompilerr/web:${RECOMPILERR_WEB_TAG:-${RECOMPILERR_TAG:-next}}
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      - recompilerr-server
+    ports:
+      - "${RECOMPILERR_NEXT_BIND:-127.0.0.1}:${RECOMPILERR_NEXT_PORT:-3001}:80"

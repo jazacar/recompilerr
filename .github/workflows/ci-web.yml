@@ -8,7 +8,7 @@ on:
       - '.github/workflows/ci-web.yml'
   # No "paths" filter: the required check must report on every PR.
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 concurrency:
   group: ci-web-${{ github.ref }}
@@ -72,7 +72,7 @@ jobs:
       - name: Production Build
         run: npm run build
 
-  # Required check for main branch protection.
+  # Required check for main and develop branch protection.
   gate:
     name: Web CI passed
     needs: [changes, verify]
