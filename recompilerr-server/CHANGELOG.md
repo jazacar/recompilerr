@@ -1,5 +1,6 @@
 [0.0.9]
 > Seguridad: los procesos de compilación, que ejecutan código de terceros, ya no reciben el token de GitHub ni heredan `GITHUB_TOKEN` o `RECOMPILERR_JWT_SECRET` del servidor
+> Eliminado Tinfoil como fuente de carátulas; se mantienen Nintendo Europe y Wikipedia
 
 [0.0.8]
 > Soporte completo para compilar y empaquetar objetivos nativos de **Linux x86_64 general** (`-O3 -march=x86-64`, librerías `.so` autocontenidas + `patchelf` RPATH `$ORIGIN/lib` + lanzador `.sh`) y **Steam Deck optimizado** (AMD Zen 2 `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2`, Vulkan RADV, Gamescope 1280×800 y lanzador `-SteamDeck.sh` listo para añadir a Steam)

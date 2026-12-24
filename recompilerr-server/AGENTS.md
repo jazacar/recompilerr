@@ -71,7 +71,7 @@ recompilerr-server/
 │   │   │   ├── console_registry.rs   # Registro extensible de consolas
 │   │   │   └── switch_adapter.rs     # Implementación Nintendo Switch (TitleID, .zip, prod.keys)
 │   │   ├── cover/
-│   │   │   └── cover_fetcher.rs      # Descarga automática de carátulas sin API keys (Nintendo EU -> Tinfoil -> Wikipedia)
+│   │   │   └── cover_fetcher.rs      # Descarga automática de carátulas sin API keys (Nintendo EU -> Wikipedia)
 │   │   └── scheduler/
 │   │       └── recomp_scheduler.rs   # Cola de compilación, límites de CPU, franjas silenciosas y escaneo periódico
 │   └── util/
@@ -115,7 +115,7 @@ recompilerr-server/
   - `portable_packager.rs` **excluye siempre cualquier fichero o carpeta `recompilerr-saves/`** al crear el `.zip` (en streaming `std::io::copy` + `.large_file(true)`), garantizando que descomprimir una actualización encima nunca pise partidas del usuario.
 
 ### 4.4 Carátulas Automáticas (`src/engine/cover/`)
-- Descarga sin API keys en cascada: **Nintendo Europe oficial** (priorizando packshots verticales `500×809` y luego arte oficial `500×500`) → **Tinfoil Media por TitleID base** (normalizando `...800` → `...000`) → **Wikipedia REST API**.
+- Descarga sin API keys en cascada: **Nintendo Europe oficial** (priorizando packshots verticales `500×809` y luego arte oficial `500×500`) → **Wikipedia REST API**.
 - Verifica magic bytes reales (JPEG/PNG/WebP) antes de escribir en `<DATA_DIR>/covers/`.
 - Se ejecuta automáticamente en segundo plano al subir juegos (`complete_upload`), al renombrar si falta carátula, en backfill al arrancar el servidor (`spawn_backfill_missing_covers`), y bajo demanda en `POST /api/v1/games/:id/cover/fetch`. Nunca sobreescribe carátulas existentes salvo petición explícita (`overwrite_existing = true`).
 - En `cover_url` añadir siempre query de cache-busting `?v=<unix_ts>`.
