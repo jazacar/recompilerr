@@ -36,9 +36,15 @@ pub fn compute_storage_stats(config: &ServerConfig) -> StorageStats {
     let canonical_data = std::fs::canonicalize(&config.data_dir)
         .unwrap_or_else(|_| config.data_dir.clone());
 
-    let disks = Disks::new_with_refreshed_list();
+    let disks = Disks::new_with_refreshed_list()
+        .map(Vec::from)
+        .unwrap_or_default();
     let mut best_match: Option<(usize, u64, u64)> = None;
-    for disk in disks.list() {
+    for disk in &disks {
+        // sysinfo lists mounts whose size could not be read as 0 bytes.
+        if disk.total_space() == 0 {
+            continue;
+        }
         let mount = disk.mount_point();
         if canonical_data.starts_with(mount) {
             let depth = mount.as_os_str().len();
