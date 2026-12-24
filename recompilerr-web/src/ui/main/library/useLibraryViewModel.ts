@@ -206,10 +206,10 @@ export function useLibraryViewModel() {
   );
 
   const recompileGame = useCallback(
-    async (game: Game) => {
-      AppLogger.debug(TAG, `recompileGame - gameId=${game.id}`);
+    async (game: Game, force = false) => {
+      AppLogger.debug(TAG, `recompileGame - gameId=${game.id} force=${force}`);
       try {
-        const updated = await gameRepository.recompileGame(game.id);
+        const updated = await gameRepository.recompileGame(game.id, { force });
         setState((prev) => ({
           ...prev,
           games: prev.games.map((g) => (g.id === updated.id ? updated : g)),

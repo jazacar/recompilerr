@@ -225,14 +225,26 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
     );
     const linuxSwitch = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_OS_LINUX);
     const steamDeckSwitch = screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_OS_STEAMDECK);
+    const noticeTag = RecompilerrTestTags.MAIN_SETTINGS_OS_ENABLED_NOTICE;
+    expect(screen.queryByTestId(noticeTag)).not.toBeInTheDocument();
     await user.click(linuxSwitch);
     await waitFor(() => {
       expect(settingsRepository.settings.target_os.linux).toBe(true);
     });
+    expect(await screen.findByTestId(noticeTag)).toHaveTextContent('Linux');
     await user.click(steamDeckSwitch);
     await waitFor(() => {
       expect(settingsRepository.settings.target_os.steamdeck).toBe(true);
     });
+    await waitFor(() => {
+      expect(screen.getByTestId(noticeTag)).toHaveTextContent('Linux, Steam Deck');
+    });
+    await user.click(linuxSwitch);
+    await waitFor(() => {
+      expect(screen.getByTestId(noticeTag)).not.toHaveTextContent('Linux');
+    });
+    // It only informs: nothing is built until an admin asks for it
+    expect(container.gameRepository.recompileCalls).toEqual([]);
   });
 
   it('offers exactly the check frequencies the server accepts and saves each one', async () => {

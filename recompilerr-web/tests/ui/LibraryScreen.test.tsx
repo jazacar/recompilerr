@@ -143,6 +143,32 @@ describe('LibraryScreen (RBAC, filters, search, sort, grid/list, consoles)', () 
     expect(screen.getByTestId(RecompilerrTestTags.MAIN_LIBRARY_EMPTY_STATE)).toBeInTheDocument();
   });
 
+  it('forces the build only from the "Force recompilation" menu entry', async () => {
+    const user = userEvent.setup();
+    const gameRepository = new FakeGameRepository({
+      games: [{ ...SAMPLE_GAMES[0], id: 'new-game', status: 'uncompiled', has_build: false }],
+    });
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository,
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+    renderWithProviders({ container, initialEntries: ['/library'] });
+
+    await user.click(await screen.findByRole('button', { name: 'Recompile' }));
+    await waitFor(() => {
+      expect(gameRepository.recompileCalls).toEqual([{ id: 'new-game', force: false }]);
+    });
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_LIBRARY_GAME_MENU_PREFIX}new-game`),
+    );
+    await user.click(await screen.findByText('Force recompilation'));
+    await waitFor(() => {
+      expect(gameRepository.recompileCalls[1]).toEqual({ id: 'new-game', force: true });
+    });
+  });
+
   it('hides admin upload button and card menus for standard USER', async () => {
     const container = {
       authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),

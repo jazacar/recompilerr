@@ -41,7 +41,8 @@ recompilerr-server/
 ├── export-docker.sh / .command       # Builds linux/amd64 and exports .tar.gz (version from the git tag)
 ├── migrations/
 │   ├── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
-│   └── 002_recomp_jobs.sql           # Pending build jobs, recovered on startup
+│   ├── 002_recomp_jobs.sql           # Pending build jobs, recovered on startup
+│   └── 004_recomp_job_targets.sql    # Platforms requested for each job
 ├── src/
 │   ├── main.rs                       # Entrypoint: logging, ServerConfig, AppState, Axum server
 │   ├── lib.rs                        # Re-exports for integration and unit tests

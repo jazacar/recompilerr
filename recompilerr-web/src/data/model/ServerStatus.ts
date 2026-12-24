@@ -1,5 +1,6 @@
 import type { ServerMode } from './ServerMode';
 import type { StorageStatus } from './StorageStatus';
+import type { TargetOsConfig } from './TargetOsConfig';
 
 export interface ServerStatus {
   version: string;
@@ -11,5 +12,7 @@ export interface ServerStatus {
   quiet_active: boolean;
   quiet_resume_time?: string | null;
   runner_mode: string;
+  /** Enabled platforms. Older servers do not send it. */
+  target_os?: TargetOsConfig;
   storage: StorageStatus;
 }

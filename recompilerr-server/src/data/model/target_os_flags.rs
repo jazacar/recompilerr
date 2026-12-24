@@ -57,6 +57,15 @@ impl TargetOsFlags {
         out
     }
 
+    pub fn get_os(&self, os: TargetOs) -> bool {
+        match os {
+            TargetOs::Windows => self.windows,
+            TargetOs::Linux => self.linux,
+            TargetOs::Steamdeck => self.steamdeck,
+            TargetOs::Macos => self.macos,
+        }
+    }
+
     pub fn set_os(&mut self, os: TargetOs, ready: bool) {
         match os {
             TargetOs::Windows => self.windows = ready,

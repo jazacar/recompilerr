@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::storage_stats::StorageStats;
+use super::target_os_flags::TargetOsFlags;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ServerStatus {
@@ -15,5 +16,7 @@ pub struct ServerStatus {
     pub quiet_active: bool,
     pub quiet_resume_time: Option<String>,
     pub runner_mode: String,
+    /// Platforms that a full build produces.
+    pub target_os: TargetOsFlags,
     pub storage: StorageStats,
 }

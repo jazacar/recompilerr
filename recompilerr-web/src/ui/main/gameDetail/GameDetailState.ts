@@ -9,6 +9,7 @@ export interface GameDetailState {
   editModalOpen: boolean;
   isSavingEdit: boolean;
   isFetchingOnlineCover: boolean;
+  isRequestingBuild: boolean;
   isExportingCloud: boolean;
   exportingArtifactId: string | null;
   deleteConfirmOpen: boolean;

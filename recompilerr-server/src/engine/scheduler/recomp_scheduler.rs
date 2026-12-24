@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -17,10 +17,12 @@ use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
+use crate::data::model::recomp_job::merge_targets;
 use crate::data::model::server_status::ServerStatus;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
+use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
@@ -43,6 +45,15 @@ pub const MAX_JOB_INTERRUPTIONS: u32 = 3;
 struct QueuedJob {
     game_id: String,
     force: bool,
+    /// `None` is every enabled platform.
+    targets: Option<Vec<TargetOs>>,
+}
+
+impl QueuedJob {
+    fn merge(&mut self, other: &QueuedJob) {
+        self.force |= other.force;
+        self.targets = merge_targets(self.targets.take(), other.targets.clone());
+    }
 }
 
 pub struct RecompScheduler {
@@ -57,6 +68,9 @@ pub struct RecompScheduler {
     sse_tx: broadcast::Sender<SseEvent>,
     queue: Mutex<VecDeque<QueuedJob>>,
     active_jobs: AtomicUsize,
+    /// Jobs taken from the queue until `close_job`, by game id. `targets` loses the platforms that
+    /// are already built.
+    running: std::sync::Mutex<HashMap<String, QueuedJob>>,
     notify: Notify,
 }
 
@@ -85,6 +99,7 @@ impl RecompScheduler {
             sse_tx,
             queue: Mutex::new(VecDeque::new()),
             active_jobs: AtomicUsize::new(0),
+            running: std::sync::Mutex::default(),
             notify: Notify::new(),
         }
     }
@@ -154,6 +169,7 @@ impl RecompScheduler {
             quiet_active,
             quiet_resume_time,
             runner_mode: self.build_runner.mode_name().to_string(),
+            target_os: settings.target_os,
             storage: compute_storage_stats(&self.config),
         }
     }
@@ -179,7 +195,12 @@ impl RecompScheduler {
         };
         if auto_compile_after {
             // A restart during the discovery must not forget that a build was requested
-            self.persist_job(&game_id, true).await;
+            self.persist_job(&QueuedJob {
+                game_id: game_id.clone(),
+                force: true,
+                targets: None,
+            })
+            .await;
         }
 
         let sched = Arc::clone(self);
@@ -190,7 +211,7 @@ impl RecompScheduler {
             }
             match result {
                 Ok(outcome) if outcome.build_requested => {
-                    sched.enqueue_after_discovery(game_id, true).await;
+                    sched.enqueue_after_discovery(game_id, true, None).await;
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -206,8 +227,18 @@ impl RecompScheduler {
     }
 
     /// Queues the build that a finished discovery left in `preparing`.
-    async fn enqueue_after_discovery(self: &Arc<Self>, game_id: String, force: bool) {
-        if let Err(err) = self.enqueue_recompile(game_id.clone(), force).await {
+    async fn enqueue_after_discovery(
+        self: &Arc<Self>,
+        game_id: String,
+        force: bool,
+        targets: Option<Vec<TargetOs>>,
+    ) {
+        let job = QueuedJob {
+            game_id: game_id.clone(),
+            force,
+            targets,
+        };
+        if let Err(err) = self.push_job(job, None).await {
             app_logger::error(
                 "RecompScheduler::enqueue_after_discovery",
                 &format!("could not queue {}: {}", game_id, err),
@@ -215,11 +246,12 @@ impl RecompScheduler {
             if self.is_queued(&game_id).await {
                 return;
             }
+            let enabled = self.enabled_platforms().await;
             self.discovery_service
                 .release_status(&game_id, |game| {
                     let stuck = game.status == GameStatus::Preparing;
                     if stuck {
-                        game.settle_status();
+                        game.settle_status(&enabled);
                     }
                     stuck
                 })
@@ -231,8 +263,29 @@ impl RecompScheduler {
         self.queue.lock().await.iter().any(|j| j.game_id == game_id)
     }
 
-    async fn persist_job(&self, game_id: &str, force: bool) {
-        if let Err(err) = self.game_repo.save_job(game_id, force).await {
+    /// The waiting job of a game and its position, from 1.
+    async fn queued_job(&self, game_id: &str) -> Option<(u32, QueuedJob)> {
+        let q = self.queue.lock().await;
+        let idx = q.iter().position(|j| j.game_id == game_id)?;
+        Some((idx as u32 + 1, q[idx].clone()))
+    }
+
+    fn running_job(&self, game_id: &str) -> Option<QueuedJob> {
+        self.running.lock().unwrap().get(game_id).cloned()
+    }
+
+    async fn enabled_platforms(&self) -> TargetOsFlags {
+        let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        settings.target_os
+    }
+
+    async fn persist_job(&self, job: &QueuedJob) {
+        let game_id = &job.game_id;
+        if let Err(err) = self
+            .game_repo
+            .save_job(game_id, job.force, job.targets.as_deref())
+            .await
+        {
             app_logger::error(
                 "RecompScheduler::persist_job",
                 &format!("job of game={} would not survive a restart: {}", game_id, err),
@@ -280,7 +333,8 @@ impl RecompScheduler {
             };
             games.remove(idx);
             if job.starts >= MAX_JOB_INTERRUPTIONS {
-                self.fail_interrupted_job(&job.game_id).await;
+                self.fail_interrupted_job(&job.game_id, job.targets.as_deref())
+                    .await;
             } else {
                 let note = if job.starts == 0 {
                     "[Scheduler] The server restarted before this job started. It keeps its place in the queue."
@@ -291,26 +345,36 @@ impl RecompScheduler {
                         job.starts, MAX_JOB_INTERRUPTIONS
                     )
                 };
-                self.requeue_interrupted(job.game_id, job.force, note).await;
+                let queued = QueuedJob {
+                    game_id: job.game_id,
+                    force: job.force,
+                    targets: job.targets,
+                };
+                self.requeue_interrupted(queued, note).await;
             }
         }
 
         // Working games without a stored job. Versions before the job table left builds like this,
         // but their "searching" and "preparing" games were mostly not waiting for a build.
+        let enabled = self.enabled_platforms().await;
         games.sort_by_key(|g| {
             let position = g.queue_position.unwrap_or(u32::MAX);
             (g.status != GameStatus::Recompiling, position)
         });
         for game in games {
             if matches!(game.status, GameStatus::Queued | GameStatus::Recompiling) {
-                self.persist_job(&game.id, false).await;
+                let job = QueuedJob {
+                    game_id: game.id,
+                    force: false,
+                    targets: None,
+                };
+                self.persist_job(&job).await;
                 let note = "[Scheduler] A server restart interrupted this job. Trying again.";
-                self.requeue_interrupted(game.id, false, note.to_string())
-                    .await;
+                self.requeue_interrupted(job, note.to_string()).await;
             } else {
                 self.discovery_service
                     .release_status(&game.id, |g| {
-                        g.settle_status();
+                        g.settle_status(&enabled);
                         g.logs.push(JobLog::now(
                             "warn",
                             "[Scheduler] A server restart interrupted the project search.",
@@ -323,12 +387,13 @@ impl RecompScheduler {
         Ok(())
     }
 
-    async fn requeue_interrupted(self: &Arc<Self>, game_id: String, force: bool, note: String) {
+    async fn requeue_interrupted(self: &Arc<Self>, job: QueuedJob, note: String) {
+        let game_id = job.game_id.clone();
         app_logger::info(
             "RecompScheduler::requeue_interrupted",
             &format!("game={} {}", game_id, note),
         );
-        if let Err(err) = self.push_job(game_id.clone(), force, Some(note)).await {
+        if let Err(err) = self.push_job(job, Some(note)).await {
             app_logger::error(
                 "RecompScheduler::requeue_interrupted",
                 &format!("game={} was queued with errors: {}", game_id, err),
@@ -336,7 +401,7 @@ impl RecompScheduler {
         }
     }
 
-    async fn fail_interrupted_job(&self, game_id: &str) {
+    async fn fail_interrupted_job(&self, game_id: &str, targets: Option<&[TargetOs]>) {
         let message = format!(
             "The server restarted {} times during this build, so it is not retried automatically. \
              The build may be using too much memory: check the server, then retry it by hand.",
@@ -346,12 +411,10 @@ impl RecompScheduler {
             "RecompScheduler::fail_interrupted_job",
             &format!("game={}: {}", game_id, message),
         );
+        let enabled = self.enabled_platforms().await;
         self.discovery_service
             .release_status(game_id, |game| {
-                game.status = GameStatus::Failed;
-                game.progress_label = Some("Build failed".to_string());
-                game.queue_position = None;
-                game.error_diagnosis = Some(message.clone());
+                show_as_failed(game, targets, message.clone(), &enabled);
                 game.logs
                     .push(JobLog::now("error", format!("[Scheduler] {}", message)));
                 true
@@ -365,16 +428,38 @@ impl RecompScheduler {
         game_id: String,
         force: bool,
     ) -> Result<Game, String> {
-        self.push_job(game_id, force, None).await
+        let job = QueuedJob {
+            game_id,
+            force,
+            targets: None,
+        };
+        self.push_job(job, None).await
     }
 
-    /// `recovered` is the log note of a job that is already stored, and whose interruptions count.
-    async fn push_job(
+    /// Queues a build of only these platforms. The builds of the others stay as they are.
+    pub async fn enqueue_targets(
         self: &Arc<Self>,
         game_id: String,
         force: bool,
+        targets: Vec<TargetOs>,
+    ) -> Result<Game, String> {
+        let job = QueuedJob {
+            game_id,
+            force,
+            targets: Some(targets),
+        };
+        self.push_job(job, None).await
+    }
+
+    /// Queues a job, or adds it to the one that the game has in the queue. If the game is being
+    /// built, the new job waits for that build to end.
+    /// `recovered` is the log note of a job that is already stored, and whose interruptions count.
+    async fn push_job(
+        self: &Arc<Self>,
+        mut job: QueuedJob,
         recovered: Option<String>,
     ) -> Result<Game, String> {
+        let game_id = job.game_id.clone();
         let mut owners = self.discovery_service.lock_owners().await;
         let mut game = self
             .game_repo
@@ -391,49 +476,71 @@ impl RecompScheduler {
         let (quiet_active, resume_time) =
             is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
 
-        let pos = {
+        let (pos, running) = {
             let mut q = self.queue.lock().await;
-            if let Some(existing) = q.iter_mut().find(|j| j.game_id == game_id) {
-                existing.force = existing.force || force;
+            let idx = q.iter().position(|j| j.game_id == game_id);
+            if let Some(idx) = idx {
+                q[idx].merge(&job);
+                job = q[idx].clone();
             } else {
-                q.push_back(QueuedJob {
-                    game_id: game_id.clone(),
-                    force,
-                });
+                q.push_back(job.clone());
             }
+            let running = self.running_job(&game_id);
             if recovered.is_none() {
-                self.persist_job(&game_id, force).await;
+                // One row per game: until the running job ends, it has to cover both
+                let mut stored = job.clone();
+                if let Some(running) = &running {
+                    stored.merge(running);
+                }
+                self.persist_job(&stored).await;
             }
-            q.len() as u32
+            (idx.map_or(q.len(), |idx| idx + 1) as u32, running)
         };
+        let platforms = job
+            .targets
+            .as_deref()
+            .map(|t| format!(" Platforms: {}.", platform_names(t)))
+            .unwrap_or_default();
+        if running.is_some() {
+            // The running job keeps the status, and `close_job` will show this one as queued
+            let note = BuildProgressUpdate {
+                progress: game.progress,
+                progress_label: game.progress_label.clone(),
+                phase_index: game.phase_index,
+                new_logs: vec![JobLog::now(
+                    "info",
+                    format!(
+                        "[Scheduler] Another build was requested. It will start when this one ends.{}",
+                        platforms
+                    ),
+                )],
+            };
+            let _ = self.game_repo.append_build_progress(&game_id, &note).await;
+            drop(owners);
+            self.broadcast_server_status().await;
+            return Ok(game);
+        }
         if let Some(note) = recovered {
             game.logs.push(JobLog::now("warn", note));
         }
 
-        game.status = GameStatus::Queued;
-        game.progress = 0;
-        game.queue_position = Some(pos);
-        game.phase_index = 2;
-        game.error_diagnosis = None;
-        game.progress_label = if quiet_active && !force {
-            Some(format!(
-                "Paused during quiet hours (until {})",
-                resume_time.as_deref().unwrap_or("end")
-            ))
-        } else {
-            Some(format!("Queued (#{})", pos))
-        };
+        let paused = quiet_active && !job.force;
+        show_as_queued(&mut game, pos, paused, resume_time.as_deref());
         game.updated_at = Utc::now().to_rfc3339();
         game.logs.push(JobLog::now(
             "info",
-            if quiet_active && !force {
+            if paused {
                 format!(
-                    "[Scheduler] Job #{} queued. Deferred due to active quiet hours (resumes {}).",
+                    "[Scheduler] Job #{} queued. Deferred due to active quiet hours (resumes {}).{}",
                     pos,
-                    resume_time.as_deref().unwrap_or("later")
+                    resume_time.as_deref().unwrap_or("later"),
+                    platforms
                 )
             } else {
-                format!("[Scheduler] Job #{} queued for recompilation.", pos)
+                format!(
+                    "[Scheduler] Job #{} queued for recompilation.{}",
+                    pos, platforms
+                )
             },
         ));
 
@@ -471,10 +578,15 @@ impl RecompScheduler {
 
             let next_job = {
                 let mut q = self.queue.lock().await;
-                let candidate_idx = q
-                    .iter()
-                    .position(|job| !quiet_active || job.force);
-                candidate_idx.and_then(|idx| q.remove(idx))
+                let mut running = self.running.lock().unwrap();
+                let candidate_idx = q.iter().position(|job| {
+                    (!quiet_active || job.force) && !running.contains_key(&job.game_id)
+                });
+                let job = candidate_idx.and_then(|idx| q.remove(idx));
+                if let Some(job) = &job {
+                    running.insert(job.game_id.clone(), job.clone());
+                }
+                job
             };
 
             let Some(job) = next_job else {
@@ -499,30 +611,55 @@ impl RecompScheduler {
         }
     }
 
-    /// Deletes a job that ended, and frees its game if the job could not save the final status.
+    /// Ends a running job: shows its game as queued if another build was requested meanwhile, or
+    /// frees it if the job could not save the final status.
     async fn close_job(&self, game_id: &str) {
-        self.forget_job(game_id).await;
-        if self.is_queued(game_id).await {
+        let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let (quiet_active, resume_time) =
+            is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+        loop {
+            let next = self.queued_job(game_id).await;
+            self.discovery_service
+                .release_status(game_id, |game| {
+                    if let Some((pos, job)) = &next {
+                        let paused = quiet_active && !job.force;
+                        show_as_queued(game, *pos, paused, resume_time.as_deref());
+                        return true;
+                    }
+                    let stuck = matches!(
+                        game.status,
+                        GameStatus::Queued | GameStatus::Preparing | GameStatus::Recompiling
+                    );
+                    if stuck {
+                        game.settle_status(&settings.target_os);
+                        game.logs.push(JobLog::now(
+                            "error",
+                            "[Scheduler] The job ended without saving its result.",
+                        ));
+                    }
+                    stuck
+                })
+                .await;
+
+            // `push_job` holds this lock too, so no request can come between the check and the end
+            let mut owners = self.discovery_service.lock_owners().await;
+            let queued = self.queued_job(game_id).await;
+            if queued.is_some() != next.is_some() {
+                continue; // the status does not match the queue any more
+            }
+            match queued {
+                Some((_, job)) => {
+                    owners.remove(game_id);
+                    self.persist_job(&job).await; // no longer covers the job that ended
+                }
+                None => self.forget_job(game_id).await,
+            }
+            self.running.lock().unwrap().remove(game_id);
             return;
         }
-        self.discovery_service
-            .release_status(game_id, |game| {
-                let stuck = matches!(
-                    game.status,
-                    GameStatus::Queued | GameStatus::Preparing | GameStatus::Recompiling
-                );
-                if stuck {
-                    game.settle_status();
-                    game.logs.push(JobLog::now(
-                        "error",
-                        "[Scheduler] The job ended without saving its result.",
-                    ));
-                }
-                stuck
-            })
-            .await;
     }
 
+    /// Builds the platforms of the running job, or every enabled one if there is none.
     pub async fn execute_build_job(&self, game_id: String) {
         let Some(mut game) = self.game_repo.find_by_id(&game_id).await.ok().flatten() else {
             return;
@@ -553,6 +690,25 @@ impl RecompScheduler {
         }
 
         let mut settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let requested = self.running_job(&game_id).and_then(|job| job.targets);
+        let mut target_oses = settings.target_os.enabled_targets();
+        if let Some(requested) = &requested {
+            target_oses.retain(|os| requested.contains(os));
+            if target_oses.is_empty() {
+                game.settle_status(&settings.target_os);
+                game.logs.push(JobLog::now(
+                    "warn",
+                    format!(
+                        "[Scheduler] Nothing to build: {} is no longer enabled in Settings.",
+                        platform_names(requested)
+                    ),
+                ));
+                self.save_build_state(&game).await;
+                return;
+            }
+        } else if target_oses.is_empty() {
+            target_oses.push(TargetOs::Windows);
+        }
         let cpu_total = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(4);
@@ -676,11 +832,6 @@ impl RecompScheduler {
             game = saved;
         }
         self.broadcast_server_status().await;
-
-        let mut target_oses = settings.target_os.enabled_targets();
-        if target_oses.is_empty() {
-            target_oses.push(TargetOs::Windows);
-        }
 
         let commit_hash = game
             .repo
@@ -999,6 +1150,7 @@ impl RecompScheduler {
             }
 
             game.os_ready.set_os(target_os, true);
+            self.mark_target_built(&game.id, target_os);
             succeeded_targets += 1;
             game.has_build = true;
             game.latest_build_size_bytes = final_size_bytes;
@@ -1036,12 +1188,14 @@ impl RecompScheduler {
             return;
         }
 
-        game.status = GameStatus::Ready;
-        game.progress = 100;
-        game.progress_label = None;
-        game.phase_index = 5;
-        game.queue_position = None;
-        game.update_summary = None;
+        // Platforms that were not built now can still have a build of an older commit
+        if let Ok(builds) = self.artifact_repo.list_by_game(&game.id).await {
+            game.builds = builds;
+        }
+        game.settle_status(&settings.target_os);
+        if game.status == GameStatus::Ready {
+            game.update_summary = None;
+        }
         game.error_diagnosis = if target_failures.is_empty() {
             None
         } else {
@@ -1059,6 +1213,14 @@ impl RecompScheduler {
             "RecompScheduler::execute_build_job",
             &format!("build completed cleanly for game={}", game.id),
         );
+    }
+
+    fn mark_target_built(&self, game_id: &str, target_os: TargetOs) {
+        let mut running = self.running.lock().unwrap();
+        let targets = running.get_mut(game_id).and_then(|j| j.targets.as_mut());
+        if let Some(targets) = targets {
+            targets.retain(|os| *os != target_os);
+        }
     }
 
     /// Deletes the files of pruned builds, except those a remaining build still uses: older
@@ -1129,10 +1291,8 @@ impl RecompScheduler {
             )
             .await;
 
-        game.status = GameStatus::Failed;
-        game.progress_label = Some("Build failed".to_string());
-        game.queue_position = None;
-        game.error_diagnosis = Some(diagnosis);
+        let targets = self.running_job(&game.id).and_then(|job| job.targets);
+        show_as_failed(game, targets.as_deref(), diagnosis, &settings.target_os);
         game.updated_at = Utc::now().to_rfc3339();
 
         self.save_build_state(game).await;
@@ -1204,7 +1364,14 @@ impl RecompScheduler {
             let Ok(Some(game)) = self.game_repo.find_by_id(&listed.id).await else {
                 continue;
             };
-            if !matches!(game.status, GameStatus::Ready | GameStatus::NoProjectFound) {
+            let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+            let checked = match game.status {
+                GameStatus::Ready | GameStatus::NoProjectFound => true,
+                // A platform can be behind the others, for example because its last build failed
+                GameStatus::UpdateAvailable => settings.auto_recompile,
+                _ => false,
+            };
+            if !checked {
                 continue;
             }
             let due = game
@@ -1218,7 +1385,6 @@ impl RecompScheduler {
                 continue;
             }
 
-            let settings = self.settings_repo.get_settings().await.unwrap_or_default();
             let follow_up = if settings.auto_recompile {
                 DiscoveryFollowUp::BuildIfUpdated
             } else {
@@ -1230,7 +1396,11 @@ impl RecompScheduler {
                 .await
             {
                 Ok(outcome) if outcome.build_requested => {
-                    self.enqueue_after_discovery(game.id, false).await;
+                    let enabled = &settings.target_os;
+                    let targets = outcome.game.targets_to_update(enabled);
+                    let is_partial = targets.len() < enabled.enabled_targets().len();
+                    self.enqueue_after_discovery(game.id, false, is_partial.then_some(targets))
+                        .await;
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -1242,6 +1412,49 @@ impl RecompScheduler {
             }
         }
     }
+}
+
+fn platform_names(targets: &[TargetOs]) -> String {
+    let names: Vec<&str> = targets.iter().map(|os| os.display_name()).collect();
+    names.join(", ")
+}
+
+fn show_as_queued(game: &mut Game, pos: u32, paused: bool, resume_time: Option<&str>) {
+    game.status = GameStatus::Queued;
+    game.progress = 0;
+    game.queue_position = Some(pos);
+    game.phase_index = 2;
+    game.error_diagnosis = None;
+    game.progress_label = Some(if paused {
+        format!(
+            "Paused during quiet hours (until {})",
+            resume_time.unwrap_or("end")
+        )
+    } else {
+        format!("Queued (#{})", pos)
+    });
+}
+
+/// A game with builds stays usable if the job was only for some platforms (`targets`).
+fn show_as_failed(
+    game: &mut Game,
+    targets: Option<&[TargetOs]>,
+    diagnosis: String,
+    enabled: &TargetOsFlags,
+) {
+    if let Some(targets) = targets.filter(|_| game.has_build) {
+        game.settle_status(enabled);
+        game.error_diagnosis = Some(format!(
+            "Could not build for {}. {}",
+            platform_names(targets),
+            diagnosis
+        ));
+        return;
+    }
+    game.status = GameStatus::Failed;
+    game.progress_label = Some("Build failed".to_string());
+    game.queue_position = None;
+    game.error_diagnosis = Some(diagnosis);
 }
 
 fn trim_logs(logs: &mut Vec<JobLog>, max_entries: usize) {
