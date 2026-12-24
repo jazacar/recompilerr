@@ -675,8 +675,9 @@ async fn test_chunked_upload_cover_recompile_redaction_download_and_delete() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(queued["status"], "queued");
 
-    let mut ready_game = Value::Null;
-    for _ in 0..40 {
+    // A busy disk makes builds much slower, so the limit is only for one that is stuck
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let ready_game = loop {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let (_, current) = send_json(
             &app,
@@ -687,10 +688,11 @@ async fn test_chunked_upload_cover_recompile_redaction_download_and_delete() {
         )
         .await;
         if current["status"] == "ready" {
-            ready_game = current;
-            break;
+            break current;
         }
-    }
+        assert_ne!(current["status"], "failed", "{}", current);
+        assert!(std::time::Instant::now() < deadline, "not ready in time: {}", current);
+    };
     assert_eq!(ready_game["status"], "ready");
     assert_eq!(ready_game["has_build"], true);
     assert!(ready_game["strategy"].is_object());
