@@ -43,7 +43,7 @@ This project applies the Android Playbook philosophy directly to React + TypeScr
 recompilerr-web/
 ├── package.json                      # Dependencies and scripts (placeholder version, never edited)
 ├── CHANGELOG.md                      # History up to the switch to GitHub Releases (frozen)
-├── Dockerfile / nginx.conf           # Multi-stage: node:22-alpine -> nginx:1.27-alpine (SPA + /api/ proxy + SSE)
+├── Dockerfile / nginx.conf           # Multi-stage: node:26-alpine -> nginx:1.31-alpine (SPA + /api/ proxy + SSE)
 ├── export-docker.sh / .command       # Builds linux/amd64 and exports .tar.gz (version from the git tag)
 ├── public/assets/                    # Branding (logos) and static SVG icons
 ├── src/

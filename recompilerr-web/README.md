@@ -6,7 +6,7 @@ Production TypeScript + React + Vite frontend for **Recompilerr**, the self-host
 
 ## Stack & Architecture
 
-- **React 19 + TypeScript + Vite 6 + React Router 7**
+- **React 19 + TypeScript + Vite 8 + React Router 7**
 - **Pragmatic Playbook architecture**: unidirectional `Screen -> ViewModel -> Repository -> ApiClient / EventStreamClient`, all-in-one models in `src/data/model/`, single DI container (`src/di/appContainer.ts`), 5-file theme system (`src/ui/theme/`), strictly 1 top-level element per file.
 - **Design system**: dark-first semantic tokens (`light-dark()` + `color-scheme` + `@supports` fallback), `Space Grotesk` / `Plus Jakarta Sans` / `JetBrains Mono`, native `<dialog>` modals, native `[popover]` menus with CSS Anchor Positioning + fallbacks, `:user-invalid` accessible validation, and real resumable chunked multi-GB uploads.
 - **Bilingual i18n**: English (`en`, default) and Spanish (`es`) with zero hardcoded UI strings.

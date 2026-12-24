@@ -149,7 +149,6 @@
 }
 .status-badge--overlay {
   backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 .status-badge[data-tone="ready"] {
   background: var(--status-ready-bg);
@@ -653,7 +652,6 @@
   border: 1px solid var(--border-strong);
   background: var(--bg-glass);
   backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   box-shadow: var(--shadow-elevated);
   display: flex;
   flex-direction: column;
@@ -1054,7 +1052,7 @@
 @media (prefers-reduced-motion: no-preference) {
   [popover]:has(> [focusgroup~="menu"]) {
     opacity: 0;
-    transition: opacity, display, overlay;
+    transition-property: opacity, display, overlay;
     transition-duration: 0.14s;
     transition-behavior: allow-discrete;
   }
