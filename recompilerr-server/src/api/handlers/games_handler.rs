@@ -13,6 +13,7 @@ use crate::api::error::ApiError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
 use crate::data::model::sse_event::SseEvent;
+use crate::data::model::target_os::TargetOs;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
@@ -35,7 +36,12 @@ pub struct UpdateGameRequest {
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
 pub struct RecompileRequest {
+    /// Build during quiet hours too.
     pub force: Option<bool>,
+    /// Build only these platforms, which must be enabled in Settings. By default, every enabled one.
+    pub targets: Option<Vec<TargetOs>>,
+    /// Without `targets`: build only the enabled platforms that the game does not have yet.
+    pub only_missing: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -396,8 +402,13 @@ pub async fn search_game_projects(
     path = "/api/v1/games/{id}/recompile",
     tag = "Games",
     params(("id" = String, Path, description = "Game ID")),
-    request_body(content = Option<RecompileRequest>, description = "Optional force flag"),
-    responses((status = 200, description = "Game queued for recompilation", body = Game))
+    request_body(content = Option<RecompileRequest>, description = "Optional force flag and platforms to build"),
+    responses(
+        (status = 200, description = "Game queued for recompilation. If it is being built, it is built again afterwards", body = Game),
+        (status = 400, description = "Invalid body, or a platform that is unknown or not enabled"),
+        (status = 404, description = "Game not found"),
+        (status = 409, description = "`only_missing`, but every enabled platform is already built")
+    )
 )]
 pub async fn recompile_game(
     State(state): State<AppState>,
@@ -413,13 +424,56 @@ pub async fn recompile_game(
     };
 
     let force = req.force.unwrap_or(false);
-    let updated = state
-        .scheduler
-        .enqueue_recompile(id, force)
-        .await
-        .map_err(ApiError::from_engine_error)?;
+    let targets = requested_targets(&state, &id, &req).await?;
+    let updated = match targets {
+        Some(targets) => state.scheduler.enqueue_targets(id, force, targets).await,
+        None => state.scheduler.enqueue_recompile(id, force).await,
+    }
+    .map_err(ApiError::from_engine_error)?;
 
     Ok(Json(updated))
+}
+
+/// The platforms that the request is limited to, or `None` for a full build.
+async fn requested_targets(
+    state: &AppState,
+    game_id: &str,
+    req: &RecompileRequest,
+) -> Result<Option<Vec<TargetOs>>, ApiError> {
+    let only_missing = req.only_missing.unwrap_or(false);
+    if req.targets.is_none() && !only_missing {
+        return Ok(None);
+    }
+    let enabled = state.settings_repo.get_settings().await?.target_os;
+    let mut targets = enabled.enabled_targets();
+
+    if let Some(requested) = &req.targets {
+        if requested.is_empty() {
+            return Err(ApiError::BadRequest(
+                "targets must name at least one platform".to_string(),
+            ));
+        }
+        if let Some(disabled) = requested.iter().find(|os| !enabled.get_os(**os)) {
+            return Err(ApiError::BadRequest(format!(
+                "{} is not enabled in Settings",
+                disabled.display_name()
+            )));
+        }
+        targets.retain(|os| requested.contains(os));
+    } else {
+        let game = state
+            .game_repo
+            .find_by_id(game_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("game {} not found", game_id)))?;
+        targets.retain(|os| !game.os_ready.get_os(*os));
+        if targets.is_empty() {
+            return Err(ApiError::Conflict(
+                "every enabled platform is already built".to_string(),
+            ));
+        }
+    }
+    Ok(Some(targets))
 }
 
 fn detect_image_extension(

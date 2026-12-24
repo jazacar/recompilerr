@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { RecompileRequest } from '../../../data/model/RecompileRequest';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useAppContainer } from '../../../di/useAppContainer';
 import { useI18n } from '../../../i18n/useI18n';
@@ -24,6 +25,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     editModalOpen: false,
     isSavingEdit: false,
     isFetchingOnlineCover: false,
+    isRequestingBuild: false,
     isExportingCloud: false,
     exportingArtifactId: null,
     deleteConfirmOpen: false,
@@ -122,18 +124,30 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     }
   }, [gameRepository, showToast, state.game, t]);
 
-  const triggerRecompile = useCallback(async () => {
-    if (!state.game) return;
-    AppLogger.debug(TAG, `triggerRecompile - gameId=${state.game.id}`);
-    try {
-      const updated = await gameRepository.recompileGame(state.game.id);
-      setState((prev) => ({ ...prev, game: updated }));
-      showToast(t('main_library_toast_recompile_started', { title: updated.title }), 'info');
-    } catch (err) {
-      AppLogger.error(TAG, 'triggerRecompile - failed', err);
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
-    }
-  }, [gameRepository, showToast, state.game, t]);
+  const triggerRecompile = useCallback(
+    async (request: Omit<RecompileRequest, 'force'> = {}) => {
+      if (!state.game) return;
+      AppLogger.debug(
+        TAG,
+        `triggerRecompile - gameId=${state.game.id} request=${JSON.stringify(request)}`,
+      );
+      setState((prev) => ({ ...prev, isRequestingBuild: true }));
+      try {
+        const updated = await gameRepository.recompileGame(state.game.id, {
+          ...request,
+          force: true,
+        });
+        setState((prev) => ({ ...prev, game: updated }));
+        showToast(t('main_library_toast_recompile_started', { title: updated.title }), 'info');
+      } catch (err) {
+        AppLogger.error(TAG, 'triggerRecompile - failed', err);
+        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      } finally {
+        setState((prev) => ({ ...prev, isRequestingBuild: false }));
+      }
+    },
+    [gameRepository, showToast, state.game, t],
+  );
 
   const toggleLogsExpanded = useCallback(() => {
     setState((prev) => ({ ...prev, logsExpanded: !prev.logsExpanded }));

@@ -29,7 +29,7 @@ export function GameCardGrid({
   onDownload: (game: Game) => void;
   onExportCloud?: (game: Game) => void;
   onSearch: (game: Game) => void;
-  onRecompile: (game: Game) => void;
+  onRecompile: (game: Game, force?: boolean) => void;
   onDelete: (game: Game) => void;
 }) {
   const { t, lang } = useI18n();

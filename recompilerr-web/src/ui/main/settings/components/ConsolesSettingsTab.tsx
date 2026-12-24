@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { AppSettings } from '../../../../data/model/AppSettings';
 import type { ConsoleInfo } from '../../../../data/model/ConsoleInfo';
@@ -29,6 +29,15 @@ export function ConsolesSettingsTab({
   const steamdeckEnabled = Boolean(settings.target_os.steamdeck);
   const activeCount = Number(winEnabled) + Number(linuxEnabled) + Number(steamdeckEnabled);
 
+  // Only while the save has gone through and the platform stays enabled
+  const [turnedOn, setTurnedOn] = useState<('windows' | 'linux' | 'steamdeck')[]>([]);
+  const newlyEnabled = turnedOn.filter((os) => settings.target_os[os]);
+
+  const handleToggle = (os: 'windows' | 'linux' | 'steamdeck', enabled: boolean) => {
+    setTurnedOn((prev) => [...prev.filter((other) => other !== os), ...(enabled ? [os] : [])]);
+    onToggleTargetOs(os, enabled);
+  };
+
   const handleKeysFileChange = (consoleId: string, ev: ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (file) {
@@ -45,6 +54,20 @@ export function ConsolesSettingsTab({
           <span className="t-caption">{t('main_settings_consoles_os_min_one')}</span>
         </div>
 
+        {newlyEnabled.length > 0 ? (
+          <div
+            className="info-banner"
+            role="status"
+            data-testid={RecompilerrTestTags.MAIN_SETTINGS_OS_ENABLED_NOTICE}
+          >
+            <span>
+              {t('main_settings_consoles_os_enabled_notice', {
+                platforms: newlyEnabled.map((os) => t(`common_os_${os}`)).join(', '),
+              })}
+            </span>
+          </div>
+        ) : null}
+
         <div className="setting-row">
           <div className="od-row" style={{ '--od-gap': '12px' } as React.CSSProperties}>
             <AppIcon name="windows" size="20px" />
@@ -60,7 +83,7 @@ export function ConsolesSettingsTab({
               disabled={winEnabled && activeCount <= 1}
               data-testid={RecompilerrTestTags.MAIN_SETTINGS_OS_WINDOWS}
               aria-label={t('common_os_windows')}
-              onChange={(e) => onToggleTargetOs('windows', e.target.checked)}
+              onChange={(e) => handleToggle('windows', e.target.checked)}
             />
           </label>
         </div>
@@ -80,7 +103,7 @@ export function ConsolesSettingsTab({
               disabled={linuxEnabled && activeCount <= 1}
               data-testid={RecompilerrTestTags.MAIN_SETTINGS_OS_LINUX}
               aria-label={t('common_os_linux')}
-              onChange={(e) => onToggleTargetOs('linux', e.target.checked)}
+              onChange={(e) => handleToggle('linux', e.target.checked)}
             />
           </label>
         </div>
@@ -100,7 +123,7 @@ export function ConsolesSettingsTab({
               disabled={steamdeckEnabled && activeCount <= 1}
               data-testid={RecompilerrTestTags.MAIN_SETTINGS_OS_STEAMDECK}
               aria-label={t('common_os_steamdeck')}
-              onChange={(e) => onToggleTargetOs('steamdeck', e.target.checked)}
+              onChange={(e) => handleToggle('steamdeck', e.target.checked)}
             />
           </label>
         </div>

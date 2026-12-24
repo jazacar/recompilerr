@@ -215,7 +215,9 @@ impl DiscoveryService {
             let will_build = match run.follow_up {
                 DiscoveryFollowUp::None => false,
                 DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,
-                DiscoveryFollowUp::BuildIfUpdated => updated.is_build_outdated(),
+                DiscoveryFollowUp::BuildIfUpdated => {
+                    updated.is_build_outdated(&settings.target_os)
+                }
             };
             if will_build {
                 updated.status = GameStatus::Preparing;
@@ -223,10 +225,10 @@ impl DiscoveryService {
                 updated.progress_label = Some("Analyzing build recipe...".to_string());
                 updated.phase_index = 2;
             } else {
-                updated.settle_status();
+                updated.settle_status(&settings.target_os);
             }
         } else {
-            updated.settle_status();
+            updated.settle_status(&settings.target_os);
             if !updated.has_build {
                 updated.status = GameStatus::NoProjectFound;
                 updated.phase_index = 1;

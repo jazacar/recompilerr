@@ -14,7 +14,7 @@ export function GameAdminMenu({
 }: {
   game: Game;
   onSearch: (game: Game) => void;
-  onRecompile: (game: Game) => void;
+  onRecompile: (game: Game, force?: boolean) => void;
   onOpen: (gameId: string) => void;
   onDelete: (game: Game) => void;
 }) {
@@ -31,7 +31,7 @@ export function GameAdminMenu({
       id: 'recompile',
       label: t('main_library_force_recompile'),
       icon: 'refresh',
-      onSelect: () => onRecompile(game),
+      onSelect: () => onRecompile(game, true),
     },
     {
       id: 'detail',

@@ -9,6 +9,7 @@ use super::console_id::ConsoleId;
 use super::game_repo_info::GameRepoInfo;
 use super::game_status::GameStatus;
 use super::job_log::JobLog;
+use super::target_os::TargetOs;
 use super::target_os_flags::TargetOsFlags;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -66,27 +67,51 @@ impl Game {
         self
     }
 
-    /// True if the project has a newer commit than the current build, or than the newest one if
-    /// none is marked as current.
-    pub fn is_build_outdated(&self) -> bool {
-        let build = self
-            .builds
+    /// The current build of a platform (or of any, with `None`), or the newest one if none is
+    /// marked as current.
+    fn latest_build(&self, os: Option<TargetOs>) -> Option<&BuildArtifact> {
+        self.builds
             .iter()
-            .max_by(|a, b| (a.is_current, &a.created_at).cmp(&(b.is_current, &b.created_at)));
-        match (build, &self.repo) {
-            (Some(build), Some(repo)) => {
-                self.has_build && !is_same_commit(&build.commit_hash, &repo.commit_hash)
-            }
-            _ => false,
+            .filter(|b| os.is_none_or(|os| b.target_os == os))
+            .max_by(|a, b| (a.is_current, &a.created_at).cmp(&(b.is_current, &b.created_at)))
+    }
+
+    fn is_older_than_project(&self, build: &BuildArtifact) -> bool {
+        self.repo
+            .as_ref()
+            .is_some_and(|repo| !is_same_commit(&build.commit_hash, &repo.commit_hash))
+    }
+
+    /// True if the project has a newer commit than the build of any enabled platform. The builds
+    /// of disabled platforms, which nothing updates, only count if there are no others.
+    pub fn is_build_outdated(&self, enabled: &TargetOsFlags) -> bool {
+        let mut builds: Vec<&BuildArtifact> = enabled
+            .enabled_targets()
+            .into_iter()
+            .filter_map(|os| self.latest_build(Some(os)))
+            .collect();
+        if builds.is_empty() {
+            builds.extend(self.latest_build(None));
         }
+        self.has_build && builds.into_iter().any(|b| self.is_older_than_project(b))
+    }
+
+    /// Enabled platforms without a build of the project's latest commit.
+    pub fn targets_to_update(&self, enabled: &TargetOsFlags) -> Vec<TargetOs> {
+        let mut targets = enabled.enabled_targets();
+        targets.retain(|os| {
+            self.latest_build(Some(*os))
+                .is_none_or(|b| self.is_older_than_project(b))
+        });
+        targets
     }
 
     /// Sets the stable status that matches the game's data, for when no job is behind it.
-    pub fn settle_status(&mut self) {
+    pub fn settle_status(&mut self, enabled: &TargetOsFlags) {
         self.progress_label = None;
         self.queue_position = None;
         if self.has_build {
-            self.status = if self.is_build_outdated() {
+            self.status = if self.is_build_outdated(enabled) {
                 GameStatus::UpdateAvailable
             } else {
                 GameStatus::Ready

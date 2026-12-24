@@ -64,10 +64,14 @@ export function GameDetailScreen() {
         isAdmin={isAdmin}
         cloudConnected={cloudConnected}
         isExportingCloud={vm.state.isExportingCloud}
+        isRequestingBuild={vm.state.isRequestingBuild}
+        enabledOs={sessionState.serverStatus?.target_os}
         onBack={handleBackToLibrary}
         onDownload={(targetOs) => vm.downloadBuild(undefined, targetOs)}
         onExportCloud={(targetOs) => void vm.exportToCloud(undefined, targetOs)}
         onRecompile={() => void vm.triggerRecompile()}
+        onCompileTarget={(targetOs) => void vm.triggerRecompile({ targets: [targetOs] })}
+        onCompileMissing={() => void vm.triggerRecompile({ only_missing: true })}
         onSearch={() => void vm.triggerSearch()}
         onEdit={vm.openEditModal}
         onDelete={vm.openDeleteConfirm}
