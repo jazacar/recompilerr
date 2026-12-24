@@ -169,16 +169,16 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
 
 pub fn build_router(state: AppState) -> Router {
     let chunk_upload_route = Router::new()
-        .route("/api/v1/uploads/:id", patch(upload_handler::upload_chunk))
+        .route("/api/v1/uploads/{id}", patch(upload_handler::upload_chunk))
         .layer(DefaultBodyLimit::max(upload_handler::MAX_CHUNK_SIZE + 1024));
 
     let media_upload_routes = Router::new()
         .route(
-            "/api/v1/games/:id/cover",
+            "/api/v1/games/{id}/cover",
             post(games_handler::upload_cover),
         )
         .route(
-            "/api/v1/consoles/:id/keys",
+            "/api/v1/consoles/{id}/keys",
             post(consoles_handler::upload_console_keys),
         )
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
@@ -211,7 +211,7 @@ pub fn build_router(state: AppState) -> Router {
             get(users_handler::list_users).post(users_handler::create_user),
         )
         .route(
-            "/api/v1/users/:id",
+            "/api/v1/users/{id}",
             patch(users_handler::update_user).delete(users_handler::delete_user),
         )
         // Consoles
@@ -219,30 +219,30 @@ pub fn build_router(state: AppState) -> Router {
         // Games
         .route("/api/v1/games", get(games_handler::list_games))
         .route(
-            "/api/v1/games/:id",
+            "/api/v1/games/{id}",
             get(games_handler::get_game)
                 .patch(games_handler::update_game)
                 .delete(games_handler::delete_game),
         )
-        .route("/api/v1/games/:id/cover", get(games_handler::get_cover))
+        .route("/api/v1/games/{id}/cover", get(games_handler::get_cover))
         .route(
-            "/api/v1/games/:id/cover/fetch",
+            "/api/v1/games/{id}/cover/fetch",
             post(games_handler::fetch_online_cover),
         )
         .route(
-            "/api/v1/games/:id/search",
+            "/api/v1/games/{id}/search",
             post(games_handler::search_game_projects),
         )
         .route(
-            "/api/v1/games/:id/recompile",
+            "/api/v1/games/{id}/recompile",
             post(games_handler::recompile_game),
         )
         .route(
-            "/api/v1/games/:id/download",
+            "/api/v1/games/{id}/download",
             get(downloads_handler::download_build),
         )
         .route(
-            "/api/v1/games/:id/export-cloud",
+            "/api/v1/games/{id}/export-cloud",
             post(cloud_handler::export_build_to_cloud),
         )
         // Cloud Storage (Google Drive + modular future providers)
@@ -256,10 +256,10 @@ pub fn build_router(state: AppState) -> Router {
         // Chunked uploads
         .route("/api/v1/uploads", post(upload_handler::create_upload))
         .route(
-            "/api/v1/uploads/:id/complete",
+            "/api/v1/uploads/{id}/complete",
             post(upload_handler::complete_upload),
         )
-        .route("/api/v1/uploads/:id", delete(upload_handler::cancel_upload))
+        .route("/api/v1/uploads/{id}", delete(upload_handler::cancel_upload))
         // Settings (ADMIN)
         .route(
             "/api/v1/settings",

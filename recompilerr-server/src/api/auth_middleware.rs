@@ -1,4 +1,3 @@
-use async_trait::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
@@ -42,7 +41,6 @@ fn extract_token(parts: &Parts) -> Option<String> {
     None
 }
 
-#[async_trait]
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
 
@@ -72,7 +70,6 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
-#[async_trait]
 impl FromRequestParts<AppState> for AdminUser {
     type Rejection = ApiError;
 

@@ -5,7 +5,7 @@ edition = "2021"
 description = "Self-hosted static recompilation server for console game dumps"
 
 [dependencies]
-axum = { version = "0.7", features = ["multipart", "macros"] }
+axum = { version = "0.8", features = ["multipart", "macros"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
