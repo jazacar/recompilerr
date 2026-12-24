@@ -40,8 +40,8 @@ use recompilerr_server::engine::cover::cover_fetcher::{
 };
 use recompilerr_server::engine::scheduler::recomp_scheduler::is_in_blackout_at;
 use recompilerr_server::util::crypto::{
-    decoy_password_hash, hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt, verify_jwt, verify_password,
-    JwtClaims,
+    decoy_password_hash, hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt,
+    verify_jwt, verify_password, JwtClaims,
 };
 use recompilerr_server::util::zip_crypto::{
     decrypt_zip_to_plain_streaming, encrypt_zip_aes256_streaming, inspect_zip_archive,

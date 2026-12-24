@@ -246,18 +246,21 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    let long_password = "x".repeat(100_000);
     let mut failures = Vec::new();
-    for username in ["admin", "elena", "nobody"] {
-        failures.push(
-            send_json(
-                &app,
-                Method::POST,
-                "/api/v1/auth/login",
-                None,
-                Some(json!({ "username": username, "password": "wrong" })),
-            )
-            .await,
-        );
+    for username in ["admin", " ADMIN ", "elena", " Elena ", "nobody", " NoBody ", ""] {
+        for password in ["wrong", "", long_password.as_str()] {
+            failures.push(
+                send_json(
+                    &app,
+                    Method::POST,
+                    "/api/v1/auth/login",
+                    None,
+                    Some(json!({ "username": username, "password": password })),
+                )
+                .await,
+            );
+        }
     }
     assert_eq!(failures[0].0, StatusCode::UNAUTHORIZED);
     assert!(failures.iter().all(|f| *f == failures[0]));

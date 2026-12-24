@@ -185,6 +185,9 @@ pub async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
+    // Created on first use, which costs one extra hash. Do it for every username, so that the first
+    // login after a restart does not reveal an unknown one.
+    let decoy_hash = decoy_password_hash();
     let found = state
         .user_repo
         .find_by_username(req.username.trim())
@@ -194,7 +197,7 @@ pub async fn login(
     // the response does not reveal whether a username exists.
     let password_hash = match &found {
         Some(user) => user.password_hash.as_str(),
-        None => decoy_password_hash(),
+        None => decoy_hash,
     };
     let password_ok = verify_password(&req.password, password_hash);
     let mut user = found
