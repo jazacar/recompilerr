@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use uuid::Uuid;
 use zip::write::{FileOptions, SimpleFileOptions};
 use zip::{AesMode, CompressionMethod, ZipWriter};
 
@@ -16,10 +17,22 @@ const PORTABLE_SAVES_DIR_NAME: &str = "recompilerr-saves";
 
 #[derive(Debug, Clone)]
 pub struct PackagedArtifact {
+    /// Readable name offered to the user. Builds of the same commit share it.
     pub file_name: String,
+    /// Location on disk, unique to each build.
     pub file_path: PathBuf,
     pub size_bytes: u64,
     pub sha256: String,
+}
+
+/// Removes an unfinished archive on any early return. After the final rename there is nothing left
+/// at this path, so dropping it is harmless.
+struct PartialArchive(PathBuf);
+
+impl Drop for PartialArchive {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -51,16 +64,19 @@ pub fn package_portable_zip(
         safe_commit
     };
 
-    let file_name = format!(
-        "{}-Portable-{}-{}.zip",
+    let base_name = format!(
+        "{}-Portable-{}-{}",
         slug,
         target_os.short_label(),
         commit_part
     );
-    let file_path = game_builds_dir.join(&file_name);
+    let file_name = format!("{}.zip", base_name);
+    let file_path = game_builds_dir.join(format!("{}-{}.zip", base_name, Uuid::new_v4().simple()));
 
-    let file = File::create(&file_path)
-        .map_err(|e| format!("failed to create archive {:?}: {}", file_path, e))?;
+    // Declared before the writer so the file handle is closed before the guard removes the file.
+    let partial = PartialArchive(file_path.with_extension("zip.part"));
+    let file = File::create(&partial.0)
+        .map_err(|e| format!("failed to create archive {:?}: {}", partial.0, e))?;
     let mut zip = ZipWriter::new(file);
     let mut options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -78,8 +94,6 @@ pub fn package_portable_zip(
 
     if !wrote_from_staged {
         if !allow_stub_fallback {
-            drop(zip);
-            let _ = std::fs::remove_file(&file_path);
             return Err(
                 "Build finished without producing any files in the portable output directory."
                     .to_string(),
@@ -171,11 +185,16 @@ pub fn package_portable_zip(
             .map_err(|e| format!("zip write error: {}", e))?;
     }
 
-    zip.finish().map_err(|e| format!("zip finish error: {}", e))?;
+    let file = zip.finish().map_err(|e| format!("zip finish error: {}", e))?;
+    file.sync_all()
+        .map_err(|e| format!("failed to flush archive {:?}: {}", partial.0, e))?;
+    drop(file);
 
-    let meta = std::fs::metadata(&file_path)
-        .map_err(|e| format!("failed to stat {:?}: {}", file_path, e))?;
-    let sha256 = sha256_file(&file_path)?;
+    let meta = std::fs::metadata(&partial.0)
+        .map_err(|e| format!("failed to stat {:?}: {}", partial.0, e))?;
+    let sha256 = sha256_file(&partial.0)?;
+    std::fs::rename(&partial.0, &file_path)
+        .map_err(|e| format!("failed to move archive to {:?}: {}", file_path, e))?;
 
     Ok(PackagedArtifact {
         file_name,
