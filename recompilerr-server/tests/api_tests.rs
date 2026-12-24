@@ -236,6 +236,47 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
+    // Login must not reveal whether a username exists or is disabled without the right password
+    let (st, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/users/{}", elena_id),
+        Some(&admin_token),
+        Some(json!({ "active": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let long_password = "x".repeat(100_000);
+    let mut failures = Vec::new();
+    for username in ["admin", " ADMIN ", "elena", " Elena ", "nobody", " NoBody ", ""] {
+        for password in ["wrong", "", long_password.as_str()] {
+            failures.push(
+                send_json(
+                    &app,
+                    Method::POST,
+                    "/api/v1/auth/login",
+                    None,
+                    Some(json!({ "username": username, "password": password })),
+                )
+                .await,
+            );
+        }
+    }
+    assert_eq!(failures[0].0, StatusCode::UNAUTHORIZED);
+    assert!(failures.iter().all(|f| *f == failures[0]));
+
+    // The right password still explains that the account is disabled
+    let (st, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "elena", "password": "NewElenaPassword456!" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert!(body.to_string().contains("disabled"));
+
     // Delete elena
     let (st, del_body) = send_json(
         &app,

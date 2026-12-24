@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::LazyLock;
 
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -27,6 +28,14 @@ pub fn hash_password(password: &str) -> Result<String, String> {
         .hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| format!("password hashing failed: {}", e))
+}
+
+/// Hash of a random password, with the same cost as real ones. Verifying against it when a username
+/// does not exist keeps the response time similar.
+pub fn decoy_password_hash() -> &'static str {
+    static DECOY: LazyLock<String> =
+        LazyLock::new(|| hash_password(&uuid::Uuid::new_v4().to_string()).unwrap_or_default());
+    &DECOY
 }
 
 pub fn verify_password(password: &str, hash: &str) -> bool {
