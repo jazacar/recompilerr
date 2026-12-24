@@ -114,7 +114,7 @@ export function SetupStepAdminForm({
           name="password"
           type="password"
           required
-          minLength={8}
+          pattern={FormValidationHelper.NEW_PASSWORD_PATTERN}
           autoComplete="new-password"
           aria-describedby="setup-pass-hint"
           aria-invalid="false"
@@ -137,7 +137,7 @@ export function SetupStepAdminForm({
           name="password2"
           type="password"
           required
-          minLength={8}
+          pattern={FormValidationHelper.NEW_PASSWORD_PATTERN}
           autoComplete="new-password"
           aria-invalid={passwordMismatch ? 'true' : 'false'}
           data-error="setup-pass2-err"

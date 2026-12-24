@@ -15,6 +15,7 @@ export class FakeGameRepository implements GameRepository {
   games: Game[];
   exportedCloudCalls: { gameId: string; os: string; artifactId?: string }[] = [];
   importedCloudRequests: CloudImportRomRequest[] = [];
+  uploadRequests: UploadSessionInitRequest[] = [];
   private listeners = new Set<(event: ServerEvent) => void>();
   private uploads = new Map<string, UploadSession>();
 
@@ -131,6 +132,7 @@ export class FakeGameRepository implements GameRepository {
   }
 
   async createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession> {
+    this.uploadRequests.push(req);
     const session: UploadSession = {
       id: `up-${Date.now()}`,
       file_name: req.file_name,

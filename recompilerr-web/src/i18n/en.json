@@ -455,5 +455,6 @@
   "main_upload_widget_expand_aria": "Expand upload",
   "main_upload_toast_done": "Upload completed: {{title}}",
   "main_upload_toast_canceled": "Upload canceled",
+  "main_upload_error_not_zip": "Only .zip files can be uploaded. Compress .nsp and .xci files into a .zip first.",
   "main_upload_error_failed": "Upload failed."
 }
