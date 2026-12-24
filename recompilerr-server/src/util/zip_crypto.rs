@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use zip::read::ZipFile;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
@@ -12,6 +13,13 @@ pub struct ZipInspectSummary {
     pub total_uncompressed_bytes: u64,
     pub encrypted: bool,
     pub entry_names: Vec<String>,
+}
+
+fn entry_name<R: Read>(entry: &ZipFile<'_, R>) -> Result<String, String> {
+    entry
+        .name()
+        .map(|name| name.into_owned())
+        .map_err(|e| format!("invalid zip entry name: {}", e))
 }
 
 /// Inspects a `.zip` archive supporting both plain and password-encrypted archives
@@ -37,10 +45,8 @@ pub fn inspect_zip_archive(
 
     for i in 0..archive.len() {
         let plain_meta = match archive.by_index(i) {
-            Ok(entry) => Some((entry.name().to_string(), entry.size())),
-            Err(ZipError::UnsupportedArchive(msg))
-                if msg.to_ascii_lowercase().contains("password") =>
-            {
+            Ok(entry) => Some((entry_name(&entry)?, entry.size())),
+            Err(ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) => {
                 None
             }
             Err(e) => return Err(format!("corrupt zip entry #{}: {}", i, e)),
@@ -58,7 +64,7 @@ pub fn inspect_zip_archive(
                 "Incorrect ZIP password for the encrypted file. Check the password in Settings → Cloud & Drive."
                     .to_string()
             })?;
-            let name = entry.name().to_string();
+            let name = entry_name(&entry)?;
             let size = entry.size();
             let is_dir = entry.is_dir();
             if !is_dir && !validated_decrypt {
@@ -93,9 +99,7 @@ pub fn is_zip_encrypted(zip_path: &Path) -> Result<bool, String> {
     for i in 0..archive.len() {
         match archive.by_index(i) {
             Ok(_) => {}
-            Err(ZipError::UnsupportedArchive(msg))
-                if msg.to_ascii_lowercase().contains("password") =>
-            {
+            Err(ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) => {
                 return Ok(true);
             }
             Err(e) => return Err(format!("corrupt zip entry #{}: {}", i, e)),
@@ -159,9 +163,7 @@ pub fn encrypt_zip_aes256_streaming(
     for i in 0..in_archive.len() {
         let needs_decrypt = match in_archive.by_index(i) {
             Ok(_) => false,
-            Err(ZipError::UnsupportedArchive(msg))
-                if msg.to_ascii_lowercase().contains("password") =>
-            {
+            Err(ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) => {
                 true
             }
             Err(e) => return Err(format!("zip read error on entry #{}: {}", i, e)),
@@ -179,7 +181,7 @@ pub fn encrypt_zip_aes256_streaming(
                 .map_err(|e| format!("zip read error on entry #{}: {}", i, e))?
         };
 
-        let name = entry.name().to_string();
+        let name = entry_name(&entry)?;
         if entry.is_dir() {
             out_zip
                 .add_directory(&name, enc_opts)
@@ -234,9 +236,7 @@ pub fn decrypt_zip_to_plain_streaming(
     for i in 0..in_archive.len() {
         let needs_decrypt = match in_archive.by_index(i) {
             Ok(_) => false,
-            Err(ZipError::UnsupportedArchive(msg))
-                if msg.to_ascii_lowercase().contains("password") =>
-            {
+            Err(ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) => {
                 true
             }
             Err(e) => return Err(format!("zip decrypt read error on entry #{}: {}", i, e)),
@@ -252,7 +252,7 @@ pub fn decrypt_zip_to_plain_streaming(
                 .map_err(|e| format!("zip decrypt read error on entry #{}: {}", i, e))?
         };
 
-        let name = entry.name().to_string();
+        let name = entry_name(&entry)?;
         if entry.is_dir() {
             out_zip
                 .add_directory(&name, plain_opts)
