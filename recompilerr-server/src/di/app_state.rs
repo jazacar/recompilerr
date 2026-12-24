@@ -3,6 +3,9 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, RwLock, Semaphore};
 
+use crate::api::client::system_host_resolver::SystemHostResolver;
+use crate::api::client::trusted_proxies::TrustedProxies;
+use crate::api::login::login_throttle::LoginThrottle;
 use crate::config::ServerConfig;
 use crate::data::local::database::init_database;
 use crate::data::model::sse_event::SseEvent;
@@ -24,6 +27,8 @@ use crate::engine::console::console_registry::ConsoleRegistry;
 use crate::engine::cover::cover_fetcher::CoverFetcher;
 use crate::engine::scheduler::recomp_scheduler::RecompScheduler;
 use crate::seed::maybe_seed_demo_data;
+use crate::util::password_worker::PasswordWorker;
+use crate::util::system_clock::SystemClock;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -43,6 +48,9 @@ pub struct AppState {
     pub sse_tx: broadcast::Sender<SseEvent>,
     /// Held while a login saves `last_login_at`, so that these writes use one connection at most.
     pub last_login_slot: Arc<Semaphore>,
+    pub login_throttle: Arc<LoginThrottle>,
+    pub trusted_proxies: Arc<TrustedProxies>,
+    pub password_worker: PasswordWorker,
 }
 
 impl AppState {
@@ -158,6 +166,14 @@ impl AppState {
             sse_tx.clone(),
         ));
 
+        let login_throttle =
+            Arc::new(LoginThrottle::new(config.login_limits.clone(), Arc::new(SystemClock)));
+        let trusted_proxies = Arc::new(TrustedProxies::new(
+            config.trusted_proxies.clone(),
+            Arc::new(SystemHostResolver),
+            Arc::new(SystemClock),
+        ));
+
         Self {
             config,
             user_repo,
@@ -174,6 +190,9 @@ impl AppState {
             upload_sessions: Arc::new(RwLock::new(HashMap::new())),
             sse_tx,
             last_login_slot: Arc::new(Semaphore::new(1)),
+            login_throttle,
+            trusted_proxies,
+            password_worker: PasswordWorker::new(),
         }
     }
 }

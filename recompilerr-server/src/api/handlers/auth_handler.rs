@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,18 +11,18 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::api::auth_middleware::AuthUser;
-use crate::api::error::ApiError;
+use crate::api::client::client_address::ClientAddress;
+use crate::api::error::{ApiError, ErrorBody};
 use crate::config::APP_VERSION;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
-use crate::util::crypto::{
-    decoy_password_hash, hash_password, sign_jwt, validate_new_password, verify_password,
-};
+use crate::util::crypto::{sign_jwt, validate_new_password};
 
 /// How long a login waits for its `last_login_at` write, which goes on in the background after that.
 const LAST_LOGIN_WAIT: Duration = Duration::from_secs(1);
+const MAX_LOGGED_USERNAME_CHARS: usize = 64;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HealthResponse {
@@ -134,8 +135,11 @@ pub async fn setup(
         .to_string();
 
     let now = Utc::now().to_rfc3339();
-    let password_hash =
-        hash_password(&req.password).map_err(ApiError::Internal)?;
+    let password_hash = state
+        .password_worker
+        .hash(req.password)
+        .await
+        .map_err(ApiError::Internal)?;
 
     let user = User {
         id: format!("u-{}", Uuid::new_v4().simple()),
@@ -183,37 +187,57 @@ pub async fn setup(
     responses(
         (status = 200, description = "Authenticated session", body = AuthResponse),
         (status = 401, description = "Invalid credentials or disabled user"),
+        (
+            status = 429,
+            description = "Too many failed logins from this address, or for this username from this address (code `too_many_login_attempts`)",
+            body = ErrorBody,
+            headers(("Retry-After" = u64, description = "Seconds to wait before the next attempt"))
+        ),
         (status = 503, description = "Database busy; retry after the seconds in Retry-After")
     )
 )]
 pub async fn login(
     State(state): State<AppState>,
+    ClientAddress(address): ClientAddress,
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
-    // Created on first use, which costs one extra hash. Do it for every username, so that the first
-    // login after a restart does not reveal an unknown one.
-    let decoy_hash = decoy_password_hash();
-    let found = state
-        .user_repo
-        .find_by_username(req.username.trim())
-        .await?;
+    let username = login_username(&req.username);
+    let attempt = state.login_throttle.begin(address, &username).map_err(|rejection| {
+        let retry_after_secs = rejection.retry_after.as_secs_f64().ceil() as u64;
+        if rejection.first {
+            log_refused_login(&username, address, &format!("throttled for {}s", retry_after_secs));
+        }
+        ApiError::TooManyLoginAttempts { retry_after_secs }
+    })?;
+
+    let found = match state.user_repo.find_by_username(&username).await {
+        Ok(found) => found,
+        Err(err) => {
+            state.login_throttle.abandon(attempt);
+            return Err(err.into());
+        }
+    };
 
     // Always verify one hash and check the password before anything else about the account, so
     // the response does not reveal whether a username exists.
-    let password_hash = match &found {
-        Some(user) => user.password_hash.as_str(),
-        None => decoy_hash,
+    let password_hash = found.as_ref().map(|user| user.password_hash.clone());
+    let password_ok = state
+        .password_worker
+        .verify(req.password, password_hash)
+        .await
+        .map_err(ApiError::Internal)?;
+    let Some(mut user) = found.filter(|_| password_ok) else {
+        log_refused_login(&username, address, "invalid username or password");
+        return Err(ApiError::Unauthorized("invalid username or password".to_string()));
     };
-    let password_ok = verify_password(&req.password, password_hash);
-    let mut user = found
-        .filter(|_| password_ok)
-        .ok_or_else(|| ApiError::Unauthorized("invalid username or password".to_string()))?;
 
     if !user.active {
+        log_refused_login(&username, address, "disabled account");
         return Err(ApiError::Unauthorized(
             "this user account is disabled".to_string(),
         ));
     }
+    state.login_throttle.succeed(attempt);
 
     let now = Utc::now().to_rfc3339();
     // Best effort: a busy database must neither reject nor delay a correct login. A write that waits
@@ -251,6 +275,21 @@ pub async fn login(
     Ok(Json(AuthResponse { token, user }))
 }
 
+/// The username as the database compares it: SQLite ignores ASCII case and, in some versions,
+/// everything after a NUL. Otherwise, each spelling of a name would have its own login limit.
+fn login_username(raw: &str) -> String {
+    raw.trim().split('\0').next().unwrap_or_default().to_ascii_lowercase()
+}
+
+fn log_refused_login(username: &str, address: IpAddr, reason: &str) {
+    // Written by anyone: short, and escaped so that it cannot add lines to the log
+    let username: String = username.chars().take(MAX_LOGGED_USERNAME_CHARS).collect();
+    app_logger::warn(
+        "auth_handler::login",
+        &format!("refused login username={:?} address={}: {}", username, address, reason),
+    );
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/auth/me",
@@ -273,15 +312,23 @@ pub async fn change_password(
     AuthUser(mut user): AuthUser,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Result<Json<OkResponse>, ApiError> {
-    if !verify_password(&req.current_password, &user.password_hash) {
+    let password_ok = state
+        .password_worker
+        .verify(req.current_password, Some(user.password_hash.clone()))
+        .await
+        .map_err(ApiError::Internal)?;
+    if !password_ok {
         return Err(ApiError::Unauthorized(
             "current password is incorrect".to_string(),
         ));
     }
     validate_new_password(&req.new_password).map_err(ApiError::BadRequest)?;
 
-    user.password_hash =
-        hash_password(&req.new_password).map_err(ApiError::Internal)?;
+    user.password_hash = state
+        .password_worker
+        .hash(req.new_password)
+        .await
+        .map_err(ApiError::Internal)?;
     state.user_repo.update(&user).await?;
 
     app_logger::info(

@@ -180,7 +180,9 @@ async fn test_locked_database_allows_login_and_answers_503_to_other_writes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_many_logins_during_a_long_lock_do_not_use_up_the_connections() {
     let tmp = TempDir::new().unwrap();
-    let config = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    let mut config = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    // More parallel logins of one user than the login limit admits
+    config.login_limits.max_failures = 0;
     let db_path = config.db_path();
     let app = build_router(AppState::from_config(config).await.unwrap());
     let token = setup_admin(&app).await;

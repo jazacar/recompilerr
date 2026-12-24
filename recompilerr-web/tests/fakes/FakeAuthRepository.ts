@@ -14,6 +14,8 @@ export class FakeAuthRepository implements AuthRepository {
   token: string | null = null;
   currentUser: User | null = null;
   credentials: Record<string, { password: string; user: User }> = {};
+  /** Error of the next logins, as when the server refuses them without checking the password. */
+  loginError: ApiError | null = null;
   lastPasswordChange: ChangePasswordRequest | null = null;
   private unauthorizedListeners = new Set<() => void>();
 
@@ -55,6 +57,7 @@ export class FakeAuthRepository implements AuthRepository {
   }
 
   async login(req: LoginRequest): Promise<AuthSession> {
+    if (this.loginError) throw this.loginError;
     const entry = this.credentials[req.username];
     if (!entry || entry.password !== req.password || !entry.user.active) {
       throw new ApiError(401, 'Invalid credentials');

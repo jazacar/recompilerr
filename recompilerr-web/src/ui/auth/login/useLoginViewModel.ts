@@ -3,6 +3,7 @@ import { ApiError } from '../../../data/remote/ApiError';
 import { useAppContainer } from '../../../di/useAppContainer';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { FormatHelper } from '../../../util/FormatHelper';
 import { useSession } from '../../app/useSession';
 import { useToast } from '../../components/useToast';
 import type { LoginState } from './LoginState';
@@ -13,7 +14,7 @@ export function useLoginViewModel(onSuccess: () => void) {
   const { authRepository } = useAppContainer();
   const { completeAuth } = useSession();
   const { showToast } = useToast();
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
 
   const [state, setState] = useState<LoginState>({
     username: '',
@@ -57,12 +58,18 @@ export function useLoginViewModel(onSuccess: () => void) {
       const msg =
         err instanceof ApiError && err.status === 401
           ? t('auth_login_error_invalid')
-          : err instanceof ApiError && err.message
-            ? err.message
-            : t('auth_login_error_invalid');
+          : err instanceof ApiError && err.status === 429
+            ? err.retryAfterSeconds
+              ? t('auth_login_error_throttled', {
+                  wait: FormatHelper.formatWait(err.retryAfterSeconds, lang),
+                })
+              : t('auth_login_error_throttled_no_wait')
+            : err instanceof ApiError && err.message
+              ? err.message
+              : t('auth_login_error_invalid');
       setState((prev) => ({ ...prev, isSubmitting: false, errorMessage: msg }));
     }
-  }, [authRepository, completeAuth, onSuccess, showToast, state, t]);
+  }, [authRepository, completeAuth, lang, onSuccess, showToast, state, t]);
 
   return {
     state,
