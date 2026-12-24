@@ -65,23 +65,24 @@ export function UploadRomModal() {
   }, [modalOpen, gameRepository]);
 
   const handleFilePicked = (file: File | null) => {
+    if (file && !file.name.trim().toLowerCase().endsWith('.zip')) {
+      setSelectedFile(null);
+      setStartError(t('main_upload_error_not_zip'));
+      return;
+    }
     setSelectedFile(file);
     setStartError(null);
-    if (file && !gameName.trim()) {
-      setGameName(file.name.replace(/\.zip$/i, '').replace(/[_-]+/g, ' '));
-    }
   };
 
   const handleCloudFilePicked = (file: CloudFileEntry | null) => {
     setSelectedCloudFile(file);
     setStartError(null);
-    if (file && !gameName.trim()) {
-      setGameName(file.name.replace(/\.zip$/i, '').replace(/[_-]+/g, ' '));
-    }
   };
 
   const handleInputChange = (ev: ChangeEvent<HTMLInputElement>) => {
     handleFilePicked(ev.target.files?.[0] ?? null);
+    // Lets the same file be picked again after it was rejected or replaced.
+    ev.target.value = '';
   };
 
   const handleDragOver = (ev: DragEvent<HTMLLabelElement>) => {
@@ -369,8 +370,9 @@ export function UploadRomModal() {
           <input
             id="upload-file-input"
             type="file"
-            accept=".zip,.nsp,.xci,.7z"
+            accept=".zip"
             className="visually-hidden"
+            data-testid={RecompilerrTestTags.MODAL_UPLOAD_FILE_INPUT}
             onChange={handleInputChange}
           />
         </label>

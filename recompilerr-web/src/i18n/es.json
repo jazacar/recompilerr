@@ -455,5 +455,6 @@
   "main_upload_widget_expand_aria": "Expandir subida",
   "main_upload_toast_done": "Subida completada: {{title}}",
   "main_upload_toast_canceled": "Subida cancelada",
+  "main_upload_error_not_zip": "Solo se pueden subir archivos .zip. Comprime antes los .nsp y .xci en un .zip.",
   "main_upload_error_failed": "Error durante la subida del archivo."
 }
