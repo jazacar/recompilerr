@@ -25,7 +25,7 @@ use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::AiProvider;
-use crate::engine::ai::discovery_service::DiscoveryService;
+use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
 use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
 use crate::engine::builder::portable_packager::package_portable_zip;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
@@ -164,28 +164,29 @@ impl RecompScheduler {
         game_id: String,
         auto_compile_after: bool,
     ) -> Result<Game, String> {
-        let mut game = self
+        let current = self
             .game_repo
             .find_by_id(&game_id)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("game {} not found", game_id))?;
+        // Its build job already owns the status, and runs discovery itself if needed
+        if matches!(current.status, GameStatus::Queued | GameStatus::Recompiling) {
+            return Ok(current);
+        }
 
-        game.status = GameStatus::Searching;
-        game.progress = 10;
-        game.progress_label = Some("Searching projects...".to_string());
-        game.phase_index = 1;
-        game.updated_at = Utc::now().to_rfc3339();
-        let saved = self.game_repo.upsert(&game).await.map_err(|e| e.to_string())?;
-        let _ = self
-            .sse_tx
-            .send(SseEvent::GameUpdated(Box::new(saved.clone())));
+        let (saved, previous) = self.discovery_service.begin(&game_id).await?;
+        let follow_up = if auto_compile_after {
+            DiscoveryFollowUp::Build
+        } else {
+            DiscoveryFollowUp::None
+        };
 
         let sched = Arc::clone(self);
         tokio::spawn(async move {
-            match sched.discovery_service.run_discovery(&game_id).await {
-                Ok((_, true)) if auto_compile_after => {
-                    let _ = sched.enqueue_recompile(game_id, true).await;
+            match sched.discovery_service.finish(&previous, follow_up).await {
+                Ok(outcome) if outcome.build_requested => {
+                    sched.enqueue_after_discovery(game_id, true).await;
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -198,6 +199,32 @@ impl RecompScheduler {
         });
 
         Ok(saved)
+    }
+
+    /// Queues the build that a finished discovery left in `preparing`.
+    async fn enqueue_after_discovery(self: &Arc<Self>, game_id: String, force: bool) {
+        if let Err(err) = self.enqueue_recompile(game_id.clone(), force).await {
+            app_logger::error(
+                "RecompScheduler::enqueue_after_discovery",
+                &format!("could not queue {}: {}", game_id, err),
+            );
+            if self.is_queued(&game_id).await {
+                return;
+            }
+            self.discovery_service
+                .release_status(&game_id, |game| {
+                    let stuck = game.status == GameStatus::Preparing;
+                    if stuck {
+                        game.settle_status();
+                    }
+                    stuck
+                })
+                .await;
+        }
+    }
+
+    async fn is_queued(&self, game_id: &str) -> bool {
+        self.queue.lock().await.iter().any(|j| j.game_id == game_id)
     }
 
     pub async fn enqueue_recompile(
@@ -320,11 +347,15 @@ impl RecompScheduler {
 
         // Ensure discovery/strategy exists before building
         if game.repo.is_none() || game.strategy.is_none() {
-            match self.discovery_service.run_discovery(&game_id).await {
-                Ok((updated, true)) => {
-                    game = updated;
+            match self
+                .discovery_service
+                .run_discovery(&game_id, DiscoveryFollowUp::Build)
+                .await
+            {
+                Ok(outcome) if outcome.found => {
+                    game = outcome.game;
                 }
-                Ok((_, false)) => {
+                Ok(_) => {
                     app_logger::info(
                         "RecompScheduler::execute_build_job",
                         &format!("no project found for {}; skipping build", game_id),
@@ -976,27 +1007,55 @@ impl RecompScheduler {
                 continue;
             }
 
-            let Ok(games) = self.game_repo.list(None, None, None, None).await else {
+            self.run_periodic_check(interval_days).await;
+        }
+    }
+
+    /// Looks for project updates in the games whose last check is older than `interval_days`.
+    pub async fn run_periodic_check(self: &Arc<Self>, interval_days: i64) {
+        let Ok(games) = self.game_repo.list(None, None, None, None).await else {
+            return;
+        };
+        let cutoff = Utc::now() - chrono::Duration::days(interval_days);
+        for listed in games {
+            // Each discovery can take minutes, so the list may be out of date
+            let Ok(Some(game)) = self.game_repo.find_by_id(&listed.id).await else {
                 continue;
             };
-            let cutoff = Utc::now() - chrono::Duration::days(interval_days);
-            for game in games {
-                if !matches!(game.status, GameStatus::Ready | GameStatus::NoProjectFound) {
-                    continue;
-                }
-                let due = game
-                    .repo
-                    .as_ref()
-                    .and_then(|r| r.last_check_at.as_deref())
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc) < cutoff)
-                    .unwrap_or(false);
+            if !matches!(game.status, GameStatus::Ready | GameStatus::NoProjectFound) {
+                continue;
+            }
+            let due = game
+                .repo
+                .as_ref()
+                .and_then(|r| r.last_check_at.as_deref())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc) < cutoff)
+                .unwrap_or(false);
+            if !due {
+                continue;
+            }
 
-                if due {
-                    let _ = self
-                        .discovery_service
-                        .run_discovery(&game.id)
-                        .await;
+            let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+            let follow_up = if settings.auto_recompile {
+                DiscoveryFollowUp::BuildIfUpdated
+            } else {
+                DiscoveryFollowUp::None
+            };
+            match self
+                .discovery_service
+                .run_discovery(&game.id, follow_up)
+                .await
+            {
+                Ok(outcome) if outcome.build_requested => {
+                    self.enqueue_after_discovery(game.id, false).await;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    app_logger::error(
+                        "RecompScheduler::run_periodic_check",
+                        &format!("discovery failed for {}: {}", game.id, err),
+                    );
                 }
             }
         }
