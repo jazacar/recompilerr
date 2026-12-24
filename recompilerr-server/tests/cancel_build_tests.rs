@@ -41,7 +41,7 @@ use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use recompilerr_server::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use serde_json::{json, Value};
 use tempfile::TempDir;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, Semaphore};
 use tower::ServiceExt;
 
 use crate::fakes::fake_ai_provider::FakeAiProvider;
@@ -231,7 +231,11 @@ fn sleeping_processes(seconds: &str) -> usize {
         .unwrap()
         .flatten()
         .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
-        .filter(|cmd| cmd == format!("sleep\0{}\0", seconds).as_bytes())
+        .filter(|cmd| {
+            let cmd = String::from_utf8_lossy(cmd);
+            let args: Vec<&str> = cmd.split('\0').collect();
+            args[0].rsplit('/').next() == Some("sleep") && args.get(1) == Some(&seconds)
+        })
         .count()
 }
 
@@ -263,7 +267,7 @@ async fn test_cancelling_stops_every_process_and_frees_the_queue() {
     artifacts.insert_and_mark_current(&linux_artifact("first")).await.unwrap();
 
     server.enqueue("first").await;
-    wait_for("the processes of the build", || async { sleeping_processes(SECONDS) >= 4 }).await;
+    wait_for("the processes of the build", || async { sleeping_processes(SECONDS) >= 5 }).await;
     server.enqueue("second").await;
 
     let user = json!({ "username": "reader", "display_name": "Reader", "password": PASSWORD, "role": "USER" });
@@ -282,7 +286,7 @@ async fn test_cancelling_stops_every_process_and_frees_the_queue() {
     assert_eq!(artifacts.list_by_game("first").await.unwrap().len(), 1);
 
     wait_for("the processes to stop", || async { sleeping_processes(SECONDS) == 0 }).await;
-    wait_for("the next job", || async { sleeping_processes("86402") >= 4 }).await;
+    wait_for("the next job", || async { sleeping_processes("86402") >= 5 }).await;
     let first = server.game("first").await;
     assert_eq!(first.status, GameStatus::Ready);
     assert!(has_line(&first, "Build cancelled by an administrator"));
@@ -310,7 +314,7 @@ async fn test_a_cancelled_build_does_not_come_back_after_a_restart() {
     server.game_repo.upsert(&sample_game("game")).await.unwrap();
     server.game_repo.upsert(&sample_game("waiting")).await.unwrap();
     server.enqueue("game").await;
-    wait_for("the processes of the build", || async { sleeping_processes(SECONDS) >= 4 }).await;
+    wait_for("the processes of the build", || async { sleeping_processes(SECONDS) >= 5 }).await;
     server.enqueue("waiting").await;
     assert_eq!(server.game_repo.list_jobs().await.unwrap().len(), 2);
 
@@ -475,6 +479,83 @@ async fn test_cancelling_a_build_that_waits_for_quiet_hours() {
     assert_eq!(scheduler.queue_len().await, 0);
     assert!(server.game_repo.list_jobs().await.unwrap().is_empty());
     assert!(has_line(&server.game("game").await, "Build cancelled by an administrator."));
+}
+
+struct FakeLab {
+    _tmp: TempDir,
+    state: AppState,
+    game_repo: Arc<FakeGameRepository>,
+}
+
+/// Fake repositories and simulated builds, without scheduler loops.
+fn start_fake_lab() -> FakeLab {
+    let tmp = TempDir::new().unwrap();
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let state = AppState::from_parts(
+        Arc::new(ServerConfig::for_temp_dir(tmp.path(), true).unwrap()),
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::default()),
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(FakeAiProvider::found()),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+    FakeLab { _tmp: tmp, state, game_repo }
+}
+
+#[tokio::test]
+async fn test_a_save_in_flight_cannot_undo_the_cancellation() {
+    let lab = start_fake_lab();
+    let (game_repo, scheduler) = (&lab.game_repo, &lab.state.scheduler);
+    game_repo.upsert(&sample_game("game")).await.unwrap();
+    let gate = Arc::new(Semaphore::new(0));
+    *game_repo.recompiling_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let sched = Arc::clone(scheduler);
+    let job = tokio::spawn(async move { sched.execute_build_job("game".to_string()).await });
+    wait_for("the save of the job", || async {
+        game_repo.paused_saves.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    let sched = Arc::clone(scheduler);
+    let cancelling = tokio::spawn(async move { sched.cancel_build("game").await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    gate.add_permits(100);
+    let cancelled = cancelling.await.unwrap().unwrap().unwrap();
+    assert_eq!(cancelled.status, GameStatus::Uncompiled);
+    job.await.unwrap();
+
+    let saved = game_repo.saved_statuses.lock().unwrap().clone();
+    assert_eq!(saved, [GameStatus::Recompiling, GameStatus::Uncompiled]);
+}
+
+#[tokio::test]
+async fn test_cancelling_between_the_search_and_its_build() {
+    let lab = start_fake_lab();
+    let (game_repo, scheduler) = (&lab.game_repo, &lab.state.scheduler);
+    let mut game = sample_game("game");
+    game.strategy = None;
+    game_repo.upsert(&game).await.unwrap();
+
+    // The lock is given in order: first the search stores `preparing`, and then comes the
+    // cancellation, before the search can queue the build
+    scheduler.trigger_discovery("game".to_string(), true).await.unwrap();
+    let owners = lab.state.discovery_service.lock_owners().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let sched = Arc::clone(scheduler);
+    let cancelling = tokio::spawn(async move { sched.cancel_build("game").await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(owners);
+    assert!(cancelling.await.unwrap().unwrap().is_some());
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let game = game_repo.find_by_id("game").await.unwrap().unwrap();
+    assert!(game.strategy.is_some(), "the search had ended");
+    assert_eq!(game.status, GameStatus::Uncompiled);
+    assert!(has_line(&game, "Build cancelled by an administrator."));
+    assert_eq!(scheduler.queue_len().await, 0);
+    assert!(game_repo.list_jobs().await.unwrap().is_empty());
 }
 
 #[tokio::test]

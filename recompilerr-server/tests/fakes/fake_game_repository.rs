@@ -29,6 +29,12 @@ pub struct FakeGameRepository {
     failing_upserts: Mutex<u32>,
     /// When set, saving a game as `searching` waits for one permit
     pub searching_gate: Mutex<Option<Arc<Semaphore>>>,
+    /// When set, `update_build_state` waits for one permit to save a game as `recompiling`
+    pub recompiling_gate: Mutex<Option<Arc<Semaphore>>>,
+    /// Saves that got to that gate
+    pub paused_saves: AtomicUsize,
+    /// Statuses stored by `update_build_state`, in order
+    pub saved_statuses: Mutex<Vec<GameStatus>>,
     jobs: Mutex<Vec<RecompJob>>,
 }
 
@@ -138,6 +144,12 @@ impl GameRepository for FakeGameRepository {
         {
             return Err(RepoError::Database("disk I/O error".to_string()));
         }
+        let gate = self.recompiling_gate.lock().unwrap().clone();
+        if let (Some(gate), GameStatus::Recompiling) = (gate, game.status) {
+            self.paused_saves.fetch_add(1, Ordering::SeqCst);
+            gate.acquire().await.unwrap().forget();
+        }
+        self.saved_statuses.lock().unwrap().push(game.status);
         let mut games = self.games.lock().unwrap();
         let Some(stored) = games.get_mut(&game.id) else {
             return Ok(None);

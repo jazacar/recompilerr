@@ -60,6 +60,15 @@ impl QueuedJob {
     }
 }
 
+/// Where a job for the queue comes from.
+enum JobOrigin {
+    Request,
+    /// A search that left the game in `preparing`. The job is dropped if it was cancelled meanwhile.
+    Search,
+    /// A restart. The job is already stored, and its interruptions count. With its log note.
+    Restart(String),
+}
+
 pub struct RecompScheduler {
     pub(super) config: Arc<ServerConfig>,
     pub(super) game_repo: Arc<dyn GameRepository>,
@@ -243,7 +252,7 @@ impl RecompScheduler {
             force,
             targets,
         };
-        if let Err(err) = self.push_job(job, None).await {
+        if let Err(err) = self.push_job(job, JobOrigin::Search).await {
             app_logger::error(
                 "RecompScheduler::enqueue_after_discovery",
                 &format!("could not queue {}: {}", game_id, err),
@@ -394,7 +403,7 @@ impl RecompScheduler {
             "RecompScheduler::requeue_interrupted",
             &format!("game={} {}", game_id, note),
         );
-        if let Err(err) = self.push_job(job, Some(note)).await {
+        if let Err(err) = self.push_job(job, JobOrigin::Restart(note)).await {
             app_logger::error(
                 "RecompScheduler::requeue_interrupted",
                 &format!("game={} was queued with errors: {}", game_id, err),
@@ -434,7 +443,7 @@ impl RecompScheduler {
             force,
             targets: None,
         };
-        self.push_job(job, None).await
+        self.push_job(job, JobOrigin::Request).await
     }
 
     /// Queues a build of only these platforms. The builds of the others stay as they are.
@@ -449,16 +458,15 @@ impl RecompScheduler {
             force,
             targets: Some(targets),
         };
-        self.push_job(job, None).await
+        self.push_job(job, JobOrigin::Request).await
     }
 
     /// Queues a job, or adds it to the one that the game has in the queue. If the game is being
     /// built, the new job waits for that build to end.
-    /// `recovered` is the log note of a job that is already stored, and whose interruptions count.
     async fn push_job(
         self: &Arc<Self>,
         mut job: QueuedJob,
-        recovered: Option<String>,
+        origin: JobOrigin,
     ) -> Result<Game, String> {
         let game_id = job.game_id.clone();
         let mut owners = self.discovery_service.lock_owners().await;
@@ -468,6 +476,9 @@ impl RecompScheduler {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("game {} not found", game_id))?;
+        if matches!(origin, JobOrigin::Search) && !game.status.is_working() {
+            return Ok(game);
+        }
 
         let settings = self
             .settings_repo
@@ -488,7 +499,7 @@ impl RecompScheduler {
             }
             // A cancelled job no longer has the status, so the new one is shown at once
             let running = self.running_job(&game_id).filter(|j| !j.is_released());
-            if recovered.is_none() {
+            if !matches!(origin, JobOrigin::Restart(_)) {
                 // One row per game: until the running job ends, it has to cover both
                 let mut stored = job.clone();
                 if let Some(running) = &running {
@@ -523,7 +534,7 @@ impl RecompScheduler {
             self.broadcast_server_status().await;
             return Ok(game);
         }
-        if let Some(note) = recovered {
+        if let JobOrigin::Restart(note) = origin {
             game.logs.push(JobLog::now("warn", note));
         }
 
@@ -1509,18 +1520,26 @@ impl RecompScheduler {
         const MAX_ATTEMPTS: u32 = 30;
         let mut attempt = 1;
         loop {
-            // In its own task: a cancelled job waits for it, so it cannot overwrite the new status
-            let work = self.running_job(&game.id).map(|job| job.hold());
+            // In its own task, so that it ends even if the job is cancelled, which waits for it
+            let job = self.running_job(&game.id);
+            let work = job.as_ref().map(|job| job.hold());
             let (game_repo, to_save) = (Arc::clone(&self.game_repo), game.clone());
             let save_task = tokio::spawn(async move {
                 let _work = work;
+                let _saving = match &job {
+                    Some(job) => match job.start_saving().await {
+                        Some(saving) => Some(saving),
+                        None => return Ok(None), // cancelled: the status is not of this job any more
+                    },
+                    None => None,
+                };
                 game_repo.update_build_state(&to_save).await
             });
             let result = save_task
                 .await
                 .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
             match result {
-                Ok(None) => return None, // deleted during the job
+                Ok(None) => return None, // deleted or cancelled during the job
                 Ok(Some(saved)) => {
                     let _ = self
                         .sse_tx

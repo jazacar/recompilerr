@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{Mutex, MutexGuard, OwnedRwLockReadGuard, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::scheduler::recomp_scheduler::QueuedJob;
@@ -19,6 +19,8 @@ pub(super) struct RunningJob {
     waiting_cancelled: Arc<AtomicBool>,
     /// Set once the status of a cancelled job is stored, and its stored job deleted.
     released: Arc<AtomicBool>,
+    /// Held while the job saves the game.
+    saving: Arc<Mutex<()>>,
     work: Arc<RwLock<()>>,
 }
 
@@ -30,6 +32,7 @@ impl RunningJob {
             settled: CancellationToken::new(),
             waiting_cancelled: Arc::default(),
             released: Arc::default(),
+            saving: Arc::default(),
             work: Arc::default(),
         }
     }
@@ -47,6 +50,18 @@ impl RunningJob {
     pub fn cancel(&self, with_waiting: bool) {
         self.waiting_cancelled.fetch_or(with_waiting, Ordering::SeqCst);
         self.cancel.cancel();
+    }
+
+    /// Needed to save a status of the job. Returns `None` if it is cancelled. Never wait for the
+    /// `owners` lock while holding it.
+    pub async fn start_saving(&self) -> Option<MutexGuard<'_, ()>> {
+        let saving = self.saving.lock().await;
+        (!self.cancel.is_cancelled()).then_some(saving)
+    }
+
+    /// Waits for the save in progress. A cancelled job does not start another one.
+    pub async fn wait_for_saves(&self) {
+        let _saved = self.saving.lock().await;
     }
 
     pub fn is_waiting_cancelled(&self) -> bool {

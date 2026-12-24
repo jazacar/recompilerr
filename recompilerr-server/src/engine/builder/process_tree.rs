@@ -12,7 +12,8 @@ const KILL_GRACE: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A build command with every process started from it. Build agents run their commands in new
-/// sessions, so the process group alone does not find them: an inherited variable marks them all.
+/// sessions, so the process group alone does not find them: an inherited variable marks them all. Only Linux
+/// can find them.
 pub struct ProcessTree {
     root: u32,
     marker: String,
