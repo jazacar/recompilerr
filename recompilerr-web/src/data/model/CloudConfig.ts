@@ -1,0 +1,21 @@
+import type { CloudProviderId } from './CloudProviderId';
+import type { StorageBackendMode } from './StorageBackendMode';
+
+export interface CloudConfig {
+  storage_backend: StorageBackendMode;
+  active_provider: CloudProviderId;
+  connected: boolean;
+  account_email?: string | null;
+  client_id?: string | null;
+  client_secret_set: boolean;
+  client_secret_masked?: string | null;
+  refresh_token_set: boolean;
+  zip_password_set: boolean;
+  zip_password_masked?: string | null;
+  roms_folder_id?: string | null;
+  roms_folder_name: string;
+  builds_folder_id?: string | null;
+  builds_folder_name: string;
+  exports_folder_id?: string | null;
+  exports_folder_name: string;
+}

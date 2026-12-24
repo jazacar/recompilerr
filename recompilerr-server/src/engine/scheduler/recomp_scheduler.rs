@@ -1,0 +1,1022 @@
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{Datelike, Local, Timelike, Utc, Weekday};
+use tokio::sync::{broadcast, mpsc, Mutex, Notify};
+use uuid::Uuid;
+
+use crate::config::{ServerConfig, APP_VERSION};
+use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::game::Game;
+use crate::data::model::game_status::GameStatus;
+use crate::data::model::job_log::JobLog;
+use crate::data::model::server_status::ServerStatus;
+use crate::data::model::sse_event::SseEvent;
+use crate::data::model::storage_backend_mode::StorageBackendMode;
+use crate::data::model::target_os::TargetOs;
+use crate::data::repo::artifact_repository::ArtifactRepository;
+use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::settings_repository::SettingsRepository;
+use crate::engine::ai::ai_provider::AiProvider;
+use crate::engine::ai::discovery_service::DiscoveryService;
+use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
+use crate::engine::builder::portable_packager::package_portable_zip;
+use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
+use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::util::app_logger;
+use crate::util::file_storage::compute_storage_stats;
+use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
+
+#[derive(Debug, Clone)]
+struct QueuedJob {
+    game_id: String,
+    force: bool,
+}
+
+pub struct RecompScheduler {
+    config: Arc<ServerConfig>,
+    game_repo: Arc<dyn GameRepository>,
+    artifact_repo: Arc<dyn ArtifactRepository>,
+    settings_repo: Arc<dyn SettingsRepository>,
+    cloud_registry: Arc<CloudStorageRegistry>,
+    ai_provider: Arc<dyn AiProvider>,
+    discovery_service: Arc<DiscoveryService>,
+    build_runner: Arc<dyn BuildRunner>,
+    sse_tx: broadcast::Sender<SseEvent>,
+    queue: Mutex<VecDeque<QueuedJob>>,
+    active_jobs: AtomicUsize,
+    notify: Notify,
+}
+
+impl RecompScheduler {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        config: Arc<ServerConfig>,
+        game_repo: Arc<dyn GameRepository>,
+        artifact_repo: Arc<dyn ArtifactRepository>,
+        settings_repo: Arc<dyn SettingsRepository>,
+        cloud_registry: Arc<CloudStorageRegistry>,
+        ai_provider: Arc<dyn AiProvider>,
+        discovery_service: Arc<DiscoveryService>,
+        build_runner: Arc<dyn BuildRunner>,
+        sse_tx: broadcast::Sender<SseEvent>,
+    ) -> Self {
+        Self {
+            config,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            cloud_registry,
+            ai_provider,
+            discovery_service,
+            build_runner,
+            sse_tx,
+            queue: Mutex::new(VecDeque::new()),
+            active_jobs: AtomicUsize::new(0),
+            notify: Notify::new(),
+        }
+    }
+
+    pub fn start_background_loops(self: &Arc<Self>) {
+        let worker_sched = Arc::clone(self);
+        tokio::spawn(async move {
+            worker_sched.worker_loop().await;
+        });
+
+        let periodic_sched = Arc::clone(self);
+        tokio::spawn(async move {
+            periodic_sched.periodic_check_loop().await;
+        });
+    }
+
+    pub fn notify_settings_changed(&self) {
+        self.notify.notify_waiters();
+    }
+
+    pub async fn queue_len(&self) -> usize {
+        self.queue.lock().await.len()
+    }
+
+    pub fn active_jobs_count(&self) -> usize {
+        self.active_jobs.load(Ordering::SeqCst)
+    }
+
+    pub async fn server_status(&self) -> ServerStatus {
+        let settings = self
+            .settings_repo
+            .get_settings()
+            .await
+            .unwrap_or_default();
+        let cpu_total = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        let active = self.active_jobs_count();
+        let runtime_queue = self.queue_len().await;
+        let queued_in_db = self
+            .game_repo
+            .list(None, Some("queued"), None, None)
+            .await
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let queue_count = runtime_queue.max(queued_in_db);
+
+        let (quiet_active, quiet_resume_time) =
+            is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+
+        let mode = if active > 0 {
+            "compiling".to_string()
+        } else if quiet_active {
+            "quiet".to_string()
+        } else {
+            "idle".to_string()
+        };
+
+        ServerStatus {
+            version: APP_VERSION.to_string(),
+            mode,
+            cpu_assigned: settings.cpu_assigned.min(cpu_total).max(1),
+            cpu_total,
+            concurrency: settings.concurrency.max(1),
+            queue_count,
+            active_jobs: active,
+            quiet_active,
+            quiet_resume_time,
+            runner_mode: self.build_runner.mode_name().to_string(),
+            storage: compute_storage_stats(&self.config),
+        }
+    }
+
+    pub async fn broadcast_server_status(&self) {
+        let status = self.server_status().await;
+        let _ = self.sse_tx.send(SseEvent::ServerStatus(Box::new(status)));
+    }
+
+    pub async fn trigger_discovery(
+        self: &Arc<Self>,
+        game_id: String,
+        auto_compile_after: bool,
+    ) -> Result<Game, String> {
+        let mut game = self
+            .game_repo
+            .find_by_id(&game_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("game {} not found", game_id))?;
+
+        game.status = GameStatus::Searching;
+        game.progress = 10;
+        game.progress_label = Some("Searching projects...".to_string());
+        game.phase_index = 1;
+        game.updated_at = Utc::now().to_rfc3339();
+        let saved = self.game_repo.upsert(&game).await.map_err(|e| e.to_string())?;
+        let _ = self
+            .sse_tx
+            .send(SseEvent::GameUpdated(Box::new(saved.clone())));
+
+        let sched = Arc::clone(self);
+        tokio::spawn(async move {
+            match sched.discovery_service.run_discovery(&game_id).await {
+                Ok((_, true)) if auto_compile_after => {
+                    let _ = sched.enqueue_recompile(game_id, true).await;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    app_logger::error(
+                        "RecompScheduler::trigger_discovery",
+                        &format!("discovery failed for {}: {}", game_id, err),
+                    );
+                }
+            }
+        });
+
+        Ok(saved)
+    }
+
+    pub async fn enqueue_recompile(
+        self: &Arc<Self>,
+        game_id: String,
+        force: bool,
+    ) -> Result<Game, String> {
+        let mut game = self
+            .game_repo
+            .find_by_id(&game_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("game {} not found", game_id))?;
+
+        let settings = self
+            .settings_repo
+            .get_settings()
+            .await
+            .unwrap_or_default();
+        let (quiet_active, resume_time) =
+            is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+
+        let pos = {
+            let mut q = self.queue.lock().await;
+            if let Some(existing) = q.iter_mut().find(|j| j.game_id == game_id) {
+                existing.force = existing.force || force;
+            } else {
+                q.push_back(QueuedJob {
+                    game_id: game_id.clone(),
+                    force,
+                });
+            }
+            q.len() as u32
+        };
+
+        game.status = GameStatus::Queued;
+        game.progress = 0;
+        game.queue_position = Some(pos);
+        game.phase_index = 2;
+        game.error_diagnosis = None;
+        game.progress_label = if quiet_active && !force {
+            Some(format!(
+                "Paused during quiet hours (until {})",
+                resume_time.as_deref().unwrap_or("end")
+            ))
+        } else {
+            Some(format!("Queued (#{})", pos))
+        };
+        game.updated_at = Utc::now().to_rfc3339();
+        game.logs.push(JobLog::now(
+            "info",
+            if quiet_active && !force {
+                format!(
+                    "[Scheduler] Job #{} queued. Deferred due to active quiet hours (resumes {}).",
+                    pos,
+                    resume_time.as_deref().unwrap_or("later")
+                )
+            } else {
+                format!("[Scheduler] Job #{} queued for recompilation.", pos)
+            },
+        ));
+
+        let saved = self.game_repo.upsert(&game).await.map_err(|e| e.to_string())?;
+        let _ = self
+            .sse_tx
+            .send(SseEvent::GameUpdated(Box::new(saved.clone())));
+        self.broadcast_server_status().await;
+        self.notify.notify_waiters();
+        Ok(saved)
+    }
+
+    async fn worker_loop(self: Arc<Self>) {
+        loop {
+            self.try_dispatch_next().await;
+            tokio::select! {
+                _ = self.notify.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+            }
+        }
+    }
+
+    async fn try_dispatch_next(self: &Arc<Self>) {
+        let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let max_concurrency = settings.concurrency.max(1) as usize;
+        let (quiet_active, _) = is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+
+        loop {
+            let active = self.active_jobs.load(Ordering::SeqCst);
+            if active >= max_concurrency {
+                break;
+            }
+
+            let next_job = {
+                let mut q = self.queue.lock().await;
+                let candidate_idx = q
+                    .iter()
+                    .position(|job| !quiet_active || job.force);
+                candidate_idx.and_then(|idx| q.remove(idx))
+            };
+
+            let Some(job) = next_job else {
+                break;
+            };
+
+            self.active_jobs.fetch_add(1, Ordering::SeqCst);
+            let sched = Arc::clone(self);
+            tokio::spawn(async move {
+                sched.execute_build_job(job.game_id).await;
+                sched.active_jobs.fetch_sub(1, Ordering::SeqCst);
+                sched.broadcast_server_status().await;
+                sched.notify.notify_waiters();
+            });
+        }
+    }
+
+    pub async fn execute_build_job(&self, game_id: String) {
+        let Some(mut game) = self.game_repo.find_by_id(&game_id).await.ok().flatten() else {
+            return;
+        };
+
+        // Ensure discovery/strategy exists before building
+        if game.repo.is_none() || game.strategy.is_none() {
+            match self.discovery_service.run_discovery(&game_id).await {
+                Ok((updated, true)) => {
+                    game = updated;
+                }
+                Ok((_, false)) => {
+                    app_logger::info(
+                        "RecompScheduler::execute_build_job",
+                        &format!("no project found for {}; skipping build", game_id),
+                    );
+                    return;
+                }
+                Err(e) => {
+                    self.mark_job_failed(&mut game, e).await;
+                    return;
+                }
+            }
+        }
+
+        let mut settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let cpu_total = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        let cpu_cores = settings.cpu_assigned.min(cpu_total).max(1);
+
+        // Prepare ROM for compilation: download temporarily if stored in Cloud, and decrypt
+        // temporarily if password-protected so build tools / OpenCode can inspect it seamlessly.
+        let mut temp_rom_cleanup: Vec<PathBuf> = Vec::new();
+        let job_work_dir = self.config.work_dir.join(&game.id);
+        let effective_rom_path: Option<PathBuf> = match game.rom_path.as_deref() {
+            Some(raw_path) if !raw_path.trim().is_empty() => {
+                if let Some((provider_id, file_id)) = parse_cloud_uri(raw_path) {
+                    let Some(provider) = self.cloud_registry.get(provider_id) else {
+                        self.mark_job_failed(
+                            &mut game,
+                            format!("proveedor cloud '{}' no disponible", provider_id),
+                        )
+                        .await;
+                        return;
+                    };
+                    let creds = match CloudStorageRegistry::credentials_from_config(&settings.cloud)
+                    {
+                        Ok(c) => c,
+                        Err(e) => {
+                            self.mark_job_failed(&mut game, e).await;
+                            return;
+                        }
+                    };
+                    let tmp_cloud_rom = job_work_dir.join("rom_cloud_tmp.zip");
+                    game.logs.push(JobLog::now(
+                        "info",
+                        format!(
+                            "[Cloud] Descargando ROM temporal desde {} para compilar...",
+                            provider.name()
+                        ),
+                    ));
+                    if let Ok(saved) = self.game_repo.upsert(&game).await {
+                        game = saved;
+                        let _ = self
+                            .sse_tx
+                            .send(SseEvent::GameUpdated(Box::new(game.clone())));
+                    }
+                    if let Err(err) = provider
+                        .download_file_to_path(&creds, &file_id, &tmp_cloud_rom)
+                        .await
+                    {
+                        self.mark_job_failed(&mut game, err).await;
+                        return;
+                    }
+                    temp_rom_cleanup.push(tmp_cloud_rom.clone());
+                    Some(tmp_cloud_rom)
+                } else {
+                    Some(PathBuf::from(raw_path))
+                }
+            }
+            _ => None,
+        };
+
+        let resolved_rom_for_build = match effective_rom_path {
+            Some(ref p) if p.exists() && is_zip_encrypted(p).unwrap_or(false) => {
+                let Some(pw) = settings
+                    .cloud
+                    .zip_password_raw
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                else {
+                    for f in &temp_rom_cleanup {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    self.mark_job_failed(
+                        &mut game,
+                        "La ROM está cifrada con contraseña pero no hay contraseña ZIP configurada en Ajustes → Nube y Drive."
+                            .to_string(),
+                    )
+                    .await;
+                    return;
+                };
+                let plain_tmp = job_work_dir.join("rom_build_plain.zip");
+                let src_clone = p.clone();
+                let dst_clone = plain_tmp.clone();
+                let dec_res = tokio::task::spawn_blocking(move || {
+                    decrypt_zip_to_plain_streaming(&src_clone, &dst_clone, &pw)
+                })
+                .await
+                .map_err(|e| format!("decrypt task failed: {}", e))
+                .and_then(|r| r);
+                if let Err(err) = dec_res {
+                    for f in &temp_rom_cleanup {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    let _ = std::fs::remove_file(&plain_tmp);
+                    self.mark_job_failed(&mut game, err).await;
+                    return;
+                }
+                temp_rom_cleanup.push(plain_tmp.clone());
+                Some(plain_tmp)
+            }
+            other => other,
+        };
+
+        game.status = GameStatus::Recompiling;
+        game.progress = 10;
+        game.progress_label = Some("Compiling · 10%".to_string());
+        game.phase_index = 3;
+        game.queue_position = None;
+        game.error_diagnosis = None;
+        game.updated_at = Utc::now().to_rfc3339();
+        game.logs.push(JobLog::now(
+            "info",
+            format!(
+                "[Scheduler] Allocated {}/{} CPU cores ({} runner).",
+                cpu_cores,
+                cpu_total,
+                self.build_runner.mode_name()
+            ),
+        ));
+
+        if let Ok(saved) = self.game_repo.upsert(&game).await {
+            game = saved;
+            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game.clone())));
+        }
+        self.broadcast_server_status().await;
+
+        let mut target_oses = settings.target_os.enabled_targets();
+        if target_oses.is_empty() {
+            target_oses.push(TargetOs::Windows);
+        }
+
+        let commit_hash = game
+            .repo
+            .as_ref()
+            .map(|r| r.commit_hash.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "local01".to_string());
+        let version = game
+            .repo
+            .as_ref()
+            .map(|r| r.version.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "v1.0.0".to_string());
+
+        let total_targets = target_oses.len();
+        let mut succeeded_targets = 0usize;
+        let mut target_failures: Vec<String> = Vec::new();
+
+        for (target_idx, target_os) in target_oses.into_iter().enumerate() {
+            if total_targets > 1 {
+                game.logs.push(JobLog::now(
+                    "info",
+                    format!(
+                        "[Scheduler] [{}/{}] Iniciando compilación para {}.",
+                        target_idx + 1,
+                        total_targets,
+                        target_os.display_name()
+                    ),
+                ));
+                trim_logs(&mut game.logs, 500);
+                if let Ok(saved) = self.game_repo.upsert(&game).await {
+                    game = saved;
+                    let _ = self
+                        .sse_tx
+                        .send(SseEvent::GameUpdated(Box::new(game.clone())));
+                }
+            }
+
+            let (prog_tx, mut prog_rx) = mpsc::channel::<BuildProgress>(256);
+            let game_repo_prog = Arc::clone(&self.game_repo);
+            let sse_prog = self.sse_tx.clone();
+            let gid_prog = game.id.clone();
+            let target_short = target_os.short_label();
+
+            let progress_task = tokio::spawn(async move {
+                while let Some(ev) = prog_rx.recv().await {
+                    if let Ok(Some(mut current)) = game_repo_prog.find_by_id(&gid_prog).await {
+                        let scaled_progress = if total_targets > 1 {
+                            let base = (target_idx as u32 * 100) / total_targets as u32;
+                            let span = 100 / total_targets as u32;
+                            (base + (ev.progress as u32 * span) / 100).min(99) as u8
+                        } else {
+                            ev.progress
+                        };
+                        current.progress = scaled_progress;
+                        current.phase_index = ev.phase_index;
+                        current.progress_label = Some(if total_targets > 1 {
+                            format!(
+                                "[{}/{} {}] {}",
+                                target_idx + 1,
+                                total_targets,
+                                target_short,
+                                ev.label
+                            )
+                        } else {
+                            ev.label
+                        });
+                        current.updated_at = Utc::now().to_rfc3339();
+                        if let Some(log) = ev.log {
+                            current.logs.push(log);
+                            trim_logs(&mut current.logs, 500);
+                        }
+                        if let Ok(saved) = game_repo_prog.upsert(&current).await {
+                            let _ = sse_prog.send(SseEvent::GameUpdated(Box::new(saved)));
+                        }
+                    }
+                }
+            });
+
+            let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
+            let effective_model = if settings.opencode_model.trim().is_empty() {
+                self.config.opencode_model.clone()
+            } else {
+                settings.opencode_model.clone()
+            };
+            let req = BuildRequest {
+                game_id: game.id.clone(),
+                game_title: game.title.clone(),
+                title_id: game.title_id.clone(),
+                repo_url: game.repo.as_ref().map(|r| r.url.clone()),
+                commit_hash: commit_hash.clone(),
+                version: version.clone(),
+                strategy: game.strategy.clone(),
+                rom_path: resolved_rom_for_build.clone(),
+                keys_dir: keys_dir.exists().then_some(keys_dir),
+                work_dir: self.config.work_dir.clone(),
+                opencode_home: self.config.opencode_home_dir(),
+                opencode_token: settings.opencode_token_raw.clone(),
+                opencode_model: effective_model,
+                github_token: settings.github_token_raw.clone(),
+                target_os,
+                cpu_cores,
+                simulate: self.config.simulate_pipeline,
+            };
+
+            let build_res = self.build_runner.run_build(req, prog_tx).await;
+            let _ = progress_task.await;
+
+            // Reload latest game after progress updates
+            if let Ok(Some(reloaded)) = self.game_repo.find_by_id(&game.id).await {
+                game = reloaded;
+            }
+
+            let output = match build_res {
+                Ok(out) => out,
+                Err(err) => {
+                    game.logs.push(JobLog::now(
+                        "error",
+                        format!("[Build/{}] Error: {}", target_os.short_label(), err),
+                    ));
+                    trim_logs(&mut game.logs, 500);
+                    target_failures.push(format!("{}: {}", target_os.display_name(), err));
+                    continue;
+                }
+            };
+
+            let use_cloud_primary = settings.cloud.storage_backend == StorageBackendMode::Cloud
+                && settings.cloud.connected;
+
+            let (final_file_name, final_file_path, final_size_bytes, final_sha256) =
+                if use_cloud_primary {
+                    let Some(zip_pw) = settings
+                        .cloud
+                        .zip_password_raw
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                    else {
+                        for f in &temp_rom_cleanup {
+                            let _ = std::fs::remove_file(f);
+                        }
+                        self.mark_job_failed(
+                            &mut game,
+                            "El almacenamiento principal está en la Nube pero falta la contraseña ZIP (AES-256) en Ajustes → Nube y Drive."
+                                .to_string(),
+                        )
+                        .await;
+                        return;
+                    };
+
+                    let tmp_pkg_dir = job_work_dir.join("cloud_pkg_tmp");
+                    let packaged = match package_portable_zip(
+                        &game.id,
+                        &game.title,
+                        &game.title_id,
+                        &version,
+                        &commit_hash,
+                        target_os,
+                        output.staged_dir.as_deref(),
+                        &tmp_pkg_dir,
+                        self.config.simulate_pipeline,
+                        Some(&zip_pw),
+                    ) {
+                        Ok(pkg) => pkg,
+                        Err(err) => {
+                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            self.mark_job_failed(&mut game, err).await;
+                            return;
+                        }
+                    };
+
+                    let provider_id = settings.cloud.active_provider;
+                    let Some(provider) = self.cloud_registry.get(provider_id) else {
+                        let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                        for f in &temp_rom_cleanup {
+                            let _ = std::fs::remove_file(f);
+                        }
+                        self.mark_job_failed(
+                            &mut game,
+                            format!("proveedor cloud '{}' no disponible", provider_id),
+                        )
+                        .await;
+                        return;
+                    };
+                    let creds = match CloudStorageRegistry::credentials_from_config(&settings.cloud)
+                    {
+                        Ok(c) => c,
+                        Err(err) => {
+                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            self.mark_job_failed(&mut game, err).await;
+                            return;
+                        }
+                    };
+
+                    let builds_folder_id = match settings.cloud.builds_folder_id.clone() {
+                        Some(fid) if !fid.is_empty() => fid,
+                        _ => match provider
+                            .ensure_folder_path(&creds, &settings.cloud.builds_folder_name)
+                            .await
+                        {
+                            Ok(fid) => {
+                                settings.cloud.builds_folder_id = Some(fid.clone());
+                                let _ = self.settings_repo.save_settings(&settings).await;
+                                fid
+                            }
+                            Err(err) => {
+                                let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                                for f in &temp_rom_cleanup {
+                                    let _ = std::fs::remove_file(f);
+                                }
+                                self.mark_job_failed(&mut game, err).await;
+                                return;
+                            }
+                        },
+                    };
+
+                    let uploaded = match provider
+                        .upload_file_streaming(
+                            &creds,
+                            &packaged.file_path,
+                            &packaged.file_name,
+                            &builds_folder_id,
+                        )
+                        .await
+                    {
+                        Ok(u) => u,
+                        Err(err) => {
+                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            self.mark_job_failed(&mut game, err).await;
+                            return;
+                        }
+                    };
+
+                    // Remove temporary packaged zip so nothing stays on local disk!
+                    let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                    if let Some(staged) = output.staged_dir.as_deref() {
+                        let _ = std::fs::remove_dir_all(staged);
+                    }
+
+                    (
+                        packaged.file_name,
+                        format_cloud_uri(provider_id, &uploaded.file_id),
+                        packaged.size_bytes,
+                        packaged.sha256,
+                    )
+                } else {
+                    let packaged = match package_portable_zip(
+                        &game.id,
+                        &game.title,
+                        &game.title_id,
+                        &version,
+                        &commit_hash,
+                        target_os,
+                        output.staged_dir.as_deref(),
+                        &self.config.builds_dir,
+                        self.config.simulate_pipeline,
+                        None,
+                    ) {
+                        Ok(pkg) => pkg,
+                        Err(err) => {
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            self.mark_job_failed(&mut game, err).await;
+                            return;
+                        }
+                    };
+                    (
+                        packaged.file_name,
+                        packaged.file_path.to_string_lossy().to_string(),
+                        packaged.size_bytes,
+                        packaged.sha256,
+                    )
+                };
+
+            let now_iso = Utc::now().to_rfc3339();
+            let artifact = BuildArtifact {
+                id: format!("art-{}", Uuid::new_v4().simple()),
+                game_id: game.id.clone(),
+                version: version.clone(),
+                commit_hash: commit_hash.clone(),
+                target_os,
+                file_name: final_file_name.clone(),
+                file_path: final_file_path.clone(),
+                size_bytes: final_size_bytes,
+                sha256: final_sha256.clone(),
+                is_current: true,
+                created_at: now_iso.clone(),
+            };
+
+            if let Err(err) = self.artifact_repo.insert_and_mark_current(&artifact).await {
+                for f in &temp_rom_cleanup {
+                    let _ = std::fs::remove_file(f);
+                }
+                self.mark_job_failed(&mut game, err.to_string()).await;
+                return;
+            }
+
+            if let Ok(pruned) = self
+                .artifact_repo
+                .enforce_retention(&game.id, &settings.retention)
+                .await
+            {
+                for old in pruned {
+                    if let Some((pid, fid)) = parse_cloud_uri(&old.file_path) {
+                        if let (Some(prov), Ok(creds)) = (
+                            self.cloud_registry.get(pid),
+                            CloudStorageRegistry::credentials_from_config(&settings.cloud),
+                        ) {
+                            let _ = prov.delete_file(&creds, &fid).await;
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&old.file_path);
+                    }
+                }
+            }
+
+            game.os_ready.set_os(target_os, true);
+            succeeded_targets += 1;
+            game.has_build = true;
+            game.latest_build_size_bytes = final_size_bytes;
+            game.latest_build_at = Some(now_iso);
+            game.logs.push(JobLog::now(
+                "ok",
+                format!(
+                    "[Packager/{}] Created {} ({} bytes{}). SHA-256 {}.",
+                    target_os.short_label(),
+                    final_file_name,
+                    final_size_bytes,
+                    if use_cloud_primary {
+                        ", AES-256 -> Cloud"
+                    } else {
+                        ""
+                    },
+                    &final_sha256[..12.min(final_sha256.len())]
+                ),
+            ));
+            trim_logs(&mut game.logs, 500);
+        }
+
+        // Always remove temporary downloaded/decrypted ROM caches once compilation ends
+        for f in &temp_rom_cleanup {
+            let _ = std::fs::remove_file(f);
+        }
+
+        if succeeded_targets == 0 {
+            let combined_err = if target_failures.is_empty() {
+                "La compilación terminó sin generar artefactos.".to_string()
+            } else {
+                target_failures.join(" | ")
+            };
+            self.mark_job_failed(&mut game, combined_err).await;
+            return;
+        }
+
+        game.status = GameStatus::Ready;
+        game.progress = 100;
+        game.progress_label = None;
+        game.phase_index = 5;
+        game.queue_position = None;
+        game.update_summary = None;
+        game.error_diagnosis = if target_failures.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Compilación parcial completada ({}/{} plataformas listas). Fallos: {}",
+                succeeded_targets,
+                total_targets,
+                target_failures.join(" · ")
+            ))
+        };
+        game.updated_at = Utc::now().to_rfc3339();
+
+        if let Ok(final_game) = self.game_repo.upsert(&game).await {
+            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(final_game)));
+        }
+        app_logger::info(
+            "RecompScheduler::execute_build_job",
+            &format!("build completed cleanly for game={}", game.id),
+        );
+    }
+
+    async fn mark_job_failed(&self, game: &mut Game, err_msg: String) {
+        app_logger::error(
+            "RecompScheduler::mark_job_failed",
+            &format!("game={} failed: {}", game.id, err_msg),
+        );
+        game.logs.push(JobLog::now(
+            "error",
+            format!("[Build] Error: {}", err_msg),
+        ));
+        trim_logs(&mut game.logs, 500);
+        let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let effective_model = if settings.opencode_model.trim().is_empty() {
+            self.config.opencode_model.as_str()
+        } else {
+            settings.opencode_model.as_str()
+        };
+        let diagnosis = self
+            .ai_provider
+            .diagnose_error(
+                game,
+                &game.logs,
+                settings.opencode_token_raw.as_deref(),
+                Some(effective_model),
+            )
+            .await;
+
+        game.status = GameStatus::Failed;
+        game.progress_label = Some("Build failed".to_string());
+        game.queue_position = None;
+        game.error_diagnosis = Some(diagnosis);
+        game.updated_at = Utc::now().to_rfc3339();
+
+        if let Ok(saved) = self.game_repo.upsert(game).await {
+            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(saved)));
+        }
+    }
+
+    async fn periodic_check_loop(self: Arc<Self>) {
+        // Periodic background check respecting configured cadence (daily/weekly/biweekly/manual)
+        loop {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+            let interval_days: i64 = match settings.check_frequency.as_str() {
+                "daily" => 1,
+                "weekly" => 7,
+                "biweekly" => 14,
+                _ => continue,
+            };
+            let (quiet_active, _) =
+                is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+            if quiet_active {
+                continue;
+            }
+
+            let Ok(games) = self.game_repo.list(None, None, None, None).await else {
+                continue;
+            };
+            let cutoff = Utc::now() - chrono::Duration::days(interval_days);
+            for game in games {
+                if !matches!(game.status, GameStatus::Ready | GameStatus::NoProjectFound) {
+                    continue;
+                }
+                let due = game
+                    .repo
+                    .as_ref()
+                    .and_then(|r| r.last_check_at.as_deref())
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&Utc) < cutoff)
+                    .unwrap_or(false);
+
+                if due {
+                    let _ = self
+                        .discovery_service
+                        .run_discovery(&game.id)
+                        .await;
+                }
+            }
+        }
+    }
+}
+
+fn trim_logs(logs: &mut Vec<JobLog>, max_entries: usize) {
+    if logs.len() > max_entries {
+        let excess = logs.len() - max_entries;
+        logs.drain(0..excess);
+    }
+}
+
+pub fn is_in_blackout_now(enabled: bool, rules: &[BlackoutWindow]) -> (bool, Option<String>) {
+    let now = Local::now();
+    let minutes = now.hour() * 60 + now.minute();
+    is_in_blackout_at(now.weekday(), minutes, enabled, rules)
+}
+
+pub fn is_in_blackout_at(
+    weekday: Weekday,
+    minutes_since_midnight: u32,
+    enabled: bool,
+    rules: &[BlackoutWindow],
+) -> (bool, Option<String>) {
+    if !enabled || rules.is_empty() {
+        return (false, None);
+    }
+
+    let prev_day = weekday.pred();
+
+    for rule in rules {
+        let (Some(start), Some(end)) = (parse_hhmm(&rule.start), parse_hhmm(&rule.end)) else {
+            continue;
+        };
+
+        if start == end {
+            continue;
+        }
+
+        if start < end {
+            // Standard daytime range, e.g. 09:00 -> 23:00
+            if rule_matches_weekday(&rule.days, weekday)
+                && minutes_since_midnight >= start
+                && minutes_since_midnight < end
+            {
+                return (true, Some(rule.end.clone()));
+            }
+        } else {
+            // Overnight range, e.g. 22:00 -> 06:00
+            let after_start_today =
+                rule_matches_weekday(&rule.days, weekday) && minutes_since_midnight >= start;
+            let before_end_from_yesterday =
+                rule_matches_weekday(&rule.days, prev_day) && minutes_since_midnight < end;
+            if after_start_today || before_end_from_yesterday {
+                return (true, Some(rule.end.clone()));
+            }
+        }
+    }
+
+    (false, None)
+}
+
+fn parse_hhmm(raw: &str) -> Option<u32> {
+    let mut parts = raw.trim().split(':');
+    let h: u32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || h > 23 || m > 59 {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
+fn rule_matches_weekday(days: &[String], weekday: Weekday) -> bool {
+    days.iter().any(|d| parse_day_code(d) == Some(weekday))
+}
+
+fn parse_day_code(code: &str) -> Option<Weekday> {
+    match code.trim().to_uppercase().as_str() {
+        "L" | "LU" | "LUN" | "MON" | "MO" => Some(Weekday::Mon),
+        "M" | "MA" | "MAR" | "TUE" | "TU" => Some(Weekday::Tue),
+        "X" | "MI" | "MIE" | "WED" | "WE" => Some(Weekday::Wed),
+        "J" | "JU" | "JUE" | "THU" | "TH" => Some(Weekday::Thu),
+        "V" | "VI" | "VIE" | "FRI" | "FR" => Some(Weekday::Fri),
+        "S" | "SA" | "SAB" | "SAT" => Some(Weekday::Sat),
+        "D" | "DO" | "DOM" | "SUN" | "SU" => Some(Weekday::Sun),
+        _ => None,
+    }
+}

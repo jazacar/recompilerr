@@ -1,0 +1,168 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tokio::sync::{broadcast, RwLock};
+
+use crate::config::ServerConfig;
+use crate::data::local::database::init_database;
+use crate::data::model::sse_event::SseEvent;
+use crate::data::model::upload_session::UploadSession;
+use crate::data::repo::artifact_repository::ArtifactRepository;
+use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
+use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::game_repository_impl::GameRepositoryImpl;
+use crate::data::repo::settings_repository::SettingsRepository;
+use crate::data::repo::settings_repository_impl::SettingsRepositoryImpl;
+use crate::data::repo::user_repository::UserRepository;
+use crate::data::repo::user_repository_impl::UserRepositoryImpl;
+use crate::engine::ai::ai_provider::AiProvider;
+use crate::engine::ai::discovery_service::DiscoveryService;
+use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::engine::builder::build_runner::{create_build_runner, BuildRunner};
+use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::engine::console::console_registry::ConsoleRegistry;
+use crate::engine::cover::cover_fetcher::CoverFetcher;
+use crate::engine::scheduler::recomp_scheduler::RecompScheduler;
+use crate::seed::maybe_seed_demo_data;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<ServerConfig>,
+    pub user_repo: Arc<dyn UserRepository>,
+    pub game_repo: Arc<dyn GameRepository>,
+    pub artifact_repo: Arc<dyn ArtifactRepository>,
+    pub settings_repo: Arc<dyn SettingsRepository>,
+    pub console_registry: Arc<ConsoleRegistry>,
+    pub cloud_registry: Arc<CloudStorageRegistry>,
+    pub ai_provider: Arc<dyn AiProvider>,
+    pub discovery_service: Arc<DiscoveryService>,
+    pub cover_fetcher: Arc<CoverFetcher>,
+    pub build_runner: Arc<dyn BuildRunner>,
+    pub scheduler: Arc<RecompScheduler>,
+    pub upload_sessions: Arc<RwLock<HashMap<String, UploadSession>>>,
+    pub sse_tx: broadcast::Sender<SseEvent>,
+}
+
+impl AppState {
+    pub async fn from_config(config: ServerConfig) -> Result<Self, String> {
+        let pool = init_database(&config.db_path()).await?;
+
+        let user_repo: Arc<dyn UserRepository> = Arc::new(UserRepositoryImpl::new(pool.clone()));
+        let game_repo: Arc<dyn GameRepository> = Arc::new(GameRepositoryImpl::new(pool.clone()));
+        let artifact_repo: Arc<dyn ArtifactRepository> =
+            Arc::new(ArtifactRepositoryImpl::new(pool.clone()));
+        let settings_repo: Arc<dyn SettingsRepository> =
+            Arc::new(SettingsRepositoryImpl::new(pool.clone()));
+
+        let console_registry = Arc::new(ConsoleRegistry::new_default());
+        let cloud_registry = Arc::new(CloudStorageRegistry::new_default());
+        let ai_provider: Arc<dyn AiProvider> = Arc::new(OpenCodeProvider::with_config(
+            config.opencode_home_dir(),
+            config.opencode_model.clone(),
+            config.simulate_pipeline,
+        ));
+        let build_runner = create_build_runner(&config.build_runner);
+
+        let state = Self::from_parts_with_cloud(
+            Arc::new(config),
+            user_repo,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            console_registry,
+            cloud_registry,
+            ai_provider,
+            build_runner,
+        );
+
+        if state.config.demo_seed {
+            maybe_seed_demo_data(&state).await?;
+        }
+
+        state.scheduler.start_background_loops();
+        state.cover_fetcher.spawn_backfill_missing_covers();
+        Ok(state)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        config: Arc<ServerConfig>,
+        user_repo: Arc<dyn UserRepository>,
+        game_repo: Arc<dyn GameRepository>,
+        artifact_repo: Arc<dyn ArtifactRepository>,
+        settings_repo: Arc<dyn SettingsRepository>,
+        console_registry: Arc<ConsoleRegistry>,
+        ai_provider: Arc<dyn AiProvider>,
+        build_runner: Arc<dyn BuildRunner>,
+    ) -> Self {
+        Self::from_parts_with_cloud(
+            config,
+            user_repo,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            console_registry,
+            Arc::new(CloudStorageRegistry::new_default()),
+            ai_provider,
+            build_runner,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_with_cloud(
+        config: Arc<ServerConfig>,
+        user_repo: Arc<dyn UserRepository>,
+        game_repo: Arc<dyn GameRepository>,
+        artifact_repo: Arc<dyn ArtifactRepository>,
+        settings_repo: Arc<dyn SettingsRepository>,
+        console_registry: Arc<ConsoleRegistry>,
+        cloud_registry: Arc<CloudStorageRegistry>,
+        ai_provider: Arc<dyn AiProvider>,
+        build_runner: Arc<dyn BuildRunner>,
+    ) -> Self {
+        let (sse_tx, _) = broadcast::channel(256);
+
+        let discovery_service = Arc::new(DiscoveryService::new(
+            Arc::clone(&config),
+            Arc::clone(&game_repo),
+            Arc::clone(&settings_repo),
+            Arc::clone(&ai_provider),
+            sse_tx.clone(),
+        ));
+
+        let cover_fetcher = Arc::new(CoverFetcher::new(
+            Arc::clone(&config),
+            Arc::clone(&game_repo),
+            sse_tx.clone(),
+        ));
+
+        let scheduler = Arc::new(RecompScheduler::new(
+            Arc::clone(&config),
+            Arc::clone(&game_repo),
+            Arc::clone(&artifact_repo),
+            Arc::clone(&settings_repo),
+            Arc::clone(&cloud_registry),
+            Arc::clone(&ai_provider),
+            Arc::clone(&discovery_service),
+            Arc::clone(&build_runner),
+            sse_tx.clone(),
+        ));
+
+        Self {
+            config,
+            user_repo,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            console_registry,
+            cloud_registry,
+            ai_provider,
+            discovery_service,
+            cover_fetcher,
+            build_runner,
+            scheduler,
+            upload_sessions: Arc::new(RwLock::new(HashMap::new())),
+            sse_tx,
+        }
+    }
+}

@@ -1,0 +1,285 @@
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+use utoipa::OpenApi;
+
+use crate::api::error::ErrorBody;
+use crate::api::handlers::{
+    auth_handler, cloud_handler, consoles_handler, downloads_handler, events_handler,
+    games_handler, settings_handler, upload_handler, users_handler,
+};
+use crate::data::model::app_settings::AppSettings;
+use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::cloud_config::CloudConfig;
+use crate::data::model::cloud_export_result::CloudExportResult;
+use crate::data::model::cloud_file_entry::CloudFileEntry;
+use crate::data::model::cloud_provider_id::CloudProviderId;
+use crate::data::model::cloud_provider_info::CloudProviderInfo;
+use crate::data::model::console_id::ConsoleId;
+use crate::data::model::console_info::ConsoleInfo;
+use crate::data::model::game::Game;
+use crate::data::model::game_repo_info::GameRepoInfo;
+use crate::data::model::game_status::GameStatus;
+use crate::data::model::job_log::JobLog;
+use crate::data::model::opencode_local_stats::OpenCodeLocalStats;
+use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
+use crate::data::model::opencode_quota_window::OpenCodeQuotaWindow;
+use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use crate::data::model::server_status::ServerStatus;
+use crate::data::model::storage_backend_mode::StorageBackendMode;
+use crate::data::model::storage_stats::StorageStats;
+use crate::data::model::target_os::TargetOs;
+use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::model::upload_session::UploadSession;
+use crate::data::model::user::User;
+use crate::data::model::user_role::UserRole;
+use crate::di::app_state::AppState;
+use crate::engine::ai::ai_provider::AiConnectionTest;
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "Recompilerr API",
+        description = "Self-hosted static recompilation server REST & SSE API"
+    ),
+    paths(
+        auth_handler::health,
+        auth_handler::auth_status,
+        auth_handler::setup,
+        auth_handler::login,
+        auth_handler::me,
+        auth_handler::change_password,
+        users_handler::list_users,
+        users_handler::create_user,
+        users_handler::update_user,
+        users_handler::delete_user,
+        consoles_handler::list_consoles,
+        consoles_handler::upload_console_keys,
+        games_handler::list_games,
+        games_handler::get_game,
+        games_handler::update_game,
+        games_handler::upload_cover,
+        games_handler::fetch_online_cover,
+        games_handler::get_cover,
+        games_handler::delete_game,
+        games_handler::search_game_projects,
+        games_handler::recompile_game,
+        downloads_handler::download_build,
+        upload_handler::create_upload,
+        upload_handler::upload_chunk,
+        upload_handler::complete_upload,
+        upload_handler::cancel_upload,
+        settings_handler::get_server_status,
+        settings_handler::get_settings,
+        settings_handler::update_settings,
+        settings_handler::list_opencode_models,
+        settings_handler::get_opencode_usage,
+        settings_handler::test_opencode,
+        cloud_handler::list_cloud_providers,
+        cloud_handler::start_cloud_oauth,
+        cloud_handler::exchange_cloud_oauth,
+        cloud_handler::test_cloud_connection,
+        cloud_handler::disconnect_cloud,
+        cloud_handler::list_cloud_files,
+        cloud_handler::import_rom_from_cloud,
+        cloud_handler::export_build_to_cloud,
+        events_handler::sse_events,
+    ),
+    components(schemas(
+        ErrorBody,
+        User,
+        UserRole,
+        ConsoleId,
+        ConsoleInfo,
+        GameStatus,
+        TargetOs,
+        TargetOsFlags,
+        BuildArtifact,
+        GameRepoInfo,
+        BuildStrategy,
+        JobLog,
+        Game,
+        BlackoutWindow,
+        AppSettings,
+        CloudProviderId,
+        StorageBackendMode,
+        CloudConfig,
+        CloudProviderInfo,
+        CloudFileEntry,
+        CloudExportResult,
+        OpenCodeModelsResponse,
+        OpenCodeQuotaWindow,
+        OpenCodeLocalStats,
+        OpenCodeUsageResponse,
+        StorageStats,
+        ServerStatus,
+        UploadSession,
+        AiConnectionTest,
+        auth_handler::HealthResponse,
+        auth_handler::AuthStatusResponse,
+        auth_handler::SetupRequest,
+        auth_handler::LoginRequest,
+        auth_handler::AuthResponse,
+        auth_handler::ChangePasswordRequest,
+        auth_handler::OkResponse,
+        users_handler::CreateUserRequest,
+        users_handler::UpdateUserRequest,
+        users_handler::DeletedResponse,
+        consoles_handler::VerifyKeysJsonRequest,
+        games_handler::UpdateGameRequest,
+        games_handler::RecompileRequest,
+        games_handler::GameDeletedResponse,
+        upload_handler::CreateUploadRequest,
+        upload_handler::CancelUploadResponse,
+        settings_handler::UpdateSettingsRequest,
+        settings_handler::TestOpenCodeRequest,
+        cloud_handler::CloudStatusResponse,
+        cloud_handler::CloudOAuthStartRequest,
+        cloud_handler::CloudOAuthStartResponse,
+        cloud_handler::CloudOAuthExchangeRequest,
+        cloud_handler::CloudTestResponse,
+        cloud_handler::CloudImportRomRequest,
+        cloud_handler::CloudExportBuildRequest,
+    )),
+    tags(
+        (name = "System", description = "Health, runtime status, and OpenAPI schema"),
+        (name = "Auth", description = "Authentication and initial admin setup"),
+        (name = "Users", description = "Role-based user account administration"),
+        (name = "Consoles", description = "Console adapters and auxiliary keys"),
+        (name = "Games", description = "Game library, covers, discovery, and recompilation"),
+        (name = "Uploads", description = "Resumable multi-GB chunked uploads"),
+        (name = "Downloads", description = "Portable build archive streaming"),
+        (name = "Settings", description = "OpenCode AI, performance, quiet hours, and targets"),
+        (name = "Cloud", description = "Modular cloud storage (Google Drive, future Dropbox/OneDrive) with AES-256 ZIP"),
+        (name = "Events", description = "Real-time Server-Sent Events stream")
+    )
+)]
+pub struct ApiDoc;
+
+async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let chunk_upload_route = Router::new()
+        .route("/api/v1/uploads/:id", patch(upload_handler::upload_chunk))
+        .layer(DefaultBodyLimit::max(upload_handler::MAX_CHUNK_SIZE + 1024));
+
+    let media_upload_routes = Router::new()
+        .route(
+            "/api/v1/games/:id/cover",
+            post(games_handler::upload_cover),
+        )
+        .route(
+            "/api/v1/consoles/:id/keys",
+            post(consoles_handler::upload_console_keys),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        // System & OpenAPI
+        .route("/api/v1/health", get(auth_handler::health))
+        .route("/api/v1/openapi.json", get(openapi_json))
+        .route(
+            "/api/v1/server/status",
+            get(settings_handler::get_server_status),
+        )
+        // Auth
+        .route("/api/v1/auth/status", get(auth_handler::auth_status))
+        .route("/api/v1/auth/setup", post(auth_handler::setup))
+        .route("/api/v1/auth/login", post(auth_handler::login))
+        .route("/api/v1/auth/me", get(auth_handler::me))
+        .route(
+            "/api/v1/auth/change-password",
+            post(auth_handler::change_password),
+        )
+        // Users (ADMIN)
+        .route(
+            "/api/v1/users",
+            get(users_handler::list_users).post(users_handler::create_user),
+        )
+        .route(
+            "/api/v1/users/:id",
+            patch(users_handler::update_user).delete(users_handler::delete_user),
+        )
+        // Consoles
+        .route("/api/v1/consoles", get(consoles_handler::list_consoles))
+        // Games
+        .route("/api/v1/games", get(games_handler::list_games))
+        .route(
+            "/api/v1/games/:id",
+            get(games_handler::get_game)
+                .patch(games_handler::update_game)
+                .delete(games_handler::delete_game),
+        )
+        .route("/api/v1/games/:id/cover", get(games_handler::get_cover))
+        .route(
+            "/api/v1/games/:id/cover/fetch",
+            post(games_handler::fetch_online_cover),
+        )
+        .route(
+            "/api/v1/games/:id/search",
+            post(games_handler::search_game_projects),
+        )
+        .route(
+            "/api/v1/games/:id/recompile",
+            post(games_handler::recompile_game),
+        )
+        .route(
+            "/api/v1/games/:id/download",
+            get(downloads_handler::download_build),
+        )
+        .route(
+            "/api/v1/games/:id/export-cloud",
+            post(cloud_handler::export_build_to_cloud),
+        )
+        // Cloud Storage (Google Drive + modular future providers)
+        .route("/api/v1/cloud/providers", get(cloud_handler::list_cloud_providers))
+        .route("/api/v1/cloud/oauth/start", post(cloud_handler::start_cloud_oauth))
+        .route("/api/v1/cloud/oauth/exchange", post(cloud_handler::exchange_cloud_oauth))
+        .route("/api/v1/cloud/test", post(cloud_handler::test_cloud_connection))
+        .route("/api/v1/cloud/disconnect", post(cloud_handler::disconnect_cloud))
+        .route("/api/v1/cloud/files", get(cloud_handler::list_cloud_files))
+        .route("/api/v1/cloud/import-rom", post(cloud_handler::import_rom_from_cloud))
+        // Chunked uploads
+        .route("/api/v1/uploads", post(upload_handler::create_upload))
+        .route(
+            "/api/v1/uploads/:id/complete",
+            post(upload_handler::complete_upload),
+        )
+        .route("/api/v1/uploads/:id", delete(upload_handler::cancel_upload))
+        // Settings (ADMIN)
+        .route(
+            "/api/v1/settings",
+            get(settings_handler::get_settings).put(settings_handler::update_settings),
+        )
+        .route(
+            "/api/v1/settings/opencode-models",
+            get(settings_handler::list_opencode_models),
+        )
+        .route(
+            "/api/v1/settings/opencode-usage",
+            get(settings_handler::get_opencode_usage),
+        )
+        .route(
+            "/api/v1/settings/test-opencode",
+            post(settings_handler::test_opencode),
+        )
+        // Live SSE
+        .route("/api/v1/events", get(events_handler::sse_events))
+        // Merge larger-limit upload routes
+        .merge(chunk_upload_route)
+        .merge(media_upload_routes)
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

@@ -1,0 +1,1578 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use chrono::Utc;
+use reqwest::Client;
+use serde::Deserialize;
+use tokio::process::Command;
+
+use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::game::Game;
+use crate::data::model::game_repo_info::GameRepoInfo;
+use crate::data::model::job_log::JobLog;
+use crate::data::model::opencode_local_stats::OpenCodeLocalStats;
+use crate::data::model::opencode_quota_window::OpenCodeQuotaWindow;
+use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use crate::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
+use crate::util::app_logger;
+
+const AWESOME_SWITCH_RECOMP_URL: &str =
+    "https://raw.githubusercontent.com/AIshihzong/awesome-switch-recomp/main/README.md";
+const OPENCODE_GO_USAGE_URLS: [&str; 2] = [
+    "https://opencode.ai/inference/go/v1/usage",
+    "https://opencode.ai/zen/go/v1/usage",
+];
+
+pub struct OpenCodeProvider {
+    http: Client,
+    opencode_home: PathBuf,
+    default_model: String,
+    simulate_mode: bool,
+}
+
+impl OpenCodeProvider {
+    pub fn new() -> Self {
+        Self::with_config(
+            std::env::temp_dir().join("recompilerr-opencode"),
+            "opencode/big-pickle".to_string(),
+            false,
+        )
+    }
+
+    pub fn with_config(
+        opencode_home: PathBuf,
+        default_model: String,
+        simulate_mode: bool,
+    ) -> Self {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent("Recompilerr/1.0 (+https://github.com/recompilerr)")
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            http,
+            opencode_home,
+            default_model,
+            simulate_mode,
+        }
+    }
+
+    pub async fn detect_opencode_cli() -> bool {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            Command::new("opencode").arg("--version").output(),
+        )
+        .await
+        {
+            Ok(Ok(out)) => out.status.success(),
+            _ => false,
+        }
+    }
+
+    fn apply_opencode_env(cmd: &mut Command, opencode_home: &Path, token: &str) {
+        let data = opencode_home.join("data");
+        let config = opencode_home.join("config");
+        let cache = opencode_home.join("cache");
+        let state = opencode_home.join("state");
+        let _ = std::fs::create_dir_all(&data);
+        let _ = std::fs::create_dir_all(&config);
+        let _ = std::fs::create_dir_all(&cache);
+        let _ = std::fs::create_dir_all(&state);
+
+        cmd.env("OPENCODE_API_KEY", token)
+            .env("OPENCODE_GO_API_KEY", token)
+            .env("XDG_DATA_HOME", data)
+            .env("XDG_CONFIG_HOME", config)
+            .env("XDG_CACHE_HOME", cache)
+            .env("XDG_STATE_HOME", state);
+    }
+
+    fn resolve_model(&self, model_override: Option<&str>) -> String {
+        model_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| self.default_model.clone())
+    }
+
+    async fn run_opencode_text(
+        &self,
+        prompt: &str,
+        token: &str,
+        model_override: Option<&str>,
+        allow_fallback: bool,
+        timeout_secs: u64,
+    ) -> Result<String, String> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err("OpenCode API token is empty".to_string());
+        }
+        if !Self::detect_opencode_cli().await {
+            return Err("`opencode` CLI binary not found in PATH".to_string());
+        }
+
+        let primary = self.resolve_model(model_override);
+        let mut models_to_try = vec![primary.clone()];
+        if allow_fallback {
+            if primary.starts_with("opencode/") {
+                models_to_try.push("opencode-go/deepseek-v4.1-flash".to_string());
+            } else {
+                models_to_try.push("opencode/big-pickle".to_string());
+            }
+        }
+
+        let mut last_err = String::from("OpenCode execution failed");
+        for model in models_to_try {
+            let mut cmd = Command::new("opencode");
+            cmd.args(["run", "--standalone", "--auto", "--model", &model, prompt]);
+            Self::apply_opencode_env(&mut cmd, &self.opencode_home, token);
+
+            match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
+                Ok(Ok(out)) if out.status.success() => {
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !stdout.is_empty() {
+                        return Ok(stdout);
+                    }
+                    last_err = format!("OpenCode model {} returned empty output", model);
+                }
+                Ok(Ok(out)) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let detail = if !stderr.is_empty() { stderr } else { stdout };
+                    app_logger::warn(
+                        "OpenCodeProvider::run_opencode_text",
+                        &format!("model={} failed: {}", model, detail),
+                    );
+                    last_err = detail;
+                }
+                Ok(Err(e)) => {
+                    last_err = format!("failed to spawn opencode: {}", e);
+                }
+                Err(_) => {
+                    last_err = format!("opencode timed out after {}s", timeout_secs);
+                }
+            }
+        }
+
+        Err(last_err)
+    }
+
+    async fn fetch_remote_go_quota(
+        &self,
+        opencode_token: Option<&str>,
+    ) -> (
+        bool,
+        String,
+        Option<String>,
+        Option<OpenCodeQuotaWindow>,
+        Option<OpenCodeQuotaWindow>,
+        Option<OpenCodeQuotaWindow>,
+    ) {
+        let token = opencode_token.map(str::trim).unwrap_or("");
+        if token.is_empty() {
+            return (
+                false,
+                "unavailable".to_string(),
+                Some(
+                    "Configura un API token de OpenCode para consultar las cuotas remotas (5h, semanal y mensual)."
+                        .to_string(),
+                ),
+                None,
+                None,
+                None,
+            );
+        }
+
+        let mut last_status_msg =
+            "No se pudo consultar la cuota de OpenCode Go con el token actual.".to_string();
+
+        for url in OPENCODE_GO_USAGE_URLS {
+            let resp = match self
+                .http
+                .get(url)
+                .bearer_auth(token)
+                .header("Accept", "application/json")
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    last_status_msg = format!("Error de red consultando OpenCode Go: {}", err);
+                    continue;
+                }
+            };
+
+            let status_code = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+
+            if status_code.is_success() {
+                if let Some((rolling_5h, weekly, monthly)) = parse_opencode_go_usage_json(&body) {
+                    return (
+                        true,
+                        "opencode-go".to_string(),
+                        None,
+                        rolling_5h,
+                        weekly,
+                        monthly,
+                    );
+                }
+                last_status_msg =
+                    "Respuesta inesperada de la API de cuotas de OpenCode Go.".to_string();
+                continue;
+            }
+
+            if status_code.as_u16() == 401 || status_code.as_u16() == 403 {
+                last_status_msg = "La clave configurada no corresponde a una suscripción OpenCode Go con cuotas remotas (5h/semanal/mensual) o no está autorizada."
+                    .to_string();
+                break;
+            }
+
+            last_status_msg = format!(
+                "La API de cuotas de OpenCode Go devolvió HTTP {}.",
+                status_code.as_u16()
+            );
+        }
+
+        (
+            false,
+            "unavailable".to_string(),
+            Some(last_status_msg),
+            None,
+            None,
+            None,
+        )
+    }
+
+    async fn fetch_local_cli_stats(&self, opencode_token: Option<&str>) -> Option<OpenCodeLocalStats> {
+        if !Self::detect_opencode_cli().await {
+            return None;
+        }
+        let mut cmd = Command::new("opencode");
+        cmd.args(["stats", "--standalone", "--all", "--cost", "--json"]);
+        let tok = opencode_token.unwrap_or("").trim();
+        Self::apply_opencode_env(&mut cmd, &self.opencode_home, tok);
+
+        let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        parse_opencode_stats_json(&stdout)
+    }
+
+    async fn fetch_awesome_catalog_context(&self, game: &Game) -> (String, Vec<String>) {
+        let resp = match self.http.get(AWESOME_SWITCH_RECOMP_URL).send().await {
+            Ok(r) if r.status().is_success() => r,
+            _ => return (String::new(), Vec::new()),
+        };
+        let Ok(body) = resp.text().await else {
+            return (String::new(), Vec::new());
+        };
+
+        let mut matched_lines = Vec::new();
+        let mut catalog_repos = Vec::new();
+        let mut in_table = false;
+
+        for line in body.lines() {
+            if line.starts_with("## Find your game") {
+                in_table = true;
+            } else if in_table && line.starts_with("## ") {
+                in_table = false;
+            }
+
+            let kw_hit = text_matches_game(&game.title, &game.title_id, line);
+            if in_table || kw_hit {
+                if matched_lines.len() < 80 {
+                    matched_lines.push(line.to_string());
+                }
+                if kw_hit {
+                    for repo in extract_github_repo_slugs(line) {
+                        if !catalog_repos.contains(&repo) {
+                            catalog_repos.push(repo);
+                        }
+                    }
+                }
+            }
+        }
+
+        (matched_lines.join("\n"), catalog_repos)
+    }
+
+    async fn fetch_repo_dossier(
+        &self,
+        full_name: &str,
+        github_token: Option<&str>,
+    ) -> Option<CandidateDossier> {
+        let mut req = self
+            .http
+            .get(format!("https://api.github.com/repos/{}", full_name));
+        if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
+            req = req.bearer_auth(tok.trim());
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let repo = resp.json::<GithubRepoItem>().await.ok()?;
+        Some(self.enrich_candidate(repo, github_token).await)
+    }
+
+    async fn enrich_candidate(
+        &self,
+        repo: GithubRepoItem,
+        github_token: Option<&str>,
+    ) -> CandidateDossier {
+        let branch = repo
+            .default_branch
+            .clone()
+            .unwrap_or_else(|| "main".to_string());
+
+        // Fetch latest release (tag + Windows asset hints)
+        let mut release_tag = None;
+        let mut release_assets = Vec::new();
+        let mut rel_req = self.http.get(format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            repo.full_name
+        ));
+        if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
+            rel_req = rel_req.bearer_auth(tok.trim());
+        }
+        if let Ok(resp) = rel_req.send().await {
+            if resp.status().is_success() {
+                if let Ok(rel) = resp.json::<GithubRelease>().await {
+                    release_tag = Some(rel.tag_name);
+                    release_assets = rel
+                        .assets
+                        .into_iter()
+                        .map(|a| a.name)
+                        .take(8)
+                        .collect();
+                }
+            }
+        }
+
+        // Fetch latest commit SHA on default branch
+        let mut commit_sha = repo
+            .pushed_at
+            .as_deref()
+            .unwrap_or("main")
+            .chars()
+            .take(10)
+            .collect::<String>();
+        let mut commit_req = self.http.get(format!(
+            "https://api.github.com/repos/{}/commits/{}",
+            repo.full_name, branch
+        ));
+        if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
+            commit_req = commit_req.bearer_auth(tok.trim());
+        }
+        if let Ok(resp) = commit_req.send().await {
+            if resp.status().is_success() {
+                if let Ok(c) = resp.json::<GithubCommit>().await {
+                    if c.sha.len() >= 7 {
+                        commit_sha = c.sha[..7].to_string();
+                    }
+                }
+            }
+        }
+
+        // Fetch README excerpt from raw GitHub
+        let readme_url = format!(
+            "https://raw.githubusercontent.com/{}/{}/README.md",
+            repo.full_name, branch
+        );
+        let readme_excerpt = match self.http.get(&readme_url).send().await {
+            Ok(r) if r.status().is_success() => r
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(1800)
+                .collect::<String>(),
+            _ => String::new(),
+        };
+
+        CandidateDossier {
+            full_name: repo.full_name,
+            html_url: repo.html_url,
+            description: repo.description.unwrap_or_default(),
+            language: repo.language.unwrap_or_else(|| "Unknown".to_string()),
+            stars: repo.stargazers_count.unwrap_or(0),
+            default_branch: branch,
+            release_tag,
+            release_assets,
+            commit_sha,
+            readme_excerpt,
+        }
+    }
+
+    async fn gather_candidates(
+        &self,
+        game: &Game,
+        catalog_repos: &[String],
+        github_token: Option<&str>,
+    ) -> Vec<CandidateDossier> {
+        let mut by_name: HashMap<String, GithubRepoItem> = HashMap::new();
+        let queries = build_search_queries(game);
+
+        for q in queries {
+            let mut req = self
+                .http
+                .get("https://api.github.com/search/repositories")
+                .query(&[("q", q.as_str()), ("sort", "stars"), ("per_page", "5")]);
+
+            if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
+                req = req.bearer_auth(tok.trim());
+            }
+
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    app_logger::warn(
+                        "OpenCodeProvider::gather_candidates",
+                        &format!("GitHub API unreachable: {}", e),
+                    );
+                    break;
+                }
+            };
+
+            if !resp.status().is_success() {
+                app_logger::warn(
+                    "OpenCodeProvider::gather_candidates",
+                    &format!("GitHub API status {} for query '{}'", resp.status(), q),
+                );
+                if resp.status().as_u16() == 403 {
+                    break;
+                }
+                continue;
+            }
+
+            if let Ok(parsed) = resp.json::<GithubSearchResponse>().await {
+                for item in parsed.items {
+                    if is_obvious_non_game_repo(&item) {
+                        continue;
+                    }
+                    by_name.entry(item.full_name.clone()).or_insert(item);
+                }
+            }
+        }
+
+        let mut dossiers = Vec::new();
+        let mut seen = HashSet::new();
+
+        // Prioritize catalog repos first (high signal)
+        for slug in catalog_repos.iter().take(4) {
+            if seen.insert(slug.to_ascii_lowercase()) {
+                if let Some(existing) = by_name.remove(slug) {
+                    dossiers.push(self.enrich_candidate(existing, github_token).await);
+                } else if let Some(d) = self.fetch_repo_dossier(slug, github_token).await {
+                    dossiers.push(d);
+                }
+            }
+        }
+
+        let mut remaining: Vec<GithubRepoItem> = by_name.into_values().collect();
+        remaining.sort_by(|a, b| {
+            b.stargazers_count
+                .unwrap_or(0)
+                .cmp(&a.stargazers_count.unwrap_or(0))
+        });
+
+        for item in remaining {
+            if dossiers.len() >= 8 {
+                break;
+            }
+            if seen.insert(item.full_name.to_ascii_lowercase()) {
+                dossiers.push(self.enrich_candidate(item, github_token).await);
+            }
+        }
+
+        dossiers
+    }
+
+    async fn evaluate_candidates_with_opencode(
+        &self,
+        game: &Game,
+        catalog_excerpt: &str,
+        candidates: &[CandidateDossier],
+        opencode_token: &str,
+        opencode_model: Option<&str>,
+    ) -> Result<AiTriageDecision, String> {
+        let mut candidate_summary = String::new();
+        for (idx, c) in candidates.iter().enumerate() {
+            candidate_summary.push_str(&format!(
+                "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Commit: {} | Latest Release: {:?}\nRelease Assets: {:?}\nDescription: {}\nREADME excerpt:\n{}\n",
+                idx + 1,
+                c.full_name,
+                c.html_url,
+                c.language,
+                c.stars,
+                c.commit_sha,
+                c.release_tag,
+                c.release_assets,
+                c.description,
+                c.readme_excerpt.chars().take(900).collect::<String>(),
+            ));
+        }
+
+        let prompt = format!(
+            "You are Recompilerr's discovery analyst. Evaluate whether ANY candidate repository below is a GENUINE static recompilation or native PC (Windows x64) port project specifically for the user's Nintendo Switch game.\n\
+             \n\
+             USER GAME:\n\
+             - Title: {title}\n\
+             - TitleID: {title_id}\n\
+             - Uploaded Archive: {rom_name}\n\
+             - Target OS: Windows x64 portable\n\
+             \n\
+             AWESOME-SWITCH-RECOMP CATALOG EXCERPT:\n\
+             {catalog}\n\
+             \n\
+             GITHUB CANDIDATES:\n\
+             {candidates}\n\
+             \n\
+             RULES:\n\
+             1. Only set \"found\": true if a candidate is a real static recompilation / native PC project for THIS EXACT game (do NOT match Mario Kart World for Mario Kart 8 Deluxe, do NOT match iOS-only/Android-only ports if no PC/Windows support exists, do NOT match emulators or unrelated libraries).\n\
+             2. If a repo targets a specific game update or Switch 2 Edition while the user's dump might be Switch 1, still match if it's the same game title and note the requirement clearly in compatibility_note.\n\
+             3. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust.\n\
+             4. Write improvements and compatibility_note in concise Spanish.\n\
+             5. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
+             {{\"found\":bool,\"repo_full_name\":string|null,\"repo_url\":string|null,\"version\":string|null,\"commit_hash\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}",
+            title = game.title,
+            title_id = game.title_id,
+            rom_name = game.rom_file_name.as_deref().unwrap_or("unknown.zip"),
+            catalog = if catalog_excerpt.is_empty() {
+                "(unavailable)"
+            } else {
+                catalog_excerpt
+            },
+            candidates = if candidate_summary.is_empty() {
+                "(no GitHub candidates returned)"
+            } else {
+                &candidate_summary
+            },
+        );
+
+        let raw = self
+            .run_opencode_text(&prompt, opencode_token, opencode_model, true, 180)
+            .await?;
+        let json_str = extract_json_object(&raw)
+            .ok_or_else(|| format!("OpenCode did not return valid JSON: {}", raw))?;
+        serde_json::from_str::<AiTriageDecision>(json_str)
+            .map_err(|e| format!("failed to parse OpenCode JSON ({}): {}", e, json_str))
+    }
+}
+
+impl Default for OpenCodeProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubSearchResponse {
+    items: Vec<GithubRepoItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRepoItem {
+    full_name: String,
+    html_url: String,
+    description: Option<String>,
+    language: Option<String>,
+    stargazers_count: Option<u64>,
+    default_branch: Option<String>,
+    pushed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GithubReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReleaseAsset {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubCommit {
+    sha: String,
+}
+
+#[derive(Debug, Clone)]
+struct CandidateDossier {
+    full_name: String,
+    html_url: String,
+    description: String,
+    language: String,
+    stars: u64,
+    default_branch: String,
+    release_tag: Option<String>,
+    release_assets: Vec<String>,
+    commit_sha: String,
+    readme_excerpt: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AiTriageDecision {
+    found: bool,
+    repo_full_name: Option<String>,
+    repo_url: Option<String>,
+    version: Option<String>,
+    commit_hash: Option<String>,
+    deps: Option<String>,
+    command: Option<String>,
+    packaging: Option<String>,
+    compatibility_note: Option<String>,
+    #[serde(default)]
+    improvements: Vec<String>,
+}
+
+pub fn build_game_keywords(title: &str) -> Vec<String> {
+    let clean = title
+        .to_ascii_lowercase()
+        .replace([':', '-', '_', '+', '(', ')', '[', ']', '\''], " ");
+    let stop: HashSet<&str> = [
+        "the", "of", "and", "for", "nintendo", "switch", "edition", "deluxe", "definitive",
+        "remastered", "hd", "tv", "super",
+    ]
+    .into_iter()
+    .collect();
+
+    let words: Vec<String> = clean
+        .split_whitespace()
+        .filter(|w| w.len() >= 2 && !stop.contains(*w))
+        .map(|w| w.to_string())
+        .collect();
+
+    let mut out = Vec::new();
+    let trimmed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !trimmed.is_empty() {
+        out.push(trimmed);
+    }
+
+    // Acronym from all significant words (e.g. "Super Mario Party Jamboree" -> "smpj", "Mario Kart 8 Deluxe" -> "mk8dx")
+    let all_words: Vec<&str> = clean.split_whitespace().collect();
+    if all_words.len() >= 2 {
+        let acro: String = all_words
+            .iter()
+            .filter_map(|w| w.chars().next())
+            .collect();
+        if acro.len() >= 3 {
+            out.push(acro);
+        }
+    }
+    if clean.contains("mario kart 8") {
+        out.push("mk8dx".to_string());
+        out.push("mk8".to_string());
+    }
+    if clean.contains("breath of the wild") {
+        out.push("botw".to_string());
+    }
+    if clean.contains("tears of the kingdom") {
+        out.push("totk".to_string());
+    }
+    if clean.contains("smash") && clean.contains("ultimate") {
+        out.push("ssbu".to_string());
+        out.push("opensmash".to_string());
+    }
+    for w in words {
+        if w.len() >= 5 && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+pub fn build_search_queries(game: &Game) -> Vec<String> {
+    let clean = game
+        .title
+        .replace([':', '+', '(', ')', '[', ']'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let lower = clean.to_ascii_lowercase();
+
+    let mut queries = vec![
+        format!("\"{}\" recomp OR recompilation", game.title_id),
+        format!("{} switch recomp", clean),
+        format!("\"{}\" recompilation", clean),
+    ];
+
+    if lower.contains("mario kart 8") {
+        queries.push("mk8dx recomp OR \"mk8-recomp\" OR \"MK8-online\"".to_string());
+    } else if lower.contains("jamboree") {
+        queries.push("SMPJ recomp OR \"Mario Party Jamboree\" recomp".to_string());
+    } else {
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        if words.len() >= 2 {
+            let acro: String = words.iter().filter_map(|w| w.chars().next()).collect();
+            if acro.len() >= 3 {
+                queries.push(format!("{} switch recomp", acro));
+            }
+        }
+    }
+
+    queries
+}
+
+fn is_obvious_non_game_repo(item: &GithubRepoItem) -> bool {
+    let hay = format!(
+        "{} {}",
+        item.full_name.to_ascii_lowercase(),
+        item.description
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    );
+    hay.contains("react")
+        || hay.contains("higher-order components")
+        || hay.contains("npm package")
+        || hay.contains("awesome-switch-recomp")
+}
+
+fn extract_github_repo_slugs(line: &str) -> Vec<String> {
+    let mut slugs = Vec::new();
+    let needle = "https://github.com/";
+    let mut rest = line;
+    while let Some(pos) = rest.find(needle) {
+        rest = &rest[pos + needle.len()..];
+        let mut parts = rest.split(['/', ')', ' ', '"', '\'', '#', '?']);
+        if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+            if !owner.is_empty()
+                && !repo.is_empty()
+                && owner != "AIshihzong"
+                && !repo.eq_ignore_ascii_case("issues")
+            {
+                let slug = format!("{}/{}", owner, repo);
+                if !slugs.contains(&slug) {
+                    slugs.push(slug);
+                }
+            }
+        }
+    }
+    slugs
+}
+
+pub fn extract_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end > start {
+        Some(&raw[start..=end])
+    } else {
+        None
+    }
+}
+
+pub fn text_matches_game(title: &str, title_id: &str, haystack: &str) -> bool {
+    let hay_lower = haystack.to_ascii_lowercase();
+    let tid_lower = title_id.trim().to_ascii_lowercase();
+    if tid_lower.len() >= 8 && hay_lower.contains(&tid_lower) {
+        return true;
+    }
+
+    let clean_title = title
+        .to_ascii_lowercase()
+        .replace([':', '-', '_', '+', '(', ')', '[', ']', '\'', '!', '?', '.', ','], " ");
+    let norm_title = clean_title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hay_norm = hay_lower
+        .replace([':', '-', '_', '+', '(', ')', '[', ']', '\'', '!', '?', '.', ',', '/', '|'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    if norm_title.len() >= 4 && hay_norm.contains(&norm_title) {
+        return true;
+    }
+
+    let hay_tokens: HashSet<&str> = hay_norm.split_whitespace().collect();
+
+    // Check distinctive game acronyms as whole tokens (never substring matches)
+    let mut acronyms: Vec<String> = Vec::new();
+    let all_words: Vec<&str> = clean_title.split_whitespace().collect();
+    if all_words.len() >= 3 {
+        let acro: String = all_words.iter().filter_map(|w| w.chars().next()).collect();
+        if acro.len() >= 4 {
+            acronyms.push(acro);
+        }
+    }
+    if norm_title.contains("mario kart 8") {
+        acronyms.push("mk8dx".to_string());
+        acronyms.push("mk8".to_string());
+    }
+    if norm_title.contains("breath of the wild") {
+        acronyms.push("botw".to_string());
+    }
+    if norm_title.contains("tears of the kingdom") {
+        acronyms.push("totk".to_string());
+    }
+    if norm_title.contains("smash") && norm_title.contains("ultimate") {
+        acronyms.push("ssbu".to_string());
+        acronyms.push("opensmash".to_string());
+    }
+    if acronyms.iter().any(|a| hay_tokens.contains(a.as_str())) {
+        return true;
+    }
+
+    // If the title contains a standalone sequel number (e.g. "mario kart 8"), require that number
+    // adjacent to its preceding word ("kart 8") rather than matching an unrelated "8" anywhere.
+    for pair in all_words.windows(2) {
+        if pair[1].chars().all(|c| c.is_ascii_digit()) {
+            let phrase = format!("{} {}", pair[0], pair[1]);
+            if !hay_norm.contains(&phrase) {
+                return false;
+            }
+        }
+    }
+
+    // Require ALL significant words of the title
+    let stop: HashSet<&str> = [
+        "the", "of", "and", "for", "nintendo", "switch", "edition", "deluxe", "definitive",
+        "remastered", "hd", "tv", "super", "dx",
+    ]
+    .into_iter()
+    .collect();
+
+    let sig_words: Vec<&str> = all_words
+        .into_iter()
+        .filter(|w| !stop.contains(*w) && w.len() >= 2)
+        .collect();
+
+    if sig_words.is_empty() {
+        return false;
+    }
+
+    sig_words.iter().all(|w| hay_tokens.contains(*w))
+}
+
+fn deterministic_pick_candidate<'a>(
+    game: &Game,
+    candidates: &'a [CandidateDossier],
+) -> Option<&'a CandidateDossier> {
+    candidates.iter().find(|c| {
+        let readme_head: String = c.readme_excerpt.lines().take(5).collect::<Vec<_>>().join(" ");
+        let identity_hay = format!("{} {} {}", c.full_name, c.description, readme_head);
+        let full_hay_low = format!("{} {}", identity_hay, c.readme_excerpt).to_ascii_lowercase();
+        let is_recomp = full_hay_low.contains("recomp")
+            || full_hay_low.contains("native pc")
+            || full_hay_low.contains("static recompilation");
+        let matches_game = text_matches_game(&game.title, &game.title_id, &identity_hay);
+        let supports_pc = full_hay_low.contains("windows")
+            || full_hay_low.contains("pc")
+            || full_hay_low.contains("x64");
+        is_recomp && matches_game && supports_pc
+    })
+}
+
+fn infer_strategy_for_candidate(c: &CandidateDossier) -> BuildStrategy {
+    let lang = c.language.to_ascii_lowercase();
+    let readme_low = c.readme_excerpt.to_ascii_lowercase();
+
+    if lang == "rust" || readme_low.contains("cargo") || readme_low.contains("pure-rust") {
+        BuildStrategy {
+            deps: "OpenCode Agent + Rust (Cargo) + x86_64-pc-windows-gnu + mingw-w64".to_string(),
+            command: "opencode-agent".to_string(),
+            packaging: "OpenCode inspecciona el repo Rust, compila/genera los binarios Windows x64 y empaqueta .zip portable.".to_string(),
+        }
+    } else if readme_low.contains("cmake") || lang == "c++" || lang == "c" {
+        BuildStrategy {
+            deps: "OpenCode Agent + Clang + CMake + Ninja + mingw-w64".to_string(),
+            command: "opencode-agent".to_string(),
+            packaging: "OpenCode inspecciona el repo C/C++, compila objetivo Windows x64 y empaqueta .zip portable.".to_string(),
+        }
+    } else {
+        BuildStrategy {
+            deps: format!("OpenCode Agent + {} toolchain + mingw-w64", c.language),
+            command: "opencode-agent".to_string(),
+            packaging: "OpenCode analiza el README y ejecuta el flujo de compilación portable para Windows.".to_string(),
+        }
+    }
+}
+
+pub fn parse_opencode_go_usage_json(
+    raw: &str,
+) -> Option<(
+    Option<OpenCodeQuotaWindow>,
+    Option<OpenCodeQuotaWindow>,
+    Option<OpenCodeQuotaWindow>,
+)> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let root = val.get("usage").unwrap_or(&val);
+
+    let parse_window = |obj: &serde_json::Value| -> Option<OpenCodeQuotaWindow> {
+        let used = obj
+            .get("percent")
+            .or_else(|| obj.get("usedPercent"))
+            .or_else(|| obj.get("usagePercent"))
+            .or_else(|| obj.get("used_percent"))
+            .and_then(|v| v.as_f64())?
+            .clamp(0.0, 100.0);
+        let remaining = (100.0 - used).clamp(0.0, 100.0);
+        let status = obj
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                if remaining <= 0.0 {
+                    "exceeded".to_string()
+                } else if remaining <= 20.0 {
+                    "warning".to_string()
+                } else {
+                    "ok".to_string()
+                }
+            });
+        let resets_at = obj
+            .get("resetsAt")
+            .or_else(|| obj.get("resets_at"))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| {
+                obj.get("resetInSec")
+                    .or_else(|| obj.get("reset_in_sec"))
+                    .and_then(|v| v.as_i64())
+                    .map(|secs| (Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339())
+            });
+        Some(OpenCodeQuotaWindow {
+            status,
+            used_percent: (used * 10.0).round() / 10.0,
+            remaining_percent: (remaining * 10.0).round() / 10.0,
+            resets_at,
+        })
+    };
+
+    let rolling = root
+        .get("rolling")
+        .or_else(|| root.get("rolling5h"))
+        .or_else(|| root.get("fiveHour"))
+        .or_else(|| root.get("five_hour"))
+        .and_then(parse_window);
+    let weekly = root.get("weekly").and_then(parse_window);
+    let monthly = root.get("monthly").and_then(parse_window);
+
+    if rolling.is_none() && weekly.is_none() && monthly.is_none() {
+        return None;
+    }
+
+    Some((rolling, weekly, monthly))
+}
+
+pub fn parse_opencode_stats_json(raw: &str) -> Option<OpenCodeLocalStats> {
+    let json_slice = extract_json_object(raw).unwrap_or(raw);
+    let val: serde_json::Value = serde_json::from_str(json_slice).ok()?;
+    let tokens = val.get("tokens");
+    let cache = tokens.and_then(|t| t.get("cache"));
+
+    Some(OpenCodeLocalStats {
+        sessions: val.get("sessions").and_then(|v| v.as_u64()).unwrap_or(0),
+        prompts: val.get("prompts").and_then(|v| v.as_u64()).unwrap_or(0),
+        input_tokens: tokens
+            .and_then(|t| t.get("input"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        output_tokens: tokens
+            .and_then(|t| t.get("output"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        reasoning_tokens: tokens
+            .and_then(|t| t.get("reasoning"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        cache_read_tokens: cache
+            .and_then(|c| c.get("read"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        cost_usd: val.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    })
+}
+
+pub fn curated_fallback_models() -> Vec<String> {
+    vec![
+        "opencode/big-pickle",
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/nemotron-3.5-super-vl-free",
+        "opencode/nemotron-3.5-lightning-free",
+        "opencode/flint-v1.1-free",
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode-go/deepseek-v4-pro",
+        "opencode-go/claude-haiku-5-5",
+        "opencode-go/gpt-5.6-luna",
+        "opencode-go/gpt-6-luna",
+        "opencode-go/kimi-k3.1-pro",
+        "opencode-go/qwen3.8-max",
+        "opencode-go/glm-5.4",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+pub fn parse_opencode_models_output(raw: &str) -> Vec<String> {
+    let mut opencode_std = Vec::new();
+    let mut opencode_go = Vec::new();
+    let mut others = Vec::new();
+    let mut seen = HashSet::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.contains(' ')
+            || !trimmed.contains('/')
+            || trimmed.starts_with('>')
+        {
+            continue;
+        }
+        if !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        if trimmed.starts_with("opencode/") {
+            opencode_std.push(trimmed.to_string());
+        } else if trimmed.starts_with("opencode-go/") {
+            opencode_go.push(trimmed.to_string());
+        } else {
+            others.push(trimmed.to_string());
+        }
+    }
+
+    // Keep opencode/big-pickle at the very top when present
+    if let Some(pos) = opencode_std.iter().position(|m| m == "opencode/big-pickle") {
+        let m = opencode_std.remove(pos);
+        opencode_std.insert(0, m);
+    }
+
+    let mut combined = Vec::with_capacity(opencode_std.len() + opencode_go.len() + others.len());
+    combined.extend(opencode_std);
+    combined.extend(opencode_go);
+    combined.extend(others);
+    combined
+}
+
+#[async_trait]
+impl AiProvider for OpenCodeProvider {
+    fn name(&self) -> &'static str {
+        "OpenCode"
+    }
+
+    async fn list_models(&self, opencode_token: Option<&str>) -> (Vec<String>, String) {
+        if !self.simulate_mode && Self::detect_opencode_cli().await {
+            let mut cmd = Command::new("opencode");
+            cmd.args(["models", "--standalone"]);
+            let tok = opencode_token.unwrap_or("").trim();
+            Self::apply_opencode_env(&mut cmd, &self.opencode_home, tok);
+
+            if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let mut parsed = parse_opencode_models_output(&stdout);
+                    if !parsed.is_empty() {
+                        if tok.is_empty() {
+                            for preset in curated_fallback_models() {
+                                if !parsed.contains(&preset) {
+                                    parsed.push(preset);
+                                }
+                            }
+                        }
+                        return (parsed, "cli".to_string());
+                    }
+                }
+            }
+        }
+        (curated_fallback_models(), "fallback".to_string())
+    }
+
+    async fn get_usage(&self, opencode_token: Option<&str>) -> OpenCodeUsageResponse {
+        let fetched_at = Utc::now().to_rfc3339();
+        if self.simulate_mode {
+            return OpenCodeUsageResponse {
+                quota_available: true,
+                quota_source: "simulated".to_string(),
+                quota_message: None,
+                rolling_5h: Some(OpenCodeQuotaWindow {
+                    status: "ok".to_string(),
+                    used_percent: 24.0,
+                    remaining_percent: 76.0,
+                    resets_at: Some((Utc::now() + chrono::Duration::hours(3)).to_rfc3339()),
+                }),
+                weekly: Some(OpenCodeQuotaWindow {
+                    status: "ok".to_string(),
+                    used_percent: 18.0,
+                    remaining_percent: 82.0,
+                    resets_at: Some((Utc::now() + chrono::Duration::days(4)).to_rfc3339()),
+                }),
+                monthly: Some(OpenCodeQuotaWindow {
+                    status: "ok".to_string(),
+                    used_percent: 11.0,
+                    remaining_percent: 89.0,
+                    resets_at: Some((Utc::now() + chrono::Duration::days(19)).to_rfc3339()),
+                }),
+                local_stats: Some(OpenCodeLocalStats {
+                    sessions: 12,
+                    prompts: 48,
+                    input_tokens: 420_000,
+                    output_tokens: 68_500,
+                    reasoning_tokens: 112_000,
+                    cache_read_tokens: 1_850_000,
+                    cost_usd: 1.42,
+                }),
+                fetched_at,
+            };
+        }
+
+        let (remote, local_stats) = tokio::join!(
+            self.fetch_remote_go_quota(opencode_token),
+            self.fetch_local_cli_stats(opencode_token),
+        );
+        let (quota_available, quota_source, quota_message, rolling_5h, weekly, monthly) = remote;
+
+        OpenCodeUsageResponse {
+            quota_available,
+            quota_source,
+            quota_message,
+            rolling_5h,
+            weekly,
+            monthly,
+            local_stats,
+            fetched_at,
+        }
+    }
+
+    async fn test_connection(
+        &self,
+        opencode_token: Option<&str>,
+        opencode_model: Option<&str>,
+    ) -> AiConnectionTest {
+        let start = Instant::now();
+        let cli_detected = Self::detect_opencode_cli().await;
+        let token = opencode_token.map(str::trim).unwrap_or("");
+        let target_model = self.resolve_model(opencode_model);
+
+        if token.is_empty() {
+            return AiConnectionTest {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: if cli_detected {
+                    "OpenCode CLI detectado, pero no hay ningún API token configurado.".to_string()
+                } else {
+                    "No se ha proporcionado API token de OpenCode.".to_string()
+                },
+                cli_detected,
+            };
+        }
+
+        if token.len() < 6 {
+            return AiConnectionTest {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: "El token de OpenCode parece demasiado corto.".to_string(),
+                cli_detected,
+            };
+        }
+
+        if self.simulate_mode {
+            return AiConnectionTest {
+                ok: true,
+                latency_ms: start.elapsed().as_millis().max(12) as u64,
+                message: if cli_detected {
+                    format!("OpenCode CLI & token verified ({}, simulate mode).", target_model)
+                } else {
+                    format!("OpenCode token accepted ({}, simulate mode).", target_model)
+                },
+                cli_detected,
+            };
+        }
+
+        if !cli_detected {
+            return AiConnectionTest {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: "El binario `opencode` no está instalado en el servidor. Reconstruye la imagen Docker actualizada.".to_string(),
+                cli_detected: false,
+            };
+        }
+
+        match self
+            .run_opencode_text(
+                "Reply with ONLY valid JSON: {\"ok\": true}",
+                token,
+                Some(&target_model),
+                false,
+                45,
+            )
+            .await
+        {
+            Ok(_) => AiConnectionTest {
+                ok: true,
+                latency_ms: start.elapsed().as_millis().max(15) as u64,
+                message: format!(
+                    "OpenCode CLI conectado y operativo (modelo {}).",
+                    target_model
+                ),
+                cli_detected: true,
+            },
+            Err(err) => AiConnectionTest {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: format!("OpenCode CLI rechazó el modelo {}: {}", target_model, err),
+                cli_detected: true,
+            },
+        }
+    }
+
+    async fn discover_project(
+        &self,
+        game: &Game,
+        opencode_token: Option<&str>,
+        opencode_model: Option<&str>,
+        github_token: Option<&str>,
+        simulate: bool,
+    ) -> Result<DiscoveryResult, String> {
+        let mut logs = vec![JobLog::now(
+            "info",
+            format!(
+                "[OpenCode] Iniciando búsqueda para {} (TitleID {})...",
+                game.title, game.title_id
+            ),
+        )];
+
+        if simulate {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let slug = Game::slugify(&game.title);
+            let now = Utc::now();
+            let next_check = (now + chrono::Duration::days(7)).to_rfc3339();
+            let repo_name = format!("nx-static/{}-recomp", slug);
+            let commit_hash = format!("{:07x}", (now.timestamp_millis() as u64) & 0x0fff_ffff);
+            let version = game
+                .repo
+                .as_ref()
+                .map(|r| r.version.clone())
+                .unwrap_or_else(|| "v1.0.0".to_string());
+
+            logs.push(JobLog::now(
+                "info",
+                format!(
+                    "[GitHub] Matched static recompilation project {} @ {}.",
+                    repo_name, commit_hash
+                ),
+            ));
+            logs.push(JobLog::now(
+                "ok",
+                "[Analyzer] Extracted CMake + Ninja portable build recipe for x86_64-w64-mingw32.",
+            ));
+
+            return Ok(DiscoveryResult {
+                found: true,
+                repo: Some(GameRepoInfo {
+                    name: repo_name.clone(),
+                    url: format!("https://github.com/{}", repo_name),
+                    commit_hash,
+                    version,
+                    last_check_at: Some(now.to_rfc3339()),
+                    next_check_at: Some(next_check),
+                }),
+                strategy: Some(BuildStrategy {
+                    deps: "Clang 19, CMake 3.30, Ninja, mingw-w64, SDL3, Vulkan SDK".to_string(),
+                    command: format!(
+                        "cmake -B build -G Ninja -DNX_STATIC_TARGET=win64 && ninja -C build {}_portable",
+                        slug.replace('-', "_")
+                    ),
+                    packaging: format!(
+                        "Portable .zip archive containing {}.exe and bundled runtime libraries.",
+                        slug
+                    ),
+                }),
+                improvements: vec![
+                    "Native 60 FPS unlocked frame pacing with AOT Vulkan shader pipeline."
+                        .to_string(),
+                    "Zero-install portable Windows x64 bundle with automatic controller mapping."
+                        .to_string(),
+                ],
+                update_summary: None,
+                logs,
+            });
+        }
+
+        // 1. Fetch community Switch recomp catalog + multi-query GitHub candidates
+        let (catalog_excerpt, catalog_repos) = self.fetch_awesome_catalog_context(game).await;
+        if !catalog_repos.is_empty() {
+            logs.push(JobLog::now(
+                "info",
+                format!(
+                    "[Catalog] Referencias detectadas en awesome-switch-recomp: {}",
+                    catalog_repos.join(", ")
+                ),
+            ));
+        }
+
+        let candidates = self
+            .gather_candidates(game, &catalog_repos, github_token)
+            .await;
+
+        logs.push(JobLog::now(
+            "info",
+            format!(
+                "[GitHub] Recopilados {} candidato(s) para evaluación con OpenCode.",
+                candidates.len()
+            ),
+        ));
+
+        let now = Utc::now();
+        let next_check = (now + chrono::Duration::days(7)).to_rfc3339();
+
+        // 2. Ask OpenCode AI to evaluate candidates if token & CLI are present
+        if let Some(tok) = opencode_token.filter(|t| !t.trim().is_empty()) {
+            match self
+                .evaluate_candidates_with_opencode(
+                    game,
+                    &catalog_excerpt,
+                    &candidates,
+                    tok,
+                    opencode_model,
+                )
+                .await
+            {
+                Ok(decision) => {
+                    if decision.found {
+                        if let (Some(repo_name), Some(repo_url)) =
+                            (decision.repo_full_name, decision.repo_url)
+                        {
+                            let matched_cand = candidates
+                                .iter()
+                                .find(|c| c.full_name.eq_ignore_ascii_case(&repo_name));
+                            let commit_hash = decision
+                                .commit_hash
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| matched_cand.map(|c| c.commit_sha.clone()))
+                                .unwrap_or_else(|| "main".to_string());
+                            let version = decision
+                                .version
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| matched_cand.and_then(|c| c.release_tag.clone()))
+                                .unwrap_or_else(|| "main".to_string());
+
+                            logs.push(JobLog::now(
+                                "ok",
+                                format!(
+                                    "[OpenCode] Proyecto verificado: {} ({} @ {}).",
+                                    repo_name, version, commit_hash
+                                ),
+                            ));
+
+                            let mut improvements = decision.improvements;
+                            if let Some(warn) =
+                                decision.compatibility_note.filter(|s| !s.trim().is_empty())
+                            {
+                                logs.push(JobLog::now("warn", format!("[OpenCode] {}", warn)));
+                                improvements.push(format!("Aviso de compatibilidad: {}", warn));
+                            }
+                            if improvements.is_empty() {
+                                improvements.push(format!(
+                                    "Proyecto de recompilación estática verificado por OpenCode: {}.",
+                                    repo_name
+                                ));
+                            }
+
+                            let strategy = BuildStrategy {
+                                deps: decision.deps.unwrap_or_else(|| {
+                                    matched_cand
+                                        .map(|c| infer_strategy_for_candidate(c).deps)
+                                        .unwrap_or_else(|| "OpenCode Agent + Rust/C++ cross-toolchain".to_string())
+                                }),
+                                command: decision
+                                    .command
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| "opencode-agent".to_string()),
+                                packaging: decision.packaging.unwrap_or_else(|| {
+                                    "Empaquetado portable Windows x64 (.zip con .exe listo para ejecutar).".to_string()
+                                }),
+                            };
+
+                            return Ok(DiscoveryResult {
+                                found: true,
+                                repo: Some(GameRepoInfo {
+                                    name: repo_name,
+                                    url: repo_url,
+                                    commit_hash,
+                                    version,
+                                    last_check_at: Some(now.to_rfc3339()),
+                                    next_check_at: Some(next_check),
+                                }),
+                                strategy: Some(strategy),
+                                improvements,
+                                update_summary: None,
+                                logs,
+                            });
+                        }
+                    }
+
+                    logs.push(JobLog::now(
+                        "info",
+                        format!(
+                            "[OpenCode] Ningún candidato es una recompilación PC/Windows compatible con {} ({}).",
+                            game.title, game.title_id
+                        ),
+                    ));
+                    let improvements = if decision.improvements.is_empty() {
+                        vec![format!(
+                            "OpenCode evaluó {} repositorio(s) pero todavía no existe una recompilación estática pública para Windows compatible con {}. Revisión semanal activa.",
+                            candidates.len(),
+                            game.title
+                        )]
+                    } else {
+                        decision.improvements
+                    };
+                    return Ok(DiscoveryResult {
+                        found: false,
+                        repo: None,
+                        strategy: None,
+                        improvements,
+                        update_summary: None,
+                        logs,
+                    });
+                }
+                Err(err) => {
+                    logs.push(JobLog::now(
+                        "warn",
+                        format!(
+                            "[OpenCode] Evaluación IA no disponible ({}); aplicando filtro determinista.",
+                            err
+                        ),
+                    ));
+                }
+            }
+        } else {
+            logs.push(JobLog::now(
+                "warn",
+                "[OpenCode] No hay API token configurado; usando filtro determinista de repositorios.",
+            ));
+        }
+
+        // 3. Strict deterministic fallback (never selects unrelated JS/React repos!)
+        if let Some(best) = deterministic_pick_candidate(game, &candidates) {
+            let version = best
+                .release_tag
+                .clone()
+                .unwrap_or_else(|| best.default_branch.clone());
+            logs.push(JobLog::now(
+                "ok",
+                format!(
+                    "[Discovery] Candidato compatible detectado: {} ({} @ {}, {}).",
+                    best.full_name, version, best.commit_sha, best.language
+                ),
+            ));
+            let mut improvements = Vec::new();
+            if !best.description.trim().is_empty() {
+                improvements.push(best.description.clone());
+            } else {
+                improvements.push(format!("Repositorio detectado: {}.", best.full_name));
+            }
+            return Ok(DiscoveryResult {
+                found: true,
+                repo: Some(GameRepoInfo {
+                    name: best.full_name.clone(),
+                    url: best.html_url.clone(),
+                    commit_hash: best.commit_sha.clone(),
+                    version,
+                    last_check_at: Some(now.to_rfc3339()),
+                    next_check_at: Some(next_check),
+                }),
+                strategy: Some(infer_strategy_for_candidate(best)),
+                improvements,
+                update_summary: None,
+                logs,
+            });
+        }
+
+        logs.push(JobLog::now(
+            "info",
+            format!(
+                "[OpenCode] Escaneo completado para TitleID {}: 0 proyectos compatibles para Windows.",
+                game.title_id
+            ),
+        ));
+        Ok(DiscoveryResult {
+            found: false,
+            repo: None,
+            strategy: None,
+            improvements: vec![format!(
+                "Todavía no se ha encontrado ningún proyecto público de recompilación estática para Windows compatible con {}. El servidor volverá a comprobarlo automáticamente cada semana.",
+                game.title
+            )],
+            update_summary: None,
+            logs,
+        })
+    }
+
+    async fn diagnose_error(
+        &self,
+        game: &Game,
+        error_logs: &[JobLog],
+        opencode_token: Option<&str>,
+        opencode_model: Option<&str>,
+    ) -> String {
+        let tail: Vec<String> = error_logs
+            .iter()
+            .rev()
+            .take(35)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|l| format!("[{}] {} {}", l.level, l.ts, l.msg))
+            .collect();
+
+        if !self.simulate_mode {
+            if let Some(tok) = opencode_token.filter(|t| !t.trim().is_empty()) {
+                let prompt = format!(
+                    "Explain in 2-3 clear Spanish sentences why this static recompilation build failed for {} ({}) from repo {} and what the user should do. No markdown headings.\n\nLOGS:\n{}",
+                    game.title,
+                    game.title_id,
+                    game.repo
+                        .as_ref()
+                        .map(|r| r.name.as_str())
+                        .unwrap_or("unknown"),
+                    tail.join("\n")
+                );
+                if let Ok(reply) = self
+                    .run_opencode_text(&prompt, tok, opencode_model, true, 120)
+                    .await
+                {
+                    let cleaned: String = reply
+                        .lines()
+                        .filter(|l| !l.trim_start().starts_with('>'))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .trim()
+                        .to_string();
+                    if !cleaned.is_empty() {
+                        return cleaned;
+                    }
+                }
+            }
+        }
+
+        let last_err = error_logs
+            .iter()
+            .rev()
+            .find(|l| l.level == "error" || l.level == "warn")
+            .map(|l| l.msg.as_str())
+            .unwrap_or("Error desconocido durante la compilación");
+
+        if game.has_build {
+            format!(
+                "La compilación se detuvo con: {}. La build portable anterior sigue intacta y lista para descargar.",
+                last_err
+            )
+        } else {
+            format!(
+                "No se pudo completar la compilación: {}. Revisa los logs técnicos y verifica que el dump y el proyecto sean compatibles.",
+                last_err
+            )
+        }
+    }
+}

@@ -1,0 +1,34 @@
+import type { GameBuildArtifact } from './GameBuildArtifact';
+import type { GameLogEntry } from './GameLogEntry';
+import type { GameOsReady } from './GameOsReady';
+import type { GameRepo } from './GameRepo';
+import type { GameStatus } from './GameStatus';
+import type { GameStrategy } from './GameStrategy';
+
+export interface Game {
+  id: string;
+  console_id: string;
+  title: string;
+  initials?: string;
+  title_id: string;
+  cover_url?: string | null;
+  status: GameStatus;
+  progress: number;
+  progress_label?: string | null;
+  queue_position?: number | null;
+  phase_index: number;
+  updated_at: string;
+  latest_build_at?: string | null;
+  latest_build_size_bytes?: number;
+  rom_file_name?: string | null;
+  rom_size_bytes?: number;
+  has_build: boolean;
+  os_ready: GameOsReady;
+  repo?: GameRepo | null;
+  update_summary?: string | null;
+  error_diagnosis?: string | null;
+  improvements?: string[];
+  strategy?: GameStrategy | null;
+  builds?: GameBuildArtifact[];
+  logs?: GameLogEntry[];
+}

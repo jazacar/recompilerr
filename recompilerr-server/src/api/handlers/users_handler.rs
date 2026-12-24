@@ -1,0 +1,194 @@
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::api::auth_middleware::AdminUser;
+use crate::api::error::ApiError;
+use crate::data::model::user::User;
+use crate::data::model::user_role::UserRole;
+use crate::di::app_state::AppState;
+use crate::util::app_logger;
+use crate::util::crypto::hash_password;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    pub role: UserRole,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateUserRequest {
+    pub display_name: Option<String>,
+    pub role: Option<UserRole>,
+    pub active: Option<bool>,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeletedResponse {
+    pub deleted: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/users",
+    tag = "Users",
+    responses((status = 200, description = "List all users", body = [User]))
+)]
+pub async fn list_users(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<Vec<User>>, ApiError> {
+    let users = state.user_repo.list().await?;
+    Ok(Json(users))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/users",
+    tag = "Users",
+    request_body = CreateUserRequest,
+    responses(
+        (status = 201, description = "Created user", body = User),
+        (status = 409, description = "Username already exists")
+    )
+)]
+pub async fn create_user(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(req): Json<CreateUserRequest>,
+) -> Result<(StatusCode, Json<User>), ApiError> {
+    let username = req.username.trim().to_string();
+    if username.len() < 3 {
+        return Err(ApiError::BadRequest(
+            "username must be at least 3 characters".to_string(),
+        ));
+    }
+    if req.password.len() < 6 {
+        return Err(ApiError::BadRequest(
+            "password must be at least 6 characters".to_string(),
+        ));
+    }
+    if state.user_repo.find_by_username(&username).await?.is_some() {
+        return Err(ApiError::Conflict(format!(
+            "username '{}' already exists",
+            username
+        )));
+    }
+
+    let display_name = if req.display_name.trim().is_empty() {
+        username.clone()
+    } else {
+        req.display_name.trim().to_string()
+    };
+
+    let user = User {
+        id: format!("u-{}", Uuid::new_v4().simple()),
+        username: username.clone(),
+        display_name: display_name.clone(),
+        initials: User::compute_initials(&display_name, &username),
+        role: req.role,
+        active: true,
+        password_hash: hash_password(&req.password).map_err(ApiError::Internal)?,
+        last_login_at: None,
+        created_at: Utc::now().to_rfc3339(),
+    };
+
+    let created = state.user_repo.create(&user).await?;
+    app_logger::info(
+        "users_handler::create_user",
+        &format!("created user={} role={}", created.username, created.role.as_str()),
+    );
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/users/{id}",
+    tag = "Users",
+    params(("id" = String, Path, description = "User ID")),
+    request_body = UpdateUserRequest,
+    responses((status = 200, description = "Updated user", body = User))
+)]
+pub async fn update_user(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateUserRequest>,
+) -> Result<Json<User>, ApiError> {
+    let mut target = state
+        .user_repo
+        .find_by_id(&id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {} not found", id)))?;
+
+    if target.id == admin.id {
+        if let Some(role) = req.role {
+            if role != UserRole::Admin {
+                return Err(ApiError::BadRequest(
+                    "cannot demote your own administrator account".to_string(),
+                ));
+            }
+        }
+        if req.active == Some(false) {
+            return Err(ApiError::BadRequest(
+                "cannot disable your own account".to_string(),
+            ));
+        }
+    }
+
+    if let Some(display_name) = req.display_name {
+        let trimmed = display_name.trim();
+        if !trimmed.is_empty() {
+            target.display_name = trimmed.to_string();
+            target.initials = User::compute_initials(&target.display_name, &target.username);
+        }
+    }
+    if let Some(role) = req.role {
+        target.role = role;
+    }
+    if let Some(active) = req.active {
+        target.active = active;
+    }
+    if let Some(password) = req.password {
+        if password.len() < 6 {
+            return Err(ApiError::BadRequest(
+                "password must be at least 6 characters".to_string(),
+            ));
+        }
+        target.password_hash = hash_password(&password).map_err(ApiError::Internal)?;
+    }
+
+    let updated = state.user_repo.update(&target).await?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/users/{id}",
+    tag = "Users",
+    params(("id" = String, Path, description = "User ID")),
+    responses((status = 200, description = "Deleted user", body = DeletedResponse))
+)]
+pub async fn delete_user(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<DeletedResponse>, ApiError> {
+    if id == admin.id {
+        return Err(ApiError::BadRequest(
+            "cannot delete your own administrator account".to_string(),
+        ));
+    }
+    let deleted = state.user_repo.delete(&id).await?;
+    if !deleted {
+        return Err(ApiError::NotFound(format!("user {} not found", id)));
+    }
+    Ok(Json(DeletedResponse { deleted: true }))
+}

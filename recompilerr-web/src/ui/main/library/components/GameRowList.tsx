@@ -1,0 +1,120 @@
+import type { Game } from '../../../../data/model/Game';
+import { useI18n } from '../../../../i18n/useI18n';
+import { FormatHelper } from '../../../../util/FormatHelper';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { CoverVisual } from '../../../components/CoverVisual';
+import { OsBadge } from '../../../components/OsBadge';
+import { ProgressBar } from '../../../components/ProgressBar';
+import { StatusBadge } from '../../../components/StatusBadge';
+import { GameAdminMenu } from './GameAdminMenu';
+import { GameCardActionButton } from './GameCardActionButton';
+
+export function GameRowList({
+  game,
+  consoleName,
+  isAdmin,
+  cloudConnected = false,
+  isExportingCloud = false,
+  onOpen,
+  onDownload,
+  onExportCloud,
+  onSearch,
+  onRecompile,
+  onDelete,
+}: {
+  game: Game;
+  consoleName: string;
+  isAdmin: boolean;
+  cloudConnected?: boolean;
+  isExportingCloud?: boolean;
+  onOpen: (gameId: string) => void;
+  onDownload: (game: Game) => void;
+  onExportCloud?: (game: Game) => void;
+  onSearch: (game: Game) => void;
+  onRecompile: (game: Game) => void;
+  onDelete: (game: Game) => void;
+}) {
+  const { t, lang } = useI18n();
+  const isWorking = ['recompiling', 'searching', 'preparing'].includes(game.status);
+  const metaLabel = game.latest_build_at
+    ? `${game.repo?.version ? `${game.repo.version} · ` : ''}${FormatHelper.formatDateTime(game.latest_build_at, lang)}`
+    : t(`common_status_${game.status}`);
+
+  return (
+    <article
+      className="game-row"
+      data-testid={`${RecompilerrTestTags.MAIN_LIBRARY_GAME_CARD_PREFIX}${game.id}`}
+    >
+      <button
+        type="button"
+        className="game-row__thumb"
+        aria-label={game.title}
+        onClick={() => onOpen(game.id)}
+      >
+        <CoverVisual game={game} compact />
+      </button>
+
+      <div className="od-field" style={{ '--od-gap': '3px' } as React.CSSProperties}>
+        <button
+          type="button"
+          className="game-card__title-btn t-title od-truncate"
+          onClick={() => onOpen(game.id)}
+        >
+          {game.title}
+        </button>
+        <span className="t-caption od-truncate">
+          {consoleName}
+          {' · '}
+          <span className="t-mono">{game.title_id}</span>
+          {' · '}
+          {metaLabel}
+        </span>
+        {isWorking ? (
+          <div style={{ maxWidth: '220px', marginTop: '4px' }}>
+            <ProgressBar
+              value={game.progress}
+              indeterminate={game.status !== 'recompiling'}
+              ariaLabel={game.title}
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <div className="game-row__hide-sm">
+        <StatusBadge status={game.status} />
+      </div>
+
+      <div className="game-row__hide-sm">
+        <OsBadge osReady={game.os_ready} />
+      </div>
+
+      <div>
+        <GameCardActionButton
+          game={game}
+          isAdmin={isAdmin}
+          compact
+          cloudConnected={cloudConnected}
+          isExportingCloud={isExportingCloud}
+          onOpen={onOpen}
+          onDownload={onDownload}
+          onExportCloud={onExportCloud}
+          onRecompile={onRecompile}
+        />
+      </div>
+
+      {isAdmin ? (
+        <div className="game-row__hide-sm" style={{ position: 'relative' }}>
+          <GameAdminMenu
+            game={game}
+            onSearch={onSearch}
+            onRecompile={onRecompile}
+            onOpen={onOpen}
+            onDelete={onDelete}
+          />
+        </div>
+      ) : (
+        <div className="game-row__hide-sm" />
+      )}
+    </article>
+  );
+}

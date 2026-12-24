@@ -1,0 +1,813 @@
+mod fakes;
+
+use std::io::Write;
+use std::sync::Arc;
+
+use chrono::{Utc, Weekday};
+use recompilerr_server::config::ServerConfig;
+use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::blackout_window::BlackoutWindow;
+use recompilerr_server::data::model::build_artifact::BuildArtifact;
+use recompilerr_server::data::model::cloud_config::CloudConfig;
+use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
+use recompilerr_server::data::model::console_id::ConsoleId;
+use recompilerr_server::data::model::game::Game;
+use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
+use recompilerr_server::data::model::target_os::TargetOs;
+use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
+use recompilerr_server::data::model::user::User;
+use recompilerr_server::data::model::user_role::UserRole;
+use recompilerr_server::data::repo::artifact_repository::ArtifactRepository;
+use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::di::app_state::AppState;
+use recompilerr_server::engine::ai::opencode_provider::{
+    build_game_keywords, build_search_queries, extract_json_object, parse_opencode_go_usage_json,
+    parse_opencode_models_output, parse_opencode_stats_json, text_matches_game,
+};
+use recompilerr_server::engine::builder::build_runner::strip_ansi_codes;
+use recompilerr_server::engine::builder::portable_packager::package_portable_zip;
+use recompilerr_server::engine::cloud::cloud_path::{format_cloud_uri, is_cloud_uri, parse_cloud_uri};
+use recompilerr_server::engine::cloud::cloud_storage_provider::CloudStorageProvider;
+use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use recompilerr_server::engine::cloud::google_drive_provider::extract_oauth_code_from_input;
+use recompilerr_server::engine::console::console_adapter::ConsoleAdapter;
+use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
+use recompilerr_server::engine::console::switch_adapter::SwitchAdapter;
+use recompilerr_server::engine::cover::cover_fetcher::{
+    detect_cover_bytes_extension, normalize_switch_base_title_id, pick_best_nintendo_eu_image,
+};
+use recompilerr_server::engine::scheduler::recomp_scheduler::is_in_blackout_at;
+use recompilerr_server::util::crypto::{
+    hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt, verify_jwt, verify_password,
+};
+use recompilerr_server::util::zip_crypto::{
+    decrypt_zip_to_plain_streaming, encrypt_zip_aes256_streaming, inspect_zip_archive,
+    is_zip_encrypted,
+};
+use tempfile::TempDir;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
+
+use crate::fakes::fake_ai_provider::FakeAiProvider;
+use crate::fakes::fake_artifact_repository::FakeArtifactRepository;
+use crate::fakes::fake_build_runner::FakeBuildRunner;
+use crate::fakes::fake_cloud_provider::FakeCloudStorageProvider;
+use crate::fakes::fake_game_repository::FakeGameRepository;
+use crate::fakes::fake_settings_repository::FakeSettingsRepository;
+use crate::fakes::fake_user_repository::FakeUserRepository;
+
+#[test]
+fn test_blackout_window_daytime_and_weekend() {
+    let rules = vec![
+        BlackoutWindow {
+            id: "r1".to_string(),
+            start: "09:00".to_string(),
+            end: "23:00".to_string(),
+            days: vec!["L", "M", "X", "J", "V"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        },
+        BlackoutWindow {
+            id: "r2".to_string(),
+            start: "11:00".to_string(),
+            end: "16:00".to_string(),
+            days: vec!["S", "D"].into_iter().map(String::from).collect(),
+        },
+    ];
+
+    // Disabled -> always false
+    assert_eq!(is_in_blackout_at(Weekday::Mon, 12 * 60, false, &rules), (false, None));
+
+    // Exact start inclusive (09:00 Monday)
+    assert_eq!(
+        is_in_blackout_at(Weekday::Mon, 9 * 60, true, &rules),
+        (true, Some("23:00".to_string()))
+    );
+    // Exact end exclusive (23:00 Monday)
+    assert_eq!(is_in_blackout_at(Weekday::Mon, 23 * 60, true, &rules), (false, None));
+    // Before start (08:59 Wednesday)
+    assert_eq!(
+        is_in_blackout_at(Weekday::Wed, 8 * 60 + 59, true, &rules),
+        (false, None)
+    );
+    // Weekend daytime (14:00 Saturday)
+    assert_eq!(
+        is_in_blackout_at(Weekday::Sat, 14 * 60, true, &rules),
+        (true, Some("16:00".to_string()))
+    );
+    // Weekend evening (18:00 Sunday)
+    assert_eq!(
+        is_in_blackout_at(Weekday::Sun, 18 * 60, true, &rules),
+        (false, None)
+    );
+}
+
+#[test]
+fn test_blackout_window_overnight_rollover() {
+    let rules = vec![BlackoutWindow {
+        id: "night".to_string(),
+        start: "22:00".to_string(),
+        end: "06:00".to_string(),
+        days: vec!["L", "V"].into_iter().map(String::from).collect(),
+    }];
+
+    // Monday 23:30 -> inside overnight window
+    assert_eq!(
+        is_in_blackout_at(Weekday::Mon, 23 * 60 + 30, true, &rules),
+        (true, Some("06:00".to_string()))
+    );
+    // Tuesday 03:00 -> rollover from Monday's overnight window!
+    assert_eq!(
+        is_in_blackout_at(Weekday::Tue, 3 * 60, true, &rules),
+        (true, Some("06:00".to_string()))
+    );
+    // Tuesday 06:00 -> window ended
+    assert_eq!(
+        is_in_blackout_at(Weekday::Tue, 6 * 60, true, &rules),
+        (false, None)
+    );
+    // Saturday 02:00 -> rollover from Friday!
+    assert_eq!(
+        is_in_blackout_at(Weekday::Sat, 2 * 60, true, &rules),
+        (true, Some("06:00".to_string()))
+    );
+    // Sunday 02:00 -> Saturday was not in rule -> outside window
+    assert_eq!(
+        is_in_blackout_at(Weekday::Sun, 2 * 60, true, &rules),
+        (false, None)
+    );
+}
+
+#[test]
+fn test_switch_adapter_zip_and_title_id_inspection() {
+    let tmp = TempDir::new().unwrap();
+    let adapter = SwitchAdapter;
+
+    // 1. Valid zip with TitleID in internal entry
+    let zip_path = tmp.path().join("my_switch_dump.zip");
+    {
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zw = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("010093801237C000/exefs/main.nso", opts)
+            .unwrap();
+        zw.write_all(b"NSO0-BINARY-DATA").unwrap();
+        zw.finish().unwrap();
+    }
+
+    let info = adapter
+        .inspect_rom_archive(&zip_path, "my_switch_dump.zip")
+        .unwrap();
+    assert_eq!(info.title_id, "010093801237C000");
+    assert_eq!(info.inferred_title.as_deref(), Some("Metroid Dread"));
+    assert_eq!(info.entry_count, 1);
+
+    // 2. Reject invalid non-zip file
+    let bad_path = tmp.path().join("corrupt.zip");
+    std::fs::write(&bad_path, b"not a zip at all").unwrap();
+    assert!(adapter.inspect_rom_archive(&bad_path, "corrupt.zip").is_err());
+
+    // 3. Reject empty zip
+    let empty_zip = tmp.path().join("empty.zip");
+    {
+        let file = std::fs::File::create(&empty_zip).unwrap();
+        let zw = ZipWriter::new(file);
+        zw.finish().unwrap();
+    }
+    assert!(adapter.inspect_rom_archive(&empty_zip, "empty.zip").is_err());
+
+    // 4. Keys validation
+    let valid_keys = b"header_key = 0123456789ABCDEF\nmaster_key_00 = FEDCBA9876543210\n";
+    let key_msg = adapter
+        .validate_aux_key_file("prod.keys", valid_keys)
+        .unwrap();
+    assert!(key_msg.contains("2 keys verified"));
+    assert!(adapter.validate_aux_key_file("readme.txt", valid_keys).is_err());
+}
+
+#[test]
+fn test_crypto_password_jwt_masking_and_secret_persistence() {
+    let hash = hash_password("Recompilerr2026!").unwrap();
+    assert!(verify_password("Recompilerr2026!", &hash));
+    assert!(!verify_password("WrongPassword!", &hash));
+
+    let user = User {
+        id: "u-1".to_string(),
+        username: "admin".to_string(),
+        display_name: "Admin User".to_string(),
+        initials: "AU".to_string(),
+        role: UserRole::Admin,
+        active: true,
+        password_hash: hash,
+        last_login_at: None,
+        created_at: Utc::now().to_rfc3339(),
+    };
+
+    let token = sign_jwt(&user, "super-secret-key", false).unwrap();
+    let claims = verify_jwt(&token, "super-secret-key").unwrap();
+    assert_eq!(claims.sub, "u-1");
+    assert_eq!(claims.username, "admin");
+    assert_eq!(claims.role, UserRole::Admin);
+    assert!(verify_jwt(&token, "different-secret").is_err());
+
+    assert_eq!(mask_secret(None), None);
+    assert_eq!(mask_secret(Some("short")), Some("••••••••".to_string()));
+    assert_eq!(
+        mask_secret(Some("oc_live_89f4c21a77e3d0b9a1f24e6c90")),
+        Some("oc_live_••••6c90".to_string())
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let s1 = load_or_create_jwt_secret(None, tmp.path()).unwrap();
+    assert_eq!(s1.len(), 64); // 32-byte hex
+    let s2 = load_or_create_jwt_secret(None, tmp.path()).unwrap();
+    assert_eq!(s1, s2);
+}
+
+#[tokio::test]
+async fn test_scheduler_pipeline_with_fakes_success_and_failure() {
+    let tmp = TempDir::new().unwrap();
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+
+    let user_repo = Arc::new(FakeUserRepository::new());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let artifact_repo = Arc::new(FakeArtifactRepository::new());
+    let initial_settings = AppSettings {
+        retention: "last1".to_string(),
+        ..Default::default()
+    };
+    let settings_repo = Arc::new(FakeSettingsRepository::new(initial_settings));
+
+    let state = AppState::from_parts(
+        Arc::clone(&config),
+        user_repo,
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::clone(&artifact_repo) as Arc<dyn ArtifactRepository>,
+        settings_repo,
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(FakeAiProvider::found()),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+
+    let now = Utc::now().to_rfc3339();
+    let seed_game = Game {
+        id: "metroid-dread".to_string(),
+        console_id: ConsoleId::Switch,
+        title: "Metroid Dread".to_string(),
+        initials: "MD".to_string(),
+        title_id: "010093801237C000".to_string(),
+        cover_url: None,
+        cover_path: None,
+        rom_path: None,
+        rom_file_name: Some("metroid.zip".to_string()),
+        rom_size_bytes: 1024,
+        status: GameStatus::Uncompiled,
+        progress: 0,
+        progress_label: None,
+        phase_index: 0,
+        queue_position: None,
+        has_build: false,
+        latest_build_size_bytes: 0,
+        latest_build_at: None,
+        os_ready: TargetOsFlags::empty(),
+        repo: None,
+        update_summary: None,
+        error_diagnosis: None,
+        improvements: vec![],
+        strategy: None,
+        builds: vec![],
+        logs: vec![],
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    game_repo.upsert(&seed_game).await.unwrap();
+
+    let mut sse_rx = state.sse_tx.subscribe();
+    state
+        .scheduler
+        .execute_build_job("metroid-dread".to_string())
+        .await;
+
+    let updated = game_repo.find_by_id("metroid-dread").await.unwrap().unwrap();
+    assert_eq!(updated.status, GameStatus::Ready);
+    assert!(updated.has_build);
+    assert_eq!(updated.progress, 100);
+    assert!(updated.os_ready.windows);
+
+    let artifacts = artifact_repo.list_by_game("metroid-dread").await.unwrap();
+    assert_eq!(artifacts.len(), 1);
+    assert!(std::path::Path::new(&artifacts[0].file_path).exists());
+    // Verify the packaged artifact is a genuine zip file
+    let zip_file = std::fs::File::open(&artifacts[0].file_path).unwrap();
+    let zip = zip::ZipArchive::new(zip_file).unwrap();
+    assert!(!zip.is_empty());
+
+    // Verify SSE broadcast occurred
+    assert!(sse_rx.try_recv().is_ok());
+
+    // Now test failure preserves existing build and sets error_diagnosis
+    let failing_state = AppState::from_parts(
+        Arc::clone(&config),
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::clone(&artifact_repo) as Arc<dyn ArtifactRepository>,
+        Arc::new(FakeSettingsRepository::default()),
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(FakeAiProvider::found()),
+        Arc::new(FakeBuildRunner::failing()),
+    );
+
+    failing_state
+        .scheduler
+        .execute_build_job("metroid-dread".to_string())
+        .await;
+
+    let failed = game_repo.find_by_id("metroid-dread").await.unwrap().unwrap();
+    assert_eq!(failed.status, GameStatus::Failed);
+    assert!(failed.has_build); // Previous build preserved!
+    assert!(failed
+        .error_diagnosis
+        .as_deref()
+        .unwrap_or("")
+        .contains("Fake diagnosis"));
+
+    // Verify retention prunes older artifacts
+    let extra = BuildArtifact {
+        id: "art-old".to_string(),
+        game_id: "metroid-dread".to_string(),
+        version: "v0.1.0".to_string(),
+        commit_hash: "0000001".to_string(),
+        target_os: TargetOs::Windows,
+        file_name: "old.zip".to_string(),
+        file_path: tmp.path().join("old.zip").to_string_lossy().to_string(),
+        size_bytes: 10,
+        sha256: "abc".to_string(),
+        is_current: false,
+        created_at: "2025-01-01T00:00:00Z".to_string(),
+    };
+    artifact_repo.insert_raw(&extra).await.unwrap();
+    let pruned = artifact_repo
+        .enforce_retention("metroid-dread", "last1")
+        .await
+        .unwrap();
+    assert_eq!(pruned.len(), 1);
+    assert_eq!(pruned[0].id, "art-old");
+}
+
+#[test]
+fn test_opencode_discovery_helpers_and_strict_packager() {
+    let mk_keywords = build_game_keywords("Mario Kart 8 Deluxe");
+    assert!(mk_keywords.contains(&"mk8dx".to_string()));
+    assert!(mk_keywords.contains(&"mk8".to_string()));
+
+    let smpj_keywords = build_game_keywords("Super Mario Party Jamboree");
+    assert!(smpj_keywords.contains(&"smpj".to_string()));
+    assert!(smpj_keywords.contains(&"jamboree".to_string()));
+
+    let now = Utc::now().to_rfc3339();
+    let mk_game = Game {
+        id: "mario-kart-8-deluxe".to_string(),
+        console_id: ConsoleId::Switch,
+        title: "Mario Kart 8 Deluxe".to_string(),
+        initials: "MK".to_string(),
+        title_id: "0100152000022000".to_string(),
+        cover_url: None,
+        cover_path: None,
+        rom_path: None,
+        rom_file_name: None,
+        rom_size_bytes: 0,
+        status: GameStatus::Uncompiled,
+        progress: 0,
+        progress_label: None,
+        phase_index: 0,
+        queue_position: None,
+        has_build: false,
+        latest_build_size_bytes: 0,
+        latest_build_at: None,
+        os_ready: TargetOsFlags::empty(),
+        repo: None,
+        update_summary: None,
+        error_diagnosis: None,
+        improvements: vec![],
+        strategy: None,
+        builds: vec![],
+        logs: vec![],
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    let queries = build_search_queries(&mk_game);
+    assert!(queries.iter().any(|q| q.contains("0100152000022000")));
+    assert!(queries.iter().any(|q| q.contains("mk8dx")));
+
+    let raw_reply = "> build · big-pickle\n```json\n{\"found\": true, \"repo_full_name\": \"owner/repo\"}\n```";
+    let json_slice = extract_json_object(raw_reply).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(json_slice).unwrap();
+    assert_eq!(parsed["found"], true);
+    assert_eq!(parsed["repo_full_name"], "owner/repo");
+
+    let models = parse_opencode_models_output(
+        "opencode-go/deepseek-v4.1-flash\nopencode/flint-v1.1-free\nopencode/big-pickle\n> ignored header\n",
+    );
+    assert_eq!(models[0], "opencode/big-pickle");
+    assert_eq!(models[1], "opencode/flint-v1.1-free");
+    assert_eq!(models[2], "opencode-go/deepseek-v4.1-flash");
+
+    // Strict game matching must never confuse Mario Kart World with Mario Kart 8 Deluxe or SMPJ
+    assert!(!text_matches_game(
+        "Super Mario Party Jamboree",
+        "0100965017338800",
+        "adriadam10/mkw-recomp Mario Kart World static recompilation for Windows PC"
+    ));
+    assert!(!text_matches_game(
+        "Mario Kart 8 Deluxe",
+        "0100152000022000",
+        "adriadam10/mkw-recomp Mario Kart World static recompilation for Windows PC"
+    ));
+    assert!(!text_matches_game(
+        "Mario Kart 8 Deluxe",
+        "0100152000022000",
+        "STS78721/MKW-THWOMP Mario Kart World static recompilation requiring 8 GB RAM"
+    ));
+    assert!(text_matches_game(
+        "Super Mario Party Jamboree",
+        "0100965017338800",
+        "STS78721/SMPJ-DiceBreaker 100% Pure-Rust native PC static recompilation of Super Mario Party Jamboree"
+    ));
+    assert!(!text_matches_game(
+        "Mario Kart 8 Deluxe",
+        "0100152000022000",
+        "STS78721/MKW-THWOMP Mario Kart World static recompilation requiring 8 GB RAM"
+    ));
+    assert!(text_matches_game(
+        "Mario Kart 8 Deluxe",
+        "0100152000022000",
+        "example/mk8dx-recomp Mario Kart 8 Deluxe static recompilation for Windows"
+    ));
+
+    // OpenCode Go quota parser (5h rolling, weekly, monthly)
+    let go_json = r#"{
+      "usage": {
+        "rolling": { "status": "ok", "percent": 30, "resetsAt": "2026-12-23T21:00:00.000Z" },
+        "weekly": { "status": "ok", "percent": 45, "resetsAt": "2026-12-28T00:00:00.000Z" },
+        "monthly": { "status": "ok", "percent": 12.5, "resetsAt": "2027-01-01T00:00:00.000Z" }
+      }
+    }"#;
+    let (rolling, weekly, monthly) = parse_opencode_go_usage_json(go_json).unwrap();
+    assert_eq!(rolling.unwrap().remaining_percent, 70.0);
+    assert_eq!(weekly.unwrap().remaining_percent, 55.0);
+    assert_eq!(monthly.unwrap().remaining_percent, 87.5);
+
+    // OpenCode CLI local stats JSON parser
+    let stats_json = r#"{
+      "sessions": 7, "prompts": 42, "cost": 2.35,
+      "tokens": { "input": 100000, "output": 25000, "reasoning": 50000, "cache": { "read": 500000 } }
+    }"#;
+    let parsed_stats = parse_opencode_stats_json(stats_json).unwrap();
+    assert_eq!(parsed_stats.sessions, 7);
+    assert_eq!(parsed_stats.prompts, 42);
+    assert_eq!(parsed_stats.cache_read_tokens, 500000);
+
+    // ANSI escape code stripping for clean UI logs
+    assert_eq!(
+        strip_ansi_codes("\x1b[90mwaiting for 1 background job\x1b[0m"),
+        "waiting for 1 background job"
+    );
+
+    // CoverFetcher helpers: Switch update TitleID -> base TitleID, magic bytes, Nintendo EU ranking
+    assert_eq!(
+        normalize_switch_base_title_id("0100965017338800").as_deref(),
+        Some("0100965017338000")
+    );
+    assert_eq!(
+        normalize_switch_base_title_id("0100152000022000").as_deref(),
+        Some("0100152000022000")
+    );
+    assert_eq!(normalize_switch_base_title_id("invalid"), None);
+    assert_eq!(detect_cover_bytes_extension(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+    assert_eq!(detect_cover_bytes_extension(&[0x89, 0x50, 0x4E, 0x47]), Some("png"));
+    assert_eq!(detect_cover_bytes_extension(b"<html>error</html>"), None);
+
+    let docs = vec![
+        serde_json::json!({
+            "title": "Mario Kart World",
+            "image_url_sq_s": "https://www.nintendo.com/eu/mkw.jpg"
+        }),
+        serde_json::json!({
+            "title": "Mario Kart 8 Deluxe",
+            "image_url": "https://www.nintendo.com/eu/05_packshots/PS_NSwitch_MarioKart8Deluxe_PEGI_image500w.jpg",
+            "image_url_sq_s": "https://www.nintendo.com/eu/sq_mk8.jpg"
+        }),
+    ];
+    let (chosen_url, is_packshot) = pick_best_nintendo_eu_image("Mario Kart 8 Deluxe", &docs).unwrap();
+    assert!(is_packshot);
+    assert!(chosen_url.contains("MarioKart8Deluxe"));
+
+    // In real production mode (allow_stub_fallback = false), packaging an empty staged dir MUST fail
+    let tmp = TempDir::new().unwrap();
+    let empty_staged = tmp.path().join("staged");
+    std::fs::create_dir_all(&empty_staged).unwrap();
+    let err = package_portable_zip(
+        "mario-kart-8-deluxe",
+        "Mario Kart 8 Deluxe",
+        "0100152000022000",
+        "v1.0.0",
+        "abc1234",
+        TargetOs::Windows,
+        Some(&empty_staged),
+        &tmp.path().join("builds"),
+        false,
+        None,
+    );
+    assert!(err.is_err());
+
+    // Packager must include portable binaries while excluding recompilerr-saves/
+    let populated_staged = tmp.path().join("staged-saves-test");
+    std::fs::create_dir_all(populated_staged.join("recompilerr-saves")).unwrap();
+    std::fs::write(populated_staged.join("game.exe"), vec![b'M', b'Z', 0, 1]).unwrap();
+    std::fs::write(
+        populated_staged.join("recompilerr-saves").join("slot0.sav"),
+        b"DO-NOT-PACK",
+    )
+    .unwrap();
+    let pkg = package_portable_zip(
+        "mario-kart-8-deluxe",
+        "Mario Kart 8 Deluxe",
+        "0100152000022000",
+        "v1.0.0",
+        "abc1234",
+        TargetOs::Windows,
+        Some(&populated_staged),
+        &tmp.path().join("builds"),
+        false,
+        None,
+    )
+    .unwrap();
+    let zip_file = std::fs::File::open(&pkg.file_path).unwrap();
+    let mut archive = zip::ZipArchive::new(zip_file).unwrap();
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .collect();
+    assert!(names.iter().any(|n| n == "game.exe"));
+    assert!(!names.iter().any(|n| n.contains("recompilerr-saves")));
+}
+
+#[tokio::test]
+async fn test_aes256_zip_crypto_and_cloud_primary_storage_pipeline() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Cloud URI & OAuth code parser helpers
+    let uri = format_cloud_uri(CloudProviderId::GoogleDrive, "1AbCdEfG");
+    assert_eq!(uri, "cloud://google_drive/1AbCdEfG");
+    assert!(is_cloud_uri(&uri));
+    assert_eq!(
+        parse_cloud_uri(&uri),
+        Some((CloudProviderId::GoogleDrive, "1AbCdEfG".to_string()))
+    );
+    assert_eq!(
+        extract_oauth_code_from_input("http://localhost/?code=4/0A-TEST-CODE&scope=drive"),
+        "4/0A-TEST-CODE"
+    );
+    assert_eq!(extract_oauth_code_from_input("raw-code-99"), "raw-code-99");
+
+    // 2. AES-256 ZIP encryption / inspection / decryption roundtrip
+    let plain_zip = tmp.path().join("plain_rom.zip");
+    {
+        let f = std::fs::File::create(&plain_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        zw.start_file("0100152000022000/exefs/main.nso", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"NSO0-MK8DX-BYTES").unwrap();
+        zw.finish().unwrap();
+    }
+    let enc_zip = tmp.path().join("enc_rom.zip");
+    encrypt_zip_aes256_streaming(&plain_zip, &enc_zip, None, "SuperSecretZip99!").unwrap();
+    assert!(is_zip_encrypted(&enc_zip).unwrap());
+
+    // Wrong/missing password MUST fail inspection; correct password succeeds
+    assert!(inspect_zip_archive(&enc_zip, None).is_err());
+    assert!(inspect_zip_archive(&enc_zip, Some("WrongPass")).is_err());
+    let summary = inspect_zip_archive(&enc_zip, Some("SuperSecretZip99!")).unwrap();
+    assert!(summary.encrypted);
+    assert_eq!(summary.entry_count, 1);
+
+    // Decrypt to plain temp zip for build tools
+    let dec_zip = tmp.path().join("dec_rom.zip");
+    decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, "SuperSecretZip99!").unwrap();
+    assert!(!is_zip_encrypted(&dec_zip).unwrap());
+
+    // 3. Full Cloud Primary Storage pipeline via FakeCloudStorageProvider
+    let fake_drive = Arc::new(FakeCloudStorageProvider::new());
+    fake_drive.seed_file(
+        "gd-rom-mk8",
+        "Mario_Kart_8.zip",
+        "folder:Recompilerr/roms",
+        std::fs::read(&enc_zip).unwrap(),
+    );
+    let cloud_registry = Arc::new(CloudStorageRegistry::with_providers(vec![
+        Arc::clone(&fake_drive) as Arc<dyn CloudStorageProvider>,
+    ]));
+
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let artifact_repo = Arc::new(FakeArtifactRepository::new());
+    let mut cloud_cfg = CloudConfig {
+        storage_backend: StorageBackendMode::Cloud,
+        active_provider: CloudProviderId::GoogleDrive,
+        connected: true,
+        account_email: Some("gamer@example.com".to_string()),
+        client_id: Some("fake-client-id".to_string()),
+        client_secret_raw: Some("fake-secret".to_string()),
+        refresh_token_raw: Some("fake-refresh".to_string()),
+        zip_password_raw: Some("SuperSecretZip99!".to_string()),
+        ..Default::default()
+    };
+    cloud_cfg.refresh_masked_secrets();
+    let settings = AppSettings {
+        cloud: cloud_cfg,
+        ..Default::default()
+    };
+    let settings_repo = Arc::new(FakeSettingsRepository::new(settings));
+
+    let state = AppState::from_parts_with_cloud(
+        Arc::clone(&config),
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::clone(&artifact_repo) as Arc<dyn ArtifactRepository>,
+        settings_repo,
+        Arc::new(ConsoleRegistry::new_default()),
+        cloud_registry,
+        Arc::new(FakeAiProvider::found()),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+
+    let now = Utc::now().to_rfc3339();
+    let cloud_game = Game {
+        id: "mario-kart-8-deluxe".to_string(),
+        console_id: ConsoleId::Switch,
+        title: "Mario Kart 8 Deluxe".to_string(),
+        initials: "MK".to_string(),
+        title_id: "0100152000022000".to_string(),
+        cover_url: None,
+        cover_path: None,
+        rom_path: Some("cloud://google_drive/gd-rom-mk8".to_string()),
+        rom_file_name: Some("Mario_Kart_8.zip".to_string()),
+        rom_size_bytes: 512,
+        status: GameStatus::Uncompiled,
+        progress: 0,
+        progress_label: None,
+        phase_index: 0,
+        queue_position: None,
+        has_build: false,
+        latest_build_size_bytes: 0,
+        latest_build_at: None,
+        os_ready: TargetOsFlags::empty(),
+        repo: None,
+        update_summary: None,
+        error_diagnosis: None,
+        improvements: vec![],
+        strategy: None,
+        builds: vec![],
+        logs: vec![],
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    game_repo.upsert(&cloud_game).await.unwrap();
+
+    state
+        .scheduler
+        .execute_build_job("mario-kart-8-deluxe".to_string())
+        .await;
+
+    let updated = game_repo
+        .find_by_id("mario-kart-8-deluxe")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.status, GameStatus::Ready);
+    assert!(updated.has_build);
+
+    let arts = artifact_repo
+        .list_by_game("mario-kart-8-deluxe")
+        .await
+        .unwrap();
+    assert_eq!(arts.len(), 1);
+    assert!(arts[0].file_path.starts_with("cloud://google_drive/"));
+
+    // Verify uploaded build in Fake Drive is AES-256 encrypted with the configured password
+    let (_, cloud_fid) = parse_cloud_uri(&arts[0].file_path).unwrap();
+    let uploaded_bytes = fake_drive.get_bytes(&cloud_fid).unwrap();
+    let verify_path = tmp.path().join("downloaded_from_drive.zip");
+    std::fs::write(&verify_path, &uploaded_bytes).unwrap();
+    assert!(is_zip_encrypted(&verify_path).unwrap());
+    assert!(inspect_zip_archive(&verify_path, Some("SuperSecretZip99!")).is_ok());
+
+    // Verify local builds_dir stayed completely empty (0 permanent local files!)
+    let local_game_builds = config.builds_dir.join("mario-kart-8-deluxe");
+    assert!(!local_game_builds.exists());
+}
+
+#[tokio::test]
+async fn test_multi_os_windows_linux_steamdeck_pipeline_and_per_os_retention() {
+    let tmp = TempDir::new().unwrap();
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let artifact_repo = Arc::new(FakeArtifactRepository::new());
+    let settings = AppSettings {
+        retention: "last1".to_string(),
+        target_os: TargetOsFlags {
+            windows: true,
+            linux: true,
+            steamdeck: true,
+            macos: false,
+        },
+        ..AppSettings::default()
+    };
+    let settings_repo = Arc::new(FakeSettingsRepository::new(settings));
+
+    let state = AppState::from_parts(
+        Arc::clone(&config),
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::clone(&artifact_repo) as Arc<dyn ArtifactRepository>,
+        settings_repo,
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(FakeAiProvider::found()),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+
+    let now = Utc::now().to_rfc3339();
+    let game = Game {
+        id: "metroid-dread".to_string(),
+        console_id: ConsoleId::Switch,
+        title: "Metroid Dread".to_string(),
+        initials: "MD".to_string(),
+        title_id: "010093801237C000".to_string(),
+        cover_url: None,
+        cover_path: None,
+        rom_path: None,
+        rom_file_name: Some("Metroid_Dread.zip".to_string()),
+        rom_size_bytes: 1024,
+        status: GameStatus::Uncompiled,
+        progress: 0,
+        progress_label: None,
+        phase_index: 0,
+        queue_position: None,
+        has_build: false,
+        latest_build_size_bytes: 0,
+        latest_build_at: None,
+        os_ready: TargetOsFlags::empty(),
+        repo: None,
+        update_summary: None,
+        error_diagnosis: None,
+        improvements: vec![],
+        strategy: None,
+        builds: vec![],
+        logs: vec![],
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    game_repo.upsert(&game).await.unwrap();
+
+    state
+        .scheduler
+        .execute_build_job("metroid-dread".to_string())
+        .await;
+
+    let updated = game_repo
+        .find_by_id("metroid-dread")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.status, GameStatus::Ready);
+    assert!(updated.os_ready.windows);
+    assert!(updated.os_ready.linux);
+    assert!(updated.os_ready.steamdeck);
+    assert!(!updated.os_ready.macos);
+
+    // retention = "last1" must retain 1 current artifact PER target OS (3 total!)
+    let arts = artifact_repo.list_by_game("metroid-dread").await.unwrap();
+    assert_eq!(arts.len(), 3);
+    assert!(arts.iter().any(|a| a.target_os == TargetOs::Windows && a.file_name.contains("Win64")));
+    assert!(arts.iter().any(|a| a.target_os == TargetOs::Linux && a.file_name.contains("Linux64")));
+    let deck_art = arts
+        .iter()
+        .find(|a| a.target_os == TargetOs::Steamdeck)
+        .expect("Steam Deck artifact must exist");
+    assert!(deck_art.file_name.contains("SteamDeck"));
+
+    // Verify Unix executable permissions (+x) are preserved inside Steam Deck portable zip
+    let deck_zip_file = std::fs::File::open(&deck_art.file_path).unwrap();
+    let mut deck_archive = zip::ZipArchive::new(deck_zip_file).unwrap();
+    let mut found_exec_launcher = false;
+    for i in 0..deck_archive.len() {
+        let entry = deck_archive.by_index(i).unwrap();
+        if entry.name().ends_with("-SteamDeck.sh") {
+            let mode = entry.unix_mode().unwrap_or(0);
+            assert_ne!(mode & 0o111, 0, "Steam Deck launcher must be executable (+x)");
+            found_exec_launcher = true;
+        }
+    }
+    assert!(found_exec_launcher, "Expected -SteamDeck.sh launcher in portable zip");
+}

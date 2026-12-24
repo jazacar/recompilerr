@@ -1,0 +1,35 @@
+import type { AppSettings } from '../model/AppSettings';
+import type { CloudFileEntry } from '../model/CloudFileEntry';
+import type { CloudOAuthStartResponse } from '../model/CloudOAuthStartResponse';
+import type { CloudProviderId } from '../model/CloudProviderId';
+import type { CloudStatusResponse } from '../model/CloudStatusResponse';
+import type { CloudTestResponse } from '../model/CloudTestResponse';
+import type { OpenCodeModelsResponse } from '../model/OpenCodeModelsResponse';
+import type { OpenCodeUsageResponse } from '../model/OpenCodeUsageResponse';
+import type { ServerStatus } from '../model/ServerStatus';
+import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
+import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
+
+export interface SettingsRepository {
+  getServerStatus(): Promise<ServerStatus>;
+  getSettings(): Promise<AppSettings>;
+  updateSettings(req: UpdateSettingsRequest): Promise<AppSettings>;
+  listOpenCodeModels(): Promise<OpenCodeModelsResponse>;
+  getOpenCodeUsage(): Promise<OpenCodeUsageResponse>;
+  testOpenCode(token?: string, model?: string): Promise<TestOpenCodeResult>;
+  getCloudStatus(): Promise<CloudStatusResponse>;
+  startCloudOAuth(params: {
+    provider_id?: CloudProviderId;
+    client_id?: string;
+    client_secret?: string;
+    redirect_uri?: string;
+  }): Promise<CloudOAuthStartResponse>;
+  exchangeCloudOAuth(params: {
+    provider_id?: CloudProviderId;
+    code: string;
+    redirect_uri?: string;
+  }): Promise<AppSettings>;
+  testCloudConnection(): Promise<CloudTestResponse>;
+  disconnectCloud(): Promise<AppSettings>;
+  listCloudFiles(folderId?: string, query?: string): Promise<CloudFileEntry[]>;
+}

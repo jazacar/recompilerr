@@ -1,0 +1,38 @@
+use std::path::Path;
+use std::time::Duration;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::SqlitePool;
+
+use crate::util::app_logger;
+
+pub async fn init_database(db_path: &Path) -> Result<SqlitePool, String> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create db parent dir {:?}: {}", parent, e))?;
+    }
+
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(10));
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(8)
+        .connect_with(options)
+        .await
+        .map_err(|e| format!("failed to connect sqlite {:?}: {}", db_path, e))?;
+
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .map_err(|e| format!("database migration failed: {}", e))?;
+
+    app_logger::info(
+        "init_database",
+        &format!("SQLite ready with WAL mode at {}", db_path.display()),
+    );
+    Ok(pool)
+}

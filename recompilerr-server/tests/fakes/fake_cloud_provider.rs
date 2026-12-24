@@ -1,0 +1,253 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures::stream;
+use recompilerr_server::data::model::cloud_file_entry::CloudFileEntry;
+use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
+use recompilerr_server::engine::cloud::cloud_storage_provider::{
+    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
+    CloudUploadedFile, OAuthTokens,
+};
+
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct StoredFakeFile {
+    pub id: String,
+    pub name: String,
+    pub folder_id: String,
+    pub bytes: Vec<u8>,
+}
+
+pub struct FakeCloudStorageProvider {
+    pub files: Mutex<HashMap<String, StoredFakeFile>>,
+    pub next_id: Mutex<u64>,
+}
+
+#[allow(dead_code)]
+impl FakeCloudStorageProvider {
+    pub fn new() -> Self {
+        Self {
+            files: Mutex::new(HashMap::new()),
+            next_id: Mutex::new(1),
+        }
+    }
+
+    pub fn seed_file(&self, id: &str, name: &str, folder_id: &str, bytes: Vec<u8>) {
+        self.files.lock().unwrap().insert(
+            id.to_string(),
+            StoredFakeFile {
+                id: id.to_string(),
+                name: name.to_string(),
+                folder_id: folder_id.to_string(),
+                bytes,
+            },
+        );
+    }
+
+    pub fn get_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        self.files.lock().unwrap().get(id).map(|f| f.bytes.clone())
+    }
+}
+
+#[async_trait]
+impl CloudStorageProvider for FakeCloudStorageProvider {
+    fn id(&self) -> CloudProviderId {
+        CloudProviderId::GoogleDrive
+    }
+
+    fn name(&self) -> &'static str {
+        "Google Drive"
+    }
+
+    fn short_name(&self) -> &'static str {
+        "Drive"
+    }
+
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn future(&self) -> bool {
+        false
+    }
+
+    fn build_oauth_url(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        state: &str,
+    ) -> Result<String, String> {
+        Ok(format!(
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&state={}",
+            client_id, redirect_uri, state
+        ))
+    }
+
+    async fn exchange_auth_code(
+        &self,
+        _client_id: &str,
+        _client_secret: &str,
+        code: &str,
+        _redirect_uri: &str,
+    ) -> Result<OAuthTokens, String> {
+        if code.trim().is_empty() {
+            return Err("empty auth code".to_string());
+        }
+        Ok(OAuthTokens {
+            access_token: "fake-access-token".to_string(),
+            refresh_token: Some("fake-refresh-token-123".to_string()),
+            expires_in_secs: 3600,
+        })
+    }
+
+    async fn test_connection(&self, _creds: &CloudCredentials) -> Result<CloudAccountInfo, String> {
+        Ok(CloudAccountInfo {
+            email: "gamer@example.com".to_string(),
+            display_name: Some("Gamer Drive".to_string()),
+            storage_used_bytes: Some(5 * 1024 * 1024 * 1024),
+            storage_limit_bytes: Some(100 * 1024 * 1024 * 1024),
+        })
+    }
+
+    async fn list_files(
+        &self,
+        _creds: &CloudCredentials,
+        _folder_id: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Vec<CloudFileEntry>, String> {
+        let q = query.unwrap_or("").to_ascii_lowercase();
+        let files = self.files.lock().unwrap();
+        Ok(files
+            .values()
+            .filter(|f| q.is_empty() || f.name.to_ascii_lowercase().contains(&q))
+            .map(|f| CloudFileEntry {
+                id: f.id.clone(),
+                name: f.name.clone(),
+                is_folder: false,
+                size_bytes: f.bytes.len() as u64,
+                mime_type: "application/zip".to_string(),
+                modified_at: None,
+            })
+            .collect())
+    }
+
+    async fn ensure_folder_path(
+        &self,
+        _creds: &CloudCredentials,
+        folder_path: &str,
+    ) -> Result<String, String> {
+        Ok(format!("folder:{}", folder_path))
+    }
+
+    async fn upload_file_streaming(
+        &self,
+        _creds: &CloudCredentials,
+        local_path: &Path,
+        file_name: &str,
+        folder_id: &str,
+    ) -> Result<CloudUploadedFile, String> {
+        let bytes = std::fs::read(local_path).map_err(|e| e.to_string())?;
+        let mut next = self.next_id.lock().unwrap();
+        let id = format!("gd-file-{}", *next);
+        *next += 1;
+        let len = bytes.len() as u64;
+        self.files.lock().unwrap().insert(
+            id.clone(),
+            StoredFakeFile {
+                id: id.clone(),
+                name: file_name.to_string(),
+                folder_id: folder_id.to_string(),
+                bytes,
+            },
+        );
+        Ok(CloudUploadedFile {
+            file_id: id.clone(),
+            file_name: file_name.to_string(),
+            size_bytes: len,
+            web_view_link: Some(format!("https://drive.google.com/file/d/{}/view", id)),
+        })
+    }
+
+    async fn download_file_to_path(
+        &self,
+        _creds: &CloudCredentials,
+        file_id: &str,
+        dest_path: &Path,
+    ) -> Result<u64, String> {
+        let bytes = self
+            .files
+            .lock()
+            .unwrap()
+            .get(file_id)
+            .map(|f| f.bytes.clone())
+            .ok_or_else(|| format!("fake cloud file '{}' not found", file_id))?;
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(dest_path, &bytes).map_err(|e| e.to_string())?;
+        Ok(bytes.len() as u64)
+    }
+
+    async fn open_download_stream(
+        &self,
+        _creds: &CloudCredentials,
+        file_id: &str,
+    ) -> Result<CloudDownloadStream, String> {
+        let bytes = self
+            .files
+            .lock()
+            .unwrap()
+            .get(file_id)
+            .map(|f| f.bytes.clone())
+            .ok_or_else(|| format!("fake cloud file '{}' not found", file_id))?;
+        let len = bytes.len() as u64;
+        let s = stream::once(async move { Ok::<Bytes, std::io::Error>(Bytes::from(bytes)) });
+        Ok(CloudDownloadStream {
+            stream: Box::new(Box::pin(s)),
+            content_length: Some(len),
+        })
+    }
+
+    async fn copy_file(
+        &self,
+        _creds: &CloudCredentials,
+        source_file_id: &str,
+        new_name: &str,
+        dest_folder_id: &str,
+    ) -> Result<CloudUploadedFile, String> {
+        let src_bytes = self
+            .files
+            .lock()
+            .unwrap()
+            .get(source_file_id)
+            .map(|f| f.bytes.clone())
+            .ok_or_else(|| format!("source cloud file '{}' not found", source_file_id))?;
+        let mut next = self.next_id.lock().unwrap();
+        let id = format!("gd-copy-{}", *next);
+        *next += 1;
+        let len = src_bytes.len() as u64;
+        self.files.lock().unwrap().insert(
+            id.clone(),
+            StoredFakeFile {
+                id: id.clone(),
+                name: new_name.to_string(),
+                folder_id: dest_folder_id.to_string(),
+                bytes: src_bytes,
+            },
+        );
+        Ok(CloudUploadedFile {
+            file_id: id.clone(),
+            file_name: new_name.to_string(),
+            size_bytes: len,
+            web_view_link: Some(format!("https://drive.google.com/file/d/{}/view", id)),
+        })
+    }
+
+    async fn delete_file(&self, _creds: &CloudCredentials, file_id: &str) -> Result<(), String> {
+        self.files.lock().unwrap().remove(file_id);
+        Ok(())
+    }
+}

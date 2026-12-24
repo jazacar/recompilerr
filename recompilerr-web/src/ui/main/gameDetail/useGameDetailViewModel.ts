@@ -1,0 +1,266 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { TargetOsId } from '../../../data/model/TargetOsId';
+import { useAppContainer } from '../../../di/useAppContainer';
+import { useI18n } from '../../../i18n/useI18n';
+import { AppLogger } from '../../../util/AppLogger';
+import { useSession } from '../../app/useSession';
+import { useToast } from '../../components/useToast';
+import type { GameDetailState } from './GameDetailState';
+
+const TAG = 'useGameDetailViewModel';
+
+export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
+  const { gameRepository } = useAppContainer();
+  const { subscribeEvents } = useSession();
+  const { showToast } = useToast();
+  const { t } = useI18n();
+
+  const [state, setState] = useState<GameDetailState>({
+    isLoading: true,
+    game: null,
+    errorMessage: null,
+    logsExpanded: true,
+    logsErrorsOnly: false,
+    editModalOpen: false,
+    isSavingEdit: false,
+    isFetchingOnlineCover: false,
+    isExportingCloud: false,
+    exportingArtifactId: null,
+    deleteConfirmOpen: false,
+    isDeleting: false,
+  });
+
+  const loadGame = useCallback(async () => {
+    AppLogger.debug(TAG, `loadGame - fetching gameId=${gameId}`);
+    setState((prev) => ({ ...prev, isLoading: true, errorMessage: null }));
+    try {
+      const game = await gameRepository.getGame(gameId);
+      setState((prev) => ({ ...prev, isLoading: false, game }));
+    } catch (err) {
+      AppLogger.error(TAG, `loadGame - failed gameId=${gameId}`, err);
+      setState((prev) => ({
+        ...prev,
+        isLoading: false,
+        game: null,
+        errorMessage: t('main_game_detail_not_found'),
+      }));
+    }
+  }, [gameId, gameRepository, t]);
+
+  useEffect(() => {
+    void loadGame();
+  }, [loadGame]);
+
+  useEffect(() => {
+    return subscribeEvents((event) => {
+      if (event.type === 'game_updated' && event.payload.id === gameId) {
+        setState((prev) => ({ ...prev, game: event.payload }));
+      } else if (event.type === 'game_deleted' && event.payload.id === gameId) {
+        onDeleted();
+      }
+    });
+  }, [gameId, onDeleted, subscribeEvents]);
+
+  const downloadBuild = useCallback(
+    (artifactId?: string, targetOs: TargetOsId = 'windows') => {
+      if (!state.game) return;
+      const url = gameRepository.getDownloadUrl(state.game.id, targetOs, artifactId);
+      AppLogger.debug(
+        TAG,
+        `downloadBuild - gameId=${state.game.id} os=${targetOs} artifactId=${artifactId ?? 'latest'}`,
+      );
+      const link = document.createElement('a');
+      link.href = url;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      showToast(t('main_library_toast_download_started', { title: state.game.title }), 'success');
+    },
+    [gameRepository, showToast, state.game, t],
+  );
+
+  const exportToCloud = useCallback(
+    async (artifactId?: string, targetOs: TargetOsId = 'windows') => {
+      if (!state.game) return;
+      AppLogger.debug(
+        TAG,
+        `exportToCloud - gameId=${state.game.id} os=${targetOs} artifactId=${artifactId ?? 'latest'}`,
+      );
+      setState((prev) => ({
+        ...prev,
+        isExportingCloud: !artifactId,
+        exportingArtifactId: artifactId ?? null,
+      }));
+      try {
+        const res = await gameRepository.exportBuildToCloud(state.game.id, targetOs, artifactId);
+        showToast(t('main_game_detail_toast_export_cloud_ok', { file: res.file_name }), 'success');
+      } catch (err) {
+        AppLogger.error(TAG, 'exportToCloud - failed', err);
+        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      } finally {
+        setState((prev) => ({
+          ...prev,
+          isExportingCloud: false,
+          exportingArtifactId: null,
+        }));
+      }
+    },
+    [gameRepository, showToast, state.game, t],
+  );
+
+  const triggerSearch = useCallback(async () => {
+    if (!state.game) return;
+    AppLogger.debug(TAG, `triggerSearch - gameId=${state.game.id}`);
+    try {
+      const updated = await gameRepository.searchGame(state.game.id);
+      setState((prev) => ({ ...prev, game: updated }));
+      showToast(t('main_library_toast_search_started', { title: updated.title }), 'info');
+    } catch (err) {
+      AppLogger.error(TAG, 'triggerSearch - failed', err);
+      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+    }
+  }, [gameRepository, showToast, state.game, t]);
+
+  const triggerRecompile = useCallback(async () => {
+    if (!state.game) return;
+    AppLogger.debug(TAG, `triggerRecompile - gameId=${state.game.id}`);
+    try {
+      const updated = await gameRepository.recompileGame(state.game.id);
+      setState((prev) => ({ ...prev, game: updated }));
+      showToast(t('main_library_toast_recompile_started', { title: updated.title }), 'info');
+    } catch (err) {
+      AppLogger.error(TAG, 'triggerRecompile - failed', err);
+      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+    }
+  }, [gameRepository, showToast, state.game, t]);
+
+  const toggleLogsExpanded = useCallback(() => {
+    setState((prev) => ({ ...prev, logsExpanded: !prev.logsExpanded }));
+  }, []);
+
+  const toggleLogsErrorsOnly = useCallback(() => {
+    setState((prev) => ({ ...prev, logsErrorsOnly: !prev.logsErrorsOnly }));
+  }, []);
+
+  const copyLogs = useCallback(() => {
+    const logs = state.game?.logs ?? [];
+    const text = logs.map((line) => `${line.ts} ${line.msg}`).join('\n');
+    try {
+      void navigator.clipboard?.writeText(text);
+    } catch {
+      // Clipboard API unavailable
+    }
+    showToast(t('main_game_detail_logs_copied'), 'success');
+  }, [showToast, state.game?.logs, t]);
+
+  const openEditModal = useCallback(() => {
+    setState((prev) => ({ ...prev, editModalOpen: true }));
+  }, []);
+
+  const closeEditModal = useCallback(() => {
+    setState((prev) => ({ ...prev, editModalOpen: false }));
+  }, []);
+
+  const saveEdit = useCallback(
+    async ({
+      title,
+      coverFile,
+      clearCover,
+    }: {
+      title: string;
+      coverFile: File | null;
+      clearCover: boolean;
+    }) => {
+      if (!state.game) return;
+      AppLogger.debug(TAG, `saveEdit - gameId=${state.game.id} clearCover=${clearCover}`);
+      setState((prev) => ({ ...prev, isSavingEdit: true }));
+      try {
+        let updated = state.game;
+        const titleTrimmed = title.trim();
+        if ((titleTrimmed && titleTrimmed !== state.game.title) || clearCover) {
+          updated = await gameRepository.updateGame(state.game.id, {
+            title: titleTrimmed || undefined,
+            clear_cover: clearCover ? true : undefined,
+          });
+        }
+        if (coverFile) {
+          updated = await gameRepository.uploadGameCover(state.game.id, coverFile);
+        }
+        setState((prev) => ({
+          ...prev,
+          game: updated,
+          isSavingEdit: false,
+          editModalOpen: false,
+        }));
+        showToast(
+          coverFile ? t('main_game_detail_toast_cover_updated') : t('main_game_detail_toast_updated'),
+          'success',
+        );
+      } catch (err) {
+        AppLogger.error(TAG, 'saveEdit - failed', err);
+        setState((prev) => ({ ...prev, isSavingEdit: false }));
+        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      }
+    },
+    [gameRepository, showToast, state.game, t],
+  );
+
+  const fetchOnlineCover = useCallback(async () => {
+    if (!state.game) return;
+    AppLogger.debug(TAG, `fetchOnlineCover - gameId=${state.game.id}`);
+    setState((prev) => ({ ...prev, isFetchingOnlineCover: true }));
+    try {
+      const updated = await gameRepository.fetchOnlineCover(state.game.id);
+      setState((prev) => ({ ...prev, game: updated, isFetchingOnlineCover: false }));
+      showToast(t('main_game_detail_toast_cover_fetched'), 'success');
+    } catch (err) {
+      AppLogger.error(TAG, 'fetchOnlineCover - failed', err);
+      setState((prev) => ({ ...prev, isFetchingOnlineCover: false }));
+      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+    }
+  }, [gameRepository, showToast, state.game, t]);
+
+  const openDeleteConfirm = useCallback(() => {
+    setState((prev) => ({ ...prev, deleteConfirmOpen: true }));
+  }, []);
+
+  const closeDeleteConfirm = useCallback(() => {
+    setState((prev) => ({ ...prev, deleteConfirmOpen: false }));
+  }, []);
+
+  const confirmDelete = useCallback(async () => {
+    if (!state.game) return;
+    const deletedTitle = state.game.title;
+    AppLogger.debug(TAG, `confirmDelete - gameId=${state.game.id}`);
+    setState((prev) => ({ ...prev, isDeleting: true }));
+    try {
+      await gameRepository.deleteGame(state.game.id);
+      showToast(t('main_library_toast_deleted', { title: deletedTitle }), 'warning');
+      onDeleted();
+    } catch (err) {
+      AppLogger.error(TAG, 'confirmDelete - failed', err);
+      setState((prev) => ({ ...prev, isDeleting: false, deleteConfirmOpen: false }));
+      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+    }
+  }, [gameRepository, onDeleted, showToast, state.game, t]);
+
+  return {
+    state,
+    reload: loadGame,
+    downloadBuild,
+    exportToCloud,
+    triggerSearch,
+    triggerRecompile,
+    toggleLogsExpanded,
+    toggleLogsErrorsOnly,
+    copyLogs,
+    openEditModal,
+    closeEditModal,
+    saveEdit,
+    fetchOnlineCover,
+    openDeleteConfirm,
+    closeDeleteConfirm,
+    confirmDelete,
+  };
+}

@@ -1,0 +1,135 @@
+import type { Game } from '../../../../data/model/Game';
+import { useI18n } from '../../../../i18n/useI18n';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { AppButton } from '../../../components/AppButton';
+import { AppIcon } from '../../../components/AppIcon';
+import { ProgressBar } from '../../../components/ProgressBar';
+import { TerminalLogsConsole } from './TerminalLogsConsole';
+
+const PHASE_KEYS = [
+  'main_game_detail_phase_0',
+  'main_game_detail_phase_1',
+  'main_game_detail_phase_2',
+  'main_game_detail_phase_3',
+  'main_game_detail_phase_4',
+  'main_game_detail_phase_5',
+] as const;
+
+export function PipelineCard({
+  game,
+  isAdmin,
+  quietResumeTime,
+  logsExpanded,
+  logsErrorsOnly,
+  onToggleLogsExpanded,
+  onToggleLogsErrorsOnly,
+  onCopyLogs,
+  onRecompile,
+}: {
+  game: Game;
+  isAdmin: boolean;
+  quietResumeTime?: string | null;
+  logsExpanded: boolean;
+  logsErrorsOnly: boolean;
+  onToggleLogsExpanded: () => void;
+  onToggleLogsErrorsOnly: () => void;
+  onCopyLogs: () => void;
+  onRecompile: () => void;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <section className="panel-card od-stack" style={{ '--od-gap': '16px' } as React.CSSProperties}>
+      <div className="od-row" style={{ justifyContent: 'space-between' }}>
+        <h2 className="t-h2">{t('main_game_detail_pipeline_title')}</h2>
+        {game.status === 'recompiling' ? (
+          <span className="t-mono" style={{ color: 'var(--status-working-text)' }}>
+            {`${game.progress}%`}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="pipeline-stepper" role="list">
+        {PHASE_KEYS.map((key, idx) => {
+          let stepState: 'pending' | 'done' | 'active' | 'error' = 'pending';
+          if (game.status === 'failed' && idx === game.phase_index) {
+            stepState = 'error';
+          } else if (
+            game.status === 'ready' ||
+            game.status === 'update_available' ||
+            idx < game.phase_index
+          ) {
+            stepState = 'done';
+          } else if (
+            idx === game.phase_index &&
+            ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status)
+          ) {
+            stepState = 'active';
+          }
+          return (
+            <div key={key} className="pipeline-step" data-state={stepState} role="listitem">
+              <div className="pipeline-step__bar" />
+              <span className="pipeline-step__label">{t(key)}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      {game.status === 'recompiling' ? (
+        <ProgressBar value={game.progress} thick ariaLabel={game.title} />
+      ) : null}
+
+      {game.status === 'queued' ? (
+        <div className="info-banner" role="status">
+          <span className="od-row">
+            <AppIcon name="moon" size="18px" />
+            <span>
+              {t('main_game_detail_quiet_banner', { time: quietResumeTime || '23:00' })}
+            </span>
+          </span>
+        </div>
+      ) : null}
+
+      {game.status === 'failed' ? (
+        <div className="info-banner info-banner--error" role="alert">
+          <div className="od-field od-fill" style={{ '--od-gap': '4px' } as React.CSSProperties}>
+            <span className="t-title" style={{ color: 'var(--status-error-text)' }}>
+              {t('main_game_detail_error_diagnosis_title')}
+            </span>
+            <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
+              {game.error_diagnosis || t('common_unknown_error')}
+            </span>
+          </div>
+          {isAdmin ? (
+            <AppButton variant="primary" size="sm" icon="refresh" iconSize="14px" onClick={onRecompile}>
+              <span>{t('common_retry')}</span>
+            </AppButton>
+          ) : null}
+        </div>
+      ) : null}
+
+      {isAdmin ? (
+        <TerminalLogsConsole
+          logs={game.logs ?? []}
+          expanded={logsExpanded}
+          errorsOnly={logsErrorsOnly}
+          onToggleExpanded={onToggleLogsExpanded}
+          onToggleErrorsOnly={onToggleLogsErrorsOnly}
+          onCopyLogs={onCopyLogs}
+        />
+      ) : (
+        <p
+          className="t-caption"
+          style={{
+            padding: '12px',
+            borderRadius: 'var(--radius-input)',
+            background: 'var(--bg-elevated)',
+          }}
+          data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_LOGS_SIMPLIFIED}
+        >
+          {t('main_game_detail_logs_simplified')}
+        </p>
+      )}
+    </section>
+  );
+}

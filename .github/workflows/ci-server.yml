@@ -1,0 +1,44 @@
+name: Server CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'recompilerr-server/**'
+      - '.github/workflows/ci-server.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'recompilerr-server/**'
+      - '.github/workflows/ci-server.yml'
+
+concurrency:
+  group: ci-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Clippy & Tests (Server)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: recompilerr-server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "recompilerr-server -> target"
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Unit & API Tests
+        run: cargo test

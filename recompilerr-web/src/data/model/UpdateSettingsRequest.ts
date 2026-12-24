@@ -1,0 +1,26 @@
+import type { CloudProviderId } from './CloudProviderId';
+import type { QuietRule } from './QuietRule';
+import type { StorageBackendMode } from './StorageBackendMode';
+import type { TargetOsConfig } from './TargetOsConfig';
+
+export interface UpdateSettingsRequest {
+  opencode_token?: string;
+  opencode_model?: string;
+  github_token?: string;
+  cpu_assigned?: number;
+  concurrency?: number;
+  check_frequency?: string;
+  auto_recompile?: boolean;
+  retention?: string;
+  quiet_enabled?: boolean;
+  quiet_rules?: QuietRule[];
+  target_os?: TargetOsConfig;
+  cloud_storage_backend?: StorageBackendMode;
+  cloud_active_provider?: CloudProviderId;
+  cloud_client_id?: string;
+  cloud_client_secret?: string;
+  cloud_zip_password?: string;
+  cloud_roms_folder_name?: string;
+  cloud_builds_folder_name?: string;
+  cloud_exports_folder_name?: string;
+}

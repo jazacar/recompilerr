@@ -1,0 +1,117 @@
+import type { Game } from '../../../../data/model/Game';
+import { useI18n } from '../../../../i18n/useI18n';
+import { FormatHelper } from '../../../../util/FormatHelper';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { CoverVisual } from '../../../components/CoverVisual';
+import { OsBadge } from '../../../components/OsBadge';
+import { ProgressBar } from '../../../components/ProgressBar';
+import { StatusBadge } from '../../../components/StatusBadge';
+import { GameAdminMenu } from './GameAdminMenu';
+import { GameCardActionButton } from './GameCardActionButton';
+
+export function GameCardGrid({
+  game,
+  isAdmin,
+  cloudConnected = false,
+  isExportingCloud = false,
+  onOpen,
+  onDownload,
+  onExportCloud,
+  onSearch,
+  onRecompile,
+  onDelete,
+}: {
+  game: Game;
+  isAdmin: boolean;
+  cloudConnected?: boolean;
+  isExportingCloud?: boolean;
+  onOpen: (gameId: string) => void;
+  onDownload: (game: Game) => void;
+  onExportCloud?: (game: Game) => void;
+  onSearch: (game: Game) => void;
+  onRecompile: (game: Game) => void;
+  onDelete: (game: Game) => void;
+}) {
+  const { t, lang } = useI18n();
+  const isWorking = ['recompiling', 'searching', 'preparing'].includes(game.status);
+  const liveLabel =
+    game.status === 'recompiling'
+      ? t('main_library_compiling_pct', { progress: game.progress })
+      : `${t(`common_status_${game.status}`)}...`;
+  const metaLabel = game.latest_build_at
+    ? `${game.repo?.version ? `${game.repo.version} · ` : ''}${FormatHelper.formatDateTime(game.latest_build_at, lang)}`
+    : t(`common_status_${game.status}`);
+
+  return (
+    <article
+      className={`game-card ${isWorking ? 'game-card--working' : ''}`}
+      data-testid={`${RecompilerrTestTags.MAIN_LIBRARY_GAME_CARD_PREFIX}${game.id}`}
+    >
+      <div className="game-card__media">
+        <button
+          type="button"
+          className="game-card__media-btn"
+          aria-label={game.title}
+          onClick={() => onOpen(game.id)}
+        >
+          <CoverVisual game={game} />
+        </button>
+
+        <div className="game-card__cover-badge">
+          <StatusBadge status={game.status} overlay />
+        </div>
+
+        {isAdmin ? (
+          <div className="game-card__menu-wrap">
+            <GameAdminMenu
+              game={game}
+              onSearch={onSearch}
+              onRecompile={onRecompile}
+              onOpen={onOpen}
+              onDelete={onDelete}
+            />
+          </div>
+        ) : null}
+
+        {isWorking ? (
+          <div className="game-card__live-bar">
+            <span className="game-card__live-label od-truncate">{liveLabel}</span>
+            <ProgressBar
+              value={game.progress}
+              indeterminate={game.status !== 'recompiling'}
+              ariaLabel={liveLabel}
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <div className="game-card__body">
+        <h3 className="game-card__title">
+          <button
+            type="button"
+            className="game-card__title-btn od-clamp-2"
+            onClick={() => onOpen(game.id)}
+          >
+            {game.title}
+          </button>
+        </h3>
+        <div className="game-card__os-row">
+          <OsBadge osReady={game.os_ready} />
+        </div>
+        <div className="game-card__meta od-truncate">{metaLabel}</div>
+        <div className="game-card__footer">
+          <GameCardActionButton
+            game={game}
+            isAdmin={isAdmin}
+            cloudConnected={cloudConnected}
+            isExportingCloud={isExportingCloud}
+            onOpen={onOpen}
+            onDownload={onDownload}
+            onExportCloud={onExportCloud}
+            onRecompile={onRecompile}
+          />
+        </div>
+      </div>
+    </article>
+  );
+}

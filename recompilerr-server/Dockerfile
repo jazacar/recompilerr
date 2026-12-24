@@ -1,0 +1,100 @@
+# syntax=docker/dockerfile:1
+
+FROM rust:bookworm AS builder
+WORKDIR /app
+
+COPY Cargo.toml Cargo.lock* ./
+COPY migrations ./migrations
+COPY src ./src
+
+RUN cargo build --release --locked 2>/dev/null || cargo build --release
+
+FROM debian:bookworm-slim AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Core native Linux, Steam Deck (Zen 2) & Windows x64 cross-compilation toolchains + runtime libs
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    clang \
+    lld \
+    cmake \
+    ninja-build \
+    pkg-config \
+    mingw-w64 \
+    patchelf \
+    libsdl2-dev \
+    libvulkan-dev \
+    libgl1-mesa-dev \
+    libx11-dev \
+    libxrandr-dev \
+    libxi-dev \
+    libwayland-dev \
+    libxkbcommon-dev \
+    libasound2-dev \
+    libudev-dev \
+    libzstd-dev \
+    libssl-dev \
+    python3 \
+    python3-pip \
+    git \
+    curl \
+    ca-certificates \
+    util-linux \
+    unzip \
+    zip \
+    p7zip-full \
+    jq \
+    file \
+    xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Rust toolchain + Windows GNU cross-compilation target (for Rust-based Switch recompilers)
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH="/usr/local/cargo/bin:/usr/local/bin:${PATH}"
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --no-modify-path --profile minimal \
+    && rustup target add x86_64-pc-windows-gnu \
+    && rustc --version && cargo --version
+
+# Official OpenCode CLI v2 (for AI discovery, recipe analysis & assisted compilation)
+RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path \
+    && mv /root/.opencode/bin/opencode /usr/local/bin/opencode \
+    && chmod 755 /usr/local/bin/opencode \
+    && opencode --version
+
+WORKDIR /app
+
+COPY --from=builder /app/target/release/recompilerr-server /usr/local/bin/recompilerr-server
+
+ARG APP_VERSION=1.0.0
+LABEL org.opencontainers.image.title="recompilerr-server" \
+      org.opencontainers.image.description="Self-hosted static recompilation server" \
+      org.opencontainers.image.version="${APP_VERSION}"
+
+RUN mkdir -p /data/roms /data/builds /data/work/.opencode /data/covers /data/keys /data/logs
+
+VOLUME ["/data"]
+
+ENV RECOMPILERR_HOST=0.0.0.0 \
+    RECOMPILERR_PORT=8080 \
+    RECOMPILERR_DATA_DIR=/data \
+    RECOMPILERR_ROMS_DIR=/data/roms \
+    RECOMPILERR_BUILDS_DIR=/data/builds \
+    RECOMPILERR_WORK_DIR=/data/work \
+    RECOMPILERR_BUILD_RUNNER=auto \
+    RECOMPILERR_OPENCODE_MODEL=opencode/big-pickle \
+    XDG_DATA_HOME=/data/work/.opencode/data \
+    XDG_CONFIG_HOME=/data/work/.opencode/config \
+    XDG_CACHE_HOME=/data/work/.opencode/cache \
+    XDG_STATE_HOME=/data/work/.opencode/state \
+    RUST_LOG=recompilerr_server=info,tower_http=info
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/recompilerr-server"]

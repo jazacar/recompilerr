@@ -1,0 +1,21 @@
+import type { CloudConfig } from './CloudConfig';
+import type { QuietRule } from './QuietRule';
+import type { TargetOsConfig } from './TargetOsConfig';
+
+export interface AppSettings {
+  opencode_connected: boolean;
+  opencode_model: string;
+  opencode_token_masked: string;
+  opencode_token_set: boolean;
+  github_token_masked: string;
+  github_token_set: boolean;
+  cpu_assigned: number;
+  concurrency: number;
+  check_frequency: string;
+  auto_recompile: boolean;
+  retention: string;
+  quiet_enabled: boolean;
+  quiet_rules: QuietRule[];
+  target_os: TargetOsConfig;
+  cloud?: CloudConfig;
+}

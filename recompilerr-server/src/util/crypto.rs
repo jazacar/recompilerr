@@ -1,0 +1,121 @@
+use std::path::Path;
+
+use argon2::password_hash::rand_core::OsRng;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use chrono::{Duration, Utc};
+use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+
+use crate::data::model::user::User;
+use crate::data::model::user_role::UserRole;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JwtClaims {
+    pub sub: String,
+    pub username: String,
+    pub role: UserRole,
+    pub iat: usize,
+    pub exp: usize,
+}
+
+pub fn hash_password(password: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    let argon2 = Argon2::default();
+    argon2
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| format!("password hashing failed: {}", e))
+}
+
+pub fn verify_password(password: &str, hash: &str) -> bool {
+    let parsed = match PasswordHash::new(hash) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+pub fn sign_jwt(user: &User, secret: &str, remember: bool) -> Result<String, String> {
+    let now = Utc::now();
+    let ttl = if remember {
+        Duration::days(30)
+    } else {
+        Duration::hours(24)
+    };
+    let claims = JwtClaims {
+        sub: user.id.clone(),
+        username: user.username.clone(),
+        role: user.role,
+        iat: now.timestamp() as usize,
+        exp: (now + ttl).timestamp() as usize,
+    };
+    encode(
+        &Header::default(),
+        &claims,
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .map_err(|e| format!("jwt signing failed: {}", e))
+}
+
+pub fn verify_jwt(token: &str, secret: &str) -> Result<JwtClaims, String> {
+    let validation = Validation::default();
+    decode::<JwtClaims>(
+        token,
+        &DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    )
+    .map(|data| data.claims)
+    .map_err(|e| format!("invalid token: {}", e))
+}
+
+pub fn mask_secret(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= 10 {
+        return Some("••••••••".to_string());
+    }
+    let prefix: String = chars.iter().take(8).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
+    Some(format!("{}••••{}", prefix, suffix))
+}
+
+pub fn load_or_create_jwt_secret(
+    env_secret: Option<String>,
+    data_dir: &Path,
+) -> Result<String, String> {
+    if let Some(secret) = env_secret.filter(|s| !s.trim().is_empty()) {
+        return Ok(secret);
+    }
+
+    let secret_path = data_dir.join("jwt.secret");
+    if secret_path.exists() {
+        let contents = std::fs::read_to_string(&secret_path)
+            .map_err(|e| format!("failed to read {:?}: {}", secret_path, e))?;
+        let trimmed = contents.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let generated = hex::encode(bytes);
+
+    std::fs::write(&secret_path, format!("{}\n", generated))
+        .map_err(|e| format!("failed to write {:?}: {}", secret_path, e))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    Ok(generated)
+}

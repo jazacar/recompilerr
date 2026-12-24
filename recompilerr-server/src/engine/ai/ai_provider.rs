@@ -1,0 +1,59 @@
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::game::Game;
+use crate::data::model::game_repo_info::GameRepoInfo;
+use crate::data::model::job_log::JobLog;
+use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AiConnectionTest {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub message: String,
+    pub cli_detected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveryResult {
+    pub found: bool,
+    pub repo: Option<GameRepoInfo>,
+    pub strategy: Option<BuildStrategy>,
+    pub improvements: Vec<String>,
+    pub update_summary: Option<String>,
+    pub logs: Vec<JobLog>,
+}
+
+#[async_trait]
+pub trait AiProvider: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    async fn list_models(&self, opencode_token: Option<&str>) -> (Vec<String>, String);
+
+    async fn get_usage(&self, opencode_token: Option<&str>) -> OpenCodeUsageResponse;
+
+    async fn test_connection(
+        &self,
+        opencode_token: Option<&str>,
+        opencode_model: Option<&str>,
+    ) -> AiConnectionTest;
+
+    async fn discover_project(
+        &self,
+        game: &Game,
+        opencode_token: Option<&str>,
+        opencode_model: Option<&str>,
+        github_token: Option<&str>,
+        simulate: bool,
+    ) -> Result<DiscoveryResult, String>;
+
+    async fn diagnose_error(
+        &self,
+        game: &Game,
+        error_logs: &[JobLog],
+        opencode_token: Option<&str>,
+        opencode_model: Option<&str>,
+    ) -> String;
+}

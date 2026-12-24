@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <script>
+      try {
+        var saved = localStorage.getItem('recompilerr.color-scheme');
+        var scheme = saved === 'light' || saved === 'dark' || saved === 'light dark' ? saved : 'dark';
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) meta.content = scheme;
+        var resolved =
+          scheme === 'light dark'
+            ? window.matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light'
+              : 'dark'
+            : scheme;
+        document.documentElement.dataset.theme = resolved;
+      } catch (e) {}
+    </script>
+    <title>Recompilerr — Servidor de recompilaciones estáticas</title>
+    <link rel="icon" type="image/svg+xml" href="/assets/brand/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="aria-announcer" class="visually-hidden" aria-live="polite"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { CloudFileEntry } from '../../../../data/model/CloudFileEntry';
+import { useAppContainer } from '../../../../di/useAppContainer';
+import { useI18n } from '../../../../i18n/useI18n';
+import { FormatHelper } from '../../../../util/FormatHelper';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { AppButton } from '../../../components/AppButton';
+import { AppIcon } from '../../../components/AppIcon';
+
+interface FolderCrumb {
+  id?: string;
+  name: string;
+}
+
+export function CloudRomPicker({
+  selectedFile,
+  onSelectFile,
+}: {
+  selectedFile: CloudFileEntry | null;
+  onSelectFile: (file: CloudFileEntry | null) => void;
+}) {
+  const { settingsRepository } = useAppContainer();
+  const { t } = useI18n();
+
+  const [breadcrumbs, setBreadcrumbs] = useState<FolderCrumb[]>([
+    { id: undefined, name: t('main_upload_cloud_root') },
+  ]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
+  const [entries, setEntries] = useState<CloudFileEntry[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const currentFolder = breadcrumbs[breadcrumbs.length - 1];
+
+  const loadFiles = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const list = await settingsRepository.listCloudFiles(
+        appliedQuery.trim() ? undefined : currentFolder?.id,
+        appliedQuery.trim() || undefined,
+      );
+      setEntries(list);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : t('common_unknown_error'));
+      setEntries([]);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [appliedQuery, currentFolder?.id, settingsRepository, t]);
+
+  useEffect(() => {
+    void loadFiles();
+  }, [loadFiles]);
+
+  const handleOpenFolder = (folder: CloudFileEntry) => {
+    setAppliedQuery('');
+    setSearchQuery('');
+    setBreadcrumbs((prev) => [...prev, { id: folder.id, name: folder.name }]);
+  };
+
+  const handleGoUp = () => {
+    if (breadcrumbs.length <= 1) return;
+    setBreadcrumbs((prev) => prev.slice(0, -1));
+  };
+
+  return (
+    <div className="od-stack" style={{ '--od-gap': '10px' } as React.CSSProperties}>
+      <div className="od-row" style={{ '--od-gap': '8px' } as React.CSSProperties}>
+        <input
+          type="search"
+          className="form-input od-fill"
+          placeholder={t('main_upload_cloud_search_placeholder')}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              setAppliedQuery(searchQuery);
+            }
+          }}
+        />
+        <AppButton
+          variant="secondary"
+          size="sm"
+          icon="search"
+          iconSize="14px"
+          onClick={() => setAppliedQuery(searchQuery)}
+        >
+          <span>{t('common_search')}</span>
+        </AppButton>
+      </div>
+
+      <div
+        className="od-row"
+        style={{ justifyContent: 'space-between', flexWrap: 'wrap', '--od-gap': '8px' } as React.CSSProperties}
+      >
+        <span className="t-caption od-truncate">
+          {breadcrumbs.map((b) => b.name).join(' / ')}
+        </span>
+        {breadcrumbs.length > 1 ? (
+          <AppButton variant="ghost" size="sm" icon="arrowLeft" iconSize="13px" onClick={handleGoUp}>
+            <span>{t('main_upload_cloud_up')}</span>
+          </AppButton>
+        ) : null}
+      </div>
+
+      {errorMessage ? (
+        <div className="info-banner info-banner--error" role="alert" style={{ padding: '10px 12px' }}>
+          <span className="t-caption" style={{ color: 'var(--status-error-text)' }}>
+            {errorMessage}
+          </span>
+        </div>
+      ) : null}
+
+      <div className="cloud-file-list" role="listbox" aria-label={t('main_upload_source_cloud')}>
+        {isLoading ? (
+          <div style={{ padding: '18px 14px' }}>
+            <span className="t-caption">{t('common_loading')}</span>
+          </div>
+        ) : entries.length === 0 ? (
+          <div style={{ padding: '18px 14px' }}>
+            <span className="t-caption">{t('main_upload_cloud_empty')}</span>
+          </div>
+        ) : (
+          entries.map((entry) => {
+            const isSelected = !entry.is_folder && selectedFile?.id === entry.id;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className="cloud-file-item"
+                data-testid={`${RecompilerrTestTags.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${entry.id}`}
+                onClick={() => {
+                  if (entry.is_folder) {
+                    handleOpenFolder(entry);
+                  } else {
+                    onSelectFile(entry);
+                  }
+                }}
+              >
+                <span className="od-row od-fill" style={{ '--od-gap': '10px', minWidth: 0 } as React.CSSProperties}>
+                  <AppIcon name={entry.is_folder ? 'folder' : 'fileArchive'} size="16px" />
+                  <span className="t-body od-truncate">{entry.name}</span>
+                </span>
+                <span className="t-mono t-caption od-nowrap">
+                  {entry.is_folder
+                    ? t('main_upload_cloud_folder_badge')
+                    : FormatHelper.formatBytes(entry.size_bytes)}
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      <div className="od-row" style={{ '--od-gap': '8px', alignItems: 'flex-start' } as React.CSSProperties}>
+        <AppIcon name="lock" size="14px" />
+        <span className="t-caption">{t('main_upload_cloud_hint_aes')}</span>
+      </div>
+    </div>
+  );
+}

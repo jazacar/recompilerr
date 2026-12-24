@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 56" width="264" height="56" fill="none">
+  <defs>
+    <linearGradient id="ll-spine" x1="8" y1="6" x2="46" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5B6CFF"/>
+      <stop offset="100%" stop-color="#3C4AD9"/>
+    </linearGradient>
+    <linearGradient id="ll-accent" x1="20" y1="10" x2="44" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#4352E8"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <rect x="2" y="4" width="48" height="48" rx="12" fill="#0F172A"/>
+    <path d="M13 14.5C13 13.4 13.9 12.5 15 12.5H19.5V43.5H15C13.9 43.5 13 42.6 13 41.5V14.5Z" fill="url(#ll-spine)"/>
+    <path d="M22.5 12.5H31.5C36.6 12.5 40 15.7 40 20.6C40 25.5 36.6 28.7 31.5 28.7H22.5V22.6H30.9C32.8 22.6 33.9 21.8 33.9 20.6C33.9 19.4 32.8 18.6 30.9 18.6H22.5V12.5Z" fill="url(#ll-accent)"/>
+    <path d="M22.5 31.6H30.1L39.6 43.5H32L22.5 31.6Z" fill="#FFFFFF"/>
+    <rect x="35.8" y="32" width="4.2" height="4.2" rx="1.2" fill="#10B981"/>
+  </g>
+  <text x="64" y="36" fill="#0F172A" font-family="'Space Grotesk', system-ui, -apple-system, sans-serif" font-size="27" font-weight="700" letter-spacing="-0.8">Recompile<tspan fill="#4352E8">rr</tspan></text>
+</svg>

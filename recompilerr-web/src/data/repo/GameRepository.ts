@@ -1,0 +1,35 @@
+import type { CloudExportResult } from '../model/CloudExportResult';
+import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
+import type { ConsoleInfo } from '../model/ConsoleInfo';
+import type { Game } from '../model/Game';
+import type { GameQueryParams } from '../model/GameQueryParams';
+import type { ServerEvent } from '../model/ServerEvent';
+import type { UpdateGameRequest } from '../model/UpdateGameRequest';
+import type { UploadSession } from '../model/UploadSession';
+import type { UploadSessionInitRequest } from '../model/UploadSessionInitRequest';
+
+export interface GameRepository {
+  listConsoles(): Promise<ConsoleInfo[]>;
+  uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo>;
+  listGames(params?: GameQueryParams): Promise<Game[]>;
+  getGame(id: string): Promise<Game>;
+  updateGame(id: string, req: UpdateGameRequest): Promise<Game>;
+  uploadGameCover(id: string, file: File): Promise<Game>;
+  fetchOnlineCover(id: string): Promise<Game>;
+  deleteGame(id: string): Promise<void>;
+  searchGame(id: string): Promise<Game>;
+  recompileGame(id: string): Promise<Game>;
+  getDownloadUrl(gameId: string, os?: string, artifactId?: string): string;
+  createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession>;
+  uploadChunk(
+    uploadId: string,
+    offset: number,
+    chunk: Blob,
+    signal?: AbortSignal,
+  ): Promise<UploadSession>;
+  completeUpload(uploadId: string): Promise<Game>;
+  cancelUpload(uploadId: string): Promise<void>;
+  importRomFromCloud(req: CloudImportRomRequest): Promise<Game>;
+  exportBuildToCloud(gameId: string, os?: string, artifactId?: string): Promise<CloudExportResult>;
+  subscribeEvents(onEvent: (event: ServerEvent) => void): () => void;
+}

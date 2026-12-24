@@ -1,0 +1,27 @@
+export const AppLogger = {
+  trace(tag: string, message: string): void {
+    if (import.meta.env.DEV && import.meta.env.MODE !== 'test') {
+      console.debug(`[TRACE] [${tag}] ${message}`);
+    }
+  },
+  debug(tag: string, message: string): void {
+    if (import.meta.env.DEV && import.meta.env.MODE !== 'test') {
+      console.debug(`[DEBUG] [${tag}] ${message}`);
+    }
+  },
+  info(tag: string, message: string): void {
+    if (import.meta.env.MODE !== 'test') {
+      console.info(`[INFO] [${tag}] ${message}`);
+    }
+  },
+  warn(tag: string, message: string): void {
+    console.warn(`[WARN] [${tag}] ${message}`);
+  },
+  error(tag: string, message: string, err?: unknown): void {
+    if (err !== undefined) {
+      console.error(`[ERROR] [${tag}] ${message}`, err);
+    } else {
+      console.error(`[ERROR] [${tag}] ${message}`);
+    }
+  },
+};

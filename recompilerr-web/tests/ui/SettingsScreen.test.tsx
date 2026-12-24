@@ -1,0 +1,237 @@
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import type { User } from '../../src/data/model/User';
+import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
+import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
+import { FakeGameRepository } from '../fakes/FakeGameRepository';
+import { FakeSettingsRepository } from '../fakes/FakeSettingsRepository';
+import { FakeUserRepository } from '../fakes/FakeUserRepository';
+import { renderWithProviders } from '../fakes/renderWithProviders';
+
+const ADMIN_USER: User = {
+  id: 'u-admin',
+  username: 'admin',
+  display_name: 'Carlos Méndez',
+  initials: 'CM',
+  role: 'ADMIN',
+  active: true,
+};
+
+const STANDARD_USER: User = {
+  id: 'u-elena',
+  username: 'elena',
+  display_name: 'Elena Ruiz',
+  initials: 'ER',
+  role: 'USER',
+  active: true,
+};
+
+describe('SettingsScreen (RBAC, Performance & Users)', () => {
+  it('shows only Account tab for standard USER even when navigating to /settings/users', async () => {
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository([ADMIN_USER, STANDARD_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/users'] });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_SCREEN),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}account`),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}cloud`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}perf`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}consoles`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}users`),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows all 6 tabs for ADMIN, configures Cloud & Drive, updates CPU/quiet rules, displays server storage paths, and creates users', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository();
+    const userRepository = new FakeUserRepository([ADMIN_USER, STANDARD_USER]);
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository,
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/perf'] });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_SCREEN),
+    ).toBeInTheDocument();
+
+    // All 6 tabs visible
+    expect(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}account`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}cloud`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}perf`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}consoles`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}users`),
+    ).toBeInTheDocument();
+
+    // CPU slider & server storage paths
+    const slider = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_CPU_SLIDER);
+    fireEvent.change(slider, { target: { value: '6' } });
+    await waitFor(() => {
+      expect(settingsRepository.settings.cpu_assigned).toBe(6);
+    });
+
+    const pathsBox = screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_STORAGE_PATHS);
+    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/data');
+    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/roms');
+    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/builds');
+    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/work');
+
+    // Add quiet rule
+    await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_QUIET_ADD_BTN));
+    await waitFor(() => {
+      expect(settingsRepository.settings.quiet_rules.length).toBe(2);
+    });
+
+    // Switch to Users tab and create a new user
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}users`),
+    );
+    await user.click(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_USERS_NEW_BTN),
+    );
+    await user.type(screen.getByTestId(RecompilerrTestTags.MODAL_NEW_USER_USERNAME), 'marcos');
+    await user.type(
+      screen.getByTestId(RecompilerrTestTags.MODAL_NEW_USER_DISPLAY_NAME),
+      'Marcos Vega',
+    );
+    await user.click(screen.getByTestId(RecompilerrTestTags.MODAL_NEW_USER_SUBMIT));
+
+    await waitFor(() => {
+      expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_USERS_LIST)).toHaveTextContent(
+        'Marcos Vega',
+      );
+    });
+
+    // Switch to AI tab and change OpenCode model via selector & custom input
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
+    );
+    const modelSelect = await screen.findByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT,
+    );
+    await user.selectOptions(modelSelect, 'opencode-go/deepseek-v4.1-flash');
+    await waitFor(() => {
+      expect(settingsRepository.settings.opencode_model).toBe('opencode-go/deepseek-v4.1-flash');
+    });
+
+    await user.selectOptions(modelSelect, '__custom__');
+    const customInput = await screen.findByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_CUSTOM_INPUT,
+    );
+    await user.clear(customInput);
+    await user.type(customInput, 'anthropic/claude-sonnet-4-5');
+    await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_CUSTOM_SAVE));
+    await waitFor(() => {
+      expect(settingsRepository.settings.opencode_model).toBe('anthropic/claude-sonnet-4-5');
+    });
+
+    // Verify OpenCode Usage & Quotas card renders 5h, weekly, monthly remaining meters + local stats
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USAGE_CARD)).toBeInTheDocument();
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_QUOTA_5H)).toHaveTextContent('70%');
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_QUOTA_WEEKLY)).toHaveTextContent(
+      '55%',
+    );
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_QUOTA_MONTHLY)).toHaveTextContent(
+      '80%',
+    );
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_LOCAL_STATS)).toBeInTheDocument();
+
+    // Switch to Cloud & Drive tab, configure ZIP password + OAuth exchange + enable Cloud primary storage
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}cloud`),
+    );
+    const providersGrid = await screen.findByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_CLOUD_PROVIDERS,
+    );
+    expect(providersGrid).toHaveTextContent('Google Drive');
+    expect(providersGrid).toHaveTextContent('Dropbox');
+    expect(providersGrid).toHaveTextContent('OneDrive');
+
+    const cloudBackendBtn = screen.getByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_CLOUD_BACKEND_CLOUD,
+    );
+    expect(cloudBackendBtn).toBeDisabled();
+
+    await user.type(
+      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_ZIP_PW_INPUT),
+      'MyZipSecret2026!',
+    );
+    await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_ZIP_PW_SAVE));
+    await waitFor(() => {
+      expect(settingsRepository.settings.cloud.zip_password_set).toBe(true);
+    });
+
+    await user.type(
+      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_OAUTH_CODE_INPUT),
+      'http://localhost/?code=4/0A-fake-code',
+    );
+    await user.click(
+      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_OAUTH_EXCHANGE_BTN),
+    );
+    await waitFor(() => {
+      expect(settingsRepository.settings.cloud.connected).toBe(true);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_BACKEND_CLOUD),
+      ).toBeEnabled();
+    });
+    await user.click(
+      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_BACKEND_CLOUD),
+    );
+    await waitFor(() => {
+      expect(settingsRepository.settings.cloud.storage_backend).toBe('cloud');
+    });
+
+    // Switch to Consoles & Target OS tab and enable Linux + Steam Deck
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}consoles`),
+    );
+    const linuxSwitch = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_OS_LINUX);
+    const steamDeckSwitch = screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_OS_STEAMDECK);
+    await user.click(linuxSwitch);
+    await waitFor(() => {
+      expect(settingsRepository.settings.target_os.linux).toBe(true);
+    });
+    await user.click(steamDeckSwitch);
+    await waitFor(() => {
+      expect(settingsRepository.settings.target_os.steamdeck).toBe(true);
+    });
+  });
+});

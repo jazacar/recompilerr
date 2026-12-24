@@ -1,0 +1,421 @@
+import { useEffect, useState } from 'react';
+import type { ChangeEvent, DragEvent } from 'react';
+import type { CloudFileEntry } from '../../../../data/model/CloudFileEntry';
+import type { ConsoleInfo } from '../../../../data/model/ConsoleInfo';
+import { useAppContainer } from '../../../../di/useAppContainer';
+import { useI18n } from '../../../../i18n/useI18n';
+import { FormatHelper } from '../../../../util/FormatHelper';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { useSession } from '../../../app/useSession';
+import { useUpload } from '../../../app/useUpload';
+import { AppButton } from '../../../components/AppButton';
+import { AppDialog } from '../../../components/AppDialog';
+import { AppIcon } from '../../../components/AppIcon';
+import { ProgressBar } from '../../../components/ProgressBar';
+import { useToast } from '../../../components/useToast';
+import { CloudRomPicker } from './CloudRomPicker';
+
+export function UploadRomModal() {
+  const { gameRepository } = useAppContainer();
+  const { state: sessionState } = useSession();
+  const { showToast } = useToast();
+  const {
+    modalOpen,
+    activeUpload,
+    closeModal,
+    minimizeUpload,
+    startUpload,
+    pauseUpload,
+    resumeUpload,
+    cancelUpload,
+    notifyGameImported,
+  } = useUpload();
+  const { t } = useI18n();
+
+  const cloudConnected = Boolean(sessionState.cloudStatus?.connected);
+
+  const [consoles, setConsoles] = useState<ConsoleInfo[]>([]);
+  const [selectedConsole, setSelectedConsole] = useState('switch');
+  const [sourceMode, setSourceMode] = useState<'local' | 'cloud'>('local');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedCloudFile, setSelectedCloudFile] = useState<CloudFileEntry | null>(null);
+  const [gameName, setGameName] = useState('');
+  const [autoRecompile, setAutoRecompile] = useState(true);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    let active = true;
+    void gameRepository
+      .listConsoles()
+      .then((list) => {
+        if (!active) return;
+        setConsoles(list);
+        const firstEnabled = list.find((c) => c.enabled);
+        if (firstEnabled) setSelectedConsole(firstEnabled.id);
+      })
+      .catch(() => {
+        // Fallback default console list handled gracefully below
+      });
+    return () => {
+      active = false;
+    };
+  }, [modalOpen, gameRepository]);
+
+  const handleFilePicked = (file: File | null) => {
+    setSelectedFile(file);
+    setStartError(null);
+    if (file && !gameName.trim()) {
+      setGameName(file.name.replace(/\.zip$/i, '').replace(/[_-]+/g, ' '));
+    }
+  };
+
+  const handleCloudFilePicked = (file: CloudFileEntry | null) => {
+    setSelectedCloudFile(file);
+    setStartError(null);
+    if (file && !gameName.trim()) {
+      setGameName(file.name.replace(/\.zip$/i, '').replace(/[_-]+/g, ' '));
+    }
+  };
+
+  const handleInputChange = (ev: ChangeEvent<HTMLInputElement>) => {
+    handleFilePicked(ev.target.files?.[0] ?? null);
+  };
+
+  const handleDragOver = (ev: DragEvent<HTMLLabelElement>) => {
+    ev.preventDefault();
+    setIsDragOver(true);
+  };
+
+  const handleDragLeave = () => {
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (ev: DragEvent<HTMLLabelElement>) => {
+    ev.preventDefault();
+    setIsDragOver(false);
+    handleFilePicked(ev.dataTransfer.files?.[0] ?? null);
+  };
+
+  const handleStart = async () => {
+    if (sourceMode === 'cloud') {
+      if (!selectedCloudFile) return;
+      setStarting(true);
+      setStartError(null);
+      try {
+        const created = await gameRepository.importRomFromCloud({
+          file_id: selectedCloudFile.id,
+          file_name: selectedCloudFile.name,
+          console_id: selectedConsole,
+          game_name: gameName.trim() || undefined,
+          auto_recompile: autoRecompile,
+        });
+        setSelectedCloudFile(null);
+        setGameName('');
+        showToast(t('main_upload_cloud_toast_imported', { title: created.title }), 'success');
+        notifyGameImported(created);
+      } catch (err) {
+        setStartError(err instanceof Error ? err.message : t('main_upload_error_failed'));
+      } finally {
+        setStarting(false);
+      }
+      return;
+    }
+
+    if (!selectedFile) return;
+    setStarting(true);
+    setStartError(null);
+    try {
+      await startUpload({
+        file: selectedFile,
+        consoleId: selectedConsole,
+        gameName,
+        autoRecompile,
+      });
+      setSelectedFile(null);
+      setGameName('');
+    } catch (err) {
+      setStartError(err instanceof Error ? err.message : t('main_upload_error_failed'));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  if (activeUpload) {
+    const pct =
+      activeUpload.total_bytes > 0
+        ? Math.min(100, Math.round((activeUpload.uploaded_bytes / activeUpload.total_bytes) * 100))
+        : 0;
+
+    return (
+      <AppDialog
+        open={modalOpen}
+        title={t('main_upload_title')}
+        closedby="any"
+        onClose={minimizeUpload}
+        testId={RecompilerrTestTags.MODAL_UPLOAD_DIALOG}
+        footer={
+          <>
+            <AppButton
+              variant="danger"
+              size="sm"
+              onClick={() => void cancelUpload()}
+              disabled={activeUpload.completing}
+            >
+              <span>{t('common_cancel')}</span>
+            </AppButton>
+            <AppButton
+              variant="secondary"
+              icon={activeUpload.paused ? 'play' : 'pause'}
+              iconSize="15px"
+              disabled={activeUpload.completing}
+              onClick={activeUpload.paused ? resumeUpload : pauseUpload}
+            >
+              <span>{activeUpload.paused ? t('common_resume') : t('common_pause')}</span>
+            </AppButton>
+            <AppButton
+              variant="primary"
+              icon="minimize"
+              iconSize="15px"
+              autoFocus
+              onClick={minimizeUpload}
+            >
+              <span>{t('main_upload_continue_bg')}</span>
+            </AppButton>
+          </>
+        }
+      >
+        <div
+          className="panel-card panel-card--compact od-stack"
+          style={{ '--od-gap': '12px', background: 'var(--bg-elevated)' } as React.CSSProperties}
+        >
+          <div className="od-row" style={{ '--od-gap': '12px' } as React.CSSProperties}>
+            <div className="empty-state__icon" style={{ width: '44px', height: '44px' }}>
+              <AppIcon name="fileArchive" size="22px" />
+            </div>
+            <div className="od-field od-fill">
+              <span className="t-title od-truncate">{activeUpload.file_name}</span>
+              <span className="t-mono" style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                {`${FormatHelper.formatBytes(activeUpload.uploaded_bytes)} / ${FormatHelper.formatBytes(activeUpload.total_bytes)} · ${pct}%`}
+              </span>
+            </div>
+            <span
+              className="status-badge"
+              data-tone={activeUpload.paused ? 'update' : 'working'}
+            >
+              {activeUpload.completing
+                ? t('main_upload_completing')
+                : activeUpload.paused
+                  ? t('main_upload_paused')
+                  : FormatHelper.formatSpeed(activeUpload.speed_bytes_per_sec)}
+            </span>
+          </div>
+
+          <ProgressBar
+            value={pct}
+            thick
+            indeterminate={activeUpload.completing}
+            ariaLabel={activeUpload.file_name}
+          />
+
+          <div className="upload-widget__stats">
+            <span>
+              {t('main_upload_chunk_label', {
+                size: FormatHelper.formatBytes(activeUpload.chunk_size),
+              })}
+            </span>
+            <span className="od-nowrap">
+              {t('main_upload_remaining', {
+                eta: activeUpload.paused ? '—' : FormatHelper.formatEta(activeUpload.eta_seconds),
+              })}
+            </span>
+          </div>
+
+          {activeUpload.error ? (
+            <div className="info-banner info-banner--error" role="alert" style={{ padding: '10px 12px' }}>
+              <span className="t-caption" style={{ color: 'var(--status-error-text)' }}>
+                {activeUpload.error}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </AppDialog>
+    );
+  }
+
+  const canSubmit =
+    sourceMode === 'cloud' ? Boolean(selectedCloudFile && cloudConnected) : Boolean(selectedFile);
+
+  return (
+    <AppDialog
+      open={modalOpen}
+      title={t('main_upload_title')}
+      closedby="any"
+      onClose={closeModal}
+      testId={RecompilerrTestTags.MODAL_UPLOAD_DIALOG}
+      footer={
+        <>
+          <AppButton variant="ghost" onClick={closeModal} disabled={starting}>
+            <span>{t('common_cancel')}</span>
+          </AppButton>
+          <AppButton
+            variant="primary"
+            icon={sourceMode === 'cloud' ? 'cloud' : 'upload'}
+            iconSize="15px"
+            disabled={!canSubmit}
+            loading={starting}
+            data-testid={
+              sourceMode === 'cloud'
+                ? RecompilerrTestTags.MODAL_UPLOAD_CLOUD_IMPORT_BTN
+                : undefined
+            }
+            onClick={() => void handleStart()}
+          >
+            <span>
+              {sourceMode === 'cloud'
+                ? starting
+                  ? t('main_upload_cloud_importing')
+                  : t('main_upload_cloud_btn_import')
+                : t('main_upload_btn_start')}
+            </span>
+          </AppButton>
+        </>
+      }
+    >
+      {startError ? (
+        <div className="info-banner info-banner--error" role="alert" style={{ padding: '10px 12px' }}>
+          <span className="od-row">
+            <AppIcon name="alertCircle" size="16px" />
+            <span>{startError}</span>
+          </span>
+        </div>
+      ) : null}
+
+      <div className="form-field">
+        <label className="form-label" htmlFor="upload-console-select">
+          {t('main_upload_console_label')}
+        </label>
+        <select
+          id="upload-console-select"
+          className="form-select"
+          value={selectedConsole}
+          onChange={(e) => setSelectedConsole(e.target.value)}
+        >
+          {consoles.length > 0 ? (
+            consoles.map((c) => (
+              <option key={c.id} value={c.id} disabled={c.future || !c.enabled}>
+                {c.future ? `${c.name} (${t('common_coming_soon')})` : c.name}
+              </option>
+            ))
+          ) : (
+            <option value="switch">{t('common_console_switch')}</option>
+          )}
+        </select>
+      </div>
+
+      <div className="form-field">
+        <span className="form-label">{t('main_upload_source_label')}</span>
+        <div className="segmented" role="group" aria-label={t('main_upload_source_label')}>
+          <button
+            type="button"
+            className="segmented__btn od-fill"
+            aria-pressed={sourceMode === 'local'}
+            data-testid={RecompilerrTestTags.MODAL_UPLOAD_SOURCE_LOCAL}
+            onClick={() => {
+              setSourceMode('local');
+              setStartError(null);
+            }}
+          >
+            <AppIcon name="upload" size="14px" />
+            <span>{t('main_upload_source_local')}</span>
+          </button>
+          <button
+            type="button"
+            className="segmented__btn od-fill"
+            aria-pressed={sourceMode === 'cloud'}
+            data-testid={RecompilerrTestTags.MODAL_UPLOAD_SOURCE_CLOUD}
+            onClick={() => {
+              setSourceMode('cloud');
+              setStartError(null);
+            }}
+          >
+            <AppIcon name="cloud" size="14px" />
+            <span>{t('main_upload_source_cloud')}</span>
+          </button>
+        </div>
+      </div>
+
+      {sourceMode === 'local' ? (
+        <label
+          className={`dropzone ${isDragOver ? 'is-dragover' : ''}`}
+          htmlFor="upload-file-input"
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          <span style={{ color: 'var(--brand-text)' }}>
+            <AppIcon name="upload" size="28px" />
+          </span>
+          <span className="t-title" style={{ fontSize: '0.9375rem' }}>
+            {selectedFile ? selectedFile.name : t('main_upload_drop_title')}
+          </span>
+          <span className="t-caption">
+            {selectedFile
+              ? FormatHelper.formatBytes(selectedFile.size)
+              : t('main_upload_drop_sub')}
+          </span>
+          <input
+            id="upload-file-input"
+            type="file"
+            accept=".zip,.nsp,.xci,.7z"
+            className="visually-hidden"
+            onChange={handleInputChange}
+          />
+        </label>
+      ) : cloudConnected ? (
+        <CloudRomPicker
+          selectedFile={selectedCloudFile}
+          onSelectFile={handleCloudFilePicked}
+        />
+      ) : (
+        <div className="info-banner" role="status">
+          <div className="od-row" style={{ '--od-gap': '10px' } as React.CSSProperties}>
+            <AppIcon name="cloud" size="18px" />
+            <span className="t-caption">{t('main_upload_cloud_not_connected')}</span>
+          </div>
+        </div>
+      )}
+
+      <div className="form-field">
+        <label className="form-label" htmlFor="upload-name-input">
+          {t('main_upload_game_name_label')}
+        </label>
+        <span id="upload-name-hint" className="form-hint">
+          {t('main_upload_game_name_hint')}
+        </span>
+        <input
+          id="upload-name-input"
+          className="form-input"
+          type="text"
+          aria-describedby="upload-name-hint"
+          placeholder={t('main_upload_game_name_placeholder')}
+          value={gameName}
+          onChange={(e) => setGameName(e.target.value)}
+        />
+      </div>
+
+      <label className="rec-switch">
+        <input
+          type="checkbox"
+          checked={autoRecompile}
+          onChange={(e) => setAutoRecompile(e.target.checked)}
+        />
+        <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
+          {t('main_upload_auto_recompile')}
+        </span>
+      </label>
+    </AppDialog>
+  );
+}

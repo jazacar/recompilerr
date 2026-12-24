@@ -1,0 +1,357 @@
+use axum::extract::State;
+use axum::Json;
+use serde::Deserialize;
+use utoipa::ToSchema;
+
+use crate::api::auth_middleware::{AdminUser, AuthUser};
+use crate::api::error::ApiError;
+use crate::data::model::app_settings::AppSettings;
+use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::cloud_provider_id::CloudProviderId;
+use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
+use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use crate::data::model::server_status::ServerStatus;
+use crate::data::model::storage_backend_mode::StorageBackendMode;
+use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::di::app_state::AppState;
+use crate::engine::ai::ai_provider::AiConnectionTest;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateSettingsRequest {
+    pub opencode_token: Option<String>,
+    pub opencode_model: Option<String>,
+    pub github_token: Option<String>,
+    pub cpu_assigned: Option<u32>,
+    pub concurrency: Option<u32>,
+    pub check_frequency: Option<String>,
+    pub auto_recompile: Option<bool>,
+    pub retention: Option<String>,
+    pub quiet_enabled: Option<bool>,
+    pub quiet_rules: Option<Vec<BlackoutWindow>>,
+    pub target_os: Option<TargetOsFlags>,
+    pub cloud_storage_backend: Option<StorageBackendMode>,
+    pub cloud_active_provider: Option<CloudProviderId>,
+    pub cloud_client_id: Option<String>,
+    pub cloud_client_secret: Option<String>,
+    pub cloud_zip_password: Option<String>,
+    pub cloud_roms_folder_name: Option<String>,
+    pub cloud_builds_folder_name: Option<String>,
+    pub cloud_exports_folder_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default, ToSchema)]
+pub struct TestOpenCodeRequest {
+    pub token: Option<String>,
+    pub model: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/server/status",
+    tag = "System",
+    responses((status = 200, description = "Current server runtime and storage status", body = ServerStatus))
+)]
+pub async fn get_server_status(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+) -> Json<ServerStatus> {
+    Json(state.scheduler.server_status().await)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/settings",
+    tag = "Settings",
+    responses((status = 200, description = "Server settings", body = AppSettings))
+)]
+pub async fn get_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<AppSettings>, ApiError> {
+    let mut settings = state.settings_repo.get_settings().await?;
+    if settings.opencode_model.trim().is_empty() {
+        settings.opencode_model = state.config.opencode_model.clone();
+    }
+    Ok(Json(settings))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/settings",
+    tag = "Settings",
+    request_body = UpdateSettingsRequest,
+    responses((status = 200, description = "Updated server settings", body = AppSettings))
+)]
+pub async fn update_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(req): Json<UpdateSettingsRequest>,
+) -> Result<Json<AppSettings>, ApiError> {
+    let mut settings = state.settings_repo.get_settings().await?;
+    let cpu_total = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4);
+
+    if let Some(tok) = req.opencode_token {
+        let trimmed = tok.trim().to_string();
+        if trimmed.is_empty() {
+            settings.opencode_token_raw = None;
+            settings.opencode_connected = false;
+        } else {
+            settings.opencode_token_raw = Some(trimmed);
+            settings.opencode_connected = true;
+        }
+    }
+
+    if let Some(model) = req.opencode_model {
+        let trimmed = model.trim().to_string();
+        if trimmed.is_empty()
+            || trimmed.len() > 120
+            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(ApiError::BadRequest(
+                "opencode_model must be a valid provider/model identifier without spaces"
+                    .to_string(),
+            ));
+        }
+        settings.opencode_model = trimmed;
+    }
+
+    if let Some(tok) = req.github_token {
+        let trimmed = tok.trim().to_string();
+        settings.github_token_raw = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
+
+    if let Some(cpus) = req.cpu_assigned {
+        settings.cpu_assigned = cpus.clamp(1, cpu_total);
+    }
+    if let Some(conc) = req.concurrency {
+        settings.concurrency = conc.clamp(1, 4);
+    }
+    if let Some(freq) = req.check_frequency {
+        let low = freq.trim().to_lowercase();
+        if !matches!(low.as_str(), "daily" | "weekly" | "biweekly" | "manual") {
+            return Err(ApiError::BadRequest(
+                "check_frequency must be one of: daily, weekly, biweekly, manual".to_string(),
+            ));
+        }
+        settings.check_frequency = low;
+    }
+    if let Some(auto) = req.auto_recompile {
+        settings.auto_recompile = auto;
+    }
+    if let Some(ret) = req.retention {
+        let low = ret.trim().to_lowercase();
+        if !matches!(low.as_str(), "last1" | "last2" | "last3" | "all") {
+            return Err(ApiError::BadRequest(
+                "retention must be one of: last1, last2, last3, all".to_string(),
+            ));
+        }
+        settings.retention = low;
+    }
+    if let Some(quiet) = req.quiet_enabled {
+        settings.quiet_enabled = quiet;
+    }
+    if let Some(rules) = req.quiet_rules {
+        settings.quiet_rules = rules;
+    }
+    if let Some(os) = req.target_os {
+        if !os.any_enabled() {
+            return Err(ApiError::BadRequest(
+                "Activa al menos un sistema operativo objetivo.".to_string(),
+            ));
+        }
+        settings.target_os = os;
+    }
+
+    if let Some(provider_id) = req.cloud_active_provider {
+        if let Some(prov) = state.cloud_registry.get(provider_id) {
+            if !prov.enabled() {
+                return Err(ApiError::BadRequest(format!(
+                    "{} todavía no está habilitado",
+                    prov.name()
+                )));
+            }
+            settings.cloud.active_provider = provider_id;
+        }
+    }
+    if let Some(cid) = req.cloud_client_id {
+        let trimmed = cid.trim().to_string();
+        settings.cloud.client_id = if trimmed.is_empty() { None } else { Some(trimmed) };
+    }
+    if let Some(sec) = req.cloud_client_secret {
+        let trimmed = sec.trim().to_string();
+        settings.cloud.client_secret_raw = if trimmed.is_empty() { None } else { Some(trimmed) };
+    }
+    if let Some(pw) = req.cloud_zip_password {
+        let trimmed = pw.trim().to_string();
+        if !trimmed.is_empty() && trimmed.len() < 4 {
+            return Err(ApiError::BadRequest(
+                "La contraseña ZIP debe tener al menos 4 caracteres.".to_string(),
+            ));
+        }
+        settings.cloud.zip_password_raw = if trimmed.is_empty() { None } else { Some(trimmed) };
+    }
+    if let Some(folder) = req.cloud_roms_folder_name {
+        let trimmed = folder.trim().trim_matches('/').to_string();
+        if !trimmed.is_empty() && trimmed != settings.cloud.roms_folder_name {
+            settings.cloud.roms_folder_name = trimmed;
+            settings.cloud.roms_folder_id = None;
+        }
+    }
+    if let Some(folder) = req.cloud_builds_folder_name {
+        let trimmed = folder.trim().trim_matches('/').to_string();
+        if !trimmed.is_empty() && trimmed != settings.cloud.builds_folder_name {
+            settings.cloud.builds_folder_name = trimmed;
+            settings.cloud.builds_folder_id = None;
+        }
+    }
+    if let Some(folder) = req.cloud_exports_folder_name {
+        let trimmed = folder.trim().trim_matches('/').to_string();
+        if !trimmed.is_empty() && trimmed != settings.cloud.exports_folder_name {
+            settings.cloud.exports_folder_name = trimmed;
+            settings.cloud.exports_folder_id = None;
+        }
+    }
+    settings.refresh_masked_tokens();
+    if let Some(mode) = req.cloud_storage_backend {
+        if mode == StorageBackendMode::Cloud {
+            if !settings.cloud.connected {
+                return Err(ApiError::BadRequest(
+                    "Conecta primero Google Drive antes de activarlo como almacenamiento principal."
+                        .to_string(),
+                ));
+            }
+            if !settings.cloud.zip_password_set {
+                return Err(ApiError::BadRequest(
+                    "Define primero la contraseña ZIP (AES-256) antes de activar la nube como almacenamiento principal."
+                        .to_string(),
+                ));
+            }
+        }
+        settings.cloud.storage_backend = mode;
+    }
+
+    settings.refresh_masked_tokens();
+    let saved = state.settings_repo.save_settings(&settings).await?;
+    state.scheduler.notify_settings_changed();
+    state.scheduler.broadcast_server_status().await;
+
+    Ok(Json(saved))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/settings/opencode-models",
+    tag = "Settings",
+    responses((status = 200, description = "Available OpenCode AI models", body = OpenCodeModelsResponse))
+)]
+pub async fn list_opencode_models(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<OpenCodeModelsResponse>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    let current_model = if settings.opencode_model.trim().is_empty() {
+        state.config.opencode_model.clone()
+    } else {
+        settings.opencode_model.clone()
+    };
+
+    let (mut models, source) = state
+        .ai_provider
+        .list_models(settings.opencode_token_raw.as_deref())
+        .await;
+
+    if !models.iter().any(|m| m == &current_model) {
+        models.insert(0, current_model.clone());
+    }
+
+    Ok(Json(OpenCodeModelsResponse {
+        models,
+        current_model,
+        source,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/settings/opencode-usage",
+    tag = "Settings",
+    responses((status = 200, description = "OpenCode Go remaining quota (5h, weekly, monthly) and local CLI usage stats", body = OpenCodeUsageResponse))
+)]
+pub async fn get_opencode_usage(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<OpenCodeUsageResponse>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    let usage = state
+        .ai_provider
+        .get_usage(settings.opencode_token_raw.as_deref())
+        .await;
+    Ok(Json(usage))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/settings/test-opencode",
+    tag = "Settings",
+    request_body = TestOpenCodeRequest,
+    responses((status = 200, description = "OpenCode connectivity test result", body = AiConnectionTest))
+)]
+pub async fn test_opencode(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(req): Json<TestOpenCodeRequest>,
+) -> Result<Json<AiConnectionTest>, ApiError> {
+    let mut settings = state.settings_repo.get_settings().await?;
+    let provided_token = req
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let provided_model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let effective_token = provided_token
+        .as_deref()
+        .or(settings.opencode_token_raw.as_deref());
+    let effective_model = provided_model
+        .as_deref()
+        .or_else(|| {
+            let saved = settings.opencode_model.trim();
+            if saved.is_empty() {
+                None
+            } else {
+                Some(saved)
+            }
+        })
+        .unwrap_or(state.config.opencode_model.as_str());
+
+    let result = state
+        .ai_provider
+        .test_connection(effective_token, Some(effective_model))
+        .await;
+
+    if result.ok {
+        if let Some(tok) = provided_token {
+            settings.opencode_token_raw = Some(tok);
+        }
+        if let Some(model) = provided_model {
+            settings.opencode_model = model;
+        }
+        settings.opencode_connected = true;
+        settings.refresh_masked_tokens();
+        let _ = state.settings_repo.save_settings(&settings).await;
+    }
+
+    Ok(Json(result))
+}

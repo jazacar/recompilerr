@@ -1,0 +1,129 @@
+import { useCallback } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { useI18n } from '../../../i18n/useI18n';
+import { AppLogger } from '../../../util/AppLogger';
+import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
+import { useSession } from '../../app/useSession';
+import { AppButton } from '../../components/AppButton';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { EmptyState } from '../../components/EmptyState';
+import { MainRoute } from '../route/MainRoute';
+import { BuildHistoryCard } from './components/BuildHistoryCard';
+import { EditGameModal } from './components/EditGameModal';
+import { GameDetailHero } from './components/GameDetailHero';
+import { OpenCodeIntelligenceCard } from './components/OpenCodeIntelligenceCard';
+import { PipelineCard } from './components/PipelineCard';
+import { useGameDetailViewModel } from './useGameDetailViewModel';
+
+const TAG = 'GameDetailScreen';
+
+export function GameDetailScreen() {
+  const { id = '' } = useParams<{ id: string }>();
+  AppLogger.trace(TAG, `GameDetailScreen - rendering gameId=${id}`);
+
+  const navigate = useNavigate();
+  const { state: sessionState, isAdmin } = useSession();
+  const { t } = useI18n();
+
+  const handleBackToLibrary = useCallback(() => {
+    navigate(MainRoute.Library);
+  }, [navigate]);
+
+  const vm = useGameDetailViewModel(id, handleBackToLibrary);
+
+  if (vm.state.isLoading) {
+    return (
+      <div className="panel-card" aria-busy="true">
+        <p className="t-caption">{t('common_loading')}</p>
+      </div>
+    );
+  }
+
+  if (!vm.state.game) {
+    return (
+      <EmptyState
+        icon="alertCircle"
+        title={vm.state.errorMessage ?? t('main_game_detail_not_found')}
+        description={t('common_unknown_error')}
+        action={
+          <AppButton variant="secondary" icon="arrowLeft" onClick={handleBackToLibrary}>
+            <span>{t('main_game_detail_back')}</span>
+          </AppButton>
+        }
+      />
+    );
+  }
+
+  const game = vm.state.game;
+  const cloudConnected = Boolean(sessionState.cloudStatus?.connected);
+
+  return (
+    <div data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN}>
+      <GameDetailHero
+        game={game}
+        isAdmin={isAdmin}
+        cloudConnected={cloudConnected}
+        isExportingCloud={vm.state.isExportingCloud}
+        onBack={handleBackToLibrary}
+        onDownload={(targetOs) => vm.downloadBuild(undefined, targetOs)}
+        onExportCloud={(targetOs) => void vm.exportToCloud(undefined, targetOs)}
+        onRecompile={() => void vm.triggerRecompile()}
+        onSearch={() => void vm.triggerSearch()}
+        onEdit={vm.openEditModal}
+        onDelete={vm.openDeleteConfirm}
+      />
+
+      <div className="detail-sections">
+        <div className="od-stack" style={{ '--od-gap': '24px' } as React.CSSProperties}>
+          <OpenCodeIntelligenceCard
+            game={game}
+            isAdmin={isAdmin}
+            onRecompile={() => void vm.triggerRecompile()}
+          />
+          <PipelineCard
+            game={game}
+            isAdmin={isAdmin}
+            quietResumeTime={sessionState.serverStatus?.quiet_resume_time}
+            logsExpanded={vm.state.logsExpanded}
+            logsErrorsOnly={vm.state.logsErrorsOnly}
+            onToggleLogsExpanded={vm.toggleLogsExpanded}
+            onToggleLogsErrorsOnly={vm.toggleLogsErrorsOnly}
+            onCopyLogs={vm.copyLogs}
+            onRecompile={() => void vm.triggerRecompile()}
+          />
+        </div>
+
+        <BuildHistoryCard
+          builds={game.builds ?? []}
+          cloudConnected={cloudConnected}
+          exportingArtifactId={vm.state.exportingArtifactId}
+          onDownloadArtifact={(artifactId) => vm.downloadBuild(artifactId)}
+          onExportArtifactToCloud={(artifactId) => void vm.exportToCloud(artifactId)}
+        />
+      </div>
+
+      {isAdmin ? (
+        <>
+          <EditGameModal
+            open={vm.state.editModalOpen}
+            game={game}
+            isSaving={vm.state.isSavingEdit}
+            isFetchingCover={vm.state.isFetchingOnlineCover}
+            onClose={vm.closeEditModal}
+            onSave={(payload) => void vm.saveEdit(payload)}
+            onFetchOnlineCover={() => void vm.fetchOnlineCover()}
+          />
+          <ConfirmDialog
+            open={vm.state.deleteConfirmOpen}
+            title={t('main_library_delete_confirm_title', { title: game.title })}
+            message={t('main_library_delete_confirm_desc')}
+            confirmLabel={t('common_delete')}
+            loading={vm.state.isDeleting}
+            onCancel={vm.closeDeleteConfirm}
+            onConfirm={() => void vm.confirmDelete()}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}

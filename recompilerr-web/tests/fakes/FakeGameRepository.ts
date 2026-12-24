@@ -1,0 +1,228 @@
+import type { CloudExportResult } from '../../src/data/model/CloudExportResult';
+import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomRequest';
+import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
+import type { Game } from '../../src/data/model/Game';
+import type { GameQueryParams } from '../../src/data/model/GameQueryParams';
+import type { ServerEvent } from '../../src/data/model/ServerEvent';
+import type { UpdateGameRequest } from '../../src/data/model/UpdateGameRequest';
+import type { UploadSession } from '../../src/data/model/UploadSession';
+import type { UploadSessionInitRequest } from '../../src/data/model/UploadSessionInitRequest';
+import { ApiError } from '../../src/data/remote/ApiError';
+import type { GameRepository } from '../../src/data/repo/GameRepository';
+
+export class FakeGameRepository implements GameRepository {
+  consoles: ConsoleInfo[];
+  games: Game[];
+  exportedCloudCalls: { gameId: string; os: string; artifactId?: string }[] = [];
+  importedCloudRequests: CloudImportRomRequest[] = [];
+  private listeners = new Set<(event: ServerEvent) => void>();
+  private uploads = new Map<string, UploadSession>();
+
+  constructor(options?: { consoles?: ConsoleInfo[]; games?: Game[] }) {
+    this.consoles = options?.consoles ?? [
+      {
+        id: 'switch',
+        name: 'Nintendo Switch',
+        short_name: 'Switch',
+        enabled: true,
+        future: false,
+        aux_status: 'configured',
+        aux_file_summary: 'prod.keys (v19.0.1)',
+        game_count: 2,
+      },
+      {
+        id: 'n64',
+        name: 'Nintendo 64',
+        short_name: 'N64',
+        enabled: false,
+        future: true,
+        aux_status: 'pending',
+        aux_file_summary: 'N64Recomp runtime',
+        game_count: 0,
+      },
+    ];
+    this.games = options?.games ?? [];
+  }
+
+  async listConsoles(): Promise<ConsoleInfo[]> {
+    return this.consoles.map((c) => ({
+      ...c,
+      game_count: this.games.filter((g) => g.console_id === c.id).length,
+    }));
+  }
+
+  async uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo> {
+    const target = this.consoles.find((c) => c.id === consoleId);
+    if (!target) throw new ApiError(404, 'Console not found');
+    target.aux_status = 'configured';
+    target.aux_file_summary = file.name;
+    return { ...target };
+  }
+
+  async listGames(_params?: GameQueryParams): Promise<Game[]> {
+    return [...this.games];
+  }
+
+  async getGame(id: string): Promise<Game> {
+    const found = this.games.find((g) => g.id === id);
+    if (!found) throw new ApiError(404, 'Game not found');
+    return { ...found };
+  }
+
+  async updateGame(id: string, req: UpdateGameRequest): Promise<Game> {
+    const idx = this.games.findIndex((g) => g.id === id);
+    if (idx < 0) throw new ApiError(404, 'Game not found');
+    const updated: Game = {
+      ...this.games[idx],
+      title: req.title ?? this.games[idx].title,
+      cover_url: req.clear_cover ? null : this.games[idx].cover_url,
+    };
+    this.games[idx] = updated;
+    return { ...updated };
+  }
+
+  async uploadGameCover(id: string, file: File): Promise<Game> {
+    const idx = this.games.findIndex((g) => g.id === id);
+    if (idx < 0) throw new ApiError(404, 'Game not found');
+    const updated: Game = {
+      ...this.games[idx],
+      cover_url: `/api/v1/games/${id}/cover/${file.name}`,
+    };
+    this.games[idx] = updated;
+    return { ...updated };
+  }
+
+  async fetchOnlineCover(id: string): Promise<Game> {
+    const idx = this.games.findIndex((g) => g.id === id);
+    if (idx < 0) throw new ApiError(404, 'Game not found');
+    const updated: Game = {
+      ...this.games[idx],
+      cover_url: `/api/v1/games/${id}/cover?v=online`,
+    };
+    this.games[idx] = updated;
+    return { ...updated };
+  }
+
+  async deleteGame(id: string): Promise<void> {
+    this.games = this.games.filter((g) => g.id !== id);
+  }
+
+  async searchGame(id: string): Promise<Game> {
+    const idx = this.games.findIndex((g) => g.id === id);
+    if (idx < 0) throw new ApiError(404, 'Game not found');
+    this.games[idx] = { ...this.games[idx], status: 'searching', phase_index: 1 };
+    return { ...this.games[idx] };
+  }
+
+  async recompileGame(id: string): Promise<Game> {
+    const idx = this.games.findIndex((g) => g.id === id);
+    if (idx < 0) throw new ApiError(404, 'Game not found');
+    this.games[idx] = {
+      ...this.games[idx],
+      status: 'recompiling',
+      progress: 20,
+      phase_index: 3,
+    };
+    return { ...this.games[idx] };
+  }
+
+  getDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {
+    return `/api/v1/games/${gameId}/download?os=${os}${artifactId ? `&artifact_id=${artifactId}` : ''}`;
+  }
+
+  async createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession> {
+    const session: UploadSession = {
+      id: `up-${Date.now()}`,
+      file_name: req.file_name,
+      total_bytes: req.total_bytes,
+      uploaded_bytes: 0,
+      chunk_size: 1024 * 1024,
+      console_id: req.console_id,
+      game_name: req.game_name,
+      auto_recompile: req.auto_recompile,
+      status: 'uploading',
+    };
+    this.uploads.set(session.id, session);
+    return { ...session };
+  }
+
+  async uploadChunk(uploadId: string, offset: number, chunk: Blob): Promise<UploadSession> {
+    const session = this.uploads.get(uploadId);
+    if (!session) throw new ApiError(404, 'Upload not found');
+    session.uploaded_bytes = Math.min(session.total_bytes, offset + chunk.size);
+    return { ...session };
+  }
+
+  async completeUpload(uploadId: string): Promise<Game> {
+    const session = this.uploads.get(uploadId);
+    if (!session) throw new ApiError(404, 'Upload not found');
+    const game: Game = {
+      id: `game-${Date.now()}`,
+      console_id: session.console_id,
+      title: session.game_name || session.file_name,
+      title_id: '0100000000000001',
+      status: session.auto_recompile ? 'searching' : 'uncompiled',
+      progress: 0,
+      phase_index: session.auto_recompile ? 1 : 0,
+      updated_at: '2026-12-21T12:00:00Z',
+      has_build: false,
+      os_ready: { windows: false, linux: false, macos: false },
+      builds: [],
+      logs: [],
+    };
+    this.games = [game, ...this.games];
+    this.uploads.delete(uploadId);
+    return game;
+  }
+
+  async cancelUpload(uploadId: string): Promise<void> {
+    this.uploads.delete(uploadId);
+  }
+
+  async importRomFromCloud(req: CloudImportRomRequest): Promise<Game> {
+    this.importedCloudRequests.push(req);
+    const game: Game = {
+      id: `cloud-game-${Date.now()}`,
+      console_id: req.console_id,
+      title: req.game_name || req.file_name.replace(/\.zip$/i, ''),
+      title_id: '0100000000000099',
+      status: req.auto_recompile ? 'searching' : 'uncompiled',
+      progress: 0,
+      phase_index: req.auto_recompile ? 1 : 0,
+      updated_at: '2026-12-23T12:00:00Z',
+      has_build: false,
+      os_ready: { windows: false, linux: false, macos: false },
+      builds: [],
+      logs: [],
+    };
+    this.games = [game, ...this.games];
+    return game;
+  }
+
+  async exportBuildToCloud(
+    gameId: string,
+    os = 'windows',
+    artifactId?: string,
+  ): Promise<CloudExportResult> {
+    this.exportedCloudCalls.push({ gameId, os, artifactId });
+    return {
+      provider_id: 'google_drive',
+      file_id: `drive-export-${gameId}`,
+      file_name: `${gameId}-${os}-portable.zip`,
+      size_bytes: 1_524_713_390,
+      encrypted_aes256: true,
+      web_view_link: 'https://drive.google.com/file/d/drive-export/view',
+    };
+  }
+
+  subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {
+    this.listeners.add(onEvent);
+    return () => {
+      this.listeners.delete(onEvent);
+    };
+  }
+
+  emitEvent(event: ServerEvent): void {
+    this.listeners.forEach((listener) => listener(event));
+  }
+}

@@ -1,0 +1,93 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::build_artifact::BuildArtifact;
+use super::build_strategy::BuildStrategy;
+use super::console_id::ConsoleId;
+use super::game_repo_info::GameRepoInfo;
+use super::game_status::GameStatus;
+use super::job_log::JobLog;
+use super::target_os_flags::TargetOsFlags;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Game {
+    pub id: String,
+    pub console_id: ConsoleId,
+    pub title: String,
+    pub initials: String,
+    pub title_id: String,
+    pub cover_url: Option<String>,
+    #[serde(skip_serializing, default)]
+    #[schema(ignore)]
+    pub cover_path: Option<String>,
+    #[serde(skip_serializing, default)]
+    #[schema(ignore)]
+    pub rom_path: Option<String>,
+    pub rom_file_name: Option<String>,
+    pub rom_size_bytes: u64,
+    pub status: GameStatus,
+    pub progress: u8,
+    pub progress_label: Option<String>,
+    pub phase_index: u8,
+    pub queue_position: Option<u32>,
+    pub has_build: bool,
+    pub latest_build_size_bytes: u64,
+    pub latest_build_at: Option<String>,
+    pub os_ready: TargetOsFlags,
+    pub repo: Option<GameRepoInfo>,
+    pub update_summary: Option<String>,
+    pub error_diagnosis: Option<String>,
+    pub improvements: Vec<String>,
+    pub strategy: Option<BuildStrategy>,
+    pub builds: Vec<BuildArtifact>,
+    pub logs: Vec<JobLog>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl Game {
+    pub fn redact_for_user(mut self) -> Self {
+        self.logs = Vec::new();
+        self.strategy = None;
+        self
+    }
+
+    pub fn compute_initials(title: &str) -> String {
+        let words: Vec<&str> = title
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !matches!(w.to_lowercase().as_str(), "the" | "of" | "super"))
+            .collect();
+        if words.len() >= 2 {
+            let a = words[0].chars().next().unwrap_or('G');
+            let b = words[1].chars().next().unwrap_or('M');
+            format!("{}{}", a, b).to_uppercase()
+        } else if let Some(first) = words.first() {
+            let mut chars = first.chars();
+            let a = chars.next().unwrap_or('G');
+            let b = chars.next().unwrap_or('M');
+            format!("{}{}", a, b).to_uppercase()
+        } else {
+            "GM".to_string()
+        }
+    }
+
+    pub fn slugify(title: &str) -> String {
+        let mut slug = String::new();
+        let mut last_dash = false;
+        for ch in title.chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+                last_dash = false;
+            } else if !last_dash && !slug.is_empty() {
+                slug.push('-');
+                last_dash = true;
+            }
+        }
+        let trimmed = slug.trim_matches('-').to_string();
+        if trimmed.is_empty() {
+            "game".to_string()
+        } else {
+            trimmed
+        }
+    }
+}

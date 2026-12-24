@@ -1,0 +1,155 @@
+import type { Game } from '../../../../data/model/Game';
+import type { TargetOsId } from '../../../../data/model/TargetOsId';
+import { useI18n } from '../../../../i18n/useI18n';
+import { ConsoleVisualMap } from '../../../../util/ConsoleVisualMap';
+import { FormatHelper } from '../../../../util/FormatHelper';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { AppButton } from '../../../components/AppButton';
+import { AppIcon } from '../../../components/AppIcon';
+import { CoverVisual } from '../../../components/CoverVisual';
+import { StatusBadge } from '../../../components/StatusBadge';
+import { GameDownloadBox } from './GameDownloadBox';
+
+export function GameDetailHero({
+  game,
+  isAdmin,
+  cloudConnected,
+  isExportingCloud,
+  onBack,
+  onDownload,
+  onExportCloud,
+  onRecompile,
+  onSearch,
+  onEdit,
+  onDelete,
+}: {
+  game: Game;
+  isAdmin: boolean;
+  cloudConnected: boolean;
+  isExportingCloud: boolean;
+  onBack: () => void;
+  onDownload: (targetOs: TargetOsId) => void;
+  onExportCloud: (targetOs: TargetOsId) => void;
+  onRecompile: () => void;
+  onSearch: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const { t } = useI18n();
+  const coverSrc = FormatHelper.resolveApiUrl(game.cover_url);
+  const consoleVisual = ConsoleVisualMap[game.console_id] ?? ConsoleVisualMap.switch;
+
+  return (
+    <section className="detail-hero">
+      {coverSrc ? (
+        <div className="detail-hero__backdrop" aria-hidden="true">
+          <img className="detail-hero__backdrop-img" src={coverSrc} alt="" />
+          <div className="detail-hero__backdrop-fade" />
+        </div>
+      ) : null}
+
+      <div className="detail-hero__content">
+        <div className="detail-hero__topbar">
+          <AppButton
+            variant="secondary"
+            size="sm"
+            icon="arrowLeft"
+            iconSize="15px"
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_BACK}
+            onClick={onBack}
+          >
+            <span>{t('main_game_detail_back')}</span>
+          </AppButton>
+
+          {isAdmin ? (
+            <div
+              className="od-cluster"
+              data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_ADMIN_ACTIONS}
+            >
+              <AppButton
+                variant="secondary"
+                size="sm"
+                icon="refresh"
+                iconSize="14px"
+                data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_RECOMPILE}
+                onClick={onRecompile}
+              >
+                <span>{t('main_game_detail_recompile_now')}</span>
+              </AppButton>
+              <AppButton
+                variant="secondary"
+                size="sm"
+                icon="radar"
+                iconSize="14px"
+                data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_SEARCH}
+                onClick={onSearch}
+              >
+                <span>{t('main_game_detail_check_updates')}</span>
+              </AppButton>
+              <AppButton
+                variant="secondary"
+                size="sm"
+                icon="edit"
+                iconSize="14px"
+                data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_EDIT}
+                onClick={onEdit}
+              >
+                <span>{t('main_game_detail_edit')}</span>
+              </AppButton>
+              <AppButton
+                variant="danger"
+                size="sm"
+                icon="trash"
+                iconSize="14px"
+                data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_DELETE}
+                onClick={onDelete}
+              >
+                <span>{t('common_delete')}</span>
+              </AppButton>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="detail-hero__grid">
+          <div className="detail-hero__poster">
+            <CoverVisual game={game} />
+          </div>
+
+          <div className="od-stack" style={{ '--od-gap': '12px' } as React.CSSProperties}>
+            <div className="od-cluster" style={{ '--od-gap': '8px' } as React.CSSProperties}>
+              <span
+                className="status-badge"
+                style={{
+                  color: consoleVisual.accentText,
+                  background: 'var(--console-switch-soft)',
+                  borderColor: 'color-mix(in srgb, var(--console-switch) 35%, transparent)',
+                }}
+              >
+                <AppIcon name={consoleVisual.icon} size="13px" />
+                <span>
+                  {game.console_id === 'switch' ? t('common_console_switch') : game.console_id}
+                </span>
+              </span>
+              <span className="t-mono" style={{ color: 'var(--text-secondary)' }}>
+                {t('common_title_id_label', { id: game.title_id })}
+              </span>
+              <StatusBadge status={game.status} large />
+            </div>
+
+            <h1 className="t-display">{game.title}</h1>
+
+            <GameDownloadBox
+              game={game}
+              isAdmin={isAdmin}
+              cloudConnected={cloudConnected}
+              isExportingCloud={isExportingCloud}
+              onDownload={onDownload}
+              onExportCloud={onExportCloud}
+              onRecompile={onRecompile}
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

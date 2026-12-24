@@ -1,0 +1,214 @@
+use async_trait::async_trait;
+use chrono::Utc;
+use sqlx::{Row, SqlitePool};
+
+use crate::data::model::app_settings::{AppSettings, DEFAULT_OPENCODE_MODEL};
+use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::cloud_config::CloudConfig;
+use crate::data::model::console_id::ConsoleId;
+use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::repo::repo_error::RepoError;
+use crate::data::repo::settings_repository::SettingsRepository;
+use crate::util::app_logger;
+
+const KEY_APP_SETTINGS: &str = "app_settings";
+const KEY_OPENCODE_TOKEN: &str = "opencode_token";
+const KEY_GITHUB_TOKEN: &str = "github_token";
+const KEY_CLOUD_CLIENT_SECRET: &str = "cloud_client_secret";
+const KEY_CLOUD_REFRESH_TOKEN: &str = "cloud_refresh_token";
+const KEY_CLOUD_ZIP_PASSWORD: &str = "cloud_zip_password";
+
+pub struct SettingsRepositoryImpl {
+    pool: SqlitePool,
+}
+
+impl SettingsRepositoryImpl {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    async fn get_raw(&self, key: &str) -> Result<Option<String>, RepoError> {
+        let row = sqlx::query("SELECT value FROM settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get("value")))
+    }
+
+    async fn set_raw(&self, key: &str, value: &str) -> Result<(), RepoError> {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_raw(&self, key: &str) -> Result<(), RepoError> {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+fn default_opencode_model() -> String {
+    DEFAULT_OPENCODE_MODEL.to_string()
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedSettings {
+    opencode_connected: bool,
+    #[serde(default = "default_opencode_model")]
+    opencode_model: String,
+    cpu_assigned: u32,
+    concurrency: u32,
+    check_frequency: String,
+    auto_recompile: bool,
+    retention: String,
+    quiet_enabled: bool,
+    quiet_rules: Vec<BlackoutWindow>,
+    target_os: TargetOsFlags,
+    #[serde(default)]
+    cloud: CloudConfig,
+}
+
+#[async_trait]
+impl SettingsRepository for SettingsRepositoryImpl {
+    async fn get_settings(&self) -> Result<AppSettings, RepoError> {
+        let mut settings = match self.get_raw(KEY_APP_SETTINGS).await? {
+            Some(json) => match serde_json::from_str::<PersistedSettings>(&json) {
+                Ok(p) => AppSettings {
+                    opencode_connected: p.opencode_connected,
+                    opencode_model: if p.opencode_model.trim().is_empty() {
+                        DEFAULT_OPENCODE_MODEL.to_string()
+                    } else {
+                        p.opencode_model
+                    },
+                    opencode_token_masked: None,
+                    opencode_token_set: false,
+                    github_token_masked: None,
+                    github_token_set: false,
+                    cpu_assigned: p.cpu_assigned,
+                    concurrency: p.concurrency,
+                    check_frequency: p.check_frequency,
+                    auto_recompile: p.auto_recompile,
+                    retention: p.retention,
+                    quiet_enabled: p.quiet_enabled,
+                    quiet_rules: p.quiet_rules,
+                    target_os: p.target_os,
+                    cloud: p.cloud,
+                    opencode_token_raw: None,
+                    github_token_raw: None,
+                },
+                Err(_) => AppSettings::default(),
+            },
+            None => AppSettings::default(),
+        };
+
+        settings.opencode_token_raw = self.get_raw(KEY_OPENCODE_TOKEN).await?;
+        settings.github_token_raw = self.get_raw(KEY_GITHUB_TOKEN).await?;
+        settings.cloud.client_secret_raw = self.get_raw(KEY_CLOUD_CLIENT_SECRET).await?;
+        settings.cloud.refresh_token_raw = self.get_raw(KEY_CLOUD_REFRESH_TOKEN).await?;
+        settings.cloud.zip_password_raw = self.get_raw(KEY_CLOUD_ZIP_PASSWORD).await?;
+        settings.refresh_masked_tokens();
+        Ok(settings)
+    }
+
+    async fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, RepoError> {
+        app_logger::debug("SettingsRepositoryImpl::save_settings", "persisting app settings");
+        let mut updated = settings.clone();
+        updated.refresh_masked_tokens();
+
+        let persisted = PersistedSettings {
+            opencode_connected: updated.opencode_connected,
+            opencode_model: if updated.opencode_model.trim().is_empty() {
+                DEFAULT_OPENCODE_MODEL.to_string()
+            } else {
+                updated.opencode_model.clone()
+            },
+            cpu_assigned: updated.cpu_assigned,
+            concurrency: updated.concurrency,
+            check_frequency: updated.check_frequency.clone(),
+            auto_recompile: updated.auto_recompile,
+            retention: updated.retention.clone(),
+            quiet_enabled: updated.quiet_enabled,
+            quiet_rules: updated.quiet_rules.clone(),
+            target_os: updated.target_os.clone(),
+            cloud: updated.cloud.clone(),
+        };
+        let json = serde_json::to_string(&persisted)
+            .map_err(|e| RepoError::Database(format!("serialize settings: {}", e)))?;
+        self.set_raw(KEY_APP_SETTINGS, &json).await?;
+
+        match &updated.opencode_token_raw {
+            Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_OPENCODE_TOKEN, tok).await?,
+            _ => self.delete_raw(KEY_OPENCODE_TOKEN).await?,
+        }
+        match &updated.github_token_raw {
+            Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_GITHUB_TOKEN, tok).await?,
+            _ => self.delete_raw(KEY_GITHUB_TOKEN).await?,
+        }
+        match &updated.cloud.client_secret_raw {
+            Some(sec) if !sec.trim().is_empty() => {
+                self.set_raw(KEY_CLOUD_CLIENT_SECRET, sec).await?
+            }
+            _ => self.delete_raw(KEY_CLOUD_CLIENT_SECRET).await?,
+        }
+        match &updated.cloud.refresh_token_raw {
+            Some(tok) if !tok.trim().is_empty() => {
+                self.set_raw(KEY_CLOUD_REFRESH_TOKEN, tok).await?
+            }
+            _ => self.delete_raw(KEY_CLOUD_REFRESH_TOKEN).await?,
+        }
+        match &updated.cloud.zip_password_raw {
+            Some(pw) if !pw.trim().is_empty() => {
+                self.set_raw(KEY_CLOUD_ZIP_PASSWORD, pw).await?
+            }
+            _ => self.delete_raw(KEY_CLOUD_ZIP_PASSWORD).await?,
+        }
+
+        Ok(updated)
+    }
+
+    async fn get_console_aux(
+        &self,
+        console_id: ConsoleId,
+    ) -> Result<Option<(String, String)>, RepoError> {
+        let row = sqlx::query(
+            "SELECT aux_status, aux_file_summary FROM console_aux_files WHERE console_id = ?",
+        )
+        .bind(console_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| (r.get("aux_status"), r.get("aux_file_summary"))))
+    }
+
+    async fn save_console_aux(
+        &self,
+        console_id: ConsoleId,
+        aux_status: &str,
+        aux_file_summary: &str,
+    ) -> Result<(), RepoError> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO console_aux_files (console_id, aux_status, aux_file_summary, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(console_id) DO UPDATE
+             SET aux_status = excluded.aux_status,
+                 aux_file_summary = excluded.aux_file_summary,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(console_id.as_str())
+        .bind(aux_status)
+        .bind(aux_file_summary)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}

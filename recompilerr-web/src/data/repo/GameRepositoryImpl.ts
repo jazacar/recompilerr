@@ -1,0 +1,174 @@
+import { AppLogger } from '../../util/AppLogger';
+import type { CloudExportResult } from '../model/CloudExportResult';
+import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
+import type { ConsoleInfo } from '../model/ConsoleInfo';
+import type { Game } from '../model/Game';
+import type { GameQueryParams } from '../model/GameQueryParams';
+import type { ServerEvent } from '../model/ServerEvent';
+import type { UpdateGameRequest } from '../model/UpdateGameRequest';
+import type { UploadSession } from '../model/UploadSession';
+import type { UploadSessionInitRequest } from '../model/UploadSessionInitRequest';
+import type { ApiClient } from '../remote/ApiClient';
+import type { EventStreamClient } from '../remote/EventStreamClient';
+import type { GameRepository } from './GameRepository';
+
+const TAG = 'GameRepositoryImpl';
+
+export class GameRepositoryImpl implements GameRepository {
+  private readonly apiClient: ApiClient;
+  private readonly eventStreamClient: EventStreamClient;
+
+  constructor(apiClient: ApiClient, eventStreamClient: EventStreamClient) {
+    this.apiClient = apiClient;
+    this.eventStreamClient = eventStreamClient;
+  }
+
+  async listConsoles(): Promise<ConsoleInfo[]> {
+    AppLogger.debug(TAG, 'listConsoles - loading consoles');
+    return this.apiClient.requestJson<ConsoleInfo[]>('/api/v1/consoles');
+  }
+
+  async uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo> {
+    AppLogger.debug(TAG, `uploadConsoleKeys - consoleId=${consoleId} file=${file.name}`);
+    const formData = new FormData();
+    formData.append('file', file);
+    return this.apiClient.requestFormData<ConsoleInfo>(
+      `/api/v1/consoles/${encodeURIComponent(consoleId)}/keys`,
+      formData,
+    );
+  }
+
+  async listGames(params?: GameQueryParams): Promise<Game[]> {
+    const query = new URLSearchParams();
+    if (params?.console) query.set('console', params.console);
+    if (params?.status) query.set('status', params.status);
+    if (params?.q) query.set('q', params.q);
+    if (params?.sort) query.set('sort', params.sort);
+    const qs = query.toString();
+    const path = qs ? `/api/v1/games?${qs}` : '/api/v1/games';
+    AppLogger.debug(TAG, `listGames - path=${path}`);
+    return this.apiClient.requestJson<Game[]>(path);
+  }
+
+  async getGame(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `getGame - id=${id}`);
+    return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}`);
+  }
+
+  async updateGame(id: string, req: UpdateGameRequest): Promise<Game> {
+    AppLogger.debug(TAG, `updateGame - id=${id}`);
+    return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: req,
+    });
+  }
+
+  async uploadGameCover(id: string, file: File): Promise<Game> {
+    AppLogger.debug(TAG, `uploadGameCover - id=${id} file=${file.name}`);
+    const formData = new FormData();
+    formData.append('file', file);
+    return this.apiClient.requestFormData<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/cover`,
+      formData,
+    );
+  }
+
+  async fetchOnlineCover(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `fetchOnlineCover - id=${id}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/cover/fetch`,
+      { method: 'POST' },
+    );
+  }
+
+  async deleteGame(id: string): Promise<void> {
+    AppLogger.debug(TAG, `deleteGame - id=${id}`);
+    await this.apiClient.requestJson<{ deleted: boolean }>(
+      `/api/v1/games/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async searchGame(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `searchGame - id=${id}`);
+    return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}/search`, {
+      method: 'POST',
+    });
+  }
+
+  async recompileGame(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `recompileGame - id=${id}`);
+    return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}/recompile`, {
+      method: 'POST',
+    });
+  }
+
+  getDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {
+    return this.apiClient.buildDownloadUrl(gameId, os, artifactId);
+  }
+
+  async createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession> {
+    AppLogger.debug(TAG, `createUploadSession - file=${req.file_name} bytes=${req.total_bytes}`);
+    return this.apiClient.requestJson<UploadSession>('/api/v1/uploads', {
+      method: 'POST',
+      body: req,
+    });
+  }
+
+  async uploadChunk(
+    uploadId: string,
+    offset: number,
+    chunk: Blob,
+    signal?: AbortSignal,
+  ): Promise<UploadSession> {
+    AppLogger.trace(TAG, `uploadChunk - id=${uploadId} offset=${offset} size=${chunk.size}`);
+    return this.apiClient.requestBinary<UploadSession>(
+      `/api/v1/uploads/${encodeURIComponent(uploadId)}`,
+      chunk,
+      { 'X-Chunk-Offset': String(offset) },
+      { method: 'PATCH', signal },
+    );
+  }
+
+  async completeUpload(uploadId: string): Promise<Game> {
+    AppLogger.debug(TAG, `completeUpload - id=${uploadId}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
+      { method: 'POST' },
+    );
+  }
+
+  async cancelUpload(uploadId: string): Promise<void> {
+    AppLogger.debug(TAG, `cancelUpload - id=${uploadId}`);
+    await this.apiClient.requestJson<{ canceled: boolean }>(
+      `/api/v1/uploads/${encodeURIComponent(uploadId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async importRomFromCloud(req: CloudImportRomRequest): Promise<Game> {
+    AppLogger.debug(TAG, `importRomFromCloud - fileId=${req.file_id} name=${req.file_name}`);
+    return this.apiClient.requestJson<Game>('/api/v1/cloud/import-rom', {
+      method: 'POST',
+      body: req,
+    });
+  }
+
+  async exportBuildToCloud(
+    gameId: string,
+    os = 'windows',
+    artifactId?: string,
+  ): Promise<CloudExportResult> {
+    AppLogger.debug(TAG, `exportBuildToCloud - gameId=${gameId} os=${os}`);
+    const body: Record<string, string> = { os };
+    if (artifactId) body.artifact_id = artifactId;
+    return this.apiClient.requestJson<CloudExportResult>(
+      `/api/v1/games/${encodeURIComponent(gameId)}/export-cloud`,
+      { method: 'POST', body },
+    );
+  }
+
+  subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {
+    return this.eventStreamClient.subscribe(onEvent);
+  }
+}

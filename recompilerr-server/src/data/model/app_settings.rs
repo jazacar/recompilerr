@@ -1,0 +1,83 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::blackout_window::BlackoutWindow;
+use super::cloud_config::CloudConfig;
+use super::target_os_flags::TargetOsFlags;
+use crate::util::crypto::mask_secret;
+
+pub const DEFAULT_OPENCODE_MODEL: &str = "opencode/big-pickle";
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AppSettings {
+    pub opencode_connected: bool,
+    pub opencode_model: String,
+    pub opencode_token_masked: Option<String>,
+    pub opencode_token_set: bool,
+    pub github_token_masked: Option<String>,
+    pub github_token_set: bool,
+    pub cpu_assigned: u32,
+    pub concurrency: u32,
+    pub check_frequency: String,
+    pub auto_recompile: bool,
+    pub retention: String,
+    pub quiet_enabled: bool,
+    pub quiet_rules: Vec<BlackoutWindow>,
+    pub target_os: TargetOsFlags,
+    #[serde(default)]
+    pub cloud: CloudConfig,
+    #[serde(skip_serializing, skip_deserializing, default)]
+    #[schema(ignore)]
+    pub opencode_token_raw: Option<String>,
+    #[serde(skip_serializing, skip_deserializing, default)]
+    #[schema(ignore)]
+    pub github_token_raw: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let total_cpus = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        let default_cpus = (total_cpus / 2).max(1);
+        Self {
+            opencode_connected: false,
+            opencode_model: DEFAULT_OPENCODE_MODEL.to_string(),
+            opencode_token_masked: None,
+            opencode_token_set: false,
+            github_token_masked: None,
+            github_token_set: false,
+            cpu_assigned: default_cpus,
+            concurrency: 1,
+            check_frequency: "weekly".to_string(),
+            auto_recompile: false,
+            retention: "last2".to_string(),
+            quiet_enabled: false,
+            quiet_rules: Vec::new(),
+            target_os: TargetOsFlags::default(),
+            cloud: CloudConfig::default(),
+            opencode_token_raw: None,
+            github_token_raw: None,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn refresh_masked_tokens(&mut self) {
+        self.opencode_token_set = self
+            .opencode_token_raw
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        self.opencode_token_masked = mask_secret(self.opencode_token_raw.as_deref());
+
+        self.github_token_set = self
+            .github_token_raw
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        self.github_token_masked = mask_secret(self.github_token_raw.as_deref());
+
+        self.cloud.refresh_masked_secrets();
+    }
+}

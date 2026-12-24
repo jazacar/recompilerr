@@ -1,0 +1,1222 @@
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::game::Game;
+use crate::data::model::job_log::JobLog;
+use crate::data::model::target_os::TargetOs;
+use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::util::app_logger;
+
+#[derive(Debug, Clone)]
+pub struct BuildRequest {
+    pub game_id: String,
+    pub game_title: String,
+    pub title_id: String,
+    pub repo_url: Option<String>,
+    pub commit_hash: String,
+    pub version: String,
+    pub strategy: Option<BuildStrategy>,
+    pub rom_path: Option<PathBuf>,
+    pub keys_dir: Option<PathBuf>,
+    pub work_dir: PathBuf,
+    pub opencode_home: PathBuf,
+    pub opencode_token: Option<String>,
+    pub opencode_model: String,
+    pub github_token: Option<String>,
+    pub target_os: TargetOs,
+    pub cpu_cores: u32,
+    pub simulate: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildProgress {
+    pub progress: u8,
+    pub phase_index: u8,
+    pub label: String,
+    pub log: Option<JobLog>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildOutput {
+    pub staged_dir: Option<PathBuf>,
+    pub logs: Vec<JobLog>,
+}
+
+#[async_trait]
+pub trait BuildRunner: Send + Sync {
+    fn mode_name(&self) -> &'static str;
+
+    async fn run_build(
+        &self,
+        req: BuildRequest,
+        progress_tx: mpsc::Sender<BuildProgress>,
+    ) -> Result<BuildOutput, String>;
+}
+
+pub struct LocalSubprocessRunner;
+
+pub struct DockerRunner {
+    image: String,
+}
+
+impl DockerRunner {
+    pub fn new() -> Self {
+        let image = std::env::var("RECOMPILERR_DOCKER_BUILD_IMAGE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "debian:bookworm-slim".to_string());
+        Self { image }
+    }
+}
+
+impl Default for DockerRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn create_build_runner(mode: &str) -> Arc<dyn BuildRunner> {
+    let docker_sock_exists = Path::new("/var/run/docker.sock").exists();
+    match mode.trim().to_lowercase().as_str() {
+        "docker" => {
+            if docker_sock_exists {
+                app_logger::info(
+                    "create_build_runner",
+                    "using DockerRunner (/var/run/docker.sock detected)",
+                );
+                Arc::new(DockerRunner::new())
+            } else {
+                app_logger::warn(
+                    "create_build_runner",
+                    "RECOMPILERR_BUILD_RUNNER=docker requested, but /var/run/docker.sock not found; falling back to LocalSubprocessRunner",
+                );
+                Arc::new(LocalSubprocessRunner)
+            }
+        }
+        "local" => {
+            app_logger::info("create_build_runner", "using LocalSubprocessRunner");
+            Arc::new(LocalSubprocessRunner)
+        }
+        _ => {
+            if docker_sock_exists {
+                app_logger::info(
+                    "create_build_runner",
+                    "auto-detected /var/run/docker.sock -> DockerRunner",
+                );
+                Arc::new(DockerRunner::new())
+            } else {
+                app_logger::info(
+                    "create_build_runner",
+                    "docker socket not available -> LocalSubprocessRunner fallback",
+                );
+                Arc::new(LocalSubprocessRunner)
+            }
+        }
+    }
+}
+
+async fn run_simulated_pipeline(
+    runner_label: &str,
+    req: &BuildRequest,
+    progress_tx: &mpsc::Sender<BuildProgress>,
+) -> Result<BuildOutput, String> {
+    let staged_dir = req
+        .work_dir
+        .join(&req.game_id)
+        .join(format!("staged-{}", req.target_os.as_str()));
+    if staged_dir.exists() {
+        let _ = std::fs::remove_dir_all(&staged_dir);
+    }
+    std::fs::create_dir_all(&staged_dir)
+        .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+
+    let opt_flags = match req.target_os {
+        TargetOs::Steamdeck => "-O3 -march=znver2 -mtune=znver2 -flto=thin (Steam Deck Zen 2)",
+        TargetOs::Linux => "-O3 -march=x86-64 -flto=thin (Linux x86_64 generic)",
+        _ => "-O3 -flto=thin",
+    };
+
+    let mut logs = Vec::new();
+    let steps = [
+        (
+            20u8,
+            2u8,
+            format!("Preparing {} workspace...", req.target_os.short_label()),
+            format!(
+                "[{}] Allocated {} CPU core(s) in isolated workspace for {} ({}) [{}].",
+                runner_label,
+                req.cpu_cores,
+                req.game_title,
+                req.title_id,
+                req.target_os.display_name()
+            ),
+        ),
+        (
+            45u8,
+            3u8,
+            format!("Compiling {} · 45%", req.target_os.short_label()),
+            format!(
+                "[Recomp] Lifting AArch64 NSO symbols -> C++20 IR ({} threads)...",
+                req.cpu_cores
+            ),
+        ),
+        (
+            72u8,
+            3u8,
+            format!("Compiling {} · 72%", req.target_os.short_label()),
+            format!(
+                "[Clang] Compiling static object batches for {} target ({})...",
+                req.target_os.short_label(),
+                opt_flags
+            ),
+        ),
+        (
+            90u8,
+            4u8,
+            format!("Packaging {} portable .zip...", req.target_os.short_label()),
+            "[Linker] Linked portable Vulkan + SDL runtime (0 warnings).".to_string(),
+        ),
+    ];
+
+    for (pct, phase, label, msg) in steps {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let entry = JobLog::now("info", msg);
+        logs.push(entry.clone());
+        let _ = progress_tx
+            .send(BuildProgress {
+                progress: pct,
+                phase_index: phase,
+                label,
+                log: Some(entry),
+            })
+            .await;
+    }
+
+    let slug = Game::slugify(&req.game_title);
+    let exe_name = match req.target_os {
+        TargetOs::Windows => format!("{}.exe", slug),
+        TargetOs::Linux => format!("{}.sh", slug),
+        TargetOs::Steamdeck => format!("{}-SteamDeck.sh", slug),
+        TargetOs::Macos => format!("{}.command", slug),
+    };
+
+    let exe_content = match req.target_os {
+        TargetOs::Windows => format!(
+            "MZ-RECOMPILERR-PORTABLE\nTitle={}\nTitleID={}\nVersion={}\nCommit={}\nRunner={}\nTarget={}\n",
+            req.game_title,
+            req.title_id,
+            req.version,
+            req.commit_hash,
+            runner_label,
+            req.target_os.as_str()
+        ),
+        TargetOs::Steamdeck => format!(
+            "#!/usr/bin/env bash\nset -euo pipefail\nSCRIPT_DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nmkdir -p \"$SCRIPT_DIR/recompilerr-saves/shaders\"\nexport XDG_DATA_HOME=\"$SCRIPT_DIR/recompilerr-saves\"\nexport XDG_CONFIG_HOME=\"$SCRIPT_DIR/recompilerr-saves\"\nexport XDG_CACHE_HOME=\"$SCRIPT_DIR/recompilerr-saves/shaders\"\nexport LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"\necho \"Launching {} [Steam Deck Zen 2 · {} @ {}]\"\n",
+            req.game_title, req.version, req.commit_hash
+        ),
+        TargetOs::Linux => format!(
+            "#!/usr/bin/env bash\nset -euo pipefail\nSCRIPT_DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nmkdir -p \"$SCRIPT_DIR/recompilerr-saves\"\nexport XDG_DATA_HOME=\"$SCRIPT_DIR/recompilerr-saves\"\nexport XDG_CONFIG_HOME=\"$SCRIPT_DIR/recompilerr-saves\"\nexport LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"\necho \"Launching {} [Linux x86_64 · {} @ {}]\"\n",
+            req.game_title, req.version, req.commit_hash
+        ),
+        TargetOs::Macos => format!(
+            "#!/usr/bin/env sh\necho \"Launching {} [macOS · {} @ {}]\"\n",
+            req.game_title, req.version, req.commit_hash
+        ),
+    };
+    std::fs::write(staged_dir.join(&exe_name), exe_content)
+        .map_err(|e| format!("write staged launcher failed: {}", e))?;
+
+    let readme = format!(
+        "{} ({})\nVersion: {} ({})\nTarget: {}\nPortable package built by Recompilerr ({}).\nUnzip and run {} directly — no installation required.\nSaved games live in ./recompilerr-saves/.\n",
+        req.game_title,
+        req.title_id,
+        req.version,
+        req.commit_hash,
+        req.target_os.display_name(),
+        runner_label,
+        exe_name
+    );
+    std::fs::write(staged_dir.join("README.txt"), readme)
+        .map_err(|e| format!("write staged readme failed: {}", e))?;
+
+    let ok_log = JobLog::now(
+        "ok",
+        format!(
+            "[{}] Staged {} portable payload ({}) ready for zip packaging.",
+            runner_label,
+            req.target_os.short_label(),
+            exe_name
+        ),
+    );
+    logs.push(ok_log.clone());
+    let _ = progress_tx
+        .send(BuildProgress {
+            progress: 95,
+            phase_index: 4,
+            label: "Finalizing portable archive...".to_string(),
+            log: Some(ok_log),
+        })
+        .await;
+
+    Ok(BuildOutput {
+        staged_dir: Some(staged_dir),
+        logs,
+    })
+}
+
+pub fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch.is_ascii_alphabetic() || ch == 'm' || ch == '~' {
+                        break;
+                    }
+                }
+            } else if matches!(chars.peek(), Some(']')) {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch == '\x07' {
+                        break;
+                    }
+                }
+            }
+        } else if !c.is_control() || c == '\t' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn configured_build_timeout() -> Option<u64> {
+    std::env::var("RECOMPILERR_BUILD_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+}
+
+fn normalize_git_url(url: &str) -> String {
+    url.trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_ascii_lowercase()
+}
+
+async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
+    if !repo_dir.join(".git").exists() {
+        return false;
+    }
+    let Ok(out) = Command::new("git")
+        .args(["-C", &repo_dir.to_string_lossy(), "remote", "get-url", "origin"])
+        .output()
+        .await
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let actual = String::from_utf8_lossy(&out.stdout);
+    normalize_git_url(&actual) == normalize_git_url(expected_url)
+}
+
+async fn execute_logged_command(
+    mut cmd: Command,
+    progress_tx: &mpsc::Sender<BuildProgress>,
+    logs: &mut Vec<JobLog>,
+    progress_pct: u8,
+    phase_index: u8,
+    stage_label: &str,
+    timeout_secs: Option<u64>,
+) -> Result<(), String> {
+    const MAX_CAPTURED_LINES: usize = 400;
+
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn build process: {}", e))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let tx_out = progress_tx.clone();
+    let label_out = stage_label.to_string();
+    let out_task = tokio::spawn(async move {
+        let mut collected = VecDeque::with_capacity(MAX_CAPTURED_LINES);
+        if let Some(stdout) = stdout_pipe {
+            let mut reader = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let cleaned = strip_ansi_codes(&line);
+                let trimmed = cleaned.trim();
+                if !trimmed.is_empty() {
+                    let entry = JobLog::now("info", trimmed.chars().take(400).collect::<String>());
+                    let _ = tx_out
+                        .send(BuildProgress {
+                            progress: progress_pct,
+                            phase_index,
+                            label: label_out.clone(),
+                            log: Some(entry.clone()),
+                        })
+                        .await;
+                    if collected.len() >= MAX_CAPTURED_LINES {
+                        collected.pop_front();
+                    }
+                    collected.push_back(entry);
+                }
+            }
+        }
+        collected
+    });
+
+    let tx_err = progress_tx.clone();
+    let label_err = stage_label.to_string();
+    let err_task = tokio::spawn(async move {
+        let mut collected = VecDeque::with_capacity(MAX_CAPTURED_LINES);
+        if let Some(stderr) = stderr_pipe {
+            let mut reader = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let cleaned = strip_ansi_codes(&line);
+                let trimmed = cleaned.trim();
+                if !trimmed.is_empty() {
+                    let low = trimmed.to_ascii_lowercase();
+                    let level = if low.contains("error") || low.contains("fatal") {
+                        "error"
+                    } else {
+                        "warn"
+                    };
+                    let entry = JobLog::now(level, trimmed.chars().take(400).collect::<String>());
+                    let _ = tx_err
+                        .send(BuildProgress {
+                            progress: progress_pct,
+                            phase_index,
+                            label: label_err.clone(),
+                            log: Some(entry.clone()),
+                        })
+                        .await;
+                    if collected.len() >= MAX_CAPTURED_LINES {
+                        collected.pop_front();
+                    }
+                    collected.push_back(entry);
+                }
+            }
+        }
+        collected
+    });
+
+    let status = match timeout_secs {
+        Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), child.wait()).await {
+            Ok(Ok(st)) => st,
+            Ok(Err(e)) => return Err(format!("failed waiting for build process: {}", e)),
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(format!("build process timed out after {}s", secs));
+            }
+        },
+        None => child
+            .wait()
+            .await
+            .map_err(|e| format!("failed waiting for build process: {}", e))?,
+    };
+
+    let out_logs = out_task.await.unwrap_or_default();
+    let err_logs = err_task.await.unwrap_or_default();
+    logs.extend(out_logs);
+    logs.extend(err_logs.iter().cloned());
+    if logs.len() > 500 {
+        let excess = logs.len() - 500;
+        logs.drain(0..excess);
+    }
+
+    if !status.success() {
+        let detail = err_logs
+            .iter()
+            .rev()
+            .find(|l| l.level == "error")
+            .or_else(|| err_logs.back())
+            .map(|l| l.msg.clone())
+            .unwrap_or_else(|| format!("exit status: {}", status));
+        return Err(format!("build failed ({}): {}", status, detail));
+    }
+
+    Ok(())
+}
+
+fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Command {
+    let cores = cores.max(1);
+    if cfg!(target_os = "linux") && Path::new("/usr/bin/taskset").exists() {
+        let mut c = Command::new("nice");
+        c.args(["-n", "10", "taskset", "-c", &format!("0-{}", cores.saturating_sub(1)), program]);
+        c.args(args);
+        c
+    } else if cfg!(unix) {
+        let mut c = Command::new("nice");
+        c.args(["-n", "10", program]);
+        c.args(args);
+        c
+    } else {
+        let mut c = Command::new(program);
+        c.args(args);
+        c
+    }
+}
+
+fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
+    let cores = req.cpu_cores.max(1);
+    cmd.env("CMAKE_BUILD_PARALLEL_LEVEL", cores.to_string())
+        .env("MAKEFLAGS", format!("-j{}", cores))
+        .env("CARGO_BUILD_JOBS", cores.to_string())
+        .env("RAYON_NUM_THREADS", cores.to_string())
+        .env("RECOMPILERR_GAME_TITLE", &req.game_title)
+        .env("RECOMPILERR_TITLE_ID", &req.title_id)
+        .env("RECOMPILERR_TARGET_OS", req.target_os.as_str())
+        .env("RECOMPILERR_OUT_DIR", staged_dir);
+
+    match req.target_os {
+        TargetOs::Linux => {
+            cmd.env("RECOMPILERR_TARGET_ARCH", "x86-64")
+                .env("RECOMPILERR_CFLAGS", "-O3 -march=x86-64")
+                .env("RECOMPILERR_CXXFLAGS", "-O3 -march=x86-64")
+                .env("RECOMPILERR_RUSTFLAGS", "-C target-cpu=x86-64");
+        }
+        TargetOs::Steamdeck => {
+            cmd.env("RECOMPILERR_TARGET_ARCH", "znver2")
+                .env(
+                    "RECOMPILERR_CFLAGS",
+                    "-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer",
+                )
+                .env(
+                    "RECOMPILERR_CXXFLAGS",
+                    "-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer",
+                )
+                .env("RECOMPILERR_RUSTFLAGS", "-C target-cpu=znver2")
+                .env("RECOMPILERR_STEAMDECK_OPT", "1");
+        }
+        _ => {}
+    }
+
+    if let Some(rom) = &req.rom_path {
+        cmd.env("RECOMPILERR_ROM_PATH", rom);
+        cmd.env("RECOMPILERR_ROM_ZIP", rom);
+    }
+    if let Some(keys) = &req.keys_dir {
+        cmd.env("RECOMPILERR_KEYS_DIR", keys);
+    }
+    if let Some(gh) = req.github_token.as_deref().filter(|s| !s.trim().is_empty()) {
+        cmd.env("GITHUB_TOKEN", gh.trim());
+    }
+    if let Some(tok) = req.opencode_token.as_deref().filter(|s| !s.trim().is_empty()) {
+        let data = req.opencode_home.join("data");
+        let config = req.opencode_home.join("config");
+        let cache = req.opencode_home.join("cache");
+        let state = req.opencode_home.join("state");
+        let _ = std::fs::create_dir_all(&data);
+        let _ = std::fs::create_dir_all(&config);
+        let _ = std::fs::create_dir_all(&cache);
+        let _ = std::fs::create_dir_all(&state);
+
+        cmd.env("OPENCODE_API_KEY", tok.trim())
+            .env("OPENCODE_GO_API_KEY", tok.trim())
+            .env("XDG_DATA_HOME", data)
+            .env("XDG_CONFIG_HOME", config)
+            .env("XDG_CACHE_HOME", cache)
+            .env("XDG_STATE_HOME", state);
+    }
+}
+
+fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
+    logs.iter().rev().find_map(|entry| {
+        let trimmed = entry.msg.trim();
+        if trimmed.starts_with("INCOMPATIBLE:") || trimmed.starts_with("BUILD_BLOCKED:") {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn is_valid_elf64_x86_64(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() < 4096 {
+        return false;
+    }
+    let mut hdr = [0u8; 20];
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    if f.read_exact(&mut hdr).is_err() {
+        return false;
+    }
+    // ELF magic (\x7fELF), EI_CLASS == 2 (64-bit), e_machine == 0x003E (x86_64, little-endian)
+    &hdr[0..4] == b"\x7fELF" && hdr[4] == 2 && hdr[18] == 0x3e && hdr[19] == 0x00
+}
+
+fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> Result<usize, String> {
+    if !staged_dir.exists() {
+        return Err("Portable output directory ($RECOMPILERR_OUT_DIR) does not exist.".to_string());
+    }
+
+    let mut file_count = 0usize;
+    let mut found_valid_windows_exe = false;
+    let mut found_valid_linux_elf = false;
+    let mut stack = vec![staged_dir.to_path_buf()];
+
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.is_file() {
+                file_count += 1;
+                if target_os == TargetOs::Windows {
+                    let is_exe = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("exe"))
+                        .unwrap_or(false);
+                    if is_exe {
+                        if let Ok(meta) = std::fs::metadata(&p) {
+                            if meta.len() >= 1024 {
+                                let mut buf = [0u8; 2];
+                                if let Ok(mut f) = File::open(&p) {
+                                    if f.read_exact(&mut buf).is_ok() && &buf == b"MZ" {
+                                        found_valid_windows_exe = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if target_os.is_linux_based() {
+                    let is_shared_lib = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.ends_with(".so") || n.contains(".so."))
+                        .unwrap_or(false);
+                    if !is_shared_lib && is_valid_elf64_x86_64(&p) {
+                        found_valid_linux_elf = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if file_count == 0 {
+        return Err(
+            "La compilación terminó sin generar archivos en la carpeta portable de salida ($RECOMPILERR_OUT_DIR)."
+                .to_string(),
+        );
+    }
+
+    if target_os == TargetOs::Windows && !found_valid_windows_exe {
+        return Err(
+            "No se generó ningún ejecutable PE válido de Windows (.exe) en la salida portable. Es posible que el proyecto requiera un entorno Windows nativo o que el dump no coincida con la versión soportada."
+                .to_string(),
+        );
+    }
+
+    if target_os.is_linux_based() && !found_valid_linux_elf {
+        return Err(format!(
+            "No se generó ningún binario ELF x86_64 válido para {} en la salida portable. Es posible que el proyecto sea exclusivo de Windows o falte alguna dependencia.",
+            target_os.display_name()
+        ));
+    }
+
+    Ok(file_count)
+}
+
+fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetOs) -> Result<String, String> {
+    if repo_dir.join("Cargo.toml").exists() {
+        return match target_os {
+            TargetOs::Windows => Ok(
+                "cargo build --release --target x86_64-pc-windows-gnu && find target/x86_64-pc-windows-gnu/release -maxdepth 1 -type f \\( -name '*.exe' -o -name '*.dll' \\) -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                    .to_string(),
+            ),
+            TargetOs::Steamdeck => Ok(
+                "RUSTFLAGS=\"-C target-cpu=znver2\" cargo build --release --target-dir target-steamdeck && find target-steamdeck/release -maxdepth 1 -type f -executable ! -name '*.so*' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                    .to_string(),
+            ),
+            TargetOs::Linux | TargetOs::Macos => Ok(
+                "RUSTFLAGS=\"-C target-cpu=x86-64\" cargo build --release --target-dir target-linux && find target-linux/release -maxdepth 1 -type f -executable ! -name '*.so*' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                    .to_string(),
+            ),
+        };
+    }
+    if repo_dir.join("CMakeLists.txt").exists() {
+        return match target_os {
+            TargetOs::Windows => Ok(
+                "cmake -B build-win64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ && cmake --build build-win64 && find build-win64 -type f \\( -name '*.exe' -o -name '*.dll' \\) -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                    .to_string(),
+            ),
+            TargetOs::Steamdeck => Ok(
+                "cmake -B build-steamdeck -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=\"-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer\" -DCMAKE_CXX_FLAGS=\"-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer\" && cmake --build build-steamdeck && find build-steamdeck -maxdepth 3 -type f -executable ! -name '*.so*' ! -name '*.sh' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                    .to_string(),
+            ),
+            TargetOs::Linux | TargetOs::Macos => Ok(
+                "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=\"-O3 -march=x86-64\" -DCMAKE_CXX_FLAGS=\"-O3 -march=x86-64\" && cmake --build build-linux && find build-linux -maxdepth 3 -type f -executable ! -name '*.so*' ! -name '*.sh' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                    .to_string(),
+            ),
+        };
+    }
+    if repo_dir.join("Makefile").exists() {
+        return Ok("make".to_string());
+    }
+    Err(
+        "El repositorio no usa un sistema de build estándar (Cargo/CMake/Make) y no hay CLI/token de OpenCode configurado para analizarlo."
+            .to_string(),
+    )
+}
+
+fn build_opencode_target_prompt(
+    req: &BuildRequest,
+    rom_info: &str,
+    keys_info: &str,
+    staged_dir: &Path,
+) -> String {
+    let slug = Game::slugify(&req.game_title);
+    match req.target_os {
+        TargetOs::Windows => format!(
+            "You are building a real plug-and-play {target} portable game package inside a Linux server container.\n\
+             GAME: {title} (TitleID: {title_id})\n\
+             USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
+             CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
+             FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
+             CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
+             \n\
+             INSTRUCTIONS:\n\
+             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
+             2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
+             3. Build or cross-compile the project for Windows x64 (x86_64-pc-windows-gnu / x86_64-w64-mingw32) using a separate build dir (e.g. `build-win64` or Cargo target `x86_64-pc-windows-gnu`) and run its recompilation/asset-extraction pipeline against the user's ROM & keys, OR if the project distributes official Windows portable binaries plus a CLI builder, use them to assemble the ready-to-run game. Reuse existing compiled object files for this target so retries continue incrementally.\n\
+             4. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Configure or patch the project's save/config directory resolution in source code (`SDL_GetPrefPath`, `SHGetKnownFolderPath`, `APPDATA`/`LOCALAPPDATA`, `dirs::data_dir`, `./save`, `./user`, etc.) so ALL game saves and user settings are stored in `<exe_dir>/recompilerr-saves` (resolved relative to the executable's own directory via `GetModuleFileNameW`/`current_exe()`, auto-created on launch if missing). If assembling prebuilt binaries whose source cannot be patched, place internal binaries inside `bin/` and compile a tiny Windows root launcher `.exe` with `x86_64-w64-mingw32-gcc` that creates `<exe_dir>\\recompilerr-saves` and redirects `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_DATA_HOME`, and `XDG_CONFIG_HOME` to it before launching the game (if a closed prebuilt binary ignores env vars via `SHGetKnownFolderPath`, note it clearly in `LEEME.txt`). NEVER bundle save files inside `recompilerr-saves/` in the output.\n\
+             5. Place ALL final runnable Windows portable files (single clear `.exe` in the root, required DLLs, runtime assets/data, plus a short Spanish `LEEME.txt` explaining double-click launch and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR` so the user only needs to unzip (or unzip on top of an older version to update without losing saves) and double-click the `.exe`.\n\
+             6. STRICT HONESTY RULE: NEVER create fake/dummy/placeholder .exe files. If this repository cannot be built on Linux or is incompatible with the user's dump (e.g. requires Switch 2 Edition v2.4.0 while user provided Switch 1 dump, or requires Windows-only MSVC/proprietary SDK), print a clear concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
+            target = req.target_os.display_name(),
+            title = req.game_title,
+            title_id = req.title_id,
+            rom = rom_info,
+            keys = keys_info,
+            out = staged_dir.display(),
+            cores = req.cpu_cores.max(1),
+        ),
+        TargetOs::Linux => format!(
+            "You are building a real plug-and-play {target} portable game package inside a Linux x86_64 server container.\n\
+             GAME: {title} (TitleID: {title_id})\n\
+             USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
+             CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
+             FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
+             CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
+             \n\
+             INSTRUCTIONS (GENERIC PORTABLE LINUX x86_64):\n\
+             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
+             2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
+             3. Compile natively for **generic x86_64 Linux** using a dedicated build directory (`build-linux` for CMake or `--target-dir target-linux` for Cargo) so objects never clash with Windows or Steam Deck builds. Use portable flags (`-O3 -march=x86-64`, Rust `RUSTFLAGS=\"-C target-cpu=x86-64\"`) — NEVER use `-march=native` or AVX-512 so the binary runs on any 64-bit Linux PC. Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing build artifacts for this target on retries.\n\
+             4. SELF-CONTAINED PORTABILITY: Inspect dynamic dependencies of the compiled ELF binary with `ldd`. Copy all non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`) into `$RECOMPILERR_OUT_DIR/lib/`, and run `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` on the ELF binary so it runs cleanly across Ubuntu, Fedora, Arch, Mint, etc. without missing-library errors.\n\
+             5. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Patch save/config resolution in source code (`SDL_GetPrefPath`, `XDG_DATA_HOME`, `HOME`, `dirs::data_dir`, etc.) so ALL saves & config live in `<exe_dir>/recompilerr-saves` (or `<root>/recompilerr-saves` relative to the executable, auto-created if missing). Also create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}.sh` that creates `\"$SCRIPT_DIR/recompilerr-saves\"`, exports `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` to it and sets `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"` before `exec`ing the real ELF binary. NEVER bundle save files inside `recompilerr-saves/`.\n\
+             6. Place the final runnable ELF binary (e.g. inside `bin/` or root), `lib/`, assets/data, executable `{slug}.sh` in the root, and a concise Spanish `LEEME.txt` explaining how to unzip and launch `./{slug}.sh` (and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
+             7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only (e.g. Direct3D11/Win32-only without Linux support) or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
+            target = req.target_os.display_name(),
+            title = req.game_title,
+            title_id = req.title_id,
+            rom = rom_info,
+            keys = keys_info,
+            out = staged_dir.display(),
+            cores = req.cpu_cores.max(1),
+            slug = slug,
+        ),
+        TargetOs::Steamdeck => format!(
+            "You are building a real plug-and-play {target} portable game package optimized specifically for Valve Steam Deck (SteamOS / Arch-based immutable Linux, AMD Custom APU Van Gogh Zen 2 + RDNA 2 / RADV Vulkan, 1280x800 16:10 handheld screen, Gamescope).\n\
+             GAME: {title} (TitleID: {title_id})\n\
+             USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
+             CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
+             FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
+             CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
+             \n\
+             INSTRUCTIONS (STEAM DECK / STEAMOS OPTIMIZED):\n\
+             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
+             2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
+             3. Compile natively with **AMD Zen 2 Steam Deck optimizations** using a dedicated build directory (`build-steamdeck` for CMake or `--target-dir target-steamdeck` for Cargo) so objects NEVER mix with generic Linux or Windows builds:\n\
+                - C/C++: `-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer` (enable LTO if stable with the project).\n\
+                - Rust: `RUSTFLAGS=\"-C target-cpu=znver2\"` with `--release`.\n\
+                - Prefer Vulkan (RADV) backend when the project offers graphics backend options.\n\
+                Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing Steam Deck build artifacts on retries.\n\
+             4. STEAMOS SELF-CONTAINED PORTABILITY: SteamOS is Arch-based and immutable, whereas this build container is Debian-based. Inspect the compiled ELF binary with `ldd`, copy ALL non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`, `libstdc++.so*`, `libgcc_s.so*` — bundle `libstdc++` ONLY if newer symbols are needed, or prefer static linking of non-system libs!) into `$RECOMPILERR_OUT_DIR/lib/`, and patch RPATH with `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` so it runs zero-dependency on SteamOS 3.x.\n\
+             5. STEAM DECK HANDHELD UX & PORTABLE SAVES (`recompilerr-saves/`):\n\
+                - Patch save/config paths to `<root>/recompilerr-saves` when possible, and create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}-SteamDeck.sh`.\n\
+                - In `{slug}-SteamDeck.sh`, create `\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, set `XDG_DATA_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CONFIG_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CACHE_HOME=\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"`, and `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0` (Switch/Xbox controller ergonomics) while PRESERVING Steam/Gamescope variables (`STEAM_*`, `SDL_GAMECONTROLLERCONFIG`, `GAMESCOPE_*`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`). If the game accepts resolution/fullscreen/Vulkan config or CLI flags, pre-configure 1280x800 fullscreen/borderless + Vulkan + gamepad enabled by default.\n\
+                - NEVER bundle save files inside `recompilerr-saves/`.\n\
+             6. Place the compiled Zen 2 ELF binary, `lib/`, game assets/data, executable `{slug}-SteamDeck.sh`, and a clear Spanish `LEEME-SteamDeck.txt` (explaining: 1. Descomprimir en Modo Escritorio, 2. Clic derecho en `{slug}-SteamDeck.sh` -> Añadir a Steam, 3. Jugar en Modo Juego a 1280x800; partidas guardadas en `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
+             7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
+            target = req.target_os.display_name(),
+            title = req.game_title,
+            title_id = req.title_id,
+            rom = rom_info,
+            keys = keys_info,
+            out = staged_dir.display(),
+            cores = req.cpu_cores.max(1),
+            slug = slug,
+        ),
+        TargetOs::Macos => format!(
+            "Build a portable macOS package for {title} ({title_id}) into {out}. Print `BUILD_BLOCKED:` if macOS cross-compilation is unsupported on Linux.",
+            title = req.game_title,
+            title_id = req.title_id,
+            out = staged_dir.display(),
+        ),
+    }
+}
+
+#[async_trait]
+impl BuildRunner for LocalSubprocessRunner {
+    fn mode_name(&self) -> &'static str {
+        "local"
+    }
+
+    async fn run_build(
+        &self,
+        req: BuildRequest,
+        progress_tx: mpsc::Sender<BuildProgress>,
+    ) -> Result<BuildOutput, String> {
+        if req.simulate {
+            return run_simulated_pipeline("LocalRunner", &req, &progress_tx).await;
+        }
+
+        let job_dir = req.work_dir.join(&req.game_id);
+        let repo_dir = job_dir.join("repo");
+        let staged_dir = job_dir.join(format!("staged-{}", req.target_os.as_str()));
+        if staged_dir.exists() {
+            let _ = std::fs::remove_dir_all(&staged_dir);
+        }
+        std::fs::create_dir_all(&staged_dir)
+            .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+
+        let mut logs = Vec::new();
+        let init_log = JobLog::now(
+            "info",
+            format!(
+                "[LocalRunner] Iniciando compilación en {} con {} núcleo(s) CPU (objetivo: {}).",
+                job_dir.display(),
+                req.cpu_cores,
+                req.target_os.short_label()
+            ),
+        );
+        logs.push(init_log.clone());
+        let _ = progress_tx
+            .send(BuildProgress {
+                progress: 15,
+                phase_index: 2,
+                label: "Preparando entorno...".to_string(),
+                log: Some(init_log),
+            })
+            .await;
+
+        if let Some(repo_url) = req.repo_url.as_deref().filter(|s| !s.trim().is_empty()) {
+            let reused_repo = if is_same_git_repo(&repo_dir, repo_url).await {
+                let _ = progress_tx
+                    .send(BuildProgress {
+                        progress: 25,
+                        phase_index: 2,
+                        label: "Actualizando repositorio (caché incremental)...".to_string(),
+                        log: Some(JobLog::now(
+                            "info",
+                            format!(
+                                "[Git] Reutilizando workspace y caché incremental de {}",
+                                repo_url
+                            ),
+                        )),
+                    })
+                    .await;
+
+                let mut fetch_cmd = Command::new("git");
+                fetch_cmd.args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "fetch",
+                    "--depth",
+                    "1",
+                    "origin",
+                ]);
+                let fetched = execute_logged_command(
+                    fetch_cmd,
+                    &progress_tx,
+                    &mut logs,
+                    27,
+                    2,
+                    "Actualizando repositorio...",
+                    Some(300),
+                )
+                .await
+                .is_ok();
+
+                if fetched {
+                    let mut reset_cmd = Command::new("git");
+                    reset_cmd.args([
+                        "-C",
+                        &repo_dir.to_string_lossy(),
+                        "reset",
+                        "--hard",
+                        "FETCH_HEAD",
+                    ]);
+                    execute_logged_command(
+                        reset_cmd,
+                        &progress_tx,
+                        &mut logs,
+                        29,
+                        2,
+                        "Actualizando repositorio...",
+                        Some(120),
+                    )
+                    .await
+                    .is_ok()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !reused_repo {
+                let _ = progress_tx
+                    .send(BuildProgress {
+                        progress: 25,
+                        phase_index: 2,
+                        label: "Clonando repositorio...".to_string(),
+                        log: Some(JobLog::now(
+                            "info",
+                            format!("[Git] Clonando {}", repo_url),
+                        )),
+                    })
+                    .await;
+
+                if repo_dir.exists() {
+                    let _ = std::fs::remove_dir_all(&repo_dir);
+                }
+
+                let mut git_cmd = Command::new("git");
+                git_cmd.args([
+                    "clone",
+                    "--depth",
+                    "1",
+                    "--recurse-submodules",
+                    "--shallow-submodules",
+                    repo_url,
+                    &repo_dir.to_string_lossy(),
+                ]);
+                if execute_logged_command(
+                    git_cmd,
+                    &progress_tx,
+                    &mut logs,
+                    28,
+                    2,
+                    "Clonando repositorio...",
+                    Some(300),
+                )
+                .await
+                .is_err()
+                {
+                    // Fallback clone without submodules if a submodule failed
+                    let _ = std::fs::remove_dir_all(&repo_dir);
+                    let mut plain_clone = Command::new("git");
+                    plain_clone.args([
+                        "clone",
+                        "--depth",
+                        "1",
+                        repo_url,
+                        &repo_dir.to_string_lossy(),
+                    ]);
+                    execute_logged_command(
+                        plain_clone,
+                        &progress_tx,
+                        &mut logs,
+                        30,
+                        2,
+                        "Clonando repositorio...",
+                        Some(300),
+                    )
+                    .await?;
+                }
+            }
+        }
+
+        let work_cwd = if repo_dir.exists() { &repo_dir } else { &job_dir };
+        let has_opencode_token = req
+            .opencode_token
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let has_opencode_cli = OpenCodeProvider::detect_opencode_cli().await;
+
+        if has_opencode_cli && has_opencode_token {
+            let _ = progress_tx
+                .send(BuildProgress {
+                    progress: 40,
+                    phase_index: 3,
+                    label: "OpenCode analizando y compilando...".to_string(),
+                    log: Some(JobLog::now(
+                        "info",
+                        format!(
+                            "[OpenCode] Ejecutando agente de compilación en {} (modelo {}).",
+                            work_cwd.display(),
+                            req.opencode_model
+                        ),
+                    )),
+                })
+                .await;
+
+            let rom_info = req
+                .rom_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(none)".to_string());
+            let keys_info = req
+                .keys_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(none)".to_string());
+
+            let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir);
+
+            let mut models_to_try = vec![req.opencode_model.clone()];
+            let fallback_model = if req.opencode_model == "opencode/big-pickle" {
+                "opencode-go/deepseek-v4.1-flash".to_string()
+            } else {
+                "opencode/big-pickle".to_string()
+            };
+            models_to_try.push(fallback_model);
+
+            let mut opencode_err = None;
+            for (idx, model_name) in models_to_try.iter().enumerate() {
+                let args = vec![
+                    "run".to_string(),
+                    "--standalone".to_string(),
+                    "--auto".to_string(),
+                    "--model".to_string(),
+                    model_name.clone(),
+                    agent_prompt.clone(),
+                ];
+                let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "opencode", &args);
+                cmd.current_dir(work_cwd);
+                apply_build_env(&mut cmd, &req, &staged_dir);
+
+                match execute_logged_command(
+                    cmd,
+                    &progress_tx,
+                    &mut logs,
+                    65,
+                    3,
+                    "OpenCode compilando...",
+                    configured_build_timeout(),
+                )
+                .await
+                {
+                    Ok(()) => {
+                        opencode_err = None;
+                        break;
+                    }
+                    Err(err) => {
+                        let low = err.to_ascii_lowercase();
+                        let auth_or_model_err = low.contains("api key")
+                            || low.contains("unauthorized")
+                            || low.contains("not found")
+                            || low.contains("provider");
+                        opencode_err = Some(err);
+                        if idx == 0 && auth_or_model_err {
+                            let _ = progress_tx
+                                .send(BuildProgress {
+                                    progress: 42,
+                                    phase_index: 3,
+                                    label: "Reintentando OpenCode con modelo alternativo..."
+                                        .to_string(),
+                                    log: Some(JobLog::now(
+                                        "warn",
+                                        format!(
+                                            "[OpenCode] Reintentando con modelo alternativo {}.",
+                                            models_to_try[1]
+                                        ),
+                                    )),
+                                })
+                                .await;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if let Some(err) = opencode_err {
+                if let Some(explicit) = extract_explicit_blocker(&logs) {
+                    return Err(explicit);
+                }
+                return Err(err);
+            }
+        } else {
+            let fallback_cmd = detect_deterministic_fallback_command(work_cwd, req.target_os)?;
+            let _ = progress_tx
+                .send(BuildProgress {
+                    progress: 45,
+                    phase_index: 3,
+                    label: "Compilando proyecto...".to_string(),
+                    log: Some(JobLog::now(
+                        "warn",
+                        format!(
+                            "[LocalRunner] OpenCode CLI/token no activo; ejecutando receta detectada: {}",
+                            fallback_cmd
+                        ),
+                    )),
+                })
+                .await;
+
+            let args = vec!["-c".to_string(), fallback_cmd];
+            let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "sh", &args);
+            cmd.current_dir(work_cwd);
+            apply_build_env(&mut cmd, &req, &staged_dir);
+
+            execute_logged_command(
+                cmd,
+                &progress_tx,
+                &mut logs,
+                70,
+                3,
+                "Compilando proyecto...",
+                configured_build_timeout(),
+            )
+            .await?;
+        }
+
+        let staged_files = match verify_staged_portable_output(&staged_dir, req.target_os) {
+            Ok(n) => n,
+            Err(err) => {
+                if let Some(explicit) = extract_explicit_blocker(&logs) {
+                    return Err(explicit);
+                }
+                return Err(err);
+            }
+        };
+        let ok_log = JobLog::now(
+            "ok",
+            format!(
+                "[LocalRunner] Salida portable verificada ({} archivo(s) listos para empaquetar).",
+                staged_files
+            ),
+        );
+        logs.push(ok_log.clone());
+        let _ = progress_tx
+            .send(BuildProgress {
+                progress: 92,
+                phase_index: 4,
+                label: "Empaquetando .zip portable...".to_string(),
+                log: Some(ok_log),
+            })
+            .await;
+
+        Ok(BuildOutput {
+            staged_dir: Some(staged_dir),
+            logs,
+        })
+    }
+}
+
+#[async_trait]
+impl BuildRunner for DockerRunner {
+    fn mode_name(&self) -> &'static str {
+        "docker"
+    }
+
+    async fn run_build(
+        &self,
+        req: BuildRequest,
+        progress_tx: mpsc::Sender<BuildProgress>,
+    ) -> Result<BuildOutput, String> {
+        if req.simulate {
+            return run_simulated_pipeline("DockerRunner", &req, &progress_tx).await;
+        }
+
+        let job_dir = req.work_dir.join(&req.game_id);
+        let staged_sub = format!("staged-{}", req.target_os.as_str());
+        let staged_dir = job_dir.join(&staged_sub);
+        if staged_dir.exists() {
+            let _ = std::fs::remove_dir_all(&staged_dir);
+        }
+        std::fs::create_dir_all(&staged_dir)
+            .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+
+        let build_command = req
+            .strategy
+            .as_ref()
+            .map(|s| s.command.clone())
+            .filter(|c| c != "opencode-agent")
+            .unwrap_or_else(|| "echo 'DockerRunner requires custom build command'".to_string());
+
+        let mut logs = vec![JobLog::now(
+            "info",
+            format!(
+                "[DockerRunner] Spawning container {} (--cpus={}) for {} ({}).",
+                self.image,
+                req.cpu_cores,
+                req.game_title,
+                req.target_os.display_name()
+            ),
+        )];
+
+        let cores = req.cpu_cores.max(1);
+        let mut cmd = Command::new("docker");
+        cmd.args([
+            "run",
+            "--rm",
+            "--cpus",
+            &cores.to_string(),
+            "-v",
+            &format!("{}:/work", job_dir.display()),
+            "-w",
+            "/work",
+            "-e",
+            &format!("CMAKE_BUILD_PARALLEL_LEVEL={}", cores),
+            "-e",
+            &format!("MAKEFLAGS=-j{}", cores),
+            "-e",
+            &format!("CARGO_BUILD_JOBS={}", cores),
+            "-e",
+            &format!("RECOMPILERR_TARGET_OS={}", req.target_os.as_str()),
+            "-e",
+            &format!("RECOMPILERR_OUT_DIR=/work/{}", staged_sub),
+            &self.image,
+            "sh",
+            "-c",
+            &build_command,
+        ]);
+
+        execute_logged_command(
+            cmd,
+            &progress_tx,
+            &mut logs,
+            65,
+            3,
+            "Compilando en contenedor...",
+            configured_build_timeout(),
+        )
+        .await?;
+
+        verify_staged_portable_output(&staged_dir, req.target_os)?;
+
+        Ok(BuildOutput {
+            staged_dir: Some(staged_dir),
+            logs,
+        })
+    }
+}

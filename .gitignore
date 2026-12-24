@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Local designer handoff folder (NFC & NFD Unicode forms)
+*UI_UX-Recompilerr/
+Diseño-UI_UX-Recompilerr/
+Diseño-UI_UX-Recompilerr/
+
+# Runtime data & Docker exports (leading slash so src/data/ is NEVER ignored!)
+/data/
+recompilerr-server/data/
+/dist-docker/
+*/dist-docker/
+*.tar
+*.tar.gz
+*.env
+.env.*
+!.env.example
+
+# Editor & IDE
+.idea/
+.vscode/
+*.swp
+*.swo
