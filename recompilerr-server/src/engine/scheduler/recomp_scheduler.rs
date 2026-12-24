@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{Datelike, Local, Timelike, Utc, Weekday};
-use tokio::sync::{broadcast, mpsc, Mutex, Notify};
+use tokio::sync::{broadcast, mpsc, Mutex, Notify, OwnedRwLockReadGuard};
 use uuid::Uuid;
 
 use crate::config::{ServerConfig, APP_VERSION};
@@ -31,7 +31,7 @@ use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::AiProvider;
 use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
 use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
-use crate::engine::builder::portable_packager::package_portable_zip;
+use crate::engine::builder::portable_packager::{package_portable_zip, PackagedArtifact};
 use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
@@ -1178,6 +1178,19 @@ impl RecompScheduler {
             let use_cloud_primary = settings.cloud.storage_backend == StorageBackendMode::Cloud
                 && settings.cloud.connected;
 
+            let source = PackageSource {
+                game_id: game.id.clone(),
+                game_title: game.title.clone(),
+                title_id: game.title_id.clone(),
+                version: version.clone(),
+                commit_hash: commit_hash.clone(),
+                target_os,
+                staged_dir: output.staged_dir.clone(),
+                allow_stub: self.config.simulate_pipeline,
+            };
+            // Only for local storage: the file has no row in the database yet
+            let mut unregistered_file = None;
+
             let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
                 if use_cloud_primary {
                     let Some(zip_pw) = settings
@@ -1205,20 +1218,11 @@ impl RecompScheduler {
                         .config
                         .uploads_dir()
                         .join(format!("cloud_pkg_{}", Uuid::new_v4().simple()));
-                    let _remove_if_cancelled = RemoveOnDrop(tmp_pkg_dir.clone());
-                    let packaged = match package_portable_zip(
-                        &game.id,
-                        &game.title,
-                        &game.title_id,
-                        &version,
-                        &commit_hash,
-                        target_os,
-                        output.staged_dir.as_deref(),
-                        &tmp_pkg_dir,
-                        self.config.simulate_pipeline,
-                        Some(&zip_pw),
-                    ) {
-                        Ok(pkg) => pkg,
+                    let remove_tmp = RemoveOnDrop::new(Some(tmp_pkg_dir.clone()), job);
+                    let packaging =
+                        package_in_background(source, tmp_pkg_dir.clone(), Some(zip_pw), remove_tmp);
+                    let (packaged, _remove_tmp) = match packaging.await {
+                        Ok(done) => done,
                         Err(err) => {
                             let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
                             for f in &temp_rom_cleanup {
@@ -1311,19 +1315,11 @@ impl RecompScheduler {
                         packaged.skipped,
                     )
                 } else {
-                    let packaged = match package_portable_zip(
-                        &game.id,
-                        &game.title,
-                        &game.title_id,
-                        &version,
-                        &commit_hash,
-                        target_os,
-                        output.staged_dir.as_deref(),
-                        &self.config.builds_dir,
-                        self.config.simulate_pipeline,
-                        None,
-                    ) {
-                        Ok(pkg) => pkg,
+                    let builds_dir = self.config.builds_dir.clone();
+                    let remove_file = RemoveOnDrop::new(None, job);
+                    let packaging = package_in_background(source, builds_dir, None, remove_file);
+                    let (packaged, remove_file) = match packaging.await {
+                        Ok(done) => done,
                         Err(err) => {
                             for f in &temp_rom_cleanup {
                                 let _ = std::fs::remove_file(f);
@@ -1332,6 +1328,7 @@ impl RecompScheduler {
                             return;
                         }
                     };
+                    unregistered_file = Some(remove_file);
                     (
                         packaged.file_name,
                         packaged.file_path.to_string_lossy().to_string(),
@@ -1363,29 +1360,23 @@ impl RecompScheduler {
                 created_at: now_iso.clone(),
             };
 
-            // The package is ready: record it even if the job is cancelled now
+            // The package is ready: record it even if the job is cancelled now. From here on, only
+            // this task decides what happens to the file.
             let artifact_repo = Arc::clone(&self.artifact_repo);
-            let (work, to_insert) = (job.hold(), artifact.clone());
+            let cloud_registry = Arc::clone(&self.cloud_registry);
+            let (to_insert, cloud) = (artifact.clone(), settings.cloud.clone());
+            let work = job.hold();
             let insert_task = tokio::spawn(async move {
                 let _work = work;
-                artifact_repo.insert_and_mark_current(&to_insert).await
+                if let Some(file) = unregistered_file {
+                    file.keep();
+                }
+                register_artifact(artifact_repo, &cloud_registry, to_insert, &cloud).await
             });
             let inserted = insert_task
                 .await
                 .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
             if let Err(err) = inserted {
-                // No row points to the new file, so nothing else would ever remove it.
-                match self.artifact_repo.find_by_id(&artifact.id).await {
-                    Ok(None) => {
-                        self.delete_artifact_file(&artifact.file_path, &settings.cloud)
-                            .await;
-                    }
-                    Ok(Some(_)) => {}
-                    Err(e) => app_logger::warn(
-                        "RecompScheduler::run_build_job",
-                        &format!("unregistered build left in {}: {}", artifact.file_path, e),
-                    ),
-                }
                 for f in &temp_rom_cleanup {
                     let _ = std::fs::remove_file(f);
                 }
@@ -1499,21 +1490,8 @@ impl RecompScheduler {
         };
         for old in pruned {
             if !remaining.iter().any(|kept| kept.file_path == old.file_path) {
-                self.delete_artifact_file(&old.file_path, cloud).await;
+                delete_artifact_file(&self.cloud_registry, &old.file_path, cloud).await;
             }
-        }
-    }
-
-    async fn delete_artifact_file(&self, file_path: &str, cloud: &CloudConfig) {
-        if let Some((pid, fid)) = parse_cloud_uri(file_path) {
-            if let (Some(prov), Ok(creds)) = (
-                self.cloud_registry.get(pid),
-                CloudStorageRegistry::credentials_from_config(cloud),
-            ) {
-                let _ = prov.delete_file(&creds, &fid).await;
-            }
-        } else {
-            let _ = std::fs::remove_file(file_path);
         }
     }
 
@@ -1685,12 +1663,117 @@ impl RecompScheduler {
     }
 }
 
-/// Deletes a folder even if the job is cancelled while it is in use.
-struct RemoveOnDrop(PathBuf);
+/// Deletes a file or folder of a job unless it is kept, and holds the job until then.
+struct RemoveOnDrop {
+    path: Option<PathBuf>,
+    /// Released after the deletion, because `drop` runs before the fields are dropped.
+    _work: Option<OwnedRwLockReadGuard<()>>,
+}
+
+impl RemoveOnDrop {
+    fn new(path: Option<PathBuf>, job: &RunningJob) -> Self {
+        Self { path, _work: job.hold() }
+    }
+
+    fn keep(mut self) {
+        self.path = None;
+    }
+}
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(path) = &self.path {
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+        }
+    }
+}
+
+struct PackageSource {
+    game_id: String,
+    game_title: String,
+    title_id: String,
+    version: String,
+    commit_hash: String,
+    target_os: TargetOs,
+    staged_dir: Option<PathBuf>,
+    allow_stub: bool,
+}
+
+/// Packages a build outside the async threads. This goes on if the job is cancelled, so `leftovers`
+/// travels with the work and its result: whoever drops them last deletes them. Without a path, it
+/// gets the one of the finished file.
+async fn package_in_background(
+    source: PackageSource,
+    dest_dir: PathBuf,
+    zip_password: Option<String>,
+    leftovers: RemoveOnDrop,
+) -> Result<(PackagedArtifact, RemoveOnDrop), String> {
+    tokio::task::spawn_blocking(move || {
+        let mut leftovers = leftovers;
+        let packaged = package_portable_zip(
+            &source.game_id,
+            &source.game_title,
+            &source.title_id,
+            &source.version,
+            &source.commit_hash,
+            source.target_os,
+            source.staged_dir.as_deref(),
+            &dest_dir,
+            source.allow_stub,
+            zip_password.as_deref(),
+        )?;
+        leftovers.path.get_or_insert_with(|| packaged.file_path.clone());
+        Ok((packaged, leftovers))
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("packaging task failed: {}", e)))
+}
+
+/// Records a finished package, or deletes it if it could not be recorded.
+async fn register_artifact(
+    artifact_repo: Arc<dyn ArtifactRepository>,
+    cloud_registry: &CloudStorageRegistry,
+    artifact: BuildArtifact,
+    cloud: &CloudConfig,
+) -> Result<(), RepoError> {
+    let (repo, to_insert) = (Arc::clone(&artifact_repo), artifact.clone());
+    // In its own task, so that a panic is one more failed insert
+    let inserted = tokio::spawn(async move { repo.insert_and_mark_current(&to_insert).await })
+        .await
+        .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
+    let Err(err) = inserted else {
+        return Ok(());
+    };
+    // No row points to the new file, so nothing else would ever remove it.
+    match artifact_repo.find_by_id(&artifact.id).await {
+        Ok(None) => delete_artifact_file(cloud_registry, &artifact.file_path, cloud).await,
+        Ok(Some(_)) => {}
+        Err(e) => app_logger::warn(
+            "RecompScheduler::run_build_job",
+            &format!("unregistered build left in {}: {}", artifact.file_path, e),
+        ),
+    }
+    Err(err)
+}
+
+async fn delete_artifact_file(
+    cloud_registry: &CloudStorageRegistry,
+    file_path: &str,
+    cloud: &CloudConfig,
+) {
+    if let Some((pid, fid)) = parse_cloud_uri(file_path) {
+        if let (Some(prov), Ok(creds)) = (
+            cloud_registry.get(pid),
+            CloudStorageRegistry::credentials_from_config(cloud),
+        ) {
+            let _ = prov.delete_file(&creds, &fid).await;
+        }
+    } else {
+        let _ = std::fs::remove_file(file_path);
     }
 }
 
