@@ -806,24 +806,28 @@ async fn test_multi_os_windows_linux_steamdeck_pipeline_and_per_os_retention() {
 }
 
 const JWT_TEST_SECRET: &str = "super-secret-key";
-const ZIP_TEST_PASSWORD: &str = "SuperSecretZip99!";
 
 /// HS256 token issued by jsonwebtoken 9.3.1 (server <= 0.0.9) with `JWT_TEST_SECRET`, exp = 2100-01-01.
 const LEGACY_JWT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NjUzNDQwMCwicm9sZSI6IkFETUlOIiwic3ViIjoidS0xIiwidXNlcm5hbWUiOiJhZG1pbiJ9.4ozCMsyHaYEwBaoWtsoJPobP7tJcjaYi_5dsSeBr_hk";
 
-/// AES-256 archive written by zip 2.6.1 (server <= 0.0.9) with `ZIP_TEST_PASSWORD`.
-const LEGACY_AES256_ZIP_HEX: &str = "504b03043300010063000000210000000000ffffffffffffffff0d001f0067616d652f6d61696e2e6e736f01\
-     00100011000000000000002f0000000000000001990700020041450308007cd0df212759e08a3a84af000e84\
-     80e9a55771c5cc0b8e6c460f5c350ea91832c1af38528f8df7af159de2bc8fe56e504b010233033300010063\
-     000000210000000000ffffffffffffffff0d001f000000000000000000a4810000000067616d652f6d61696e\
-     2e6e736f0100100011000000000000002f000000000000000199070002004145030800504b05060000000001\
-     0001005a000000790000000000";
+/// Small encrypted archives, each with `content` in `game/main.nso`, written by zip 2.6.1
+/// (server <= 0.0.9, AES-256) and by Info-ZIP (`zip -P`, ZipCrypto).
+#[derive(serde::Deserialize)]
+struct EncryptedZipFixtures {
+    password: String,
+    content: String,
+    aes256_zip_2_6_1_hex: String,
+    zipcrypto_info_zip_hex: String,
+}
 
-/// ZipCrypto archive written by Info-ZIP (`zip -P`) with `ZIP_TEST_PASSWORD`.
-const ZIPCRYPTO_ZIP_HEX: &str = "504b03040a00090000000008215c368a90f81d000000110000000d00000067616d652f6d61696e2e6e736f2b\
-     246c227e31ed41a960193b75cc302d73ec00512c339e5f01aad2eac2504b0708368a90f81d00000011000000\
-     504b01021e030a00090000000008215c368a90f81d000000110000000d0000000000000001000000b4810000\
-     000067616d652f6d61696e2e6e736f504b050600000000010001003b000000580000000000";
+fn load_encrypted_zip_fixtures() -> EncryptedZipFixtures {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/encrypted_zips.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn random_password() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
 
 fn jwt_test_claims(exp_offset_secs: i64) -> JwtClaims {
     let now = Utc::now().timestamp();
@@ -911,6 +915,8 @@ fn test_jwt_rejects_expired_wrong_signature_and_other_algorithms() {
 #[test]
 fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
     let tmp = TempDir::new().unwrap();
+    let password = random_password();
+    let new_password = random_password();
     // Larger than any internal copy buffer so the streaming path is exercised.
     let big: Vec<u8> = (0..300_000u32).flat_map(|n| n.to_le_bytes()).collect();
     let plain = tmp.path().join("plain.zip");
@@ -925,26 +931,26 @@ fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
     }
 
     let encrypted = tmp.path().join("encrypted.zip");
-    encrypt_zip_aes256_streaming(&plain, &encrypted, None, ZIP_TEST_PASSWORD).unwrap();
+    encrypt_zip_aes256_streaming(&plain, &encrypted, None, &password).unwrap();
     let bytes = std::fs::read(&encrypted).unwrap();
     // Central directory entries carry the WinZip AES extra field: vendor "AE", strength 3 = AES-256.
     assert!(bytes.windows(3).any(|w| w == b"AE\x03"));
     assert_eq!(
-        read_zip_entry(&encrypted, "romfs/data.bin", Some(ZIP_TEST_PASSWORD)),
+        read_zip_entry(&encrypted, "romfs/data.bin", Some(&password)),
         big
     );
     {
         let mut archive =
             zip::ZipArchive::new(std::fs::File::open(&encrypted).unwrap()).unwrap();
         let entry = archive
-            .by_name_decrypt("romfs/data.bin", ZIP_TEST_PASSWORD.as_bytes())
+            .by_name_decrypt("romfs/data.bin", password.as_bytes())
             .unwrap();
         assert!(entry.encrypted());
         assert_eq!(entry.compression(), zip::CompressionMethod::Deflated);
     }
 
     let decrypted = tmp.path().join("decrypted.zip");
-    decrypt_zip_to_plain_streaming(&encrypted, &decrypted, ZIP_TEST_PASSWORD).unwrap();
+    decrypt_zip_to_plain_streaming(&encrypted, &decrypted, &password).unwrap();
     assert!(!is_zip_encrypted(&decrypted).unwrap());
     assert_eq!(read_zip_entry(&decrypted, "romfs/data.bin", None), big);
     assert_eq!(
@@ -954,11 +960,11 @@ fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
 
     // Wrong password: decrypting and re-encrypting must both fail.
     let out = tmp.path().join("must-not-be-valid.zip");
-    assert!(decrypt_zip_to_plain_streaming(&encrypted, &out, "WrongPass")
+    assert!(decrypt_zip_to_plain_streaming(&encrypted, &out, &new_password)
         .unwrap_err()
         .contains("Incorrect ZIP password"));
     assert!(
-        encrypt_zip_aes256_streaming(&encrypted, &out, Some("WrongPass"), "NewPassword1!")
+        encrypt_zip_aes256_streaming(&encrypted, &out, Some("WrongPass"), &new_password)
             .unwrap_err()
             .contains("Incorrect ZIP password")
     );
@@ -968,23 +974,24 @@ fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
     encrypt_zip_aes256_streaming(
         &encrypted,
         &rotated,
-        Some(ZIP_TEST_PASSWORD),
-        "NewPassword1!",
+        Some(&password),
+        &new_password,
     )
     .unwrap();
-    assert!(inspect_zip_archive(&rotated, Some(ZIP_TEST_PASSWORD)).is_err());
+    assert!(inspect_zip_archive(&rotated, Some(&password)).is_err());
     assert_eq!(
-        read_zip_entry(&rotated, "romfs/data.bin", Some("NewPassword1!")),
+        read_zip_entry(&rotated, "romfs/data.bin", Some(&new_password)),
         big
     );
 }
 
 #[test]
 fn test_zip_reads_legacy_aes256_and_zipcrypto_archives() {
+    let fixtures = load_encrypted_zip_fixtures();
     let tmp = TempDir::new().unwrap();
     for (label, fixture) in [
-        ("aes256", LEGACY_AES256_ZIP_HEX),
-        ("zipcrypto", ZIPCRYPTO_ZIP_HEX),
+        ("aes256", &fixtures.aes256_zip_2_6_1_hex),
+        ("zipcrypto", &fixtures.zipcrypto_info_zip_hex),
     ] {
         let src = tmp.path().join(format!("{}.zip", label));
         std::fs::write(&src, hex::decode(fixture).unwrap()).unwrap();
@@ -993,14 +1000,14 @@ fn test_zip_reads_legacy_aes256_and_zipcrypto_archives() {
         let missing = inspect_zip_archive(&src, None).unwrap_err();
         assert!(missing.contains("password-protected"), "{}: {}", label, missing);
         assert!(inspect_zip_archive(&src, Some("WrongPass")).is_err(), "{}", label);
-        let summary = inspect_zip_archive(&src, Some(ZIP_TEST_PASSWORD)).unwrap();
+        let summary = inspect_zip_archive(&src, Some(&fixtures.password)).unwrap();
         assert_eq!(summary.entry_names, vec!["game/main.nso"], "{}", label);
 
         let dst = tmp.path().join(format!("{}-plain.zip", label));
-        decrypt_zip_to_plain_streaming(&src, &dst, ZIP_TEST_PASSWORD).unwrap();
+        decrypt_zip_to_plain_streaming(&src, &dst, &fixtures.password).unwrap();
         assert_eq!(
             read_zip_entry(&dst, "game/main.nso", None),
-            b"NSO0-LEGACY-BYTES",
+            fixtures.content.as_bytes(),
             "{}",
             label
         );
@@ -1009,14 +1016,15 @@ fn test_zip_reads_legacy_aes256_and_zipcrypto_archives() {
 
 #[test]
 fn test_zip_rejects_tampered_aes256_data() {
+    let fixtures = load_encrypted_zip_fixtures();
     let tmp = TempDir::new().unwrap();
-    let mut bytes = hex::decode(LEGACY_AES256_ZIP_HEX).unwrap();
+    let mut bytes = hex::decode(&fixtures.aes256_zip_2_6_1_hex).unwrap();
     // Local header (30) + name (13) + extra (31) + salt (16) + password verifier (2) = first data byte.
     bytes[92] ^= 0xff;
     let src = tmp.path().join("tampered.zip");
     std::fs::write(&src, bytes).unwrap();
     assert!(
-        decrypt_zip_to_plain_streaming(&src, &tmp.path().join("out.zip"), ZIP_TEST_PASSWORD)
+        decrypt_zip_to_plain_streaming(&src, &tmp.path().join("out.zip"), &fixtures.password)
             .is_err()
     );
 }
@@ -1053,6 +1061,7 @@ fn test_encrypted_portable_package_keeps_exec_bits_zip64_and_excludes_saves() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = TempDir::new().unwrap();
+    let password = random_password();
     let staged = tmp.path().join("staged");
     std::fs::create_dir_all(staged.join("recompilerr-saves")).unwrap();
     std::fs::write(staged.join("recompilerr-saves/slot0.sav"), b"DO-NOT-PACK").unwrap();
@@ -1074,7 +1083,7 @@ fn test_encrypted_portable_package_keeps_exec_bits_zip64_and_excludes_saves() {
         Some(&staged),
         &tmp.path().join("builds"),
         false,
-        Some(ZIP_TEST_PASSWORD),
+        Some(&password),
     )
     .unwrap();
 
@@ -1087,7 +1096,7 @@ fn test_encrypted_portable_package_keeps_exec_bits_zip64_and_excludes_saves() {
     assert_eq!(archive.len(), 2);
     for (name, mode) in [("run.sh", 0o755), ("data.bin", 0o644)] {
         let entry = archive
-            .by_name_decrypt(name, ZIP_TEST_PASSWORD.as_bytes())
+            .by_name_decrypt(name, password.as_bytes())
             .unwrap();
         assert!(entry.encrypted());
         assert_eq!(entry.unix_mode().unwrap() & 0o777, mode, "{}", name);
