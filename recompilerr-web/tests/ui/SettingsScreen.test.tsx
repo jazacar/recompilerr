@@ -234,4 +234,31 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       expect(settingsRepository.settings.target_os.steamdeck).toBe(true);
     });
   });
+
+  it('offers exactly the check frequencies the server accepts and saves each one', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository();
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/perf'] });
+
+    const select = await screen.findByTestId<HTMLSelectElement>(
+      RecompilerrTestTags.MAIN_SETTINGS_CHECK_FREQUENCY,
+    );
+    const values = Array.from(select.options, (option) => option.value);
+    expect(values).toEqual(['daily', '3days', 'weekly', 'biweekly', 'manual']);
+
+    for (const value of values) {
+      await user.selectOptions(select, value);
+      await waitFor(() => {
+        expect(settingsRepository.settings.check_frequency).toBe(value);
+        expect(select).toHaveValue(value);
+      });
+    }
+  });
 });

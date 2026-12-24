@@ -3,6 +3,7 @@ pub mod blackout_window;
 pub mod build_artifact;
 pub mod build_progress_update;
 pub mod build_strategy;
+pub mod check_frequency;
 pub mod cloud_config;
 pub mod cloud_export_result;
 pub mod cloud_file_entry;

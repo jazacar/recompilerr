@@ -88,6 +88,7 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_CLOUD_ZIP_PW_SAVE: 'main_settings_cloud_zip_pw_save',
   MAIN_SETTINGS_CLOUD_BACKEND_LOCAL: 'main_settings_cloud_backend_local',
   MAIN_SETTINGS_CLOUD_BACKEND_CLOUD: 'main_settings_cloud_backend_cloud',
+  MAIN_SETTINGS_CHECK_FREQUENCY: 'main_settings_check_frequency',
   MAIN_SETTINGS_CPU_SLIDER: 'main_settings_cpu_slider',
   MAIN_SETTINGS_QUIET_TOGGLE: 'main_settings_quiet_toggle',
   MAIN_SETTINGS_QUIET_ADD_BTN: 'main_settings_quiet_add_btn',

@@ -9,6 +9,7 @@ use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
+use recompilerr_server::data::model::check_frequency::CheckFrequency;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::console_id::ConsoleId;
@@ -1206,4 +1207,25 @@ fn same_commit_accepts_short_hashes() {
     assert!(is_same_commit("abc1234", ""));
     assert!(!is_same_commit("abc1234", "abc1235"));
     assert!(!is_same_commit("abc", "abc1234"));
+}
+
+#[test]
+fn check_frequency_values_and_intervals() {
+    for (value, days) in [
+        ("daily", Some(1)),
+        ("3days", Some(3)),
+        ("weekly", Some(7)),
+        ("biweekly", Some(14)),
+        ("manual", None),
+    ] {
+        let freq = CheckFrequency::from_value(value).expect(value);
+        assert_eq!(freq.as_str(), value);
+        assert_eq!(freq.interval_days(), days, "{value}");
+    }
+    assert_eq!(
+        CheckFrequency::from_value(" Weekly "),
+        Some(CheckFrequency::Weekly)
+    );
+    assert_eq!(CheckFrequency::from_value("15days"), None);
+    assert_eq!(CheckFrequency::from_value(""), None);
 }
