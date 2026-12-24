@@ -40,6 +40,7 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -372,6 +373,62 @@ async fn test_a_cover_is_not_uploaded_to_a_hidden_game() {
 }
 
 #[tokio::test]
+async fn test_a_cover_that_arrives_after_a_switch_is_not_saved() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let (parts, body) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, std::io::Error>>();
+    let request = Request::post(format!("/api/v1/games/{LOCAL}/cover"))
+        .header("authorization", format!("Bearer {}", lab.admin))
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(Body::from_stream(UnboundedReceiverStream::new(body)))
+        .unwrap();
+    let uploading = tokio::spawn(lab.app.clone().oneshot(request));
+    let head = "--b\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"c.png\"\r\n\
+         Content-Type: image/png\r\n\r\npng";
+    parts.send(Ok(head.into())).unwrap();
+    // The server is reading the body once it has taken the first part
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // A slow client does not block the switch
+    let (status, body) = lab.switch_to("cloud").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    parts.send(Ok(b"\r\n--b--\r\n".to_vec())).unwrap();
+    drop(parts);
+    assert_eq!(uploading.await.unwrap().unwrap().status(), StatusCode::NOT_FOUND);
+
+    // The same for a cover that was being downloaded in the background
+    let cover = (b"png".to_vec(), "png", "test");
+    let fetcher = &lab.state.cover_fetcher;
+    assert!(fetcher.save_fetched_cover(LOCAL, cover.clone(), true).await.is_err());
+    assert!(lab.stored(LOCAL).await.cover_path.is_none());
+    assert!(fetcher.save_fetched_cover(CLOUD, cover, true).await.is_ok());
+}
+
+#[tokio::test]
+async fn test_mode_cannot_change_while_a_game_is_deleted() {
+    let lab = Lab::new(StorageBackendMode::Cloud).await;
+    lab.drive.deletes.forget_permits(Semaphore::MAX_PERMITS);
+    let uri = format!("/api/v1/games/{CLOUD}");
+    let switch_and_release = async {
+        // The build is no longer in the database, and its file is about to be deleted
+        while !lab.state.artifact_repo.list_by_game(CLOUD).await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (status, body) = lab.switch_to("local").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (status, body) = lab.send(Method::POST, "/api/v1/cloud/disconnect", Value::Null).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        lab.drive.deletes.add_permits(2);
+    };
+    let ((status, body), ()) =
+        tokio::join!(lab.send(Method::DELETE, &uri, Value::Null), switch_and_release);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(lab.drive.files.lock().unwrap().is_empty());
+    assert!(lab.state.game_repo.find_by_id(CLOUD).await.unwrap().is_none());
+    assert_eq!(lab.switch_to("local").await.0, StatusCode::OK);
+    assert_eq!(lab.listed_games().await, [LOCAL]);
+}
+
+#[tokio::test]
 async fn test_switching_changes_nothing_of_the_other_mode() {
     let lab = Lab::new(StorageBackendMode::Local).await;
     let snapshot = || async {
@@ -592,12 +649,15 @@ async fn test_events_follow_the_storage_mode() {
     let send_both = || async {
         for id in [LOCAL, CLOUD] {
             let game = Box::new(lab.stored(id).await);
-            lab.state.sse_tx.send(SseEvent::GameUpdated(game)).unwrap();
+            lab.state.sse_tx.send(SseEvent::GameUpdated(game.clone())).unwrap();
+            lab.state.sse_tx.send(SseEvent::GameDeleted(game)).unwrap();
         }
     };
     send_both().await;
-    let (name, game) = next_event(&mut events).await;
-    assert_eq!((name.as_str(), &game["id"]), ("game_updated", &json!(LOCAL)));
+    for expected in ["game_updated", "game_deleted"] {
+        let (name, game) = next_event(&mut events).await;
+        assert_eq!((name.as_str(), &game["id"]), (expected, &json!(LOCAL)));
+    }
 
     assert_eq!(lab.switch_to("cloud").await.0, StatusCode::OK);
     let (name, status) = next_event(&mut events).await;

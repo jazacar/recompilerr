@@ -62,9 +62,9 @@ pub async fn sse_events(
                 };
                 json_event("game_updated", &safe_game)
             }
-            SseEvent::GameDeleted { id } => {
-                json_event("game_deleted", &serde_json::json!({ "id": id }))
-            }
+            SseEvent::GameDeleted(game) => scope
+                .contains(&game)
+                .then(|| json_event("game_deleted", &serde_json::json!({ "id": game.id })))?,
             SseEvent::ServerStatus(status) => {
                 scope = status_scope(&status);
                 status_event(*status, is_admin)

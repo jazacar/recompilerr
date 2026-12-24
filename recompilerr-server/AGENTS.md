@@ -157,8 +157,8 @@ recompilerr-server/
 - The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.
 - **Games of the other storage are hidden, never changed.** Handlers and background tasks get games through `ActiveGames` (`list`, `require`), so that a hidden ID answers 404 like an unknown one. Use `GameRepository` directly only for a game already checked, or for what concerns every storage (unique IDs, leftover folders), and say why in a comment.
 - The builds of a game are stored where its ROM is.
-- **Change of mode:** save any setting that can change the active storage through `StorageSwitch::update_settings`. It answers 409 while a job is queued or running, a ROM is being uploaded, or a search, import or export runs. An upload without activity for 10 minutes does not block it, and can be completed only in the mode it started in.
-- An operation that depends on the mode enters `StorageGate`, reads the settings after that, and keeps a `StorageWork` if it takes long. Take the gate before any other lock and never enter it twice in the same task.
+- **Change of mode:** save any setting that can change the active storage through `StorageSwitch::update_settings`. It answers 409 while a job is queued or running, a ROM is being uploaded, or a search, import, export, cover search, cancellation or deletion runs. An upload without activity for 10 minutes does not block it, and can be completed only in the mode it started in.
+- An operation that depends on the mode enters `StorageGate`, and only then reads the settings or calls `ActiveGames::require`. This includes every write to a game. Keep the entry until the last write, or a `StorageWork` if it takes long. Read the body of the request before. Take the gate before any other lock and never enter it twice in the same task.
 - Change settings with `SettingsRepository::update_settings`, which reads and writes them in one step. Saving a copy read before can undo the change of another request.
 
 ---

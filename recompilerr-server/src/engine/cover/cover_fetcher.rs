@@ -11,6 +11,7 @@ use crate::data::model::sse_event::SseEvent;
 use crate::data::repo::game_repository::GameRepository;
 use crate::engine::cover::cover_store::{has_cover_file, save_cover, CoverSave};
 use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::storage_gate::StorageGate;
 use crate::util::app_logger;
 
 const MIN_COVER_BYTES: usize = 2 * 1024;
@@ -21,6 +22,7 @@ pub struct CoverFetcher {
     config: Arc<ServerConfig>,
     game_repo: Arc<dyn GameRepository>,
     active_games: Arc<ActiveGames>,
+    storage_gate: Arc<StorageGate>,
     sse_tx: broadcast::Sender<SseEvent>,
 }
 
@@ -29,6 +31,7 @@ impl CoverFetcher {
         config: Arc<ServerConfig>,
         game_repo: Arc<dyn GameRepository>,
         active_games: Arc<ActiveGames>,
+        storage_gate: Arc<StorageGate>,
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
         let http = Client::builder()
@@ -41,6 +44,7 @@ impl CoverFetcher {
             config,
             game_repo,
             active_games,
+            storage_gate,
             sse_tx,
         }
     }
@@ -87,14 +91,11 @@ impl CoverFetcher {
         game_id: &str,
         overwrite_existing: bool,
     ) -> Result<Option<Game>, String> {
-        let Some(game) = self
-            .game_repo
-            .find_by_id(game_id)
+        let game = self
+            .active_games
+            .require(game_id)
             .await
-            .map_err(|e| e.to_string())?
-        else {
-            return Err(format!("game '{}' not found", game_id));
-        };
+            .map_err(|e| e.to_string())?;
 
         if !overwrite_existing && has_cover_file(&game) {
             return Ok(Some(game));
@@ -109,14 +110,19 @@ impl CoverFetcher {
         }
     }
 
-    /// Saves the result of `fetch_cover_bytes`. The game may have changed, or got a cover, during
-    /// the download.
+    /// Saves the result of `fetch_cover_bytes`. During the download the game may have changed, or
+    /// got a cover, and the storage mode too: a search in the background does not block that.
     pub async fn save_fetched_cover(
         &self,
         game_id: &str,
         (bytes, ext, source): (Vec<u8>, &'static str, &'static str),
         overwrite_existing: bool,
     ) -> Result<Game, String> {
+        let _entry = self.storage_gate.enter().await;
+        self.active_games
+            .require(game_id)
+            .await
+            .map_err(|e| e.to_string())?;
         let result = save_cover(
             self.game_repo.as_ref(),
             &self.config.covers_dir(),

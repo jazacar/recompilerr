@@ -126,6 +126,7 @@ pub async fn update_game(
         return Err(ApiError::BadRequest("title cannot be empty".to_string()));
     }
     let clear_cover = req.clear_cover == Some(true);
+    let entry = state.storage_gate.enter().await;
     state.active_games.require(&id).await?;
 
     let mut title_changed = false;
@@ -149,6 +150,7 @@ pub async fn update_game(
     let _ = state
         .sse_tx
         .send(SseEvent::GameUpdated(Box::new(updated.clone())));
+    drop(entry);
     if title_changed && updated.cover_path.is_none() && !clear_cover {
         state
             .cover_fetcher
@@ -170,9 +172,6 @@ pub async fn upload_cover(
     Path(id): Path<String>,
     mut multipart: Multipart,
 ) -> Result<Json<Game>, ApiError> {
-    // Not used later: the game can change while the image arrives
-    state.active_games.require(&id).await?;
-
     let mut image_payload: Option<(String, Option<String>, Vec<u8>)> = None;
     while let Some(field) = multipart
         .next_field()
@@ -206,6 +205,9 @@ pub async fn upload_cover(
     let ext = detect_image_extension(&fname, content_type.as_deref(), &data)
         .ok_or_else(|| ApiError::BadRequest("unsupported image format (use jpg, png, or webp)".to_string()))?;
 
+    // Only now, so that a slow client does not delay a change of storage mode
+    let _entry = state.storage_gate.enter().await;
+    state.active_games.require(&id).await?;
     let result = save_cover(
         state.game_repo.as_ref(),
         &state.config.covers_dir(),
@@ -243,7 +245,7 @@ pub async fn fetch_online_cover(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<Game>, ApiError> {
-    state.active_games.require(&id).await?;
+    let _work = state.storage_gate.enter().await.start_work();
     match state.cover_fetcher.fetch_and_save_cover(&id, true).await {
         Ok(Some(updated)) => Ok(Json(updated)),
         Ok(None) => Err(ApiError::NotFound(
@@ -312,9 +314,11 @@ pub async fn delete_game(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<GameDeletedResponse>, ApiError> {
+    // Also keeps the provider connected until its files are deleted
+    let _work = state.storage_gate.enter().await.start_work();
     let game = state.active_games.require(&id).await?;
 
-    let settings = state.settings_repo.get_settings().await.unwrap_or_default();
+    let settings = state.settings_repo.get_settings().await?;
     let cloud_creds = CloudStorageRegistry::credentials_from_config(&settings.cloud).ok();
 
     let artifacts = state.artifact_repo.delete_by_game(&id).await?;
@@ -350,7 +354,7 @@ pub async fn delete_game(
     // A job that is still running removes what it writes later
     state.config.build_logs().delete_game(&id);
     state.scheduler.remove_work_folder(id.clone()).await;
-    let _ = state.sse_tx.send(SseEvent::GameDeleted { id: id.clone() });
+    let _ = state.sse_tx.send(SseEvent::GameDeleted(Box::new(game)));
     state.scheduler.broadcast_server_status().await;
 
     app_logger::info("games_handler::delete_game", &format!("deleted game id={}", id));
@@ -469,7 +473,6 @@ pub async fn cancel_game_build(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<Game>, ApiError> {
-    state.active_games.require(&id).await?;
     let cancelled = state
         .scheduler
         .cancel_build(&id)

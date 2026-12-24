@@ -120,8 +120,8 @@ impl StorageSwitch {
             );
         }
         self.gate.has_work().then(|| {
-            "The storage mode cannot change during a project search, an import or an export. \
-             Try again when it ends."
+            "The storage mode cannot change during a project search, an import, an export or a \
+             change to a game. Try again when it ends."
                 .to_string()
         })
     }

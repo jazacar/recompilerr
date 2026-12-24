@@ -7,6 +7,6 @@ use super::server_status::ServerStatus;
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum SseEvent {
     GameUpdated(Box<Game>),
-    GameDeleted { id: String },
+    GameDeleted(Box<Game>),
     ServerStatus(Box<ServerStatus>),
 }

@@ -12,6 +12,7 @@ use recompilerr_server::engine::cloud::cloud_storage_provider::{
     CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
     CloudUploadedFile, OAuthTokens,
 };
+use tokio::sync::Semaphore;
 
 #[allow(dead_code)]
 #[derive(Clone)]
@@ -26,6 +27,8 @@ pub struct FakeCloudStorageProvider {
     pub files: Mutex<HashMap<String, StoredFakeFile>>,
     pub next_id: Mutex<u64>,
     uploads_fail: AtomicBool,
+    /// Each deletion waits for one permit.
+    pub deletes: Semaphore,
 }
 
 #[allow(dead_code)]
@@ -35,6 +38,7 @@ impl FakeCloudStorageProvider {
             files: Mutex::new(HashMap::new()),
             next_id: Mutex::new(1),
             uploads_fail: AtomicBool::new(false),
+            deletes: Semaphore::new(Semaphore::MAX_PERMITS),
         }
     }
 
@@ -262,6 +266,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
     }
 
     async fn delete_file(&self, _creds: &CloudCredentials, file_id: &str) -> Result<(), String> {
+        self.deletes.acquire().await.unwrap().forget();
         self.files.lock().unwrap().remove(file_id);
         Ok(())
     }

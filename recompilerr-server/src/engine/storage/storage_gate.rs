@@ -19,7 +19,7 @@ pub struct StorageEntry {
     work: Arc<()>,
 }
 
-/// An operation that needs its storage mode until the end, such as an import. A mode change is
+/// An operation that needs its storage mode until the end, such as an import or a deletion. A mode change is
 /// rejected, instead of waiting, while any exists.
 #[derive(Clone)]
 pub struct StorageWork {

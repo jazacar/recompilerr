@@ -288,7 +288,7 @@ async fn a_cover_found_online_is_announced_only_if_it_is_saved() {
         Arc::clone(&repo) as Arc<dyn GameRepository>,
         Arc::new(FakeSettingsRepository::default()),
     ));
-    let fetcher = CoverFetcher::new(config, repo, active_games, sse_tx);
+    let fetcher = CoverFetcher::new(config, repo, active_games, Arc::default(), sse_tx);
     let save = async |bytes: &[u8], overwrite| {
         let cover = (bytes.to_vec(), "png", "test");
         fetcher.save_fetched_cover(GAME_ID, cover, overwrite).await.unwrap()

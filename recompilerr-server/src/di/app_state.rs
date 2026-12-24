@@ -156,6 +156,7 @@ impl AppState {
             Arc::clone(&config),
             Arc::clone(&game_repo),
             Arc::clone(&active_games),
+            Arc::clone(&storage_gate),
             sse_tx.clone(),
         ));
 
