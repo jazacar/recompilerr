@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'recompilerr-server/**'
+      - 'docker-compose.yml'
       - '.github/workflows/ci-server.yml'
   # No "paths" filter: the required check must report on every PR.
   pull_request:
@@ -36,7 +37,7 @@ jobs:
           relevant=true
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
             # HEAD is the PR merge commit; HEAD^1 is the base branch.
-            files="$(git diff --name-only HEAD^1 HEAD -- recompilerr-server .github/workflows/ci-server.yml)"
+            files="$(git diff --name-only HEAD^1 HEAD -- recompilerr-server docker-compose.yml .github/workflows/ci-server.yml)"
             [[ -n "${files}" ]] || relevant=false
           fi
           echo "relevant=${relevant}" >> "$GITHUB_OUTPUT"
@@ -70,10 +71,36 @@ jobs:
       - name: Run Unit & API Tests
         run: cargo test
 
+  isolation:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    name: Build isolation (Server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Reads the cache of the published images and never writes to it
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./recompilerr-server
+          load: true
+          tags: recompilerr-server:isolation
+          cache-from: type=gha,scope=server
+
+      - name: Attack docker-compose.yml with hostile projects
+        timeout-minutes: 10
+        run: python3 recompilerr-server/tests/isolation/run.py recompilerr-server:isolation
+
   # Required check for main and develop branch protection.
   gate:
     name: Server CI passed
-    needs: [changes, verify]
+    needs: [changes, verify, isolation]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -83,11 +110,12 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           VERIFY: ${{ needs.verify.result }}
+          ISOLATION: ${{ needs.isolation.result }}
         run: |
-          echo "changes=${CHANGES} relevant=${RELEVANT} verify=${VERIFY}"
+          echo "changes=${CHANGES} relevant=${RELEVANT} verify=${VERIFY} isolation=${ISOLATION}"
           [[ "${CHANGES}" == "success" ]] || exit 1
           if [[ "${RELEVANT}" == "true" ]]; then
-            [[ "${VERIFY}" == "success" ]]
+            [[ "${VERIFY}" == "success" && "${ISOLATION}" == "success" ]]
           else
-            [[ "${VERIFY}" == "skipped" ]]
+            [[ "${VERIFY}" == "skipped" && "${ISOLATION}" == "skipped" ]]
           fi

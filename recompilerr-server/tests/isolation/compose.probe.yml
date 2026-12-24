@@ -1,0 +1,36 @@
+# Added to the real docker-compose.yml by run.py: the image to test, a port to control the server, and
+# a git server for the probe projects.
+services:
+  recompilerr-server:
+    image: ${PROBE_IMAGE:?}
+    container_name: !reset null
+    ports: ["127.0.0.1::8080"]
+    environment:
+      RECOMPILERR_BUILD_TIMEOUT_SECS: "25"
+
+  recompilerr-build-worker:
+    image: ${PROBE_IMAGE:?}
+    container_name: !reset null
+
+  recompilerr-build-proxy:
+    image: ${PROBE_IMAGE:?}
+    container_name: !reset null
+    networks: [egress, probe]
+
+  # Has an address of the public internet, because the proxy refuses all others. It is only used inside
+  # this network.
+  probe-git:
+    image: ${PROBE_IMAGE:?}
+    entrypoint: ["python3", "/probe/git_server.py"]
+    environment:
+      PROBE_ADDRESSES: ${PROBE_NET:?}.10 ${PROBE_ADDRESSES:-}
+    healthcheck: { disable: true }
+    volumes: ["${PROBE_DIR:?}:/probe:ro"]
+    networks:
+      probe:
+        ipv4_address: ${PROBE_NET:?}.10
+
+networks:
+  probe:
+    ipam:
+      config: [{ subnet: "${PROBE_NET:?}.0/24" }]
