@@ -11,6 +11,17 @@ Only the latest release tags (`server-v*` and `web-v*`) on the `main` branch rec
 - **Secrets Storage**: API tokens (OpenCode, GitHub) and OAuth2 secrets/refresh tokens are persisted outside the serialized public settings blob and are always masked in API responses and OpenAPI schemas.
 - **Deployment Recommendation**: Recompilerr is designed to run on a private LAN or mesh VPN (such as Nebula, Tailscale, or WireGuard) behind a reverse proxy when accessed remotely.
 
+## Builds Run Third-Party Code
+
+Recompilerr clones and compiles third-party repositories. **Their build scripts are not sandboxed from the server** in the default local mode: they run in the same container, as the same user (`root` in the official image).
+
+- A malicious repository could read anything under `/data`, including the database, `jwt.secret`, stored API tokens, console keys and game backups.
+- The GitHub token and `RECOMPILERR_JWT_SECRET` are not passed to build processes as environment variables. This reduces accidental exposure but is not isolation, because both can also be stored under `/data`.
+- The OpenCode token is passed to the build agent, which needs it to work. Use a dedicated token that you can revoke.
+- Mounting `/var/run/docker.sock` effectively gives the server container root access to the host.
+
+Review the selected repository before building it, use a GitHub token with minimal permissions, and run Recompilerr on a machine or VM without other sensitive data.
+
 ## Reporting a Vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities.

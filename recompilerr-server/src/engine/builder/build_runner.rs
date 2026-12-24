@@ -32,7 +32,6 @@ pub struct BuildRequest {
     pub opencode_home: PathBuf,
     pub opencode_token: Option<String>,
     pub opencode_model: String,
-    pub github_token: Option<String>,
     pub target_os: TargetOs,
     pub cpu_cores: u32,
     pub simulate: bool,
@@ -477,6 +476,9 @@ fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Comma
 
 fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     let cores = req.cpu_cores.max(1);
+    // Builds run third-party code: never let them inherit server credentials.
+    cmd.env_remove("GITHUB_TOKEN")
+        .env_remove("RECOMPILERR_JWT_SECRET");
     cmd.env("CMAKE_BUILD_PARALLEL_LEVEL", cores.to_string())
         .env("MAKEFLAGS", format!("-j{}", cores))
         .env("CARGO_BUILD_JOBS", cores.to_string())
@@ -515,9 +517,6 @@ fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     }
     if let Some(keys) = &req.keys_dir {
         cmd.env("RECOMPILERR_KEYS_DIR", keys);
-    }
-    if let Some(gh) = req.github_token.as_deref().filter(|s| !s.trim().is_empty()) {
-        cmd.env("GITHUB_TOKEN", gh.trim());
     }
     if let Some(tok) = req.opencode_token.as_deref().filter(|s| !s.trim().is_empty()) {
         let data = req.opencode_home.join("data");

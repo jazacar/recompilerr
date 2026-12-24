@@ -563,7 +563,6 @@ impl RecompScheduler {
                 opencode_home: self.config.opencode_home_dir(),
                 opencode_token: settings.opencode_token_raw.clone(),
                 opencode_model: effective_model,
-                github_token: settings.github_token_raw.clone(),
                 target_os,
                 cpu_cores,
                 simulate: self.config.simulate_pipeline,
