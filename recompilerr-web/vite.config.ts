@@ -22,6 +22,9 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    // Oldest browsers with native light-dark(). Lowering it would resolve the color tokens on :root
+    // and ignore the nested "color-scheme: dark" blocks.
+    cssTarget: ['chrome123', 'edge123', 'firefox120', 'safari17.5'],
     sourcemap: false,
   },
 });
