@@ -11,6 +11,7 @@ export function TerminalLogsConsole({
   onToggleExpanded,
   onToggleErrorsOnly,
   onCopyLogs,
+  onDownloadFullLog,
 }: {
   logs: GameLogEntry[];
   expanded: boolean;
@@ -18,6 +19,7 @@ export function TerminalLogsConsole({
   onToggleExpanded: () => void;
   onToggleErrorsOnly: () => void;
   onCopyLogs: () => void;
+  onDownloadFullLog: () => void;
 }) {
   const { t } = useI18n();
   const filtered = errorsOnly
@@ -59,6 +61,17 @@ export function TerminalLogsConsole({
             onClick={onCopyLogs}
           >
             <span>{t('main_game_detail_copy_logs')}</span>
+          </AppButton>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            icon="download"
+            iconSize="14px"
+            style={{ color: '#E2E8F0' }}
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_FULL_LOG}
+            onClick={onDownloadFullLog}
+          >
+            <span>{t('main_game_detail_full_log')}</span>
           </AppButton>
         </div>
       </div>

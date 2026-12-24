@@ -1,6 +1,7 @@
 import type { CloudExportResult } from '../../src/data/model/CloudExportResult';
 import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomRequest';
 import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
+import type { BuildLogInfo } from '../../src/data/model/BuildLogInfo';
 import type { Game } from '../../src/data/model/Game';
 import type { GameQueryParams } from '../../src/data/model/GameQueryParams';
 import type { RecompileRequest } from '../../src/data/model/RecompileRequest';
@@ -14,6 +15,7 @@ import type { GameRepository } from '../../src/data/repo/GameRepository';
 export class FakeGameRepository implements GameRepository {
   consoles: ConsoleInfo[];
   games: Game[];
+  buildLogs: BuildLogInfo[] = [];
   exportedCloudCalls: { gameId: string; os: string; artifactId?: string }[] = [];
   importedCloudRequests: CloudImportRomRequest[] = [];
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
@@ -141,6 +143,14 @@ export class FakeGameRepository implements GameRepository {
       stalled_since: null,
     };
     return { ...this.games[idx] };
+  }
+
+  async getBuildLogs(): Promise<BuildLogInfo[]> {
+    return [...this.buildLogs];
+  }
+
+  getBuildLogUrl(gameId: string, logId: string): string {
+    return `/api/v1/games/${gameId}/build-logs/${logId}`;
   }
 
   getDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {

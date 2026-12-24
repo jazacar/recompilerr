@@ -826,6 +826,7 @@ impl RecompScheduler {
         if job.cancel.is_cancelled() {
             self.finish_cancelled_job(job).await;
         }
+        self.finish_full_log(job).await;
     }
 
     /// Cancelling the job drops this future at any `await`: what must reach its end regardless
@@ -1017,6 +1018,7 @@ impl RecompScheduler {
             ),
         );
 
+        let full_log = self.start_full_log(job, &settings);
         self.save_build_state(&mut game).await;
         self.broadcast_server_status().await;
 
@@ -1033,11 +1035,17 @@ impl RecompScheduler {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "v1.0.0".to_string());
 
+        full_log
+            .write("info", &format!("[Scheduler] {} {} ({}), {} CPU cores.", game.title, version, commit_hash, cpu_cores))
+            .await;
         let total_targets = target_oses.len();
         let mut succeeded_targets = 0usize;
         let mut target_failures: Vec<String> = Vec::new();
 
         for (target_idx, target_os) in target_oses.into_iter().enumerate() {
+            full_log
+                .write("info", &format!("[Scheduler] Starting build for {}.", target_os.display_name()))
+                .await;
             if total_targets > 1 {
                 game.log(
                     "info",
@@ -1059,6 +1067,7 @@ impl RecompScheduler {
 
             let stall_warning = self.config.build_stall_warning;
             let work = job.hold();
+            let step_log = Arc::clone(&full_log);
             let progress_task = tokio::spawn(async move {
                 let _work = work;
                 let mut writer =
@@ -1066,6 +1075,10 @@ impl RecompScheduler {
                 // Retries and markers can go back to an earlier step, the progress cannot
                 let (mut progress, mut phase_index) = (0, 0);
                 while let Some(ev) = writer.next_event(&mut prog_rx).await {
+                    // The runner writes the tool output itself, without cutting its lines
+                    if let Some(step) = ev.log.as_ref().filter(|log| !log.detail) {
+                        step_log.write_step(step).await;
+                    }
                     progress = ev.progress.max(progress);
                     phase_index = ev.phase_index.max(phase_index);
                     let scaled_progress = if total_targets > 1 {
@@ -1125,6 +1138,7 @@ impl RecompScheduler {
                 cpu_cores,
                 simulate: self.config.simulate_pipeline,
                 cancel: job.cancel.clone(),
+                full_log: Arc::clone(&full_log),
             };
 
             let runner = Arc::clone(&self.build_runner);
@@ -1150,6 +1164,7 @@ impl RecompScheduler {
             let output = match build_res {
                 Ok(out) => out,
                 Err(err) => {
+                    full_log.write("error", &format!("[Build] Error: {}", err)).await;
                     game.log(
                         "error",
                         format!("[Build/{}] Error: {}", target_os.short_label(), err),
@@ -1384,6 +1399,7 @@ impl RecompScheduler {
             {
                 self.delete_pruned_files(&game.id, &pruned, &settings.cloud)
                     .await;
+                self.delete_old_full_logs(&game.id).await;
             }
 
             game.os_ready.set_os(target_os, true);

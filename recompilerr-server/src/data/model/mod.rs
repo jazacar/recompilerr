@@ -2,6 +2,7 @@ pub mod app_settings;
 pub mod blackout_window;
 pub mod build_activity;
 pub mod build_artifact;
+pub mod build_log_info;
 pub mod build_progress_update;
 pub mod build_strategy;
 pub mod check_frequency;

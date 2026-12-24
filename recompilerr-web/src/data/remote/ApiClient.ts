@@ -51,6 +51,11 @@ export class ApiClient {
     return `${this.baseUrl}/api/v1/games/${encodeURIComponent(gameId)}/download?${params.toString()}`;
   }
 
+  buildLogUrl(gameId: string, logId: string): string {
+    const params = new URLSearchParams({ token: this.tokenStore.getToken() || '' });
+    return `${this.baseUrl}/api/v1/games/${encodeURIComponent(gameId)}/build-logs/${encodeURIComponent(logId)}?${params.toString()}`;
+  }
+
   async requestJson<T>(
     path: string,
     options?: {

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::engine::builder::build_log_store::BuildLogStore;
 use crate::util::crypto::load_or_create_jwt_secret;
 
 /// Set from the release tag at image build time; local builds report the `Cargo.toml` placeholder.
@@ -177,6 +178,11 @@ impl ServerConfig {
 
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
+    }
+
+    /// Complete output of the builds
+    pub fn build_logs(&self) -> BuildLogStore {
+        BuildLogStore::new(self.logs_dir().join("builds"))
     }
 
     pub fn opencode_home_dir(&self) -> PathBuf {

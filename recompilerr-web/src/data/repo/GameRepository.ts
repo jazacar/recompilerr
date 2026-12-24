@@ -1,6 +1,7 @@
 import type { CloudExportResult } from '../model/CloudExportResult';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
 import type { ConsoleInfo } from '../model/ConsoleInfo';
+import type { BuildLogInfo } from '../model/BuildLogInfo';
 import type { Game } from '../model/Game';
 import type { GameQueryParams } from '../model/GameQueryParams';
 import type { RecompileRequest } from '../model/RecompileRequest';
@@ -21,6 +22,9 @@ export interface GameRepository {
   searchGame(id: string): Promise<Game>;
   recompileGame(id: string, request?: RecompileRequest): Promise<Game>;
   cancelBuild(id: string): Promise<Game>;
+  /** Complete build logs, newest first (administrators only) */
+  getBuildLogs(id: string): Promise<BuildLogInfo[]>;
+  getBuildLogUrl(gameId: string, logId: string): string;
   getDownloadUrl(gameId: string, os?: string, artifactId?: string): string;
   createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession>;
   uploadChunk(

@@ -5,6 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::mpsc;
 
 use crate::data::model::job_log::JobLog;
+use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_phase::BuildPhase;
 use crate::engine::builder::build_runner::{strip_ansi_codes, BuildProgress};
 use crate::engine::builder::output_level::output_level;
@@ -21,13 +22,19 @@ pub struct BuildOutputReader {
     /// Sent with every line, with that line as its log
     step: Arc<Mutex<BuildProgress>>,
     progress_tx: mpsc::Sender<BuildProgress>,
+    full_log: Arc<BuildLog>,
 }
 
 impl BuildOutputReader {
-    pub fn new(step: BuildProgress, progress_tx: mpsc::Sender<BuildProgress>) -> Self {
+    pub fn new(
+        step: BuildProgress,
+        progress_tx: mpsc::Sender<BuildProgress>,
+        full_log: Arc<BuildLog>,
+    ) -> Self {
         Self {
             step: Arc::new(Mutex::new(step)),
             progress_tx,
+            full_log,
         }
     }
 
@@ -47,7 +54,7 @@ impl BuildOutputReader {
             if line.is_empty() {
                 continue;
             }
-            let event = self.event_for(line);
+            let event = self.event_for(line).await;
             if collected.len() >= MAX_CAPTURED_LINES {
                 collected.pop_front();
             }
@@ -57,25 +64,32 @@ impl BuildOutputReader {
         collected
     }
 
-    fn event_for(&self, line: &str) -> BuildProgress {
-        let mut step = self.step.lock().unwrap();
+    async fn event_for(&self, line: &str) -> BuildProgress {
         let log = if let Some(phase) = BuildPhase::from_line(line) {
+            let mut step = self.step.lock().unwrap();
             step.progress = phase.progress();
             step.phase_index = phase.phase_index();
             step.label = phase.label().to_string();
             step.indeterminate = false;
             JobLog::now("info", format!("[Build] {}", phase.label()))
         } else {
-            let text: String = line.chars().take(MAX_LINE_CHARS).collect();
-            if line.starts_with(FLAGS_CHANGED_MARKER) {
-                JobLog::now("info", text)
+            let level = output_level(line);
+            let is_step = line.starts_with(FLAGS_CHANGED_MARKER);
+            // Without secrets before anything else, so that a cut cannot leave half of one
+            let line = if is_step {
+                self.full_log.redact(line) // the scheduler writes the main steps
             } else {
-                JobLog::output(output_level(line), text)
+                self.full_log.write(level, line).await
+            };
+            let text: String = line.chars().take(MAX_LINE_CHARS).collect();
+            JobLog {
+                detail: !is_step,
+                ..JobLog::now(level, text)
             }
         };
         BuildProgress {
             log: Some(log),
-            ..step.clone()
+            ..self.step.lock().unwrap().clone()
         }
     }
 }
