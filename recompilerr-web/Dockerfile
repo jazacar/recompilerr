@@ -12,7 +12,7 @@ ARG APP_VERSION=""
 RUN APP_VERSION="${APP_VERSION}" npm run build
 
 # Stage 2: Serve with Nginx + /api proxy
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.31-alpine AS runtime
 ARG APP_VERSION=""
 LABEL org.opencontainers.image.title="recompilerr-web" \
       org.opencontainers.image.description="Recompilerr web frontend" \
