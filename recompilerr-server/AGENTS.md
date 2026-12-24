@@ -60,6 +60,17 @@ recompilerr-server/
 │   ├── api/
 │   │   ├── router.rs                 # /api/v1/* routing, CORS, body limits and OpenAPI 3.1 (ApiDoc)
 │   │   ├── auth_middleware.rs        # AuthUser and AdminUser extractors (JWT Bearer, or ?token= for downloads/SSE)
+│   │   ├── client/                   # Client address of a request, behind the trusted proxies
+│   │   │   ├── client_address.rs     # ClientAddress extractor
+│   │   │   ├── trusted_proxies.rs    # Believes X-Real-IP only from the configured proxies
+│   │   │   ├── trusted_proxy.rs      # One address, network or host name of RECOMPILERR_TRUSTED_PROXIES
+│   │   │   └── host_resolver.rs      # HostResolver trait (system_host_resolver.rs: real implementation)
+│   │   ├── login/                    # Limit of failed logins, in memory
+│   │   │   ├── login_throttle.rs     # Counters by address and by address + username
+│   │   │   ├── login_counter.rs      # Failures and current delay of one of them
+│   │   │   ├── login_limits.rs       # Limits and delays (RECOMPILERR_LOGIN_*)
+│   │   │   ├── login_attempt.rs      # Admitted login, counted as a failure until it succeeds
+│   │   │   └── login_rejection.rs    # Refused login and its wait
 │   │   ├── error.rs                  # ApiError -> uniform JSON { code, error }
 │   │   └── handlers/                 # Thin handlers per resource (auth, users, consoles, games, upload, downloads, settings, events)
 │   ├── engine/
@@ -88,6 +99,8 @@ recompilerr-server/
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
 │   └── util/
 │       ├── app_logger.rs             # Structured logging with tracing
+│       ├── clock.rs                  # Clock trait for tests (system_clock.rs: real implementation)
+│       ├── password_worker.rs        # Runs Argon2 outside the async threads, two at a time
 │       ├── disk_space.rs             # Free space check before a build
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       └── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
@@ -107,6 +120,9 @@ recompilerr-server/
   - `AdminUser`: user management, global settings, OpenCode/models/quotas, ROM uploads, console keys, game editing/deletion, search and recompilation.
   - `AuthUser`: catalog reads, server status, portable build downloads and SSE.
   - **Mandatory redaction for `USER`:** never expose `strategy`, technical `logs` or tokens to regular users (use `Game::redact_for_user()`).
+- **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
+- **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
+- **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
 
 ### 4.2 AI Engine and OpenCode (`src/engine/ai/`)

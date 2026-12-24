@@ -8,7 +8,7 @@ use utoipa::ToSchema;
 use crate::data::repo::repo_error::RepoError;
 use crate::util::app_logger;
 
-const DATABASE_BUSY_RETRY_SECS: &str = "5";
+const DATABASE_BUSY_RETRY_SECS: u64 = 5;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ErrorBody {
@@ -24,6 +24,7 @@ pub enum ApiError {
     NotFound(String),
     Conflict(String),
     PayloadTooLarge(String),
+    TooManyLoginAttempts { retry_after_secs: u64 },
     DatabaseBusy,
     Internal(String),
 }
@@ -43,7 +44,11 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let busy = matches!(self, ApiError::DatabaseBusy);
+        let retry_after_secs = match &self {
+            ApiError::TooManyLoginAttempts { retry_after_secs } => Some(*retry_after_secs),
+            ApiError::DatabaseBusy => Some(DATABASE_BUSY_RETRY_SECS),
+            _ => None,
+        };
         let (status, code, message) = match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m),
             ApiError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, "unauthorized", m),
@@ -51,6 +56,11 @@ impl IntoResponse for ApiError {
             ApiError::NotFound(m) => (StatusCode::NOT_FOUND, "not_found", m),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m),
             ApiError::PayloadTooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", m),
+            ApiError::TooManyLoginAttempts { retry_after_secs } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_login_attempts",
+                format!("too many failed login attempts, try again in {} seconds", retry_after_secs),
+            ),
             ApiError::DatabaseBusy => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "database_busy",
@@ -67,10 +77,8 @@ impl IntoResponse for ApiError {
             }),
         )
             .into_response();
-        if busy {
-            response
-                .headers_mut()
-                .insert(RETRY_AFTER, HeaderValue::from_static(DATABASE_BUSY_RETRY_SECS));
+        if let Some(secs) = retry_after_secs {
+            response.headers_mut().insert(RETRY_AFTER, HeaderValue::from(secs));
         }
         response
     }

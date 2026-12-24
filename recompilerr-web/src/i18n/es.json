@@ -94,6 +94,8 @@
   "auth_login_password_error": "Introduce tu contraseña.",
   "auth_login_keep_signed_in": "Mantener sesión iniciada",
   "auth_login_error_invalid": "Credenciales incorrectas o cuenta desactivada.",
+  "auth_login_error_throttled": "Demasiados intentos fallidos. Vuelve a intentarlo en {{wait}}.",
+  "auth_login_error_throttled_no_wait": "Demasiados intentos fallidos. Vuelve a intentarlo más tarde.",
   "auth_login_toast_welcome": "Sesión iniciada como {{name}}",
 
   "main_shell_primary_nav_aria": "Navegación principal",
