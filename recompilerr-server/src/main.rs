@@ -5,8 +5,45 @@ use recompilerr_server::config::{ServerConfig, APP_VERSION};
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::util::app_logger;
 
+/// Without arguments this is the server. The same image also runs the containers of the isolated
+/// builds, which have their own commands.
+fn main() {
+    if let Some(command) = std::env::args().nth(1) {
+        if let Err(err) = run_command(&command) {
+            eprintln!("{}: {}", command, err);
+            std::process::exit(1);
+        }
+        return;
+    }
+    run_server();
+}
+
+#[cfg(target_os = "linux")]
+fn run_command(command: &str) -> Result<(), String> {
+    use recompilerr_server::engine::worker::{build_job, egress_proxy, supervisor};
+
+    let worker_dir = std::env::var_os("RECOMPILERR_WORKER_DIR").unwrap_or("/worker".into());
+    let worker_dir = std::path::Path::new(&worker_dir);
+    match command {
+        "build-worker" => supervisor::run(worker_dir),
+        supervisor::JOB_COMMAND => build_job::run(worker_dir),
+        "egress-proxy" => {
+            app_logger::init_console_logger();
+            tokio::runtime::Runtime::new()
+                .map_err(|e| e.to_string())?
+                .block_on(egress_proxy::run())
+        }
+        _ => Err("unknown command. Use build-worker, egress-proxy, or none for the server".into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_command(_command: &str) -> Result<(), String> {
+    Err("commands are only available on Linux".to_string())
+}
+
 #[tokio::main]
-async fn main() {
+async fn run_server() {
     let config = match ServerConfig::from_env() {
         Ok(cfg) => cfg,
         Err(err) => {

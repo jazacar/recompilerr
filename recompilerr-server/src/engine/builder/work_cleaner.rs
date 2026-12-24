@@ -20,15 +20,44 @@ pub const TMP_DIR: &str = "tmp";
 /// Downloaded or decrypted copies of the ROM. Not in `tmp`, which a build may empty between targets.
 pub const ROM_DIR: &str = "rom";
 
+/// The folder that holds the work folder of each game.
+pub struct WorkRoot {
+    pub dir: PathBuf,
+    /// Other data, which a work folder must never contain or be part of
+    pub protected: Vec<PathBuf>,
+}
+
+impl From<&ServerConfig> for WorkRoot {
+    fn from(config: &ServerConfig) -> Self {
+        Self {
+            dir: config.work_dir.clone(),
+            protected: vec![
+                config.roms_dir.clone(),
+                config.builds_dir.clone(),
+                config.covers_dir(),
+                config.keys_dir(),
+                config.logs_dir(),
+                config.uploads_dir(),
+                config.opencode_home_dir(),
+                config.db_path(),
+            ],
+        }
+    }
+}
+
 /// Creates the folders of a job, after removing the temporary files a previous one may have left.
 /// Those are under the control of builds, so an existing `tmp` or a link is never reused.
 pub fn prepare_job(config: &ServerConfig, game_id: &str) -> Result<(), String> {
-    let new_dir = config.work_dir.join(game_id);
+    prepare_job_in(&config.into(), game_id)
+}
+
+pub fn prepare_job_in(root: &WorkRoot, game_id: &str) -> Result<(), String> {
+    let new_dir = root.dir.join(game_id);
     if is_plain_name(game_id) && std::fs::symlink_metadata(&new_dir).is_err() {
         std::fs::create_dir_all(&new_dir)
             .map_err(|e| format!("failed to create {:?}: {}", new_dir, e))?;
     }
-    let Some(dir) = game_folder(config, game_id)? else {
+    let Some(dir) = game_folder(root, game_id)? else {
         return Err(format!("{:?} does not exist", new_dir));
     };
     for entry in read_dir(&dir)? {
@@ -52,7 +81,11 @@ pub fn prepare_job(config: &ServerConfig, game_id: &str) -> Result<(), String> {
 /// Leaves only the repository and the caches, without game data. Call it when no job of the game
 /// is running.
 pub fn clean_game(config: &ServerConfig, game_id: &str) -> Result<(), String> {
-    let Some(dir) = game_folder(config, game_id)? else {
+    clean_game_in(&config.into(), game_id)
+}
+
+pub fn clean_game_in(root: &WorkRoot, game_id: &str) -> Result<(), String> {
+    let Some(dir) = game_folder(root, game_id)? else {
         return Ok(());
     };
     let mut errors = Vec::new();
@@ -73,7 +106,7 @@ pub fn clean_game(config: &ServerConfig, game_id: &str) -> Result<(), String> {
 }
 
 pub fn remove_game(config: &ServerConfig, game_id: &str) -> Result<(), String> {
-    match game_folder(config, game_id)? {
+    match game_folder(&config.into(), game_id)? {
         Some(dir) => remove_path(&dir),
         None => Ok(()),
     }
@@ -111,12 +144,12 @@ pub fn clean_on_startup(config: &ServerConfig, game_ids: &[String]) {
 
 /// The game's folder, or `None` if it does not exist. Fails for any path that is not a real folder
 /// directly inside the work folder, or that overlaps with other data of the server.
-fn game_folder(config: &ServerConfig, game_id: &str) -> Result<Option<PathBuf>, String> {
+fn game_folder(root: &WorkRoot, game_id: &str) -> Result<Option<PathBuf>, String> {
     let refuse = |why: &str| Err(format!("not cleaning the work folder of '{}': {}", game_id, why));
     if !is_plain_name(game_id) {
         return refuse("invalid name");
     }
-    let dir = config.work_dir.join(game_id);
+    let dir = root.dir.join(game_id);
     match std::fs::symlink_metadata(&dir) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return refuse(&e.to_string()),
@@ -124,25 +157,16 @@ fn game_folder(config: &ServerConfig, game_id: &str) -> Result<Option<PathBuf>, 
         Ok(_) => {}
     }
     let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|e| format!("{:?}: {}", p, e));
-    let root = canonical(&config.work_dir)?;
+    let parent = canonical(&root.dir)?;
     let dir = canonical(&dir)?;
-    if dir.parent() != Some(root.as_path()) {
+    if dir.parent() != Some(parent.as_path()) {
         return refuse("it is outside the work folder");
     }
-    for other in [
-        config.roms_dir.clone(),
-        config.builds_dir.clone(),
-        config.covers_dir(),
-        config.keys_dir(),
-        config.logs_dir(),
-        config.uploads_dir(),
-        config.opencode_home_dir(),
-        config.db_path(),
-    ] {
+    for other in &root.protected {
         if !other.exists() {
             continue;
         }
-        let other = canonical(&other)?;
+        let other = canonical(other)?;
         if other.starts_with(&dir) || dir.starts_with(&other) {
             return refuse("it overlaps with other server data");
         }
@@ -150,7 +174,7 @@ fn game_folder(config: &ServerConfig, game_id: &str) -> Result<Option<PathBuf>, 
     Ok(Some(dir))
 }
 
-fn is_plain_name(name: &str) -> bool {
+pub fn is_plain_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(Component::Normal(part)) if part == name)
         && parts.next().is_none()
@@ -468,7 +492,7 @@ fn is_file(entry: &Entry) -> bool {
 }
 
 /// Removes a file, a folder, or a symlink without touching its target.
-pub(super) fn remove_path(path: &Path) -> Result<(), String> {
+pub fn remove_path(path: &Path) -> Result<(), String> {
     let result = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => remove_tree(path),
         Ok(_) => std::fs::remove_file(path),

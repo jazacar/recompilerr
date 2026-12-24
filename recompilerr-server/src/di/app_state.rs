@@ -63,7 +63,11 @@ impl AppState {
             config.opencode_model.clone(),
             config.simulate_pipeline,
         ));
-        let build_runner = create_build_runner(&config.build_runner, &config.data_dir);
+        let build_runner = create_build_runner(
+            &config.build_runner,
+            &config.data_dir,
+            config.worker_dir.as_deref(),
+        );
 
         let state = Self::from_parts_with_cloud(
             Arc::new(config),

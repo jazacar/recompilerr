@@ -44,6 +44,12 @@ impl BuildOutputReader {
         let Some(pipe) = pipe else {
             return collected;
         };
+        let forwarding = self.full_log.is_forwarding();
+        if forwarding {
+            // The lines go without their step
+            let step = self.step.lock().unwrap().clone();
+            let _ = self.progress_tx.send(step).await;
+        }
         let mut reader = BufReader::new(pipe);
         let mut bytes = Vec::new();
         // Not `lines()`: it stops at the first byte that is not UTF-8
@@ -59,12 +65,21 @@ impl BuildOutputReader {
                 collected.pop_front();
             }
             collected.extend(event.log.clone());
-            let _ = self.progress_tx.send(event).await;
+            if forwarding {
+                self.full_log.forward(line).await;
+            } else {
+                let _ = self.progress_tx.send(event).await;
+            }
         }
         collected
     }
 
-    async fn event_for(&self, line: &str) -> BuildProgress {
+    /// Changes the step of the next lines.
+    pub fn set_step(&self, step: BuildProgress) {
+        *self.step.lock().unwrap() = BuildProgress { log: None, ..step };
+    }
+
+    pub async fn event_for(&self, line: &str) -> BuildProgress {
         let log = if let Some(phase) = BuildPhase::from_line(line) {
             let mut step = self.step.lock().unwrap();
             step.progress = phase.progress();

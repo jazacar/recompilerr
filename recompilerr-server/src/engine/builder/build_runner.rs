@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -52,9 +53,9 @@ pub struct BuildRequest {
 /// `phase_index` of a running build, after the preparation
 const BUILDING_PHASE: u8 = 3;
 
-const BUILD_CANCELLED: &str = "build cancelled";
+pub const BUILD_CANCELLED: &str = "build cancelled";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildProgress {
     pub progress: u8,
     pub phase_index: u8,
@@ -73,6 +74,32 @@ pub struct BuildOutput {
 #[async_trait]
 pub trait BuildRunner: Send + Sync {
     fn mode_name(&self) -> &'static str;
+
+    /// Whether builds are kept apart from the data of the server and from each other.
+    fn isolates_builds(&self) -> bool {
+        false
+    }
+
+    /// `None` if this runner does not use a worker.
+    fn worker_online(&self) -> Option<bool> {
+        None
+    }
+
+    /// `None` if the settings decide it.
+    fn max_parallel_builds(&self) -> Option<usize> {
+        None
+    }
+
+    /// Waits until a build can start. The game stays queued meanwhile.
+    async fn wait_until_ready(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Called once when the job of a game ends, after its last build.
+    async fn finish_job(&self, _game_id: &str) {}
+
+    /// Deletes what this runner keeps of a deleted game. No job of the game is running.
+    async fn remove_game(&self, _game_id: &str) {}
 
     /// Stops what the builds of a previous run of the server left running. Call it before any
     /// build starts.
@@ -108,47 +135,92 @@ impl DockerRunner {
     }
 }
 
-pub fn create_build_runner(mode: &str, data_dir: &Path) -> Arc<dyn BuildRunner> {
+/// `worker_dir` is the folder shared with the build worker, if there is one. With a worker, builds
+/// never run without isolation: if it does not work, they fail.
+pub fn create_build_runner(
+    mode: &str,
+    data_dir: &Path,
+    worker_dir: Option<&Path>,
+) -> Arc<dyn BuildRunner> {
     let docker_sock_exists = Path::new("/var/run/docker.sock").exists();
-    match mode.trim().to_lowercase().as_str() {
-        "docker" => {
-            if docker_sock_exists {
-                app_logger::info(
-                    "create_build_runner",
-                    "using DockerRunner (/var/run/docker.sock detected)",
-                );
-                Arc::new(DockerRunner::new(data_dir))
-            } else {
-                app_logger::warn(
-                    "create_build_runner",
-                    "RECOMPILERR_BUILD_RUNNER=docker requested, but /var/run/docker.sock not found; falling back to LocalSubprocessRunner",
-                );
-                Arc::new(LocalSubprocessRunner)
-            }
+    let mode = mode.trim().to_lowercase();
+    let log = |msg: &str| app_logger::info("create_build_runner", msg);
+    match (mode.as_str(), worker_dir) {
+        ("worker", dir) => {
+            log("using WorkerRunner");
+            return create_worker_runner(dir.unwrap_or(Path::new(DEFAULT_WORKER_DIR)));
         }
-        "local" => {
-            app_logger::info("create_build_runner", "using LocalSubprocessRunner");
+        ("local" | "docker", _) | (_, None) => {}
+        (_, Some(dir)) => {
+            log("RECOMPILERR_WORKER_DIR is set -> WorkerRunner");
+            return create_worker_runner(dir);
+        }
+    }
+    app_logger::warn(
+        "create_build_runner",
+        "BUILDS ARE NOT ISOLATED: the code of the projects can read the data of this server. \
+         Add the build worker of the current docker-compose.yml to isolate them (see SECURITY.md).",
+    );
+    match mode.as_str() {
+        "docker" if !docker_sock_exists => {
+            app_logger::warn(
+                "create_build_runner",
+                "RECOMPILERR_BUILD_RUNNER=docker requested, but /var/run/docker.sock not found; falling back to LocalSubprocessRunner",
+            );
             Arc::new(LocalSubprocessRunner)
         }
+        "local" => {
+            log("using LocalSubprocessRunner");
+            Arc::new(LocalSubprocessRunner)
+        }
+        _ if docker_sock_exists => {
+            log("/var/run/docker.sock detected -> DockerRunner");
+            Arc::new(DockerRunner::new(data_dir))
+        }
         _ => {
-            if docker_sock_exists {
-                app_logger::info(
-                    "create_build_runner",
-                    "auto-detected /var/run/docker.sock -> DockerRunner",
-                );
-                Arc::new(DockerRunner::new(data_dir))
-            } else {
-                app_logger::info(
-                    "create_build_runner",
-                    "docker socket not available -> LocalSubprocessRunner fallback",
-                );
-                Arc::new(LocalSubprocessRunner)
-            }
+            log("docker socket not available -> LocalSubprocessRunner fallback");
+            Arc::new(LocalSubprocessRunner)
         }
     }
 }
 
-async fn run_simulated_pipeline(
+/// The folder of the worker in `docker-compose.yml`
+const DEFAULT_WORKER_DIR: &str = "/worker";
+
+#[cfg(target_os = "linux")]
+fn create_worker_runner(dir: &Path) -> Arc<dyn BuildRunner> {
+    use crate::engine::worker::worker_layout::WorkerLayout;
+    use crate::engine::worker::worker_runner::WorkerRunner;
+
+    Arc::new(WorkerRunner::new(WorkerLayout::new(dir), Default::default()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn create_worker_runner(_dir: &Path) -> Arc<dyn BuildRunner> {
+    Arc::new(RefusingRunner)
+}
+
+/// Where the worker does not exist: it was asked for, so nothing is built without it.
+#[cfg(not(target_os = "linux"))]
+struct RefusingRunner;
+
+#[cfg(not(target_os = "linux"))]
+#[async_trait]
+impl BuildRunner for RefusingRunner {
+    fn mode_name(&self) -> &'static str {
+        "worker"
+    }
+
+    async fn run_build(
+        &self,
+        _req: BuildRequest,
+        _progress_tx: mpsc::Sender<BuildProgress>,
+    ) -> Result<BuildOutput, String> {
+        Err("The build worker only works on Linux.".to_string())
+    }
+}
+
+pub async fn run_simulated_pipeline(
     runner_label: &str,
     req: &BuildRequest,
     progress_tx: &mpsc::Sender<BuildProgress>,
@@ -318,7 +390,7 @@ pub fn strip_ansi_codes(input: &str) -> String {
     out
 }
 
-fn configured_build_timeout() -> Option<u64> {
+pub fn configured_build_timeout() -> Option<u64> {
     std::env::var("RECOMPILERR_BUILD_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -526,6 +598,15 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
             .env("XDG_CONFIG_HOME", config)
             .env("XDG_CACHE_HOME", cache)
             .env("XDG_STATE_HOME", state);
+    }
+}
+
+/// The model of the second try, if the first one is not available.
+pub fn fallback_model(model: &str) -> &'static str {
+    if model == "opencode/big-pickle" {
+        "opencode-go/deepseek-v4.1-flash"
+    } else {
+        "opencode/big-pickle"
     }
 }
 
@@ -984,12 +1065,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 + &work_folders_prompt(&staged_dir);
 
             let mut models_to_try = vec![req.opencode_model.clone()];
-            let fallback_model = if req.opencode_model == "opencode/big-pickle" {
-                "opencode-go/deepseek-v4.1-flash".to_string()
-            } else {
-                "opencode/big-pickle".to_string()
-            };
-            models_to_try.push(fallback_model);
+            models_to_try.push(fallback_model(&req.opencode_model).to_string());
 
             let mut opencode_err = None;
             for (idx, model_name) in models_to_try.iter().enumerate() {

@@ -21,6 +21,8 @@ pub const PARTS: [&str; 3] = ["1-start.log", "2-middle.log", "3-end.log"];
 pub struct BuildLog {
     redactor: SecretRedactor,
     lines: Option<mpsc::Sender<String>>,
+    /// In the worker: gets the output of the tools instead of the progress of the build
+    raw_output: Option<mpsc::Sender<String>>,
 }
 
 // Not derived, so that the secrets never reach a log
@@ -37,7 +39,7 @@ impl BuildLog {
             Ok(file) => file,
             Err(err) => {
                 app_logger::warn("BuildLog::create", &format!("no log in {:?}: {}", dir, err));
-                return Self { redactor, lines: None };
+                return Self { redactor, ..Self::default() };
             }
         };
         // A slow disk must block this thread and not the server
@@ -54,7 +56,23 @@ impl BuildLog {
                 }
             }
         });
-        Self { redactor, lines: Some(tx) }
+        Self { redactor, lines: Some(tx), raw_output: None }
+    }
+
+    /// Sends the output of the tools as it is, for the server to process it. Only the server knows
+    /// the secrets to remove.
+    pub fn forwarding(raw_output: mpsc::Sender<String>) -> Self {
+        Self { raw_output: Some(raw_output), ..Self::default() }
+    }
+
+    pub fn is_forwarding(&self) -> bool {
+        self.raw_output.is_some()
+    }
+
+    pub async fn forward(&self, line: &str) {
+        if let Some(raw_output) = &self.raw_output {
+            let _ = raw_output.send(line.to_string()).await;
+        }
     }
 
     pub fn redact(&self, text: &str) -> String {

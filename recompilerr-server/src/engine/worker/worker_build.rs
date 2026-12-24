@@ -1,0 +1,27 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::target_os::TargetOs;
+
+/// What the worker needs to know to build one platform. It must not contain secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerBuild {
+    pub game_id: String,
+    pub game_title: String,
+    pub title_id: String,
+    pub repo_url: Option<String>,
+    pub commit_hash: String,
+    pub version: String,
+    pub strategy: Option<BuildStrategy>,
+    pub rom_path: Option<PathBuf>,
+    pub keys_dir: Option<PathBuf>,
+    /// Socket of the model gateway. Without it there is no agent.
+    pub model_socket: Option<PathBuf>,
+    pub opencode_model: String,
+    pub target_os: TargetOs,
+    pub cpu_cores: u32,
+    /// The first build of the job removes what an interrupted one may have left.
+    pub is_first: bool,
+}
