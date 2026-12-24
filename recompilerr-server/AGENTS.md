@@ -65,6 +65,7 @@ recompilerr-server/
 │   │   │   ├── opencode_provider.rs  # Real integration with OpenCode CLI v2, GitHub, awesome-switch-recomp and OpenCode Go quotas
 │   │   │   └── discovery_service.rs  # Discovery orchestration, database updates and SSE events
 │   │   ├── builder/
+│   │   │   ├── process_tree.rs       # Stops a build command with every process it started
 │   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner
 │   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
 │   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
@@ -75,6 +76,8 @@ recompilerr-server/
 │   │   ├── cover/
 │   │   │   └── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
 │   │   └── scheduler/
+│   │       ├── build_cancellation.rs # Cancellation of queued and running builds
+│   │       ├── running_job.rs        # A job taken from the queue, with its cancellation
 │   │       ├── build_progress_writer.rs # Sends every progress update over SSE, about one database write per second
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
 │   └── util/
@@ -113,6 +116,8 @@ recompilerr-server/
 - **Credentials:** builds run third-party code. Never pass the GitHub token or `RECOMPILERR_JWT_SECRET` to them (see `apply_build_env` and [`SECURITY.md`](../SECURITY.md)).
 - **Project build flags:** builds follow the project's own compiler, optimization level and LTO settings on every platform. Never force them from prompts, environment variables or fallback commands. The agent lowers the level only for a single file that fails or takes too long, and logs a `BUILD_FLAGS_CHANGED:` line with the reason.
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
+- **Stalled builds:** a build without output for `RECOMPILERR_BUILD_STALL_WARNING_SECS` (15 min by default) sets `stalled_since` in the game and logs a warning. It is never stopped automatically.
+- **Cancellation:** `POST /api/v1/games/:id/cancel` drops the job future (`run_build_job`) at any `await`. It cancels the running build and the request that waits for it. The game leaves its working status first, then the processes stop, and then the work folder is cleaned and unlocked. Work that must reach its end runs in its own task with `RunningJob::hold()`. Run every build command through `execute_logged_command`, so that `ProcessTree` can stop all its processes.
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
 - **Work folder (`<WORK_DIR>/<game>/`, see `work_cleaner.rs`):** `repo/` and `cache/` (`RECOMPILERR_CACHE_DIR`) survive a job; `tmp/` (`RECOMPILERR_TMP_DIR`), `rom/` (temporary ROM copies), `staged-*` and anything else are deleted when it ends, however it ends, and on startup if the server stopped halfway. Folders from older versions that hold a compiler cache stay in place. Known game formats are also deleted from `repo/` and the caches unless git tracks them. Use or clean this folder only while holding its lock (`WorkLocks`), and never delete in it with other code. Builds control everything in it: do not create files there after a build has run, follow its links or run git with its configuration. Folders in `<WORK_DIR>` without a game in the database are not touched.
 - **Clean log streaming:** read `stdout` and `stderr` concurrently in separate Tokio tasks, strip ANSI escape codes (`strip_ansi_codes`) and bound the history in RAM and SQLite (max. 500 lines).

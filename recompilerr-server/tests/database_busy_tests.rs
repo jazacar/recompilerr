@@ -64,6 +64,7 @@ fn sample_game(status: GameStatus) -> Game {
         progress_label: None,
         phase_index: 0,
         queue_position: None,
+        stalled_since: None,
         has_build: false,
         latest_build_size_bytes: 0,
         latest_build_at: None,
@@ -85,6 +86,7 @@ fn update(progress: u8, line: &str) -> BuildProgressUpdate {
         progress,
         progress_label: Some(format!("Compiling · {}%", progress)),
         phase_index: 3,
+        stalled_since: None,
         new_logs: vec![JobLog::now("info", line)],
     }
 }
@@ -263,7 +265,7 @@ async fn test_build_output_is_grouped_in_few_writes_but_every_line_goes_to_sse()
         }
     });
 
-    let mut writer = BuildProgressWriter::new(repo.clone(), sse_tx, GAME_ID.to_string());
+    let mut writer = BuildProgressWriter::new(repo.clone(), sse_tx, GAME_ID.to_string(), None);
     while let Some(ev) = writer.next_event(&mut rx).await {
         writer.record(ev).await;
     }
@@ -288,7 +290,7 @@ async fn test_progress_reaches_sse_when_the_game_cannot_be_read() {
     let repo = Arc::new(FakeGameRepository::new());
     repo.upsert(&sample_game(GameStatus::Recompiling)).await.unwrap();
     let (sse_tx, mut sse_rx) = broadcast::channel(16);
-    let mut writer = BuildProgressWriter::new(repo.clone(), sse_tx, GAME_ID.to_string());
+    let mut writer = BuildProgressWriter::new(repo.clone(), sse_tx, GAME_ID.to_string(), None);
 
     writer.record(update(10, "first")).await;
     repo.reads_busy.store(true, Ordering::SeqCst);
@@ -317,7 +319,7 @@ async fn test_pending_progress_is_written_when_the_build_goes_quiet() {
     let repo = Arc::new(FakeGameRepository::new());
     repo.upsert(&sample_game(GameStatus::Recompiling)).await.unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let mut writer = BuildProgressWriter::new(repo.clone(), broadcast::channel(8).0, GAME_ID.to_string());
+    let mut writer = BuildProgressWriter::new(repo.clone(), broadcast::channel(8).0, GAME_ID.to_string(), None);
     for line in ["first", "second"] {
         tx.send(update(40, line)).await.unwrap();
         let ev = writer.next_event(&mut rx).await.unwrap();
@@ -339,7 +341,7 @@ async fn test_late_progress_write_keeps_newer_changes_and_does_not_restore_delet
     let repo = Arc::new(GameRepositoryImpl::new(pool));
     repo.upsert(&sample_game(GameStatus::Recompiling)).await.unwrap();
     let new_writer =
-        || BuildProgressWriter::new(repo.clone(), broadcast::channel(8).0, GAME_ID.to_string());
+        || BuildProgressWriter::new(repo.clone(), broadcast::channel(8).0, GAME_ID.to_string(), None);
 
     // A user edit and a status change arrive while a progress update waits to be written
     let mut writer = new_writer();

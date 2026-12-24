@@ -127,6 +127,7 @@ impl OpenCodeProvider {
         for model in models_to_try {
             let mut cmd = Command::new("opencode");
             cmd.args(["run", "--standalone", "--auto", "--model", &model, prompt]);
+            cmd.kill_on_drop(true);
             Self::apply_opencode_env(&mut cmd, &self.opencode_home, token);
 
             match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {

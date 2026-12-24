@@ -20,6 +20,7 @@ export interface GameRepository {
   deleteGame(id: string): Promise<void>;
   searchGame(id: string): Promise<Game>;
   recompileGame(id: string, request?: RecompileRequest): Promise<Game>;
+  cancelBuild(id: string): Promise<Game>;
   getDownloadUrl(gameId: string, os?: string, artifactId?: string): string;
   createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession>;
   uploadChunk(

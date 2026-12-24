@@ -33,6 +33,9 @@ pub struct Game {
     pub progress_label: Option<String>,
     pub phase_index: u8,
     pub queue_position: Option<u32>,
+    /// Set while a running build has printed nothing for a long time: when its last output came.
+    #[serde(default)]
+    pub stalled_since: Option<String>,
     pub has_build: bool,
     pub latest_build_size_bytes: u64,
     pub latest_build_at: Option<String>,
@@ -56,6 +59,7 @@ impl Game {
             self.progress = update.progress;
             self.progress_label = update.progress_label.clone();
             self.phase_index = update.phase_index;
+            self.stalled_since = update.stalled_since.clone();
         }
         JobLog::append_capped(&mut self.logs, update.new_logs.iter().cloned());
         self.updated_at = Utc::now().to_rfc3339();
@@ -110,6 +114,7 @@ impl Game {
     pub fn settle_status(&mut self, enabled: &TargetOsFlags) {
         self.progress_label = None;
         self.queue_position = None;
+        self.stalled_since = None;
         if self.has_build {
             self.status = if self.is_build_outdated(enabled) {
                 GameStatus::UpdateAvailable

@@ -69,6 +69,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         games_handler::delete_game,
         games_handler::search_game_projects,
         games_handler::recompile_game,
+        games_handler::cancel_game_build,
         downloads_handler::download_build,
         upload_handler::create_upload,
         upload_handler::upload_chunk,
@@ -236,6 +237,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/games/{id}/recompile",
             post(games_handler::recompile_game),
+        )
+        .route(
+            "/api/v1/games/{id}/cancel",
+            post(games_handler::cancel_game_build),
         )
         .route(
             "/api/v1/games/{id}/download",

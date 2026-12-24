@@ -166,6 +166,7 @@ fn sample_game() -> Game {
         progress_label: None,
         phase_index: 0,
         queue_position: None,
+        stalled_since: None,
         has_build: false,
         latest_build_size_bytes: 0,
         latest_build_at: None,

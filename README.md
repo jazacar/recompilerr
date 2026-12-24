@@ -337,6 +337,7 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | Build execution mode: `auto` (uses Docker if `/var/run/docker.sock` is mounted, else local subprocess), `local`, or `docker` |
 | `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when `RECOMPILERR_BUILD_RUNNER` resolves to `docker` |
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional hard timeout per build in seconds (`0` disables timeout, recommended for long C++/Rust builds) |
+| `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Initial default OpenCode CLI model (can be changed live in Settings) |
 | `RUST_LOG` | `recompilerr_server=info,tower_http=info` | Standard Rust `tracing` log filter (e.g. `recompilerr_server=debug`) |
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | **Dev/testing only:** runs fast simulated discovery and builds producing synthetic `.zip` archives |
