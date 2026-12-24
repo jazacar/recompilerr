@@ -107,6 +107,7 @@ recompilerr-server/
 ### 4.3 Build Engine and Packaging (`src/engine/builder/`)
 - **Adaptive runner:** `create_build_runner("auto")` uses `DockerRunner` if `/var/run/docker.sock` exists, and automatically falls back to `LocalSubprocessRunner` (with `nice` + `ionice` for low priority and `taskset` to honor `cpu_assigned`) when it does not.
 - **Credentials:** builds run third-party code. Never pass the GitHub token or `RECOMPILERR_JWT_SECRET` to them (see `apply_build_env` and [`SECURITY.md`](../SECURITY.md)).
+- **Project build flags:** builds follow the project's own compiler, optimization level and LTO settings on every platform. Never force them from prompts, environment variables or fallback commands. The agent lowers the level only for a single file that fails or takes too long, and logs a `BUILD_FLAGS_CHANGED:` line with the reason.
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
 - **Clean log streaming:** read `stdout` and `stderr` concurrently in separate Tokio tasks, strip ANSI escape codes (`strip_ansi_codes`) and bound the history in RAM and SQLite (max. 500 lines).

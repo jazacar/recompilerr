@@ -538,7 +538,7 @@ impl OpenCodeProvider {
              RULES:\n\
              1. Only set \"found\": true if a candidate is a real static recompilation / native PC project for THIS EXACT game (do NOT match Mario Kart World for Mario Kart 8 Deluxe, do NOT match iOS-only/Android-only ports if no PC/Windows support exists, do NOT match emulators or unrelated libraries).\n\
              2. If a repo targets a specific game update or Switch 2 Edition while the user's dump might be Switch 1, still match if it's the same game title and note the requirement clearly in compatibility_note.\n\
-             3. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust.\n\
+             3. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust. In \"command\", keep the project's own build flags: never raise its optimization level or add LTO.\n\
              4. Write improvements and compatibility_note in concise English.\n\
              5. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
              {{\"found\":bool,\"repo_full_name\":string|null,\"repo_url\":string|null,\"version\":string|null,\"commit_hash\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}",

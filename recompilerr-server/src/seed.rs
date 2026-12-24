@@ -320,7 +320,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
                 ("info", "11:02:11", "[Scheduler] Allocated 4 CPU cores (slot 1/1)."),
                 ("info", "11:03:05", "[OpenCode] Extracted main.nso & subsdk1 from uploaded dump."),
                 ("info", "11:08:40", "[Recomp] Translating symbol table [19,420 / 30,310 functions] (64%)."),
-                ("info", "11:19:52", "[Clang] Compiling object batch 142/220 (-O3 -flto=thin)..."),
+                ("info", "11:19:52", "[Clang] Compiling object batch 142/220 (project build flags)..."),
             ],
         },
         SeedGameSpec {
