@@ -84,7 +84,7 @@
   "auth_login_feature_ai_title": "OpenCode AI",
   "auth_login_feature_ai_desc": "Descubre repositorios, deduce recetas y resume mejoras.",
   "auth_login_feature_portable_title": "Descarga en 1 clic",
-  "auth_login_feature_portable_desc": "ZIP portable con .exe listo para jugar sin configuración.",
+  "auth_login_feature_portable_desc": "ZIP portable, listo para jugar sin configuración.",
   "auth_login_feature_control_title": "Control total 24/7",
   "auth_login_feature_control_desc": "Límites de núcleos CPU y franjas silenciosas.",
   "auth_login_footer_engine": "Recompilerr {{version}} · Motor self-hosted de recompilación estática",
@@ -188,7 +188,7 @@
   "main_game_detail_phase_1": "Búsqueda OpenCode",
   "main_game_detail_phase_2": "Análisis de build",
   "main_game_detail_phase_3": "Compilando",
-  "main_game_detail_phase_4": "Empaquetando .exe",
+  "main_game_detail_phase_4": "Empaquetando",
   "main_game_detail_phase_5": "Listo",
   "main_game_detail_quiet_banner": "En pausa por franja silenciosa — se reanudará automáticamente a las {{time}}",
   "main_game_detail_error_diagnosis_title": "Diagnóstico explicado por OpenCode",
@@ -455,5 +455,6 @@
   "main_upload_widget_expand_aria": "Expandir subida",
   "main_upload_toast_done": "Subida completada: {{title}}",
   "main_upload_toast_canceled": "Subida cancelada",
+  "main_upload_error_not_zip": "Solo se pueden subir archivos .zip. Comprime antes los .nsp y .xci en un .zip.",
   "main_upload_error_failed": "Error durante la subida del archivo."
 }

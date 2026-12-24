@@ -99,6 +99,22 @@ export class FakeSettingsRepository implements SettingsRepository {
         size_bytes: 4_200_000_000,
         modified_at: '2026-12-23T11:00:00Z',
       },
+      {
+        id: 'drive-file-2',
+        name: 'Kirby.ZIP',
+        mime_type: 'application/octet-stream',
+        is_folder: false,
+        size_bytes: 1_000,
+        modified_at: '2026-12-22T11:00:00Z',
+      },
+      {
+        id: 'drive-file-3',
+        name: 'Backup.zip.txt',
+        mime_type: 'application/octet-stream',
+        is_folder: false,
+        size_bytes: 1_000,
+        modified_at: '2026-12-22T11:00:00Z',
+      },
     ];
   }
 

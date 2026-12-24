@@ -218,4 +218,30 @@ describe('GameDetailScreen (ADMIN vs USER)', () => {
       ]);
     });
   });
+
+  it.each([
+    { lang: 'en', label: 'Packaging' },
+    { lang: 'es', label: 'Empaquetando' },
+  ] as const)('names the packaging step without a platform file type in $lang', async ({ lang, label }) => {
+    const linuxGame: Game = {
+      ...DETAILED_GAME,
+      status: 'recompiling',
+      progress: 90,
+      phase_index: 4,
+      os_ready: { windows: false, linux: true, macos: false },
+      builds: [{ ...DETAILED_GAME.builds![0], target_os: 'linux' }],
+    };
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository({ games: [linuxGame] }),
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/games/zelda-botw'], lang });
+
+    const detail = await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(detail).not.toHaveTextContent('.exe');
+  });
 });

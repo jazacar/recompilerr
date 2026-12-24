@@ -154,7 +154,7 @@ export function NewUserModal({
               className="form-input t-mono od-fill"
               type="text"
               required
-              minLength={8}
+              pattern={FormValidationHelper.NEW_PASSWORD_PATTERN}
               aria-describedby="nu-pass-hint"
               aria-invalid="false"
               data-error="nu-pass-err"

@@ -252,8 +252,7 @@ pub async fn fetch_online_cover(
         Ok(None) => Err(ApiError::NotFound(
             "No online cover art was found for this title.".to_string(),
         )),
-        Err(err) if err.contains("not found") => Err(ApiError::NotFound(err)),
-        Err(err) => Err(ApiError::Internal(err)),
+        Err(err) => Err(ApiError::from_engine_error(err)),
     }
 }
 
@@ -388,13 +387,7 @@ pub async fn search_game_projects(
         .scheduler
         .trigger_discovery(id, false)
         .await
-        .map_err(|e| {
-            if e.contains("not found") {
-                ApiError::NotFound(e)
-            } else {
-                ApiError::Internal(e)
-            }
-        })?;
+        .map_err(ApiError::from_engine_error)?;
     Ok(Json(updated))
 }
 
@@ -424,13 +417,7 @@ pub async fn recompile_game(
         .scheduler
         .enqueue_recompile(id, force)
         .await
-        .map_err(|e| {
-            if e.contains("not found") {
-                ApiError::NotFound(e)
-            } else {
-                ApiError::Internal(e)
-            }
-        })?;
+        .map_err(ApiError::from_engine_error)?;
 
     Ok(Json(updated))
 }

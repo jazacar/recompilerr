@@ -1,7 +1,9 @@
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::build_artifact::BuildArtifact;
+use super::build_progress_update::BuildProgressUpdate;
 use super::build_strategy::BuildStrategy;
 use super::console_id::ConsoleId;
 use super::game_repo_info::GameRepoInfo;
@@ -46,6 +48,18 @@ pub struct Game {
 }
 
 impl Game {
+    /// Adds the new log lines. The progress only applies while the game is still recompiling, so
+    /// that a late update does not undo a status change.
+    pub fn apply_build_progress(&mut self, update: &BuildProgressUpdate) {
+        if self.status == GameStatus::Recompiling {
+            self.progress = update.progress;
+            self.progress_label = update.progress_label.clone();
+            self.phase_index = update.phase_index;
+        }
+        JobLog::append_capped(&mut self.logs, update.new_logs.iter().cloned());
+        self.updated_at = Utc::now().to_rfc3339();
+    }
+
     pub fn redact_for_user(mut self) -> Self {
         self.logs = Vec::new();
         self.strategy = None;

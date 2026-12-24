@@ -84,7 +84,7 @@
   "auth_login_feature_ai_title": "OpenCode AI",
   "auth_login_feature_ai_desc": "Discovers repos, resolves recipes and summarizes updates.",
   "auth_login_feature_portable_title": "1-click portable",
-  "auth_login_feature_portable_desc": "Self-contained .zip with ready-to-launch .exe.",
+  "auth_login_feature_portable_desc": "Self-contained .zip, ready to play.",
   "auth_login_feature_control_title": "24/7 host control",
   "auth_login_feature_control_desc": "CPU core caps and quiet compilation windows.",
   "auth_login_footer_engine": "Recompilerr {{version}} · Self-Hosted Static Recompilation Engine",
@@ -188,7 +188,7 @@
   "main_game_detail_phase_1": "OpenCode search",
   "main_game_detail_phase_2": "Build analysis",
   "main_game_detail_phase_3": "Compiling",
-  "main_game_detail_phase_4": "Packaging .exe",
+  "main_game_detail_phase_4": "Packaging",
   "main_game_detail_phase_5": "Ready",
   "main_game_detail_quiet_banner": "Paused during quiet hours — resumes automatically at {{time}}",
   "main_game_detail_error_diagnosis_title": "OpenCode plain-language diagnosis",
@@ -455,5 +455,6 @@
   "main_upload_widget_expand_aria": "Expand upload",
   "main_upload_toast_done": "Upload completed: {{title}}",
   "main_upload_toast_canceled": "Upload canceled",
+  "main_upload_error_not_zip": "Only .zip files can be uploaded. Compress .nsp and .xci files into a .zip first.",
   "main_upload_error_failed": "Upload failed."
 }

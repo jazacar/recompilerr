@@ -5,6 +5,10 @@ let announcedField: Element | null = null;
 let initialized = false;
 
 export const FormValidationHelper = {
+  // Minimum for new passwords, as in the server. A pattern counts characters, while `minLength`
+  // counts UTF-16 units and would accept 4 emoji. Never apply it to existing passwords.
+  NEW_PASSWORD_PATTERN: '.{8,}',
+
   linkError(el: HTMLElement, shown: boolean): void {
     const errorId = el.dataset.error;
     if (!errorId) return;
