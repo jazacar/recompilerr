@@ -33,9 +33,10 @@ export function GameCardGrid({
   onDelete: (game: Game) => void;
 }) {
   const { t, lang } = useI18n();
+  const hasProgress = game.status === 'recompiling' && !game.build_activity?.indeterminate;
   const isWorking = ['recompiling', 'searching', 'preparing'].includes(game.status);
   const liveLabel =
-    game.status === 'recompiling'
+    hasProgress
       ? t('main_library_compiling_pct', { progress: game.progress })
       : `${t(`common_status_${game.status}`)}...`;
   const metaLabel = game.latest_build_at
@@ -78,7 +79,7 @@ export function GameCardGrid({
             <span className="game-card__live-label od-truncate">{liveLabel}</span>
             <ProgressBar
               value={game.progress}
-              indeterminate={game.status !== 'recompiling'}
+              indeterminate={!hasProgress}
               ariaLabel={liveLabel}
             />
           </div>

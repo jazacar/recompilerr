@@ -25,6 +25,7 @@ pub fn sample_game(id: &str) -> Game {
         phase_index: 0,
         queue_position: None,
         stalled_since: None,
+        build_activity: None,
         has_build: false,
         latest_build_size_bytes: 0,
         latest_build_at: None,

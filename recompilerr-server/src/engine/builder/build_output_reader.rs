@@ -1,0 +1,81 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::sync::mpsc;
+
+use crate::data::model::job_log::JobLog;
+use crate::engine::builder::build_phase::BuildPhase;
+use crate::engine::builder::build_runner::{strip_ansi_codes, BuildProgress};
+use crate::engine::builder::output_level::output_level;
+
+const MAX_CAPTURED_LINES: usize = 400;
+/// The agent prints it when it does not follow the build flags of the project (see its prompt)
+const FLAGS_CHANGED_MARKER: &str = "BUILD_FLAGS_CHANGED:";
+const MAX_LINE_CHARS: usize = 400;
+
+/// Turns the output of a build command into progress events. Cloned for stdout and stderr, which
+/// share the current step.
+#[derive(Clone)]
+pub struct BuildOutputReader {
+    /// Sent with every line, with that line as its log
+    step: Arc<Mutex<BuildProgress>>,
+    progress_tx: mpsc::Sender<BuildProgress>,
+}
+
+impl BuildOutputReader {
+    pub fn new(step: BuildProgress, progress_tx: mpsc::Sender<BuildProgress>) -> Self {
+        Self {
+            step: Arc::new(Mutex::new(step)),
+            progress_tx,
+        }
+    }
+
+    /// Reads until the end and returns the last lines.
+    pub async fn read<R: AsyncRead + Unpin>(self, pipe: Option<R>) -> VecDeque<JobLog> {
+        let mut collected = VecDeque::with_capacity(MAX_CAPTURED_LINES);
+        let Some(pipe) = pipe else {
+            return collected;
+        };
+        let mut reader = BufReader::new(pipe);
+        let mut bytes = Vec::new();
+        // Not `lines()`: it stops at the first byte that is not UTF-8
+        while matches!(reader.read_until(b'\n', &mut bytes).await, Ok(n) if n > 0) {
+            let line = strip_ansi_codes(&String::from_utf8_lossy(&bytes));
+            bytes.clear();
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let event = self.event_for(line);
+            if collected.len() >= MAX_CAPTURED_LINES {
+                collected.pop_front();
+            }
+            collected.extend(event.log.clone());
+            let _ = self.progress_tx.send(event).await;
+        }
+        collected
+    }
+
+    fn event_for(&self, line: &str) -> BuildProgress {
+        let mut step = self.step.lock().unwrap();
+        let log = if let Some(phase) = BuildPhase::from_line(line) {
+            step.progress = phase.progress();
+            step.phase_index = phase.phase_index();
+            step.label = phase.label().to_string();
+            step.indeterminate = false;
+            JobLog::now("info", format!("[Build] {}", phase.label()))
+        } else {
+            let text: String = line.chars().take(MAX_LINE_CHARS).collect();
+            if line.starts_with(FLAGS_CHANGED_MARKER) {
+                JobLog::now("info", text)
+            } else {
+                JobLog::output(output_level(line), text)
+            }
+        };
+        BuildProgress {
+            log: Some(log),
+            ..step.clone()
+        }
+    }
+}

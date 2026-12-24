@@ -668,6 +668,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             phase_index: spec.phase_index,
             queue_position: spec.queue_position,
             stalled_since: None,
+            build_activity: None,
             has_build,
             latest_build_size_bytes: latest_build_size,
             latest_build_at,
@@ -706,6 +707,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
                     level: lvl.to_string(),
                     ts: ts.to_string(),
                     msg: msg.to_string(),
+                    detail: false,
                 })
                 .collect(),
             created_at,

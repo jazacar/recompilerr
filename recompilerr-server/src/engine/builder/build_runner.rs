@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -6,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -17,6 +15,8 @@ use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::engine::builder::build_output_reader::BuildOutputReader;
+use crate::engine::builder::build_phase::PHASE_MARKERS_PROMPT;
 use crate::engine::builder::docker_containers::{
     container_label, load_or_create_server_id, remove_leftover_containers,
 };
@@ -47,6 +47,9 @@ pub struct BuildRequest {
     pub cancel: CancellationToken,
 }
 
+/// `phase_index` of a running build, after the preparation
+const BUILDING_PHASE: u8 = 3;
+
 const BUILD_CANCELLED: &str = "build cancelled";
 
 #[derive(Debug, Clone)]
@@ -54,6 +57,8 @@ pub struct BuildProgress {
     pub progress: u8,
     pub phase_index: u8,
     pub label: String,
+    /// Nothing tells how far this step is
+    pub indeterminate: bool,
     pub log: Option<JobLog>,
 }
 
@@ -205,6 +210,7 @@ async fn run_simulated_pipeline(
                 progress: pct,
                 phase_index: phase,
                 label,
+                indeterminate: false,
                 log: Some(entry),
             })
             .await;
@@ -272,6 +278,7 @@ async fn run_simulated_pipeline(
             progress: 95,
             phase_index: 4,
             label: "Finalizing portable archive...".to_string(),
+            indeterminate: false,
             log: Some(ok_log),
         })
         .await;
@@ -352,8 +359,6 @@ async fn execute_logged_command(
     stage_label: &str,
     timeout_secs: Option<u64>,
 ) -> Result<(), String> {
-    const MAX_CAPTURED_LINES: usize = 400;
-
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
@@ -366,69 +371,19 @@ async fn execute_logged_command(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let tx_out = progress_tx.clone();
-    let label_out = stage_label.to_string();
-    let out_task = tokio::spawn(async move {
-        let mut collected = VecDeque::with_capacity(MAX_CAPTURED_LINES);
-        if let Some(stdout) = stdout_pipe {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                let cleaned = strip_ansi_codes(&line);
-                let trimmed = cleaned.trim();
-                if !trimmed.is_empty() {
-                    let entry = JobLog::now("info", trimmed.chars().take(400).collect::<String>());
-                    let _ = tx_out
-                        .send(BuildProgress {
-                            progress: progress_pct,
-                            phase_index,
-                            label: label_out.clone(),
-                            log: Some(entry.clone()),
-                        })
-                        .await;
-                    if collected.len() >= MAX_CAPTURED_LINES {
-                        collected.pop_front();
-                    }
-                    collected.push_back(entry);
-                }
-            }
-        }
-        collected
-    });
-
-    let tx_err = progress_tx.clone();
-    let label_err = stage_label.to_string();
-    let err_task = tokio::spawn(async move {
-        let mut collected = VecDeque::with_capacity(MAX_CAPTURED_LINES);
-        if let Some(stderr) = stderr_pipe {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                let cleaned = strip_ansi_codes(&line);
-                let trimmed = cleaned.trim();
-                if !trimmed.is_empty() {
-                    let low = trimmed.to_ascii_lowercase();
-                    let level = if low.contains("error") || low.contains("fatal") {
-                        "error"
-                    } else {
-                        "warn"
-                    };
-                    let entry = JobLog::now(level, trimmed.chars().take(400).collect::<String>());
-                    let _ = tx_err
-                        .send(BuildProgress {
-                            progress: progress_pct,
-                            phase_index,
-                            label: label_err.clone(),
-                            log: Some(entry.clone()),
-                        })
-                        .await;
-                    if collected.len() >= MAX_CAPTURED_LINES {
-                        collected.pop_front();
-                    }
-                    collected.push_back(entry);
-                }
-            }
-        }
-        collected
-    });
+    let reader = BuildOutputReader::new(
+        BuildProgress {
+            progress: progress_pct,
+            phase_index,
+            label: stage_label.to_string(),
+            // Only the phase markers tell how a build goes
+            indeterminate: phase_index == BUILDING_PHASE,
+            log: None,
+        },
+        progress_tx.clone(),
+    );
+    let out_task = tokio::spawn(reader.clone().read(stdout_pipe));
+    let err_task = tokio::spawn(reader.read(stderr_pipe));
 
     let timeout = async {
         match timeout_secs {
@@ -468,6 +423,13 @@ async fn execute_logged_command(
             .iter()
             .rev()
             .find(|l| l.level == "error")
+            .or_else(|| {
+                // Not a clear error, but better than the last line
+                err_logs.iter().rev().find(|l| {
+                    let msg = l.msg.to_ascii_lowercase();
+                    msg.contains("error") || msg.contains("fatal")
+                })
+            })
             .or_else(|| err_logs.back())
             .map(|l| l.msg.clone())
             .unwrap_or_else(|| format!("exit status: {}", status));
@@ -835,7 +797,8 @@ impl BuildRunner for LocalSubprocessRunner {
             .send(BuildProgress {
                 progress: 15,
                 phase_index: 2,
-                label: "Preparando entorno...".to_string(),
+                label: "Preparing environment...".to_string(),
+                indeterminate: false,
                 log: Some(init_log),
             })
             .await;
@@ -847,6 +810,7 @@ impl BuildRunner for LocalSubprocessRunner {
                         progress: 25,
                         phase_index: 2,
                         label: "Updating repository (incremental cache)...".to_string(),
+                        indeterminate: false,
                         log: Some(JobLog::now(
                             "info",
                             format!(
@@ -916,6 +880,7 @@ impl BuildRunner for LocalSubprocessRunner {
                         progress: 25,
                         phase_index: 2,
                         label: "Cloning repository...".to_string(),
+                        indeterminate: false,
                         log: Some(JobLog::now(
                             "info",
                             format!("[Git] Cloning {}", repo_url),
@@ -989,6 +954,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     progress: 40,
                     phase_index: 3,
                     label: "OpenCode analyzing and building...".to_string(),
+                    indeterminate: true,
                     log: Some(JobLog::now(
                         "info",
                         format!(
@@ -1030,7 +996,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     "--auto".to_string(),
                     "--model".to_string(),
                     model_name.clone(),
-                    agent_prompt.clone(),
+                    format!("{}{}", agent_prompt, PHASE_MARKERS_PROMPT),
                 ];
                 let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "opencode", &args);
                 cmd.current_dir(work_cwd);
@@ -1041,8 +1007,8 @@ impl BuildRunner for LocalSubprocessRunner {
                     &req.cancel,
                     &progress_tx,
                     &mut logs,
-                    65,
-                    3,
+                    40,
+                    BUILDING_PHASE,
                     "OpenCode building...",
                     configured_build_timeout(),
                 )
@@ -1066,6 +1032,7 @@ impl BuildRunner for LocalSubprocessRunner {
                                     phase_index: 3,
                                     label: "Retrying OpenCode with an alternative model..."
                                         .to_string(),
+                                    indeterminate: true,
                                     log: Some(JobLog::now(
                                         "warn",
                                         format!(
@@ -1095,6 +1062,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     progress: 45,
                     phase_index: 3,
                     label: "Building project...".to_string(),
+                    indeterminate: true,
                     log: Some(JobLog::now(
                         "warn",
                         format!(
@@ -1115,8 +1083,8 @@ impl BuildRunner for LocalSubprocessRunner {
                 &req.cancel,
                 &progress_tx,
                 &mut logs,
-                70,
-                3,
+                45,
+                BUILDING_PHASE,
                 "Building project...",
                 configured_build_timeout(),
             )
@@ -1145,6 +1113,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 progress: 92,
                 phase_index: 4,
                 label: "Packaging portable .zip...".to_string(),
+                indeterminate: false,
                 log: Some(ok_log),
             })
             .await;
@@ -1249,8 +1218,8 @@ impl BuildRunner for DockerRunner {
             &req.cancel,
             &progress_tx,
             &mut logs,
-            65,
-            3,
+            40,
+            BUILDING_PHASE,
             "Building in container...",
             configured_build_timeout(),
         )

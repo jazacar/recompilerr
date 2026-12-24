@@ -197,6 +197,8 @@
   "main_game_detail_phase_4": "Packaging",
   "main_game_detail_phase_5": "Ready",
   "main_game_detail_quiet_banner": "Paused during quiet hours — resumes automatically at {{time}}",
+  "main_game_detail_build_elapsed": "Running for {{time}}",
+  "main_game_detail_build_last_activity": "Last output {{time}} ago",
   "main_game_detail_stall_notice": "The build has printed nothing for a long time. Current step: {{step}}. Long compilations can be silent, so the build goes on.",
   "main_game_detail_cancel_build": "Cancel build",
   "main_game_detail_cancel_build_confirm_title": "Cancel the build of {{title}}?",

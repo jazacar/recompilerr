@@ -111,12 +111,15 @@ impl BuildProgressWriter {
             progress: game.progress,
             progress_label: game.progress_label,
             phase_index: game.phase_index,
+            indeterminate: game.build_activity.is_some_and(|a| a.indeterminate),
+            last_activity_at: None,
             stalled_since: None,
             new_logs: Vec::new(),
         })
     }
 
     async fn apply(&mut self, mut update: BuildProgressUpdate) {
+        update.last_activity_at = Some(self.last_event_time.clone());
         let latest = update.clone();
         if let Some(previous) = self.pending.take() {
             let new_logs = std::mem::replace(&mut update.new_logs, previous.new_logs);

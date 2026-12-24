@@ -65,6 +65,7 @@ fn sample_game(status: GameStatus) -> Game {
         phase_index: 0,
         queue_position: None,
         stalled_since: None,
+        build_activity: None,
         has_build: false,
         latest_build_size_bytes: 0,
         latest_build_at: None,
@@ -87,6 +88,8 @@ fn update(progress: u8, line: &str) -> BuildProgressUpdate {
         progress,
         progress_label: Some(format!("Compiling · {}%", progress)),
         phase_index: 3,
+        indeterminate: false,
+        last_activity_at: None,
         stalled_since: None,
         new_logs: vec![JobLog::now("info", line)],
     }

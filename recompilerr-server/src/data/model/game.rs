@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::build_activity::BuildActivity;
 use super::build_artifact::BuildArtifact;
 use super::build_progress_update::BuildProgressUpdate;
 use super::build_strategy::BuildStrategy;
@@ -36,6 +37,9 @@ pub struct Game {
     /// Set while a running build has printed nothing for a long time: when its last output came.
     #[serde(default)]
     pub stalled_since: Option<String>,
+    /// Only while a build is running
+    #[serde(default)]
+    pub build_activity: Option<BuildActivity>,
     pub has_build: bool,
     pub latest_build_size_bytes: u64,
     pub latest_build_at: Option<String>,
@@ -64,6 +68,12 @@ impl Game {
             self.progress_label = update.progress_label.clone();
             self.phase_index = update.phase_index;
             self.stalled_since = update.stalled_since.clone();
+            if let Some(activity) = &mut self.build_activity {
+                activity.indeterminate = update.indeterminate;
+                if let Some(time) = &update.last_activity_at {
+                    activity.last_activity_at = time.clone();
+                }
+            }
         }
         JobLog::append_capped(&mut self.logs, update.new_logs.iter().cloned());
         self.updated_at = Utc::now().to_rfc3339();
@@ -131,6 +141,7 @@ impl Game {
         self.progress_label = None;
         self.queue_position = None;
         self.stalled_since = None;
+        self.build_activity = None;
         if self.has_build {
             self.status = if self.is_build_outdated(enabled) {
                 GameStatus::UpdateAvailable

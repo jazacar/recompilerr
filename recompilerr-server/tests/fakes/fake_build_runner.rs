@@ -60,6 +60,7 @@ impl BuildRunner for FakeBuildRunner {
                 progress: 50,
                 phase_index: 3,
                 label: "Fake compiling · 50%".to_string(),
+                indeterminate: false,
                 log: Some(JobLog::now("info", "[FakeRunner] Compiling half-way")),
             })
             .await;
@@ -70,6 +71,7 @@ impl BuildRunner for FakeBuildRunner {
                     progress: 60,
                     phase_index: 3,
                     label: "Fake compiling · 60%".to_string(),
+                    indeterminate: false,
                     log: Some(JobLog::now("info", format!("output line {}", n))),
                 })
                 .await;

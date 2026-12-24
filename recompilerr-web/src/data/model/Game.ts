@@ -1,3 +1,4 @@
+import type { BuildActivity } from './BuildActivity';
 import type { GameBuildArtifact } from './GameBuildArtifact';
 import type { GameLogEntry } from './GameLogEntry';
 import type { GameOsReady } from './GameOsReady';
@@ -19,6 +20,8 @@ export interface Game {
   phase_index: number;
   /** Time of the last build output, while a running build stays silent for too long */
   stalled_since?: string | null;
+  /** Only while a build is running */
+  build_activity?: BuildActivity | null;
   updated_at: string;
   latest_build_at?: string | null;
   latest_build_size_bytes?: number;

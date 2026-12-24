@@ -9,6 +9,7 @@ use std::time::Duration;
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::build_activity::BuildActivity;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::job_log::{JobLog, MAX_GAME_LOGS};
@@ -355,4 +356,39 @@ async fn a_job_does_not_start_before_its_game_is_saved_as_queued() {
 
     gate.add_permits(1);
     assert_eq!(request.await.unwrap().unwrap().status, GameStatus::Queued);
+}
+
+#[tokio::test]
+async fn a_job_stores_the_activity_of_its_build() {
+    let tmp = TempDir::new().unwrap();
+    for repo in both_repositories(&tmp).await {
+        let mut job = JobGame::new(repo.find_by_id(GAME_ID).await.unwrap().unwrap());
+        job.status = GameStatus::Recompiling;
+        job.build_activity = Some(BuildActivity::starting_now());
+        for activity in [job.build_activity.clone(), None] {
+            job.build_activity = activity.clone();
+            repo.update(GAME_ID, &mut |stored| {
+                job.apply_to(stored);
+                true
+            })
+            .await
+            .unwrap();
+            let read = repo.find_by_id(GAME_ID).await.unwrap().unwrap();
+            assert_eq!(read.build_activity, activity);
+        }
+    }
+}
+
+#[test]
+fn raw_output_does_not_push_out_the_unsaved_steps_of_a_job() {
+    let mut stored = sample_game(GAME_ID);
+    stored.logs = vec![JobLog::now("info", "stored step")];
+    let mut job = JobGame::new(stored.clone());
+    job.log("info", "unsaved step");
+    job.add_logs((0..MAX_GAME_LOGS * 2).map(|n| JobLog::output("info", format!("output {n}"))));
+
+    job.apply_to(&mut stored);
+    assert_eq!(stored.logs.len(), MAX_GAME_LOGS);
+    assert_eq!(lines(&stored)[..2], ["stored step", "unsaved step"]);
+    assert_eq!(lines(&job), lines(&stored));
 }

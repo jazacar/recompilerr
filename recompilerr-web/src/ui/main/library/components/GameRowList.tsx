@@ -35,6 +35,7 @@ export function GameRowList({
   onDelete: (game: Game) => void;
 }) {
   const { t, lang } = useI18n();
+  const hasProgress = game.status === 'recompiling' && !game.build_activity?.indeterminate;
   const isWorking = ['recompiling', 'searching', 'preparing'].includes(game.status);
   const metaLabel = game.latest_build_at
     ? `${game.repo?.version ? `${game.repo.version} · ` : ''}${FormatHelper.formatDateTime(game.latest_build_at, lang)}`
@@ -73,7 +74,7 @@ export function GameRowList({
           <div style={{ maxWidth: '220px', marginTop: '4px' }}>
             <ProgressBar
               value={game.progress}
-              indeterminate={game.status !== 'recompiling'}
+              indeterminate={!hasProgress}
               ariaLabel={game.title}
             />
           </div>

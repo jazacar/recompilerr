@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::config::{ServerConfig, APP_VERSION};
 use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::build_activity::BuildActivity;
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::check_frequency::CheckFrequency;
@@ -1004,6 +1005,7 @@ impl RecompScheduler {
         game.phase_index = 3;
         game.queue_position = None;
         game.stalled_since = None;
+        game.build_activity = Some(BuildActivity::starting_now());
         game.error_diagnosis = None;
         game.log(
             "info",
@@ -1061,13 +1063,17 @@ impl RecompScheduler {
                 let _work = work;
                 let mut writer =
                     BuildProgressWriter::new(game_repo_prog, sse_prog, gid_prog, stall_warning);
+                // Retries and markers can go back to an earlier step, the progress cannot
+                let (mut progress, mut phase_index) = (0, 0);
                 while let Some(ev) = writer.next_event(&mut prog_rx).await {
+                    progress = ev.progress.max(progress);
+                    phase_index = ev.phase_index.max(phase_index);
                     let scaled_progress = if total_targets > 1 {
                         let base = (target_idx as u32 * 100) / total_targets as u32;
                         let span = 100 / total_targets as u32;
-                        (base + (ev.progress as u32 * span) / 100).min(99) as u8
+                        (base + (progress as u32 * span) / 100).min(99) as u8
                     } else {
-                        ev.progress
+                        progress
                     };
                     let label = if total_targets > 1 {
                         format!(
@@ -1084,7 +1090,9 @@ impl RecompScheduler {
                         .record(BuildProgressUpdate {
                             progress: scaled_progress,
                             progress_label: Some(label),
-                            phase_index: ev.phase_index,
+                            phase_index,
+                            indeterminate: ev.indeterminate,
+                            last_activity_at: None,
                             stalled_since: None,
                             new_logs: ev.log.into_iter().collect(),
                         })
@@ -1677,6 +1685,7 @@ fn platform_names(targets: &[TargetOs]) -> String {
 fn show_as_queued(game: &mut Game, pos: u32, paused: bool, resume_time: Option<&str>) {
     game.status = GameStatus::Queued;
     game.stalled_since = None;
+    game.build_activity = None;
     game.progress = 0;
     game.queue_position = Some(pos);
     game.phase_index = 2;
@@ -1709,6 +1718,7 @@ fn show_as_failed(
     }
     game.status = GameStatus::Failed;
     game.stalled_since = None;
+    game.build_activity = None;
     game.progress_label = Some("Build failed".to_string());
     game.queue_position = None;
     game.error_diagnosis = Some(diagnosis);

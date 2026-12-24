@@ -74,6 +74,7 @@ fn sample_game(id: &str) -> Game {
         phase_index: 0,
         queue_position: None,
         stalled_since: None,
+        build_activity: None,
         has_build: false,
         latest_build_size_bytes: 0,
         latest_build_at: None,
@@ -139,6 +140,7 @@ impl BuildRunner for WindowsOnlyRunner {
             progress: 60,
             phase_index: 3,
             label: "Compiling".to_string(),
+            indeterminate: false,
             log: Some(JobLog::now("info", line)),
         };
         let _ = progress_tx.send(progress("second target started")).await;
@@ -641,6 +643,8 @@ async fn test_silent_build_shows_a_warning_until_it_prints_again() {
         progress: 40,
         progress_label: Some("Compiling sample".to_string()),
         phase_index: 3,
+        indeterminate: false,
+        last_activity_at: None,
         stalled_since: None,
         new_logs: vec![JobLog::now("info", line)],
     };
