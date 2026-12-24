@@ -18,6 +18,7 @@ use crate::engine::ai::opencode_provider::OpenCodeProvider;
 use crate::engine::builder::docker_containers::{
     container_label, load_or_create_server_id, remove_leftover_containers,
 };
+use crate::engine::builder::staged_files::{create_staged_dir, list_staged_files};
 use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
 use crate::util::app_logger;
 
@@ -142,11 +143,7 @@ async fn run_simulated_pipeline(
         .work_dir
         .join(&req.game_id)
         .join(format!("staged-{}", req.target_os.as_str()));
-    if staged_dir.exists() {
-        let _ = std::fs::remove_dir_all(&staged_dir);
-    }
-    std::fs::create_dir_all(&staged_dir)
-        .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+    create_staged_dir(&staged_dir)?;
 
     let mut logs = Vec::new();
     let steps = [
@@ -493,7 +490,8 @@ fn work_folders_prompt(staged_dir: &Path) -> String {
         "\n\nWORKING FILES (mandatory):\n\
          - Put EVERYTHING extracted or decrypted from the ROM (NSP/NCA, exefs, romfs, assets) and any copy of the keys in `$RECOMPILERR_TMP_DIR` ({}). Never put it in the repository, `/tmp` or any other folder. It is deleted when the build ends.\n\
          - Put downloaded tools and reusable object files that live outside the repository in `$RECOMPILERR_CACHE_DIR` ({}). It is kept for the next build, so never put game data there.\n\
-         - Any other folder you create outside the repository is deleted.",
+         - Any other folder you create outside the repository is deleted.\n\
+         - Links in `$RECOMPILERR_OUT_DIR` must be relative and lead to files of that same folder. Copy any other file instead of linking it, or the build fails.",
         tmp.display(),
         cache.display()
     )
@@ -554,72 +552,42 @@ fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
     })
 }
 
-fn is_valid_elf64_x86_64(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if meta.len() < 4096 {
-        return false;
-    }
+fn is_valid_windows_exe(mut file: File) -> bool {
+    let mut magic = [0u8; 2];
+    file.metadata().is_ok_and(|meta| meta.len() >= 1024)
+        && file.read_exact(&mut magic).is_ok()
+        && &magic == b"MZ"
+}
+
+fn is_valid_elf64_x86_64(mut file: File) -> bool {
     let mut hdr = [0u8; 20];
-    let Ok(mut f) = File::open(path) else {
-        return false;
-    };
-    if f.read_exact(&mut hdr).is_err() {
+    if !file.metadata().is_ok_and(|meta| meta.len() >= 4096) || file.read_exact(&mut hdr).is_err() {
         return false;
     }
     // ELF magic (\x7fELF), EI_CLASS == 2 (64-bit), e_machine == 0x003E (x86_64, little-endian)
     &hdr[0..4] == b"\x7fELF" && hdr[4] == 2 && hdr[18] == 0x3e && hdr[19] == 0x00
 }
 
-fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> Result<usize, String> {
+pub fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> Result<usize, String> {
     if !staged_dir.exists() {
         return Err("Portable output directory ($RECOMPILERR_OUT_DIR) does not exist.".to_string());
     }
 
-    let mut file_count = 0usize;
+    let staged = list_staged_files(staged_dir)?;
+    let file_count = staged.files.len();
     let mut found_valid_windows_exe = false;
     let mut found_valid_linux_elf = false;
-    let mut stack = vec![staged_dir.to_path_buf()];
 
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.is_file() {
-                file_count += 1;
-                if target_os == TargetOs::Windows {
-                    let is_exe = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("exe"))
-                        .unwrap_or(false);
-                    if is_exe {
-                        if let Ok(meta) = std::fs::metadata(&p) {
-                            if meta.len() >= 1024 {
-                                let mut buf = [0u8; 2];
-                                if let Ok(mut f) = File::open(&p) {
-                                    if f.read_exact(&mut buf).is_ok() && &buf == b"MZ" {
-                                        found_valid_windows_exe = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if target_os.is_linux_based() {
-                    let is_shared_lib = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| n.ends_with(".so") || n.contains(".so."))
-                        .unwrap_or(false);
-                    if !is_shared_lib && is_valid_elf64_x86_64(&p) {
-                        found_valid_linux_elf = true;
-                    }
-                }
+    for file in &staged.files {
+        let name = file.name.rsplit('/').next().unwrap_or_default();
+        if target_os == TargetOs::Windows {
+            if name.to_ascii_lowercase().ends_with(".exe") && is_valid_windows_exe(file.open()?) {
+                found_valid_windows_exe = true;
+            }
+        } else if target_os.is_linux_based() {
+            let is_shared_lib = name.ends_with(".so") || name.contains(".so.");
+            if !is_shared_lib && is_valid_elf64_x86_64(file.open()?) {
+                found_valid_linux_elf = true;
             }
         }
     }
@@ -823,11 +791,7 @@ impl BuildRunner for LocalSubprocessRunner {
         let job_dir = req.work_dir.join(&req.game_id);
         let repo_dir = job_dir.join("repo");
         let staged_dir = job_dir.join(format!("staged-{}", req.target_os.as_str()));
-        if staged_dir.exists() {
-            let _ = std::fs::remove_dir_all(&staged_dir);
-        }
-        std::fs::create_dir_all(&staged_dir)
-            .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+        create_staged_dir(&staged_dir)?;
 
         let mut logs = Vec::new();
         let init_log = JobLog::now(
@@ -1188,11 +1152,7 @@ impl BuildRunner for DockerRunner {
         let job_dir = req.work_dir.join(&req.game_id);
         let staged_sub = format!("staged-{}", req.target_os.as_str());
         let staged_dir = job_dir.join(&staged_sub);
-        if staged_dir.exists() {
-            let _ = std::fs::remove_dir_all(&staged_dir);
-        }
-        std::fs::create_dir_all(&staged_dir)
-            .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+        create_staged_dir(&staged_dir)?;
 
         let build_command = req
             .strategy

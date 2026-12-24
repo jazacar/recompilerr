@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -11,10 +11,9 @@ use zip::{AesMode, CompressionMethod, ZipWriter};
 
 use crate::data::model::game::Game;
 use crate::data::model::target_os::TargetOs;
+use crate::engine::builder::staged_files::list_staged_files;
 use crate::util::app_logger;
 use crate::util::file_storage::sha256_file;
-
-const PORTABLE_SAVES_DIR_NAME: &str = "recompilerr-saves";
 
 #[derive(Debug, Clone)]
 pub struct PackagedArtifact {
@@ -24,6 +23,8 @@ pub struct PackagedArtifact {
     pub file_path: PathBuf,
     pub size_bytes: u64,
     pub sha256: String,
+    /// Entries of the output folder left out, with the reason.
+    pub skipped: Vec<String>,
 }
 
 /// Removes an unfinished archive on any early return. After the final rename there is nothing left
@@ -93,10 +94,20 @@ pub fn package_portable_zip(
     }
 
     let mut wrote_from_staged = false;
+    let mut skipped = Vec::new();
     if let Some(dir) = staged_dir {
-        if dir.exists() && dir.is_dir() {
-            wrote_from_staged = write_dir_recursive(&mut zip, dir, dir, options)?;
+        let staged = list_staged_files(dir)?;
+        for file in &staged.files {
+            let copy_error = |e| format!("zip stream copy error for {:?}: {}", file.name, e);
+            let mut src = file.open()?;
+            let entry_opts =
+                resolve_entry_permissions(&file.name, &mut src, options).map_err(copy_error)?;
+            zip.start_file(file.name.as_str(), entry_opts)
+                .map_err(|e| format!("zip start_file error: {}", e))?;
+            std::io::copy(&mut src, &mut zip).map_err(copy_error)?;
         }
+        wrote_from_staged = !staged.files.is_empty();
+        skipped = staged.skipped;
     }
 
     if !wrote_from_staged {
@@ -208,91 +219,44 @@ pub fn package_portable_zip(
         file_path,
         size_bytes: meta.len(),
         sha256,
+        skipped,
     })
 }
 
-fn write_dir_recursive<'a>(
-    zip: &mut ZipWriter<File>,
-    root: &Path,
-    current: &Path,
-    options: FileOptions<'a, 'a, ()>,
-) -> Result<bool, String> {
-    let mut wrote_any = false;
-    let entries = std::fs::read_dir(current)
-        .map_err(|e| format!("failed to read staged dir {:?}: {}", current, e))?;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry
-            .file_name()
-            .to_str()
-            .map(|name| name.eq_ignore_ascii_case(PORTABLE_SAVES_DIR_NAME))
-            .unwrap_or(false)
-        {
-            // Never package user save files inside the portable archive so extracting
-            // a newer build over an existing game folder never overwrites saves.
-            continue;
-        }
-        if path.is_dir() {
-            if write_dir_recursive(zip, root, &path, options)? {
-                wrote_any = true;
-            }
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let entry_opts = resolve_entry_permissions(&path, options);
-            zip.start_file(rel, entry_opts)
-                .map_err(|e| format!("zip start_file error: {}", e))?;
-            let mut src = File::open(&path)
-                .map_err(|e| format!("failed to open staged file {:?}: {}", path, e))?;
-            std::io::copy(&mut src, zip)
-                .map_err(|e| format!("zip stream copy error for {:?}: {}", path, e))?;
-            wrote_any = true;
-        }
-    }
-    Ok(wrote_any)
-}
-
-fn is_elf_or_script(path: &Path) -> bool {
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        if ext.eq_ignore_ascii_case("sh")
-            || ext.eq_ignore_ascii_case("appimage")
-            || ext.eq_ignore_ascii_case("command")
-        {
-            return true;
-        }
+fn is_elf_or_script(name: &str, file: &mut File) -> std::io::Result<bool> {
+    let extension = Path::new(name).extension().and_then(|e| e.to_str());
+    if extension.is_some_and(|ext| {
+        ["sh", "appimage", "command"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    }) {
+        return Ok(true);
     }
     let mut magic = [0u8; 4];
-    if let Ok(mut f) = File::open(path) {
-        if f.read_exact(&mut magic).is_ok() {
-            return &magic == b"\x7fELF" || &magic[..2] == b"#!";
-        }
-    }
-    false
+    let read = file.read_exact(&mut magic);
+    file.rewind()?;
+    Ok(read.is_ok() && (&magic == b"\x7fELF" || &magic[..2] == b"#!"))
 }
 
 fn resolve_entry_permissions<'a>(
-    path: &Path,
+    name: &str,
+    file: &mut File,
     base: FileOptions<'a, 'a, ()>,
-) -> FileOptions<'a, 'a, ()> {
+) -> std::io::Result<FileOptions<'a, 'a, ()>> {
+    let executable = is_elf_or_script(name, file)?;
     #[cfg(unix)]
     {
-        if let Ok(meta) = std::fs::metadata(path) {
-            let mode = meta.permissions().mode() & 0o777;
-            if mode & 0o111 != 0 || is_elf_or_script(path) {
-                return base.unix_permissions(mode | 0o755);
-            }
-            if mode != 0 {
-                return base.unix_permissions(mode);
-            }
+        let mode = file.metadata()?.permissions().mode() & 0o777;
+        if mode & 0o111 != 0 || executable {
+            return Ok(base.unix_permissions(mode | 0o755));
+        }
+        if mode != 0 {
+            return Ok(base.unix_permissions(mode));
         }
     }
-    if is_elf_or_script(path) {
+    Ok(if executable {
         base.unix_permissions(0o755)
     } else {
         base
-    }
+    })
 }

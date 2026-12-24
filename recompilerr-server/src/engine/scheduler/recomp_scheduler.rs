@@ -1087,7 +1087,7 @@ impl RecompScheduler {
             let use_cloud_primary = settings.cloud.storage_backend == StorageBackendMode::Cloud
                 && settings.cloud.connected;
 
-            let (final_file_name, final_file_path, final_size_bytes, final_sha256) =
+            let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
                 if use_cloud_primary {
                     let Some(zip_pw) = settings
                         .cloud
@@ -1216,6 +1216,7 @@ impl RecompScheduler {
                         format_cloud_uri(provider_id, &uploaded.file_id),
                         packaged.size_bytes,
                         packaged.sha256,
+                        packaged.skipped,
                     )
                 } else {
                     let packaged = match package_portable_zip(
@@ -1244,8 +1245,25 @@ impl RecompScheduler {
                         packaged.file_path.to_string_lossy().to_string(),
                         packaged.size_bytes,
                         packaged.sha256,
+                        packaged.skipped,
                     )
                 };
+
+            if !skipped.is_empty() {
+                const SHOWN: usize = 10;
+                let mut list = skipped[..skipped.len().min(SHOWN)].join("; ");
+                if skipped.len() > SHOWN {
+                    list.push_str(&format!("; and {} more", skipped.len() - SHOWN));
+                }
+                game.logs.push(JobLog::now(
+                    "warn",
+                    format!(
+                        "[Packager/{}] Left out of the package: {}.",
+                        target_os.short_label(),
+                        list
+                    ),
+                ));
+            }
 
             let now_iso = Utc::now().to_rfc3339();
             let artifact = BuildArtifact {

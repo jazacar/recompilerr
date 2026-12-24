@@ -33,6 +33,9 @@ utoipa = { version = "6", features = ["axum_extras", "chrono"] }
 bytes = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 http-body-util = "0.1"

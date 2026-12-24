@@ -468,7 +468,7 @@ fn is_file(entry: &Entry) -> bool {
 }
 
 /// Removes a file, a folder, or a symlink without touching its target.
-fn remove_path(path: &Path) -> Result<(), String> {
+pub(super) fn remove_path(path: &Path) -> Result<(), String> {
     let result = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => remove_tree(path),
         Ok(_) => std::fs::remove_file(path),
