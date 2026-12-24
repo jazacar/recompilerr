@@ -66,6 +66,40 @@ impl Game {
         self
     }
 
+    /// True if the project has a newer commit than the current build, or than the newest one if
+    /// none is marked as current.
+    pub fn is_build_outdated(&self) -> bool {
+        let build = self
+            .builds
+            .iter()
+            .max_by(|a, b| (a.is_current, &a.created_at).cmp(&(b.is_current, &b.created_at)));
+        match (build, &self.repo) {
+            (Some(build), Some(repo)) => {
+                self.has_build && !is_same_commit(&build.commit_hash, &repo.commit_hash)
+            }
+            _ => false,
+        }
+    }
+
+    /// Sets the stable status that matches the game's data, for when no job is behind it.
+    pub fn settle_status(&mut self) {
+        self.progress_label = None;
+        self.queue_position = None;
+        if self.has_build {
+            self.status = if self.is_build_outdated() {
+                GameStatus::UpdateAvailable
+            } else {
+                GameStatus::Ready
+            };
+            self.progress = 100;
+            self.phase_index = 5;
+        } else {
+            self.status = GameStatus::Uncompiled;
+            self.progress = 0;
+            self.phase_index = if self.repo.is_some() { 2 } else { 0 };
+        }
+    }
+
     pub fn compute_initials(title: &str) -> String {
         let words: Vec<&str> = title
             .split(|c: char| !c.is_alphanumeric())
@@ -104,4 +138,13 @@ impl Game {
             trimmed
         }
     }
+}
+
+/// Providers return short or full hashes for the same commit. An empty `new` is unknown, not new.
+pub fn is_same_commit(old: &str, new: &str) -> bool {
+    const MIN_SHORT_HASH: usize = 7;
+    old == new
+        || new.is_empty()
+        || (old.len().min(new.len()) >= MIN_SHORT_HASH
+            && (old.starts_with(new) || new.starts_with(old)))
 }

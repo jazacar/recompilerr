@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use chrono::Utc;
 use recompilerr_server::data::model::build_strategy::BuildStrategy;
@@ -8,19 +10,42 @@ use recompilerr_server::data::model::opencode_local_stats::OpenCodeLocalStats;
 use recompilerr_server::data::model::opencode_quota_window::OpenCodeQuotaWindow;
 use recompilerr_server::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use recompilerr_server::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
+use tokio::sync::Semaphore;
 
+#[derive(Default)]
 pub struct FakeAiProvider {
     pub should_find: bool,
+    pub should_fail: bool,
+    /// When set, each discovery waits for one permit.
+    pub gate: Option<Arc<Semaphore>>,
 }
 
 #[allow(dead_code)]
 impl FakeAiProvider {
     pub fn found() -> Self {
-        Self { should_find: true }
+        Self {
+            should_find: true,
+            ..Default::default()
+        }
     }
 
     pub fn not_found() -> Self {
-        Self { should_find: false }
+        Self::default()
+    }
+
+    pub fn failing() -> Self {
+        Self {
+            should_fail: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn found_when_released(gate: Arc<Semaphore>) -> Self {
+        Self {
+            should_find: true,
+            gate: Some(gate),
+            ..Default::default()
+        }
     }
 }
 
@@ -103,6 +128,12 @@ impl AiProvider for FakeAiProvider {
         _github_token: Option<&str>,
         _simulate: bool,
     ) -> Result<DiscoveryResult, String> {
+        if let Some(gate) = &self.gate {
+            gate.acquire().await.map_err(|e| e.to_string())?.forget();
+        }
+        if self.should_fail {
+            return Err("fake provider is down".to_string());
+        }
         if !self.should_find {
             return Ok(DiscoveryResult {
                 found: false,

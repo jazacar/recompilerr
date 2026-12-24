@@ -383,7 +383,7 @@
   "main_settings_consoles_os_linux_title": "Linux x86_64 (Portable)",
   "main_settings_consoles_os_linux_desc": "Generic native x86-64 build with bundled .so libraries and runnable .sh launcher for any Linux distro.",
   "main_settings_consoles_os_steamdeck_title": "Steam Deck (SteamOS · Zen 2)",
-  "main_settings_consoles_os_steamdeck_desc": "Optimized for Steam Deck AMD Zen 2 APU (-march=znver2), Vulkan RADV, Gamescope 1280×800 and ready to add to Steam.",
+  "main_settings_consoles_os_steamdeck_desc": "Built with each project's recommended settings for Steam Deck, Vulkan RADV, Gamescope 1280×800 and ready to add to Steam.",
   "main_settings_consoles_os_min_one": "At least one target operating system must remain enabled.",
   "main_settings_consoles_os_toast_saved": "Target operating systems updated",
   "main_settings_consoles_os_macos_title": "macOS (Apple Silicon .app)",

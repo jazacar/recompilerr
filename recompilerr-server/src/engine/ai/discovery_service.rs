@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex, MutexGuard};
 
 use crate::config::ServerConfig;
 use crate::data::model::game::Game;
@@ -13,12 +16,48 @@ use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::AiProvider;
 use crate::util::app_logger;
 
+const RESTORE_ATTEMPTS: u32 = 5;
+
+/// What the caller does with a game once discovery has found its project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryFollowUp {
+    /// Nothing: the game ends in a stable status.
+    None,
+    /// Build it.
+    Build,
+    /// Build it only if it already has a build and the project has a newer commit.
+    BuildIfUpdated,
+    /// Nothing to queue: a running build job asked for the project and goes on by itself.
+    ContinueJob,
+}
+
+/// A discovery that `begin` started and `finish` has to end.
+#[derive(Debug)]
+pub struct DiscoveryRun {
+    id: u64,
+    previous: Game,
+    follow_up: DiscoveryFollowUp,
+}
+
+/// The discovery that owns the status of each game, by game id.
+pub type DiscoveryOwners = HashMap<String, u64>;
+
+#[derive(Debug, Clone)]
+pub struct DiscoveryOutcome {
+    pub game: Game,
+    pub found: bool,
+    /// The game waits in `preparing` for the caller to queue its build.
+    pub build_requested: bool,
+}
+
 pub struct DiscoveryService {
     config: Arc<ServerConfig>,
     game_repo: Arc<dyn GameRepository>,
     settings_repo: Arc<dyn SettingsRepository>,
     ai_provider: Arc<dyn AiProvider>,
     sse_tx: broadcast::Sender<SseEvent>,
+    owners: Mutex<DiscoveryOwners>,
+    next_run_id: AtomicU64,
 }
 
 impl DiscoveryService {
@@ -35,27 +74,56 @@ impl DiscoveryService {
             settings_repo,
             ai_provider,
             sse_tx,
+            owners: Mutex::new(HashMap::new()),
+            next_run_id: AtomicU64::new(1),
         }
     }
 
-    pub async fn run_discovery(&self, game_id: &str) -> Result<(Game, bool), String> {
-        let mut game = self
+    /// Hold it to read a game and save a new status, so that no discovery does the same in between.
+    /// Removing the game from it takes the status away from the discovery that is running.
+    pub async fn lock_owners(&self) -> MutexGuard<'_, DiscoveryOwners> {
+        self.owners.lock().await
+    }
+
+    pub async fn run_discovery(
+        &self,
+        game_id: &str,
+        follow_up: DiscoveryFollowUp,
+    ) -> Result<DiscoveryOutcome, String> {
+        match self.begin(game_id, follow_up).await? {
+            (_, Some(run)) => self.finish(run).await,
+            (game, None) => Ok(DiscoveryOutcome {
+                game,
+                found: false,
+                build_requested: false,
+            }),
+        }
+    }
+
+    /// Marks the game as `searching` and returns it. If a job or another discovery is working on
+    /// it, returns it unchanged and without a run, unless it is that job who asks.
+    pub async fn begin(
+        &self,
+        game_id: &str,
+        follow_up: DiscoveryFollowUp,
+    ) -> Result<(Game, Option<DiscoveryRun>), String> {
+        let mut owners = self.owners.lock().await;
+        let previous = self
             .game_repo
             .find_by_id(game_id)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("game {} not found", game_id))?;
+        if previous.status.is_working() && follow_up != DiscoveryFollowUp::ContinueJob {
+            return Ok((previous, None));
+        }
 
-        let settings = self
-            .settings_repo
-            .get_settings()
-            .await
-            .map_err(|e| e.to_string())?;
-
+        let mut game = previous.clone();
         game.status = GameStatus::Searching;
         game.progress = 15;
         game.progress_label = Some("Searching projects...".to_string());
         game.phase_index = 1;
+        game.queue_position = None;
         game.error_diagnosis = None;
         game.updated_at = Utc::now().to_rfc3339();
         game.logs.push(JobLog::now(
@@ -70,6 +138,43 @@ impl DiscoveryService {
 
         let saved = self.game_repo.upsert(&game).await.map_err(|e| e.to_string())?;
         let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(saved.clone())));
+        let id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+        owners.insert(game_id.to_string(), id);
+        let run = DiscoveryRun {
+            id,
+            previous,
+            follow_up,
+        };
+        Ok((saved, Some(run)))
+    }
+
+    /// Runs the discovery started by `begin`. If it fails, the game goes back to how it was.
+    pub async fn finish(&self, run: DiscoveryRun) -> Result<DiscoveryOutcome, String> {
+        let result = self.discover(&run).await;
+        if let Err(err) = &result {
+            self.restore(&run, err).await;
+        }
+        let mut owners = self.owners.lock().await;
+        if owners.get(&run.previous.id) == Some(&run.id) {
+            owners.remove(&run.previous.id);
+        }
+        result
+    }
+
+    async fn discover(&self, run: &DiscoveryRun) -> Result<DiscoveryOutcome, String> {
+        let game_id = run.previous.id.as_str();
+        let game = self
+            .game_repo
+            .find_by_id(game_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("game {} not found", game_id))?;
+
+        let settings = self
+            .settings_repo
+            .get_settings()
+            .await
+            .map_err(|e| e.to_string())?;
 
         let effective_model = if settings.opencode_model.trim().is_empty() {
             self.config.opencode_model.as_str()
@@ -80,7 +185,7 @@ impl DiscoveryService {
         let discovery = self
             .ai_provider
             .discover_project(
-                &saved,
+                &game,
                 settings.opencode_token_raw.as_deref(),
                 Some(effective_model),
                 settings.github_token_raw.as_deref(),
@@ -88,21 +193,18 @@ impl DiscoveryService {
             )
             .await?;
 
+        let owners = self.owners.lock().await;
         let mut updated = self
             .game_repo
             .find_by_id(game_id)
             .await
             .map_err(|e| e.to_string())?
-            .unwrap_or(saved);
+            .ok_or_else(|| format!("game {} not found", game_id))?;
 
         updated.logs.extend(discovery.logs);
         updated.updated_at = Utc::now().to_rfc3339();
 
         if discovery.found {
-            let had_prev_build = updated.has_build;
-            let prev_commit = updated.repo.as_ref().map(|r| r.commit_hash.clone());
-            let new_commit = discovery.repo.as_ref().map(|r| r.commit_hash.clone());
-
             updated.repo = discovery.repo;
             updated.strategy = discovery.strategy;
             if !discovery.improvements.is_empty() {
@@ -110,29 +212,40 @@ impl DiscoveryService {
             }
             updated.update_summary = discovery.update_summary;
 
-            if had_prev_build && prev_commit != new_commit && !settings.auto_recompile {
-                updated.status = GameStatus::UpdateAvailable;
-                updated.progress = 100;
-                updated.progress_label = None;
-                updated.phase_index = 5;
-            } else {
+            let will_build = match run.follow_up {
+                DiscoveryFollowUp::None => false,
+                DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,
+                DiscoveryFollowUp::BuildIfUpdated => updated.is_build_outdated(),
+            };
+            if will_build {
                 updated.status = GameStatus::Preparing;
                 updated.progress = 30;
                 updated.progress_label = Some("Analyzing build recipe...".to_string());
                 updated.phase_index = 2;
+            } else {
+                updated.settle_status();
             }
         } else {
-            updated.status = if updated.has_build {
-                GameStatus::Ready
-            } else {
-                GameStatus::NoProjectFound
-            };
-            updated.progress = if updated.has_build { 100 } else { 0 };
-            updated.progress_label = None;
-            updated.phase_index = if updated.has_build { 5 } else { 1 };
+            updated.settle_status();
+            if !updated.has_build {
+                updated.status = GameStatus::NoProjectFound;
+                updated.phase_index = 1;
+            }
+            if let Some(repo) = updated.repo.as_mut() {
+                repo.last_check_at = Some(updated.updated_at.clone());
+            }
             if !discovery.improvements.is_empty() {
                 updated.improvements = discovery.improvements;
             }
+        }
+
+        // A job was queued meanwhile, and it may even have ended: the game is not ours to change
+        if owners.get(game_id) != Some(&run.id) {
+            return Ok(DiscoveryOutcome {
+                game: updated,
+                found: discovery.found,
+                build_requested: false,
+            });
         }
 
         let final_game = self
@@ -154,6 +267,79 @@ impl DiscoveryService {
             ),
         );
 
-        Ok((final_game, discovery.found))
+        let build_requested = final_game.status == GameStatus::Preparing
+            && run.follow_up != DiscoveryFollowUp::ContinueJob;
+        Ok(DiscoveryOutcome {
+            game: final_game,
+            found: discovery.found,
+            build_requested,
+        })
+    }
+
+    async fn restore(&self, run: &DiscoveryRun, err: &str) {
+        let previous = &run.previous;
+        self.change_status(&previous.id, Some(run.id), |game| {
+            game.status = previous.status;
+            game.progress = previous.progress;
+            game.progress_label = previous.progress_label.clone();
+            game.phase_index = previous.phase_index;
+            game.queue_position = previous.queue_position;
+            game.error_diagnosis = previous.error_diagnosis.clone();
+            game.logs.push(JobLog::now(
+                "error",
+                format!("[Discovery] Search failed: {}", err),
+            ));
+            true
+        })
+        .await;
+    }
+
+    /// Takes a game out of a working status that no job will finish. `change` returns false to
+    /// leave the game as it is. A busy database is retried, or the game would stay stuck.
+    pub async fn release_status(&self, game_id: &str, change: impl Fn(&mut Game) -> bool) {
+        self.change_status(game_id, None, change).await;
+    }
+
+    /// With `only_if_owner`, does nothing once that discovery no longer owns the status.
+    async fn change_status(
+        &self,
+        game_id: &str,
+        only_if_owner: Option<u64>,
+        change: impl Fn(&mut Game) -> bool,
+    ) {
+        for attempt in 1..=RESTORE_ATTEMPTS {
+            let owners = self.owners.lock().await;
+            if only_if_owner.is_some() && owners.get(game_id).copied() != only_if_owner {
+                return;
+            }
+            let error = match self.game_repo.find_by_id(game_id).await {
+                Ok(None) => return,
+                Ok(Some(mut game)) => {
+                    if !change(&mut game) {
+                        return;
+                    }
+                    game.updated_at = Utc::now().to_rfc3339();
+                    match self.game_repo.upsert(&game).await {
+                        Ok(saved) => {
+                            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(saved)));
+                            return;
+                        }
+                        Err(e) => e,
+                    }
+                }
+                Err(e) => e,
+            };
+            drop(owners);
+            app_logger::error(
+                "DiscoveryService::release_status",
+                &format!(
+                    "attempt {}/{} failed for game={}: {}",
+                    attempt, RESTORE_ATTEMPTS, game_id, error
+                ),
+            );
+            if attempt < RESTORE_ATTEMPTS {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
     }
 }
