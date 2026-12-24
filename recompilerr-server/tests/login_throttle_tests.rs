@@ -23,17 +23,19 @@ use recompilerr_server::util::password_worker::PasswordWorker;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 use fakes::fake_clock::FakeClock;
 use fakes::fake_host_resolver::FakeHostResolver;
 
-const PASSWORD: &str = "AdminPassword123!";
 const PROXY: &str = "172.18.0.3";
 const ALICE: &str = "192.168.1.10";
 const BOB: &str = "192.168.1.11";
 
 struct Server {
     app: Router,
+    /// Password of `admin`
+    password: String,
     clock: Arc<FakeClock>,
     _tmp: TempDir,
 }
@@ -42,6 +44,10 @@ struct Reply {
     status: StatusCode,
     retry_after: Option<u64>,
     body: Value,
+}
+
+fn random_password() -> String {
+    Uuid::new_v4().to_string()
 }
 
 fn ip(text: &str) -> IpAddr {
@@ -70,8 +76,8 @@ async fn server() -> Server {
     state.login_throttle = Arc::new(LoginThrottle::new(LoginLimits::default(), clock.clone()));
     state.trusted_proxies = Arc::new(proxies("recompilerr-web", PROXY, &clock).0);
     let app = build_router(state);
-    let server = Server { app, clock, _tmp: tmp };
-    let body = json!({ "username": "admin", "password": PASSWORD });
+    let server = Server { app, password: random_password(), clock, _tmp: tmp };
+    let body = json!({ "username": "admin", "password": server.password });
     let setup = server.post("/api/v1/auth/setup", ALICE, None, body).await;
     assert_eq!(setup.status, StatusCode::CREATED);
     server
@@ -103,7 +109,7 @@ impl Server {
 
     async fn fail(&self, peer: &str, username: &str, times: usize) {
         for _ in 0..times {
-            let reply = self.login(peer, None, username, "wrong").await;
+            let reply = self.login(peer, None, username, &random_password()).await;
             assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
         }
     }
@@ -115,18 +121,18 @@ async fn test_repeated_failures_get_429_until_the_delay_expires() {
     server.fail(ALICE, "admin", 5).await;
 
     // Not even the right password is checked
-    let reply = server.login(ALICE, None, "admin", PASSWORD).await;
+    let reply = server.login(ALICE, None, "admin", &server.password).await;
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(reply.retry_after, Some(5));
     assert_eq!(reply.body["code"], "too_many_login_attempts");
     assert!(reply.body["error"].as_str().unwrap().contains("5 seconds"));
 
     server.clock.advance(Duration::from_millis(4500));
-    let reply = server.login(ALICE, None, "admin", PASSWORD).await;
+    let reply = server.login(ALICE, None, "admin", &server.password).await;
     assert_eq!((reply.status, reply.retry_after), (StatusCode::TOO_MANY_REQUESTS, Some(1)));
 
     server.clock.advance(Duration::from_millis(500));
-    assert_eq!(server.login(ALICE, None, "admin", PASSWORD).await.status, StatusCode::OK);
+    assert_eq!(server.login(ALICE, None, "admin", &server.password).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -134,10 +140,10 @@ async fn test_failures_do_not_block_the_same_user_from_another_address() {
     let server = server().await;
     server.fail(ALICE, "admin", 5).await;
     assert_eq!(
-        server.login(ALICE, None, "admin", PASSWORD).await.status,
+        server.login(ALICE, None, "admin", &server.password).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(server.login(BOB, None, "admin", PASSWORD).await.status, StatusCode::OK);
+    assert_eq!(server.login(BOB, None, "admin", &server.password).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -145,7 +151,7 @@ async fn test_successful_login_resets_the_counter() {
     let server = server().await;
     for _ in 0..2 {
         server.fail(ALICE, "admin", 4).await;
-        assert_eq!(server.login(ALICE, None, "admin", PASSWORD).await.status, StatusCode::OK);
+        assert_eq!(server.login(ALICE, None, "admin", &server.password).await.status, StatusCode::OK);
     }
 }
 
@@ -154,10 +160,10 @@ async fn test_forged_real_ip_does_not_bypass_the_limit() {
     let server = server().await;
     for n in 0..5 {
         let forged = format!("10.0.0.{}", n);
-        let reply = server.login(ALICE, Some(&forged), "admin", "wrong").await;
+        let reply = server.login(ALICE, Some(&forged), "admin", &random_password()).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     }
-    let reply = server.login(ALICE, Some("10.0.0.99"), "admin", "wrong").await;
+    let reply = server.login(ALICE, Some("10.0.0.99"), "admin", &random_password()).await;
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -165,11 +171,11 @@ async fn test_forged_real_ip_does_not_bypass_the_limit() {
 async fn test_users_behind_the_trusted_proxy_have_separate_limits() {
     let server = server().await;
     for _ in 0..5 {
-        server.login(PROXY, Some(ALICE), "admin", "wrong").await;
+        server.login(PROXY, Some(ALICE), "admin", &random_password()).await;
     }
-    let alice = server.login(PROXY, Some(ALICE), "admin", PASSWORD).await;
+    let alice = server.login(PROXY, Some(ALICE), "admin", &server.password).await;
     assert_eq!(alice.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(server.login(PROXY, Some(BOB), "admin", PASSWORD).await.status, StatusCode::OK);
+    assert_eq!(server.login(PROXY, Some(BOB), "admin", &server.password).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -180,7 +186,7 @@ async fn test_responses_are_the_same_for_unknown_usernames_and_all_spellings() {
     for names in [["admin", " ADMIN ", "Admin", "admin\0a", "admin", "aDmin"], ["nobody"; 6]] {
         let mut statuses = Vec::new();
         for name in names {
-            let reply = server.login(ALICE, None, name, "wrong").await;
+            let reply = server.login(ALICE, None, name, &random_password()).await;
             statuses.push((reply.status, reply.retry_after, reply.body));
         }
         assert_eq!(statuses[5].0, StatusCode::TOO_MANY_REQUESTS);
@@ -192,7 +198,8 @@ async fn test_responses_are_the_same_for_unknown_usernames_and_all_spellings() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_parallel_burst_does_not_pass_the_limit() {
     let server = server().await;
-    let burst = (0..30).map(|_| server.login(ALICE, None, "admin", "wrong"));
+    let wrong = random_password();
+    let burst = (0..30).map(|_| server.login(ALICE, None, "admin", &wrong));
     let replies = futures::future::join_all(burst).await;
     let checked = replies.iter().filter(|r| r.status == StatusCode::UNAUTHORIZED).count();
     assert_eq!(checked, 5);
@@ -420,9 +427,9 @@ fn test_trusted_proxy_list() {
 #[tokio::test]
 async fn test_password_worker_checks_known_and_unknown_users() {
     let worker = PasswordWorker::new();
-    let hash = worker.hash(PASSWORD.to_string()).await.unwrap();
-    let verify = |password: &str, hash: Option<String>| worker.verify(password.to_string(), hash);
-    assert!(verify(PASSWORD, Some(hash.clone())).await.unwrap());
-    assert!(!verify("wrong", Some(hash)).await.unwrap());
-    assert!(!verify(PASSWORD, None).await.unwrap());
+    let password = random_password();
+    let hash = worker.hash(password.clone()).await.unwrap();
+    assert!(worker.verify(password.clone(), Some(hash.clone())).await.unwrap());
+    assert!(!worker.verify(random_password(), Some(hash)).await.unwrap());
+    assert!(!worker.verify(password, None).await.unwrap());
 }
