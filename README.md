@@ -70,8 +70,8 @@ Built for homelabs, self-hosters, and open-source game preservation enthusiasts,
 | Platform | Status | Compilation & Packaging Details |
 | :--- | :---: | :--- |
 | **Windows x64** | Active | Cross-compiled via `mingw-w64` & `x86_64-pc-windows-gnu`; portable `.zip` with double-click `.exe` and `recompilerr-saves/` isolation |
-| **Linux x86_64** | Active | Native `-O3 -march=x86-64` build with bundled `.so` libraries (`patchelf` `$ORIGIN/lib`) and executable `.sh` launcher |
-| **Steam Deck (SteamOS · Zen 2)** | Active | Tuned `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2`, Vulkan RADV + Gamescope 1280×800, `-SteamDeck.sh` launcher ready for *Add to Steam* |
+| **Linux x86_64** | Active | Native build with the project's own compiler flags, bundled `.so` libraries (`patchelf` `$ORIGIN/lib`) and executable `.sh` launcher |
+| **Steam Deck (SteamOS · Zen 2)** | Active | The project's own Steam Deck or Linux build, tuned for Zen 2 only when compatible with its flags; Vulkan RADV + Gamescope 1280×800, `-SteamDeck.sh` launcher ready for *Add to Steam* |
 | **macOS Apple Silicon** | Planned | Native ARM64 `.app` bundle targeting Metal / MoltenVK |
 
 ### Console Adapters (`ConsoleAdapter`)

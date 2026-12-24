@@ -1,0 +1,114 @@
+//! Builds must follow the project's own compiler flags on every platform.
+
+use std::path::Path;
+
+use recompilerr_server::data::model::target_os::TargetOs;
+use recompilerr_server::engine::builder::build_runner::{
+    apply_build_env, build_opencode_target_prompt, detect_deterministic_fallback_command,
+    BuildRequest,
+};
+use tempfile::TempDir;
+use tokio::process::Command;
+
+const TARGETS: [TargetOs; 4] =
+    [TargetOs::Windows, TargetOs::Linux, TargetOs::Steamdeck, TargetOs::Macos];
+
+const NATIVE_CPU_FLAGS: &str =
+    "f the project uses `-march=native` or `target-cpu=native`, replace only that flag";
+const OPTIONAL_ZEN2_FLAGS: &str = "You may add `-march=znver2 -mtune=znver2` (Rust: `-C target-cpu=znver2`) to the project's flags, but only if that does not conflict";
+
+fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
+    BuildRequest {
+        game_id: "sample-game".to_string(),
+        game_title: "Sample Game".to_string(),
+        title_id: "0100000000010000".to_string(),
+        repo_url: None,
+        commit_hash: "abc1234".to_string(),
+        version: "v1.0.0".to_string(),
+        strategy: None,
+        rom_path: None,
+        keys_dir: None,
+        work_dir: work_dir.to_path_buf(),
+        opencode_home: work_dir.join("opencode"),
+        opencode_token: None,
+        opencode_model: "sample/model".to_string(),
+        target_os,
+        cpu_cores: 2,
+        simulate: false,
+    }
+}
+
+fn assert_no_forced_flags(context: &str, text: &str) {
+    for flag in ["-O1", "-O2", "-O3", "-Ofast", "-flto", "-march", "-mtune", "target-cpu", "FLAGS="] {
+        assert!(!text.contains(flag), "{} contains {}: {}", context, flag, text);
+    }
+}
+
+#[test]
+fn test_prompts_follow_the_flags_of_the_project() {
+    let tmp = TempDir::new().unwrap();
+    for target in TARGETS {
+        let prompt =
+            build_opencode_target_prompt(&request(target, tmp.path()), "rom.zip", "keys", tmp.path());
+        assert!(prompt.contains("Follow the project's own build recommendations"), "{:?}", target);
+        assert!(prompt.contains("no LTO unless the project uses it"), "{:?}", target);
+        assert!(prompt.contains("ONLY for a single file that fails to compile or takes too long"));
+        assert!(prompt.contains("BUILD_FLAGS_CHANGED:") && prompt.contains("<reason>"));
+        for forced in ["enable LTO", "-fomit-frame-pointer", "{flags_rule}"] {
+            assert!(!prompt.contains(forced), "{:?} contains {}", target, forced);
+        }
+
+        // CPU flags may only appear in these conditional sentences
+        let conditional: &[&str] = match target {
+            TargetOs::Linux => &[NATIVE_CPU_FLAGS],
+            TargetOs::Steamdeck => &[OPTIONAL_ZEN2_FLAGS, NATIVE_CPU_FLAGS],
+            _ => &[],
+        };
+        let mut rest = prompt;
+        for sentence in conditional {
+            assert!(rest.contains(sentence), "{:?} lacks: {}", target, sentence);
+            rest = rest.replacen(sentence, "", 1);
+        }
+        assert_no_forced_flags(&format!("{:?} prompt", target), &rest);
+    }
+
+    let deck = build_opencode_target_prompt(
+        &request(TargetOs::Steamdeck, tmp.path()),
+        "rom.zip",
+        "keys",
+        tmp.path(),
+    );
+    assert!(deck.contains("Otherwise use its normal Linux build"));
+}
+
+#[test]
+fn test_build_environment_sets_no_compiler_flags() {
+    let tmp = TempDir::new().unwrap();
+    for target in TARGETS {
+        let mut cmd = Command::new("true");
+        apply_build_env(&mut cmd, &request(target, tmp.path()), tmp.path());
+        for (key, value) in cmd.as_std().get_envs() {
+            let key = key.to_string_lossy();
+            // MAKEFLAGS only carries the number of parallel jobs
+            assert!(key == "MAKEFLAGS" || !key.ends_with("FLAGS"), "{:?} sets {}", target, key);
+            assert_no_forced_flags(&key, &value.unwrap_or_default().to_string_lossy());
+        }
+    }
+}
+
+#[test]
+fn test_fallback_commands_only_ask_for_a_release_build() {
+    for build_file in ["Cargo.toml", "CMakeLists.txt", "Makefile"] {
+        let repo = TempDir::new().unwrap();
+        std::fs::write(repo.path().join(build_file), "").unwrap();
+        for target in TARGETS {
+            let command = detect_deterministic_fallback_command(repo.path(), target).unwrap();
+            assert_no_forced_flags(build_file, &command);
+            match build_file {
+                "Cargo.toml" => assert!(command.contains("cargo build --release")),
+                "CMakeLists.txt" => assert!(command.contains("-DCMAKE_BUILD_TYPE=Release")),
+                _ => assert_eq!(command, "make"),
+            }
+        }
+    }
+}
