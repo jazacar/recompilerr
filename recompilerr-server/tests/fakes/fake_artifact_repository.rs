@@ -1,15 +1,23 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::artifact_repository::ArtifactRepository;
 use recompilerr_server::data::repo::repo_error::RepoError;
+use tokio::sync::Semaphore;
 
 #[derive(Default)]
 pub struct FakeArtifactRepository {
     artifacts: Mutex<Vec<BuildArtifact>>,
+    /// When set, each new build waits for one permit before it is recorded
+    pub insert_gate: Mutex<Option<Arc<Semaphore>>>,
+    /// Inserts that reached the gate
+    pub paused_inserts: AtomicUsize,
+    pub failing_inserts: AtomicBool,
+    pub failing_lookups: AtomicBool,
 }
 
 #[allow(dead_code)]
@@ -39,6 +47,9 @@ impl ArtifactRepository for FakeArtifactRepository {
     }
 
     async fn find_by_id(&self, id: &str) -> Result<Option<BuildArtifact>, RepoError> {
+        if self.failing_lookups.load(Ordering::SeqCst) {
+            return Err(RepoError::Database("simulated failed lookup".to_string()));
+        }
         Ok(self
             .artifacts
             .lock()
@@ -66,6 +77,14 @@ impl ArtifactRepository for FakeArtifactRepository {
         &self,
         artifact: &BuildArtifact,
     ) -> Result<BuildArtifact, RepoError> {
+        let gate = self.insert_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            self.paused_inserts.fetch_add(1, Ordering::SeqCst);
+            gate.acquire().await.unwrap().forget();
+        }
+        if self.failing_inserts.load(Ordering::SeqCst) {
+            return Err(RepoError::Database("simulated failed insert".to_string()));
+        }
         let mut list = self.artifacts.lock().unwrap();
         for existing in list.iter_mut() {
             if existing.game_id == artifact.game_id && existing.target_os == artifact.target_os {
