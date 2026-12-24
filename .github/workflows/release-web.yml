@@ -23,6 +23,7 @@ jobs:
   verify:
     name: Typecheck, Tests & Build (Web)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: recompilerr-web
@@ -53,6 +54,7 @@ jobs:
     name: Build & Push GHCR (Web)
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write

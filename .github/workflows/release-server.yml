@@ -23,6 +23,7 @@ jobs:
   verify:
     name: Clippy & Tests (Server)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: recompilerr-server
@@ -40,17 +41,29 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "recompilerr-server -> target"
+          # Pull requests reuse the cache of develop. Their own copies would only fill the storage limit.
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: nextest@0.9.154
 
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Run Unit & API Tests
-        run: cargo test
+        run: cargo nextest run --no-fail-fast
+
+      # nextest does not run documentation tests.
+      - name: Run Doc Tests
+        run: cargo test --doc
 
   publish-docker:
     name: Build & Push GHCR (Server)
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
