@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Game } from '../../../../data/model/Game';
+import type { TargetOsConfig } from '../../../../data/model/TargetOsConfig';
 import type { TargetOsId } from '../../../../data/model/TargetOsId';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
@@ -7,7 +8,15 @@ import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
 
-function pickDefaultReadyOs(game: Game): TargetOsId {
+const BUILDABLE_OS = ['windows', 'linux', 'steamdeck'] as const;
+
+const COMPILE_LABEL_KEYS = {
+  windows: 'main_game_detail_compile_win',
+  linux: 'main_game_detail_compile_linux',
+  steamdeck: 'main_game_detail_compile_steamdeck',
+} as const;
+
+function pickDefaultReadyOs(game: Game): (typeof BUILDABLE_OS)[number] {
   if (game.os_ready?.windows) return 'windows';
   if (game.os_ready?.linux) return 'linux';
   if (game.os_ready?.steamdeck) return 'steamdeck';
@@ -19,34 +28,41 @@ export function GameDownloadBox({
   isAdmin,
   cloudConnected,
   isExportingCloud,
+  isRequestingBuild,
+  enabledOs,
   onDownload,
   onExportCloud,
   onRecompile,
+  onCompileTarget,
+  onCompileMissing,
 }: {
   game: Game;
   isAdmin: boolean;
   cloudConnected: boolean;
   isExportingCloud: boolean;
+  isRequestingBuild: boolean;
+  enabledOs?: TargetOsConfig;
   onDownload: (targetOs: TargetOsId) => void;
   onExportCloud: (targetOs: TargetOsId) => void;
   onRecompile: () => void;
+  onCompileTarget: (targetOs: TargetOsId) => void;
+  onCompileMissing: () => void;
 }) {
   const { t, lang } = useI18n();
-  const [selectedOs, setSelectedOs] = useState<TargetOsId>(() => pickDefaultReadyOs(game));
+  const [selectedOs, setSelectedOs] = useState(() => pickDefaultReadyOs(game));
 
-  const winReady = Boolean(game.os_ready?.windows);
-  const linuxReady = Boolean(game.os_ready?.linux);
-  const steamdeckReady = Boolean(game.os_ready?.steamdeck);
+  const missingOs = isAdmin
+    ? BUILDABLE_OS.filter((os) => enabledOs?.[os] && !game.os_ready?.[os])
+    : [];
+  const isMissing = missingOs.includes(selectedOs);
+  const isSelectable = isMissing || Boolean(game.os_ready?.[selectedOs]);
+  const isWorking = ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status);
 
   useEffect(() => {
-    const isCurrentReady =
-      (selectedOs === 'windows' && winReady) ||
-      (selectedOs === 'linux' && linuxReady) ||
-      (selectedOs === 'steamdeck' && steamdeckReady);
-    if (!isCurrentReady) {
+    if (!isSelectable) {
       setSelectedOs(pickDefaultReadyOs(game));
     }
-  }, [game, linuxReady, selectedOs, steamdeckReady, winReady]);
+  }, [game, isSelectable]);
 
   const matchingBuild =
     game.builds?.find((b) => b.target_os === selectedOs && b.is_current) ??
@@ -105,18 +121,33 @@ export function GameDownloadBox({
   return (
     <div className="download-hero-box">
       <div className="download-hero-box__row">
-        <AppButton
-          variant="download"
-          size="lg"
-          icon="download"
-          iconSize="18px"
-          data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_DOWNLOAD}
-          onClick={() => onDownload(selectedOs)}
-        >
-          <span>{t(downloadLabelKey)}</span>
-        </AppButton>
+        {isMissing ? (
+          <AppButton
+            variant="primary"
+            size="lg"
+            icon="sparkles"
+            iconSize="18px"
+            loading={isRequestingBuild}
+            disabled={isWorking}
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_COMPILE_TARGET}
+            onClick={() => onCompileTarget(selectedOs)}
+          >
+            <span>{t(COMPILE_LABEL_KEYS[selectedOs])}</span>
+          </AppButton>
+        ) : (
+          <AppButton
+            variant="download"
+            size="lg"
+            icon="download"
+            iconSize="18px"
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_DOWNLOAD}
+            onClick={() => onDownload(selectedOs)}
+          >
+            <span>{t(downloadLabelKey)}</span>
+          </AppButton>
+        )}
 
-        {cloudConnected ? (
+        {cloudConnected && !isMissing ? (
           <AppButton
             variant="secondary"
             size="lg"
@@ -134,44 +165,43 @@ export function GameDownloadBox({
           </AppButton>
         ) : null}
 
+        {missingOs.length > 1 ? (
+          <AppButton
+            variant="secondary"
+            size="lg"
+            icon="sparkles"
+            iconSize="18px"
+            disabled={isWorking || isRequestingBuild}
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_COMPILE_MISSING}
+            onClick={onCompileMissing}
+          >
+            <span>{t('main_game_detail_compile_missing')}</span>
+          </AppButton>
+        ) : null}
+
         <div
           className="segmented"
           role="group"
           aria-label={t('main_game_detail_target_os_aria')}
         >
-          <button
-            type="button"
-            className="segmented__btn"
-            aria-pressed={selectedOs === 'windows'}
-            disabled={!winReady}
-            data-testid={`${RecompilerrTestTags.MAIN_GAME_DETAIL_OS_PREFIX}windows`}
-            onClick={() => setSelectedOs('windows')}
-          >
-            <AppIcon name="windows" size="13px" />
-            <span>{t('common_os_windows')}</span>
-          </button>
-          <button
-            type="button"
-            className="segmented__btn"
-            aria-pressed={selectedOs === 'linux'}
-            disabled={!linuxReady}
-            data-testid={`${RecompilerrTestTags.MAIN_GAME_DETAIL_OS_PREFIX}linux`}
-            onClick={() => setSelectedOs('linux')}
-          >
-            <AppIcon name="linux" size="13px" />
-            <span>{t('common_os_linux')}</span>
-          </button>
-          <button
-            type="button"
-            className="segmented__btn"
-            aria-pressed={selectedOs === 'steamdeck'}
-            disabled={!steamdeckReady}
-            data-testid={`${RecompilerrTestTags.MAIN_GAME_DETAIL_OS_PREFIX}steamdeck`}
-            onClick={() => setSelectedOs('steamdeck')}
-          >
-            <AppIcon name="steamdeck" size="13px" />
-            <span>{t('common_os_steamdeck')}</span>
-          </button>
+          {BUILDABLE_OS.map((os) => {
+            const missing = missingOs.includes(os);
+            return (
+              <button
+                key={os}
+                type="button"
+                className={`segmented__btn ${missing ? 'segmented__btn--pending' : ''}`}
+                aria-pressed={selectedOs === os}
+                disabled={!missing && !game.os_ready?.[os]}
+                title={missing ? t('main_game_detail_os_pending') : undefined}
+                data-testid={`${RecompilerrTestTags.MAIN_GAME_DETAIL_OS_PREFIX}${os}`}
+                onClick={() => setSelectedOs(os)}
+              >
+                <AppIcon name={os} size="13px" />
+                <span>{t(`common_os_${os}`)}</span>
+              </button>
+            );
+          })}
           <button
             type="button"
             className="segmented__btn"
@@ -186,9 +216,13 @@ export function GameDownloadBox({
       </div>
       <div className="od-field" style={{ '--od-gap': '2px' } as React.CSSProperties}>
         <span className="t-mono" style={{ color: 'var(--text-primary)' }}>
-          {t(summaryKey, { size: sizeLabel, date: buildDate })}
+          {isMissing
+            ? t('main_game_detail_os_pending')
+            : t(summaryKey, { size: sizeLabel, date: buildDate })}
         </span>
-        <span className="t-caption">{t(hintKey)}</span>
+        <span className="t-caption">
+          {t(isMissing ? 'main_game_detail_compile_hint' : hintKey)}
+        </span>
       </div>
     </div>
   );

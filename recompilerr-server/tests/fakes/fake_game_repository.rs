@@ -8,6 +8,7 @@ use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::recomp_job::RecompJob;
+use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::repo_error::RepoError;
 use tokio::sync::Semaphore;
@@ -184,15 +185,23 @@ impl GameRepository for FakeGameRepository {
         Ok(self.jobs.lock().unwrap().clone())
     }
 
-    async fn save_job(&self, game_id: &str, force: bool) -> Result<(), RepoError> {
+    async fn save_job(
+        &self,
+        game_id: &str,
+        force: bool,
+        targets: Option<&[TargetOs]>,
+    ) -> Result<(), RepoError> {
+        let targets = targets.map(<[TargetOs]>::to_vec);
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(job) = jobs.iter_mut().find(|j| j.game_id == game_id) {
-            job.force |= force;
+            job.force = force;
+            job.targets = targets;
             job.starts = 0;
         } else {
             jobs.push(RecompJob {
                 game_id: game_id.to_string(),
                 force,
+                targets,
                 starts: 0,
             });
         }

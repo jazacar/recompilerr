@@ -10,6 +10,7 @@ use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::recomp_job::RecompJob;
+use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
@@ -378,30 +379,40 @@ impl GameRepository for GameRepositoryImpl {
     }
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
-        let rows = sqlx::query("SELECT game_id, force, starts FROM recomp_jobs ORDER BY id")
+        let rows = sqlx::query("SELECT game_id, force, targets, starts FROM recomp_jobs ORDER BY id")
             .fetch_all(&self.pool)
             .await?;
         Ok(rows
             .iter()
             .map(|row| {
                 let force: i64 = row.get("force");
+                let targets: Option<String> = row.get("targets");
                 let starts: i64 = row.get("starts");
                 RecompJob {
                     game_id: row.get("game_id"),
                     force: force != 0,
+                    targets: targets.and_then(|t| serde_json::from_str(&t).ok()),
                     starts: starts.max(0) as u32,
                 }
             })
             .collect())
     }
 
-    async fn save_job(&self, game_id: &str, force: bool) -> Result<(), RepoError> {
+    async fn save_job(
+        &self,
+        game_id: &str,
+        force: bool,
+        targets: Option<&[TargetOs]>,
+    ) -> Result<(), RepoError> {
+        let targets_json = targets.and_then(|t| serde_json::to_string(t).ok());
         sqlx::query(
-            "INSERT INTO recomp_jobs (game_id, force) VALUES (?, ?)
-             ON CONFLICT(game_id) DO UPDATE SET force = MAX(force, excluded.force), starts = 0",
+            "INSERT INTO recomp_jobs (game_id, force, targets) VALUES (?, ?, ?)
+             ON CONFLICT(game_id) DO UPDATE SET
+                force = excluded.force, targets = excluded.targets, starts = 0",
         )
         .bind(game_id)
         .bind(if force { 1i64 } else { 0i64 })
+        .bind(targets_json)
         .execute(&self.pool)
         .await?;
         Ok(())

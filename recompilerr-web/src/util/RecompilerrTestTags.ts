@@ -53,6 +53,9 @@ export const RecompilerrTestTags = {
   MAIN_GAME_DETAIL_BTN_DOWNLOAD: 'main_game_detail_btn_download',
   MAIN_GAME_DETAIL_BTN_EXPORT_CLOUD: 'main_game_detail_btn_export_cloud',
   MAIN_GAME_DETAIL_OS_PREFIX: 'main_game_detail_os_',
+  MAIN_GAME_DETAIL_BTN_COMPILE_TARGET: 'main_game_detail_btn_compile_target',
+  MAIN_GAME_DETAIL_BTN_COMPILE_MISSING: 'main_game_detail_btn_compile_missing',
+  MAIN_GAME_DETAIL_PARTIAL_FAILURE: 'main_game_detail_partial_failure',
   MAIN_GAME_DETAIL_BTN_RECOMPILE: 'main_game_detail_btn_recompile',
   MAIN_GAME_DETAIL_BTN_SEARCH: 'main_game_detail_btn_search',
   MAIN_GAME_DETAIL_BTN_EDIT: 'main_game_detail_btn_edit',
@@ -95,6 +98,7 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_OS_WINDOWS: 'main_settings_os_windows',
   MAIN_SETTINGS_OS_LINUX: 'main_settings_os_linux',
   MAIN_SETTINGS_OS_STEAMDECK: 'main_settings_os_steamdeck',
+  MAIN_SETTINGS_OS_ENABLED_NOTICE: 'main_settings_os_enabled_notice',
   MAIN_SETTINGS_USERS_NEW_BTN: 'main_settings_users_new_btn',
   MAIN_SETTINGS_USERS_LIST: 'main_settings_users_list',
 

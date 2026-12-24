@@ -18,6 +18,7 @@ use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::local::database::init_database;
+use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
@@ -642,6 +643,19 @@ async fn test_queued_job_that_cannot_prepare_its_folder_is_closed() {
     wait_for_jobs(h.games.as_ref()).await;
     let game = h.games.find_by_id(GAME).await.unwrap().unwrap();
     assert_eq!(game.status, GameStatus::Ready);
+
+    // With builds, a job for only some platforms that cannot start leaves the game as it was
+    std::fs::remove_dir_all(&folder).unwrap();
+    put(folder.clone(), b"a file, not a folder");
+    scheduler
+        .enqueue_targets(GAME.to_string(), false, vec![TargetOs::Windows])
+        .await
+        .unwrap();
+    wait_for_jobs(h.games.as_ref()).await;
+    let game = h.games.find_by_id(GAME).await.unwrap().unwrap();
+    assert_eq!(game.status, GameStatus::Ready);
+    let error = game.error_diagnosis.unwrap();
+    assert!(error.starts_with("Could not build for Windows"), "{error}");
 }
 
 #[tokio::test]
@@ -688,7 +702,7 @@ async fn test_resumed_job_finds_a_clean_folder_with_its_cache() {
     let mut game = sample_game();
     game.status = GameStatus::Recompiling;
     before.game_repo.upsert(&game).await.unwrap();
-    before.game_repo.save_job(GAME, false).await.unwrap();
+    before.game_repo.save_job(GAME, false, None).await.unwrap();
     before.game_repo.mark_job_started(GAME).await.unwrap();
     drop(before);
     let folder = tmp.path().join("work").join(GAME);
