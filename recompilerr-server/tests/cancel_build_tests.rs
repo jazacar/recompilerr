@@ -96,6 +96,7 @@ fn sample_game(id: &str) -> Game {
         }),
         builds: vec![],
         logs: vec![],
+        last_search_at: None,
         created_at: now.clone(),
         updated_at: now,
     }

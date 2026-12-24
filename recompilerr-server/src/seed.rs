@@ -689,6 +689,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
                 last_check_at: Some((now - Duration::hours(6)).to_rfc3339()),
                 next_check_at: Some((now + Duration::days(7)).to_rfc3339()),
             }),
+            last_search_at: None,
             update_summary: spec.update_summary.map(String::from),
             error_diagnosis: spec.error_diagnosis.map(String::from),
             improvements: spec.improvements.into_iter().map(String::from).collect(),

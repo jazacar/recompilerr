@@ -1566,7 +1566,8 @@ impl RecompScheduler {
         }
     }
 
-    /// Looks for project updates in the games whose last check is older than `interval_days`.
+    /// Looks for project updates in the games whose last check is older than `interval_days`, and
+    /// for a project in the ones that still have none.
     pub async fn run_periodic_check(self: &Arc<Self>, interval_days: i64) {
         let Ok(games) = self.game_repo.list(None, None, None, None).await else {
             return;
@@ -1587,14 +1588,7 @@ impl RecompScheduler {
             if !checked {
                 continue;
             }
-            let due = game
-                .repo
-                .as_ref()
-                .and_then(|r| r.last_check_at.as_deref())
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc) < cutoff)
-                .unwrap_or(false);
-            if !due {
+            if !game.is_check_due(cutoff) {
                 continue;
             }
 

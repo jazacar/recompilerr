@@ -17,6 +17,9 @@ use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::engine::builder::docker_containers::{
+    container_label, load_or_create_server_id, remove_leftover_containers,
+};
 use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
 use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
@@ -63,6 +66,10 @@ pub struct BuildOutput {
 pub trait BuildRunner: Send + Sync {
     fn mode_name(&self) -> &'static str;
 
+    /// Stops what the builds of a previous run of the server left running. Call it before any
+    /// build starts.
+    async fn remove_leftovers(&self) {}
+
     async fn run_build(
         &self,
         req: BuildRequest,
@@ -74,25 +81,26 @@ pub struct LocalSubprocessRunner;
 
 pub struct DockerRunner {
     image: String,
+    /// `None` if it cannot be stored: then no container is ever recognised as a leftover.
+    server_id: Option<String>,
 }
 
 impl DockerRunner {
-    pub fn new() -> Self {
+    pub fn new(data_dir: &Path) -> Self {
         let image = std::env::var("RECOMPILERR_DOCKER_BUILD_IMAGE")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "debian:bookworm-slim".to_string());
-        Self { image }
+        let server_id = load_or_create_server_id(data_dir)
+            .map_err(|e| {
+                app_logger::warn("DockerRunner::new", &format!("cannot store server ID: {}", e))
+            })
+            .ok();
+        Self { image, server_id }
     }
 }
 
-impl Default for DockerRunner {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub fn create_build_runner(mode: &str) -> Arc<dyn BuildRunner> {
+pub fn create_build_runner(mode: &str, data_dir: &Path) -> Arc<dyn BuildRunner> {
     let docker_sock_exists = Path::new("/var/run/docker.sock").exists();
     match mode.trim().to_lowercase().as_str() {
         "docker" => {
@@ -101,7 +109,7 @@ pub fn create_build_runner(mode: &str) -> Arc<dyn BuildRunner> {
                     "create_build_runner",
                     "using DockerRunner (/var/run/docker.sock detected)",
                 );
-                Arc::new(DockerRunner::new())
+                Arc::new(DockerRunner::new(data_dir))
             } else {
                 app_logger::warn(
                     "create_build_runner",
@@ -120,7 +128,7 @@ pub fn create_build_runner(mode: &str) -> Arc<dyn BuildRunner> {
                     "create_build_runner",
                     "auto-detected /var/run/docker.sock -> DockerRunner",
                 );
-                Arc::new(DockerRunner::new())
+                Arc::new(DockerRunner::new(data_dir))
             } else {
                 app_logger::info(
                     "create_build_runner",
@@ -1186,6 +1194,20 @@ impl BuildRunner for DockerRunner {
         "docker"
     }
 
+    async fn remove_leftovers(&self) {
+        let Some(server_id) = &self.server_id else {
+            return;
+        };
+        match remove_leftover_containers("docker", server_id).await {
+            Ok(0) => {}
+            Ok(n) => app_logger::info(
+                "DockerRunner::remove_leftovers",
+                &format!("removed {} build container(s) of a previous run", n),
+            ),
+            Err(err) => app_logger::warn("DockerRunner::remove_leftovers", &err),
+        }
+    }
+
     async fn run_build(
         &self,
         req: BuildRequest,
@@ -1230,6 +1252,8 @@ impl BuildRunner for DockerRunner {
             "--rm",
             "--name",
             &container,
+            "--label",
+            &self.server_id.as_deref().map_or("recompilerr.server".to_string(), container_label),
             "--cpus",
             &cores.to_string(),
             "-v",

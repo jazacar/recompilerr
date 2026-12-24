@@ -37,5 +37,6 @@ sysinfo = { version = "0.40", default-features = false, features = ["disk", "sys
 libc = "0.2"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 http-body-util = "0.1"
 tempfile = "3"

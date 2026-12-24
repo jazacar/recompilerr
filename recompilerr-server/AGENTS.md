@@ -42,7 +42,8 @@ recompilerr-server/
 ├── migrations/
 │   ├── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
 │   ├── 002_recomp_jobs.sql           # Pending build jobs, recovered on startup
-│   └── 004_recomp_job_targets.sql    # Platforms requested for each job
+│   ├── 004_recomp_job_targets.sql    # Platforms requested for each job
+│   └── 006_last_search.sql           # Date of the last project search of each game
 ├── src/
 │   ├── main.rs                       # Entrypoint: logging, ServerConfig, AppState, Axum server
 │   ├── lib.rs                        # Re-exports for integration and unit tests
@@ -118,6 +119,7 @@ recompilerr-server/
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
 - **Stalled builds:** a build without output for `RECOMPILERR_BUILD_STALL_WARNING_SECS` (15 min by default) sets `stalled_since` in the game and logs a warning. It is never stopped automatically.
 - **Cancellation:** `POST /api/v1/games/:id/cancel` drops the job future (`run_build_job`) at any `await`. It cancels the running build and the request that waits for it. The game leaves its working status first, then the processes stop, and then the work folder is cleaned and unlocked. Work that must reach its end runs in its own task with `RunningJob::hold()`. Run every build command through `execute_logged_command`, so that `ProcessTree` can stop all its processes.
+- **Docker containers:** each server labels its build containers with the ID in `<DATA_DIR>/server.id` and removes the ones left over at startup, before any build resumes (`docker_containers.rs`). Never remove containers by name or image: other servers can share the same Docker.
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
 - **Work folder (`<WORK_DIR>/<game>/`, see `work_cleaner.rs`):** `repo/` and `cache/` (`RECOMPILERR_CACHE_DIR`) survive a job; `tmp/` (`RECOMPILERR_TMP_DIR`), `rom/` (temporary ROM copies), `staged-*` and anything else are deleted when it ends, however it ends, and on startup if the server stopped halfway. Folders from older versions that hold a compiler cache stay in place. Known game formats are also deleted from `repo/` and the caches unless git tracks them. Use or clean this folder only while holding its lock (`WorkLocks`), and never delete in it with other code. Builds control everything in it: do not create files there after a build has run, follow its links or run git with its configuration. Folders in `<WORK_DIR>` without a game in the database are not touched.
 - **Clean log streaming:** read `stdout` and `stderr` concurrently in separate Tokio tasks, strip ANSI escape codes (`strip_ansi_codes`) and bound the history in RAM and SQLite (max. 500 lines).
