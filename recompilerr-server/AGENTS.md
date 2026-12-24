@@ -44,6 +44,7 @@ recompilerr-server/
 │   ├── 002_recomp_jobs.sql           # Pending build jobs, recovered on startup
 │   ├── 003_stalled_builds.sql        # Last output of a build that prints nothing
 │   ├── 004_recomp_job_targets.sql    # Platforms requested for each job
+│   ├── 005_build_activity.sql        # Start and last output of a running build
 │   └── 006_last_search.sql           # Date of the last project search of each game
 ├── src/
 │   ├── main.rs                       # Entrypoint: logging, ServerConfig, AppState, Axum server
@@ -122,6 +123,7 @@ recompilerr-server/
 - **Project build flags:** builds follow the project's own compiler, optimization level and LTO settings on every platform. Never force them from prompts, environment variables or fallback commands. The agent lowers the level only for a single file that fails or takes too long, and logs a `BUILD_FLAGS_CHANGED:` line with the reason.
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
 - **Stalled builds:** a build without output for `RECOMPILERR_BUILD_STALL_WARNING_SECS` (15 min by default) sets `stalled_since` in the game and logs a warning. It is never stopped automatically.
+- **Build output:** `output_level.rs` sets the level from the text, never from the stream. The agent prints phase markers (`build_phase.rs`) that set the progress; without them the progress is `indeterminate`. The progress of a target never goes back. Tool output is stored as `detail` (`JobLog::output`) and is the first thing dropped from the 500 lines of a game; use `JobLog::now` for the main steps.
 - **Cancellation:** `POST /api/v1/games/:id/cancel` drops the job future (`run_build_job`) at any `await`. It cancels the running build and the request that waits for it. The game leaves its working status first, then the processes stop, and then the work folder is cleaned and unlocked. Work that must reach its end runs in its own task with `RunningJob::hold()`. Run every build command through `execute_logged_command`, so that `ProcessTree` can stop all its processes. This works only on Linux: elsewhere, only the main process is stopped.
 - **Docker containers:** each server labels its build containers with the ID in `<DATA_DIR>/server.id` and removes the ones left over at startup, before any build resumes (`docker_containers.rs`). Never remove containers by name or image: other servers can share the same Docker.
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.

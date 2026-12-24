@@ -47,6 +47,17 @@ export const FormatHelper = {
     return clean.slice(0, 2).toUpperCase();
   },
 
+  /** Time from `since` to `now`, never negative: the clocks of server and browser can differ. */
+  formatElapsed(since: string, now: number): string {
+    const start = new Date(since).getTime();
+    if (Number.isNaN(start)) return '—';
+    const seconds = Math.max(0, Math.floor((now - start) / 1000));
+    const mins = Math.floor(seconds / 60);
+    if (mins === 0) return `${seconds}s`;
+    if (mins < 60) return `${mins}m ${seconds % 60}s`;
+    return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  },
+
   formatDateTime(iso?: string | null, lang: LanguageCode = 'en'): string {
     if (!iso) return '—';
     const parsed = new Date(iso);

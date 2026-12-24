@@ -4,6 +4,7 @@ import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
 import { ProgressBar } from '../../../components/ProgressBar';
+import { BuildActivityLine } from './BuildActivityLine';
 import { TerminalLogsConsole } from './TerminalLogsConsole';
 
 const PHASE_KEYS = [
@@ -39,6 +40,7 @@ export function PipelineCard({
   onCancelBuild: () => void;
 }) {
   const { t } = useI18n();
+  const isIndeterminate = game.build_activity?.indeterminate ?? false;
   const canCancelBuild =
     isAdmin && ['queued', 'preparing', 'recompiling'].includes(game.status);
 
@@ -46,7 +48,7 @@ export function PipelineCard({
     <section className="panel-card od-stack" style={{ '--od-gap': '16px' } as React.CSSProperties}>
       <div className="od-row" style={{ justifyContent: 'space-between' }}>
         <h2 className="t-h2">{t('main_game_detail_pipeline_title')}</h2>
-        {game.status === 'recompiling' ? (
+        {game.status === 'recompiling' && !isIndeterminate ? (
           <span className="t-mono" style={{ color: 'var(--status-working-text)' }}>
             {`${game.progress}%`}
           </span>
@@ -80,7 +82,16 @@ export function PipelineCard({
       </div>
 
       {game.status === 'recompiling' ? (
-        <ProgressBar value={game.progress} thick ariaLabel={game.title} />
+        <ProgressBar
+          value={game.progress}
+          indeterminate={isIndeterminate}
+          thick
+          ariaLabel={game.title}
+        />
+      ) : null}
+
+      {game.status === 'recompiling' && game.build_activity ? (
+        <BuildActivityLine activity={game.build_activity} step={game.progress_label} />
       ) : null}
 
       {game.status === 'recompiling' && game.stalled_since ? (

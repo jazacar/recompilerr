@@ -52,6 +52,7 @@ impl JobGame {
         stored.phase_index = game.phase_index;
         stored.queue_position = game.queue_position;
         stored.stalled_since = game.stalled_since.clone();
+        stored.build_activity = game.build_activity.clone();
         stored.has_build = game.has_build;
         stored.latest_build_size_bytes = game.latest_build_size_bytes;
         stored.latest_build_at = game.latest_build_at.clone();

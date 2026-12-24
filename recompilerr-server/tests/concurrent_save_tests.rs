@@ -321,6 +321,8 @@ async fn edits_do_not_lose_the_output_of_a_build() {
                 progress_label: None,
                 phase_index: 3,
                 stalled_since: None,
+                indeterminate: false,
+                last_activity_at: None,
                 new_logs: vec![JobLog::now("info", format!("line {n}"))],
             };
             assert!(repo.append_build_progress(GAME_ID, &update).await.unwrap());

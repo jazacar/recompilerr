@@ -197,6 +197,8 @@
   "main_game_detail_phase_4": "Empaquetando",
   "main_game_detail_phase_5": "Listo",
   "main_game_detail_quiet_banner": "En pausa por franja silenciosa — se reanudará automáticamente a las {{time}}",
+  "main_game_detail_build_elapsed": "En marcha desde hace {{time}}",
+  "main_game_detail_build_last_activity": "Última salida hace {{time}}",
   "main_game_detail_stall_notice": "La compilación lleva mucho tiempo sin mostrar salida. Paso actual: {{step}}. Las compilaciones largas pueden no mostrar nada, así que continúa.",
   "main_game_detail_cancel_build": "Cancelar compilación",
   "main_game_detail_cancel_build_confirm_title": "¿Cancelar la compilación de {{title}}?",
