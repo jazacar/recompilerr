@@ -7,6 +7,9 @@ use crate::data::model::recomp_job::RecompJob;
 use crate::data::model::target_os::TargetOs;
 use crate::data::repo::repo_error::RepoError;
 
+/// Changes the fields that its owner may change, and returns false to save nothing.
+pub type GameChange<'a> = dyn FnMut(&mut Game) -> bool + Send + 'a;
+
 #[async_trait]
 pub trait GameRepository: Send + Sync {
     async fn list(
@@ -18,10 +21,16 @@ pub trait GameRepository: Send + Sync {
     ) -> Result<Vec<Game>, RepoError>;
     async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError>;
     async fn count_by_console(&self, console: ConsoleId) -> Result<usize, RepoError>;
+    /// Stores a whole game. Only for new ones: use `update` to change a game, or this would undo
+    /// what others changed since it was read, or bring it back after its deletion.
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError>;
-    /// Stores only the fields that a build changes, so it never undoes an edit made meanwhile, and
-    /// returns the stored game. Returns `None`, and stores nothing, if the game no longer exists.
-    async fn update_build_state(&self, game: &Game) -> Result<Option<Game>, RepoError>;
+    /// Runs `change` on the stored game and saves the result (and `updated_at`) in one atomic step.
+    /// Returns the stored game, or `None` if it does not exist.
+    async fn update(
+        &self,
+        id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError>;
     /// Applies `Game::apply_build_progress` to the stored game in one atomic step, without touching
     /// any other field. Returns false, and stores nothing, if the game no longer exists.
     async fn append_build_progress(

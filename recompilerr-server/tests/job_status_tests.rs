@@ -391,7 +391,7 @@ async fn failed_discovery_survives_a_locked_database() {
     lab.add(new_game("g")).await;
     lab.search("g", false).await;
     // The first failure breaks the discovery, the second one the way back
-    lab.games.fail_next_upserts(2);
+    lab.games.fail_next_updates(2);
     gate.add_permits(1);
 
     let game = lab.wait_until_not_searching("g").await;
@@ -470,9 +470,9 @@ async fn recompile_during_a_search_keeps_the_job_status() {
 async fn recompile_while_a_search_starts_is_not_overwritten() {
     let lab = Lab::new(FakeAiProvider::found(), settings(false));
     lab.add(new_game("g")).await;
-    // The search has read the game and is about to save it as `searching`
+    // The search is about to save the game as `searching`
     let gate = Arc::new(Semaphore::new(0));
-    *lab.games.searching_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    *lab.games.next_update_gate.lock().unwrap() = Some(Arc::clone(&gate));
 
     let release = async {
         tokio::time::sleep(Duration::from_millis(50)).await;

@@ -3,13 +3,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use chrono::Utc;
 use recompilerr_server::data::model::build_progress_update::BuildProgressUpdate;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::recomp_job::RecompJob;
 use recompilerr_server::data::model::target_os::TargetOs;
-use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::game_repository::{GameChange, GameRepository};
 use recompilerr_server::data::repo::repo_error::RepoError;
 use tokio::sync::Semaphore;
 
@@ -26,9 +27,9 @@ pub struct FakeGameRepository {
     pub final_saves_broken: AtomicBool,
     /// Makes every `find_by_id` fail as with a locked database
     pub reads_busy: AtomicBool,
-    failing_upserts: Mutex<u32>,
-    /// When set, saving a game as `searching` waits for one permit
-    pub searching_gate: Mutex<Option<Arc<Semaphore>>>,
+    failing_updates: Mutex<u32>,
+    /// When set, the next `update` waits for one permit before it does anything
+    pub next_update_gate: Mutex<Option<Arc<Semaphore>>>,
     jobs: Mutex<Vec<RecompJob>>,
 }
 
@@ -38,9 +39,31 @@ impl FakeGameRepository {
         Self::default()
     }
 
-    /// The next `count` calls to `upsert` fail, like a locked database.
-    pub fn fail_next_upserts(&self, count: u32) {
-        *self.failing_upserts.lock().unwrap() = count;
+    /// The next `count` calls to `update` fail, like a locked database.
+    pub fn fail_next_updates(&self, count: u32) {
+        *self.failing_updates.lock().unwrap() = count;
+    }
+
+    fn check_failures(&self, game: &Game) -> Result<(), RepoError> {
+        let mut failing = self.failing_updates.lock().unwrap();
+        if *failing > 0 {
+            *failing -= 1;
+            return Err(RepoError::Database("database is locked".to_string()));
+        }
+        if !matches!(game.status, GameStatus::Ready | GameStatus::Failed) {
+            return Ok(());
+        }
+        let busy = &self.busy_final_saves;
+        if busy
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(RepoError::Busy("database is locked".to_string()));
+        }
+        if self.final_saves_broken.load(Ordering::SeqCst) {
+            return Err(RepoError::Database("disk I/O error".to_string()));
+        }
+        Ok(())
     }
 }
 
@@ -106,17 +129,6 @@ impl GameRepository for FakeGameRepository {
     }
 
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
-        let gate = self.searching_gate.lock().unwrap().clone();
-        if let (Some(gate), GameStatus::Searching) = (gate, game.status) {
-            gate.acquire().await.unwrap().forget();
-        }
-        {
-            let mut failing = self.failing_upserts.lock().unwrap();
-            if *failing > 0 {
-                *failing -= 1;
-                return Err(RepoError::Database("database is locked".to_string()));
-            }
-        }
         self.games
             .lock()
             .unwrap()
@@ -124,39 +136,32 @@ impl GameRepository for FakeGameRepository {
         Ok(game.clone())
     }
 
-    async fn update_build_state(&self, game: &Game) -> Result<Option<Game>, RepoError> {
-        if matches!(game.status, GameStatus::Ready | GameStatus::Failed)
-            && self
-                .busy_final_saves
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-        {
-            return Err(RepoError::Busy("database is locked".to_string()));
-        }
-        if matches!(game.status, GameStatus::Ready | GameStatus::Failed)
-            && self.final_saves_broken.load(Ordering::SeqCst)
-        {
-            return Err(RepoError::Database("disk I/O error".to_string()));
+    async fn update(
+        &self,
+        id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError> {
+        let gate = self.next_update_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
         }
         let mut games = self.games.lock().unwrap();
-        let Some(stored) = games.get_mut(&game.id) else {
+        let Some(stored) = games.get_mut(id) else {
             return Ok(None);
         };
-        *stored = Game {
-            title: stored.title.clone(),
-            initials: stored.initials.clone(),
-            title_id: stored.title_id.clone(),
-            cover_url: stored.cover_url.clone(),
-            cover_path: stored.cover_path.clone(),
-            rom_path: stored.rom_path.clone(),
-            rom_file_name: stored.rom_file_name.clone(),
-            rom_size_bytes: stored.rom_size_bytes,
-            repo: stored.repo.clone(),
-            strategy: stored.strategy.clone(),
-            improvements: stored.improvements.clone(),
-            ..game.clone()
-        };
-        Ok(Some(stored.clone()))
+        let mut game = stored.clone();
+        if !change(&mut game) {
+            return Ok(Some(game));
+        }
+        self.check_failures(&game)?;
+        game.updated_at = Utc::now().to_rfc3339();
+        game.cover_url = game
+            .cover_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(|_| format!("/api/v1/games/{}/cover", id));
+        *stored = game.clone();
+        Ok(Some(game))
     }
 
     async fn append_build_progress(

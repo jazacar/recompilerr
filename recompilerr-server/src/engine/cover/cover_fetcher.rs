@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use reqwest::Client;
 use tokio::sync::broadcast;
 
@@ -10,6 +9,7 @@ use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::repo::game_repository::GameRepository;
+use crate::engine::cover::cover_store::{has_cover_file, save_cover};
 use crate::util::app_logger;
 
 const MIN_COVER_BYTES: usize = 2 * 1024;
@@ -66,12 +66,7 @@ impl CoverFetcher {
                 return;
             };
             for game in games {
-                let missing_file = game
-                    .cover_path
-                    .as_deref()
-                    .map(|p| p.trim().is_empty() || !std::path::Path::new(p).exists())
-                    .unwrap_or(true);
-                if missing_file {
+                if !has_cover_file(&game) {
                     if let Err(err) = fetcher.fetch_and_save_cover(&game.id, false).await {
                         app_logger::debug(
                             "CoverFetcher::backfill",
@@ -88,7 +83,7 @@ impl CoverFetcher {
         game_id: &str,
         overwrite_existing: bool,
     ) -> Result<Option<Game>, String> {
-        let Some(mut game) = self
+        let Some(game) = self
             .game_repo
             .find_by_id(game_id)
             .await
@@ -97,15 +92,8 @@ impl CoverFetcher {
             return Err(format!("game '{}' not found", game_id));
         };
 
-        if !overwrite_existing {
-            let has_existing_file = game
-                .cover_path
-                .as_deref()
-                .map(|p| !p.trim().is_empty() && std::path::Path::new(p).exists())
-                .unwrap_or(false);
-            if has_existing_file {
-                return Ok(Some(game));
-            }
+        if !overwrite_existing && has_cover_file(&game) {
+            return Ok(Some(game));
         }
 
         let Some((bytes, ext, source)) = self
@@ -115,48 +103,19 @@ impl CoverFetcher {
             return Ok(None);
         };
 
-        // Re-read game right before saving so we don't clobber concurrent build/discovery state
-        let Some(mut latest) = self
-            .game_repo
-            .find_by_id(game_id)
-            .await
-            .map_err(|e| e.to_string())?
+        // The game may have changed, or got a cover, during the download
+        let Some(game) = save_cover(
+            self.game_repo.as_ref(),
+            &self.config.covers_dir(),
+            game_id,
+            ext,
+            &bytes,
+            overwrite_existing,
+        )
+        .await?
         else {
-            return Ok(None);
+            return Err(format!("game '{}' not found", game_id));
         };
-
-        if !overwrite_existing {
-            let already_has_file = latest
-                .cover_path
-                .as_deref()
-                .map(|p| !p.trim().is_empty() && std::path::Path::new(p).exists())
-                .unwrap_or(false);
-            if already_has_file {
-                return Ok(Some(latest));
-            }
-        }
-
-        if let Some(old_path) = &latest.cover_path {
-            let _ = std::fs::remove_file(old_path);
-        }
-
-        let covers_dir = self.config.covers_dir();
-        std::fs::create_dir_all(&covers_dir)
-            .map_err(|e| format!("failed to create covers dir: {}", e))?;
-
-        let cover_path = covers_dir.join(format!("{}.{}", latest.id, ext));
-        std::fs::write(&cover_path, &bytes)
-            .map_err(|e| format!("failed to write fetched cover: {}", e))?;
-
-        let ts = Utc::now().timestamp();
-        latest.cover_path = Some(cover_path.to_string_lossy().to_string());
-        latest.cover_url = Some(format!("/api/v1/games/{}/cover?v={}", latest.id, ts));
-        latest.updated_at = Utc::now().to_rfc3339();
-        game = self
-            .game_repo
-            .upsert(&latest)
-            .await
-            .map_err(|e| e.to_string())?;
 
         let _ = self
             .sse_tx

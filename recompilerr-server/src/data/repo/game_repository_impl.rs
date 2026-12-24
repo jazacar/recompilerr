@@ -1,5 +1,6 @@
 use async_trait::async_trait;
-use sqlx::{Row, SqlitePool};
+use chrono::Utc;
+use sqlx::{Row, SqliteConnection, SqliteExecutor, SqlitePool};
 
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
@@ -13,7 +14,7 @@ use crate::data::model::recomp_job::RecompJob;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
-use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::game_repository::{GameChange, GameRepository};
 use crate::data::repo::repo_error::RepoError;
 use crate::util::app_logger;
 
@@ -30,10 +31,7 @@ impl GameRepositoryImpl {
         let id: String = row.get("id");
         let console_raw: String = row.get("console_id");
         let cover_path: Option<String> = row.get("cover_path");
-        let cover_url = cover_path
-            .as_ref()
-            .filter(|p| !p.trim().is_empty())
-            .map(|_| format!("/api/v1/games/{}/cover", id));
+        let cover_url = Self::cover_url(&id, cover_path.as_deref());
         let status_raw: String = row.get("status");
         let rom_size_i64: i64 = row.get("rom_size_bytes");
         let progress_i64: i64 = row.get("progress");
@@ -92,121 +90,13 @@ impl GameRepositoryImpl {
         }
     }
 
-    async fn fetch_builds_for_game(&self, game_id: &str) -> Result<Vec<BuildArtifact>, RepoError> {
-        let rows = sqlx::query(
-            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at
-             FROM build_artifacts
-             WHERE game_id = ?
-             ORDER BY is_current DESC, created_at DESC",
-        )
-        .bind(game_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(ArtifactRepositoryImpl::row_to_artifact)
-            .collect())
-    }
-}
-
-#[async_trait]
-impl GameRepository for GameRepositoryImpl {
-    async fn list(
-        &self,
-        console: Option<ConsoleId>,
-        status_filter: Option<&str>,
-        query: Option<&str>,
-        sort: Option<&str>,
-    ) -> Result<Vec<Game>, RepoError> {
-        let rows = if let Some(cid) = console {
-            sqlx::query(
-                "SELECT * FROM games WHERE console_id = ? ORDER BY updated_at DESC",
-            )
-            .bind(cid.as_str())
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query("SELECT * FROM games ORDER BY updated_at DESC")
-                .fetch_all(&self.pool)
-                .await?
-        };
-
-        let mut games = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let gid: String = row.get("id");
-            let builds = self.fetch_builds_for_game(&gid).await?;
-            games.push(Self::row_to_game(row, builds));
-        }
-
-        if let Some(status_raw) = status_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
-            let lower = status_raw.to_lowercase();
-            games.retain(|g| match lower.as_str() {
-                "working" | "in_progress" => g.status.is_working(),
-                "error" => g.status == GameStatus::Failed,
-                "update" => g.status == GameStatus::UpdateAvailable,
-                _ => GameStatus::from_filter_value(&lower)
-                    .map(|target| g.status == target)
-                    .unwrap_or(true),
-            });
-        }
-
-        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-            let q_lower = q.to_lowercase();
-            games.retain(|g| {
-                g.title.to_lowercase().contains(&q_lower)
-                    || g.title_id.to_lowercase().contains(&q_lower)
-                    || g.id.to_lowercase().contains(&q_lower)
-            });
-        }
-
-        match sort.unwrap_or("updated").trim().to_lowercase().as_str() {
-            "alpha" | "name" | "title" => {
-                games.sort_by_key(|a| a.title.to_lowercase());
-            }
-            "status" => {
-                games.sort_by(|a, b| {
-                    a.status
-                        .sort_rank()
-                        .cmp(&b.status.sort_rank())
-                        .then_with(|| b.updated_at.cmp(&a.updated_at))
-                });
-            }
-            _ => {
-                games.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-            }
-        }
-
-        Ok(games)
+    fn cover_url(id: &str, cover_path: Option<&str>) -> Option<String> {
+        cover_path
+            .filter(|p| !p.trim().is_empty())
+            .map(|_| format!("/api/v1/games/{}/cover", id))
     }
 
-    async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError> {
-        let row = sqlx::query("SELECT * FROM games WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        match row {
-            Some(r) => {
-                let builds = self.fetch_builds_for_game(id).await?;
-                Ok(Some(Self::row_to_game(&r, builds)))
-            }
-            None => Ok(None),
-        }
-    }
-
-    async fn count_by_console(&self, console: ConsoleId) -> Result<usize, RepoError> {
-        let row = sqlx::query("SELECT COUNT(*) as cnt FROM games WHERE console_id = ?")
-            .bind(console.as_str())
-            .fetch_one(&self.pool)
-            .await?;
-        let cnt: i64 = row.get("cnt");
-        Ok(cnt.max(0) as usize)
-    }
-
-    async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
-        app_logger::debug(
-            "GameRepositoryImpl::upsert",
-            &format!("saving game id={} status={}", game.id, game.status.as_str()),
-        );
+    async fn write_game(conn: &mut SqliteConnection, game: &Game) -> Result<(), RepoError> {
         let os_ready_json = serde_json::to_string(&game.os_ready)
             .map_err(|e| RepoError::Database(e.to_string()))?;
         let repo_json = match &game.repo {
@@ -288,52 +178,161 @@ impl GameRepository for GameRepositoryImpl {
         .bind(&game.last_search_at)
         .bind(&game.created_at)
         .bind(&game.updated_at)
-        .execute(&self.pool)
+        .execute(conn)
         .await?;
+        Ok(())
+    }
 
-        let builds = self.fetch_builds_for_game(&game.id).await?;
+    async fn fetch_builds_for_game(
+        executor: impl SqliteExecutor<'_>,
+        game_id: &str,
+    ) -> Result<Vec<BuildArtifact>, RepoError> {
+        let rows = sqlx::query(
+            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at
+             FROM build_artifacts
+             WHERE game_id = ?
+             ORDER BY is_current DESC, created_at DESC",
+        )
+        .bind(game_id)
+        .fetch_all(executor)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(ArtifactRepositoryImpl::row_to_artifact)
+            .collect())
+    }
+}
+
+#[async_trait]
+impl GameRepository for GameRepositoryImpl {
+    async fn list(
+        &self,
+        console: Option<ConsoleId>,
+        status_filter: Option<&str>,
+        query: Option<&str>,
+        sort: Option<&str>,
+    ) -> Result<Vec<Game>, RepoError> {
+        let rows = if let Some(cid) = console {
+            sqlx::query(
+                "SELECT * FROM games WHERE console_id = ? ORDER BY updated_at DESC",
+            )
+            .bind(cid.as_str())
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query("SELECT * FROM games ORDER BY updated_at DESC")
+                .fetch_all(&self.pool)
+                .await?
+        };
+
+        let mut games = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let gid: String = row.get("id");
+            let builds = Self::fetch_builds_for_game(&self.pool, &gid).await?;
+            games.push(Self::row_to_game(row, builds));
+        }
+
+        if let Some(status_raw) = status_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+            let lower = status_raw.to_lowercase();
+            games.retain(|g| match lower.as_str() {
+                "working" | "in_progress" => g.status.is_working(),
+                "error" => g.status == GameStatus::Failed,
+                "update" => g.status == GameStatus::UpdateAvailable,
+                _ => GameStatus::from_filter_value(&lower)
+                    .map(|target| g.status == target)
+                    .unwrap_or(true),
+            });
+        }
+
+        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+            let q_lower = q.to_lowercase();
+            games.retain(|g| {
+                g.title.to_lowercase().contains(&q_lower)
+                    || g.title_id.to_lowercase().contains(&q_lower)
+                    || g.id.to_lowercase().contains(&q_lower)
+            });
+        }
+
+        match sort.unwrap_or("updated").trim().to_lowercase().as_str() {
+            "alpha" | "name" | "title" => {
+                games.sort_by_key(|a| a.title.to_lowercase());
+            }
+            "status" => {
+                games.sort_by(|a, b| {
+                    a.status
+                        .sort_rank()
+                        .cmp(&b.status.sort_rank())
+                        .then_with(|| b.updated_at.cmp(&a.updated_at))
+                });
+            }
+            _ => {
+                games.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            }
+        }
+
+        Ok(games)
+    }
+
+    async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError> {
+        let row = sqlx::query("SELECT * FROM games WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        match row {
+            Some(r) => {
+                let builds = Self::fetch_builds_for_game(&self.pool, id).await?;
+                Ok(Some(Self::row_to_game(&r, builds)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn count_by_console(&self, console: ConsoleId) -> Result<usize, RepoError> {
+        let row = sqlx::query("SELECT COUNT(*) as cnt FROM games WHERE console_id = ?")
+            .bind(console.as_str())
+            .fetch_one(&self.pool)
+            .await?;
+        let cnt: i64 = row.get("cnt");
+        Ok(cnt.max(0) as usize)
+    }
+
+    async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
+        app_logger::debug(
+            "GameRepositoryImpl::upsert",
+            &format!("saving game id={} status={}", game.id, game.status.as_str()),
+        );
+        Self::write_game(&mut *self.pool.acquire().await?, game).await?;
+
+        let builds = Self::fetch_builds_for_game(&self.pool, &game.id).await?;
         let mut out = game.clone();
-        out.cover_url = out
-            .cover_path
-            .as_ref()
-            .filter(|p| !p.trim().is_empty())
-            .map(|_| format!("/api/v1/games/{}/cover", out.id));
+        out.cover_url = Self::cover_url(&out.id, out.cover_path.as_deref());
         out.builds = builds;
         Ok(out)
     }
 
-    async fn update_build_state(&self, game: &Game) -> Result<Option<Game>, RepoError> {
-        let os_ready_json = serde_json::to_string(&game.os_ready)
-            .map_err(|e| RepoError::Database(e.to_string()))?;
-        let logs_json = serde_json::to_string(&game.logs)
-            .map_err(|e| RepoError::Database(e.to_string()))?;
-        let res = sqlx::query(
-            "UPDATE games
-             SET status = ?, progress = ?, progress_label = ?, phase_index = ?, queue_position = ?,
-                 has_build = ?, latest_build_size_bytes = ?, latest_build_at = ?, os_ready_json = ?,
-                 update_summary = ?, error_diagnosis = ?, logs_json = ?, updated_at = ?
-             WHERE id = ?",
-        )
-        .bind(game.status.as_str())
-        .bind(game.progress as i64)
-        .bind(&game.progress_label)
-        .bind(game.phase_index as i64)
-        .bind(game.queue_position.map(|q| q as i64))
-        .bind(if game.has_build { 1i64 } else { 0i64 })
-        .bind(game.latest_build_size_bytes as i64)
-        .bind(&game.latest_build_at)
-        .bind(&os_ready_json)
-        .bind(&game.update_summary)
-        .bind(&game.error_diagnosis)
-        .bind(&logs_json)
-        .bind(&game.updated_at)
-        .bind(&game.id)
-        .execute(&self.pool)
-        .await?;
-        if res.rows_affected() == 0 {
+    async fn update(
+        &self,
+        id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError> {
+        // Take the write lock before reading, so that nothing changes the game in between
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(row) = sqlx::query("SELECT * FROM games WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
             return Ok(None);
+        };
+        let builds = Self::fetch_builds_for_game(&mut *tx, id).await?;
+        let mut game = Self::row_to_game(&row, builds);
+        if change(&mut game) {
+            game.updated_at = Utc::now().to_rfc3339();
+            game.cover_url = Self::cover_url(id, game.cover_path.as_deref());
+            Self::write_game(&mut tx, &game).await?;
+            tx.commit().await?;
         }
-        self.find_by_id(&game.id).await
+        Ok(Some(game))
     }
 
     async fn append_build_progress(
