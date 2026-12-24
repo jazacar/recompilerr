@@ -31,6 +31,7 @@ use crate::engine::ai::ai_provider::AiProvider;
 use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
 use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
 use crate::engine::builder::portable_packager::package_portable_zip;
+use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
@@ -1087,7 +1088,7 @@ impl RecompScheduler {
             let use_cloud_primary = settings.cloud.storage_backend == StorageBackendMode::Cloud
                 && settings.cloud.connected;
 
-            let (final_file_name, final_file_path, final_size_bytes, final_sha256) =
+            let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
                 if use_cloud_primary {
                     let Some(zip_pw) = settings
                         .cloud
@@ -1216,6 +1217,7 @@ impl RecompScheduler {
                         format_cloud_uri(provider_id, &uploaded.file_id),
                         packaged.size_bytes,
                         packaged.sha256,
+                        packaged.skipped,
                     )
                 } else {
                     let packaged = match package_portable_zip(
@@ -1244,8 +1246,16 @@ impl RecompScheduler {
                         packaged.file_path.to_string_lossy().to_string(),
                         packaged.size_bytes,
                         packaged.sha256,
+                        packaged.skipped,
                     )
                 };
+
+            if let Some(note) = describe_skipped(&skipped) {
+                game.logs.push(JobLog::now(
+                    "warn",
+                    format!("[Packager/{}] {}", target_os.short_label(), note),
+                ));
+            }
 
             let now_iso = Utc::now().to_rfc3339();
             let artifact = BuildArtifact {

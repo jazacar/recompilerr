@@ -1534,6 +1534,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "jsonwebtoken",
+ "libc",
  "rand",
  "reqwest",
  "serde",
