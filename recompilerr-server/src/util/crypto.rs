@@ -21,6 +21,20 @@ pub struct JwtClaims {
     pub exp: usize,
 }
 
+const MIN_PASSWORD_CHARS: usize = 8;
+
+/// Rule for passwords being set or changed. Never apply it at login: older accounts may have
+/// shorter passwords.
+pub fn validate_new_password(password: &str) -> Result<(), String> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(format!(
+            "password must be at least {} characters",
+            MIN_PASSWORD_CHARS
+        ));
+    }
+    Ok(())
+}
+
 pub fn hash_password(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
