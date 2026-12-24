@@ -48,7 +48,7 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}cloud`),
+      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}storage`),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}perf`),
@@ -61,7 +61,7 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('shows all 6 tabs for ADMIN, configures Cloud & Drive, updates CPU/quiet rules, displays server storage paths, and creates users', async () => {
+  it('shows all 6 tabs for ADMIN, updates CPU/quiet rules, and creates users', async () => {
     const user = userEvent.setup();
     const settingsRepository = new FakeSettingsRepository();
     const userRepository = new FakeUserRepository([ADMIN_USER, STANDARD_USER]);
@@ -86,7 +86,7 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
     ).toBeInTheDocument();
     expect(
-      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}cloud`),
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}storage`),
     ).toBeInTheDocument();
     expect(
       screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}perf`),
@@ -98,18 +98,12 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}users`),
     ).toBeInTheDocument();
 
-    // CPU slider & server storage paths
+    // CPU slider
     const slider = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_CPU_SLIDER);
     fireEvent.change(slider, { target: { value: '6' } });
     await waitFor(() => {
       expect(settingsRepository.settings.cpu_assigned).toBe(6);
     });
-
-    const pathsBox = screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_STORAGE_PATHS);
-    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/data');
-    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/roms');
-    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/builds');
-    expect(pathsBox).toHaveTextContent('/var/lib/recompilerr/work');
 
     // Add quiet rule
     await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_QUIET_ADD_BTN));
@@ -170,54 +164,6 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       '80%',
     );
     expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_LOCAL_STATS)).toBeInTheDocument();
-
-    // Switch to Cloud & Drive tab, configure ZIP password + OAuth exchange + enable Cloud primary storage
-    await user.click(
-      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}cloud`),
-    );
-    const providersGrid = await screen.findByTestId(
-      RecompilerrTestTags.MAIN_SETTINGS_CLOUD_PROVIDERS,
-    );
-    expect(providersGrid).toHaveTextContent('Google Drive');
-    expect(providersGrid).toHaveTextContent('Dropbox');
-    expect(providersGrid).toHaveTextContent('OneDrive');
-
-    const cloudBackendBtn = screen.getByTestId(
-      RecompilerrTestTags.MAIN_SETTINGS_CLOUD_BACKEND_CLOUD,
-    );
-    expect(cloudBackendBtn).toBeDisabled();
-
-    await user.type(
-      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_ZIP_PW_INPUT),
-      'MyZipSecret2026!',
-    );
-    await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_ZIP_PW_SAVE));
-    await waitFor(() => {
-      expect(settingsRepository.settings.cloud.zip_password_set).toBe(true);
-    });
-
-    await user.type(
-      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_OAUTH_CODE_INPUT),
-      'http://localhost/?code=4/0A-fake-code',
-    );
-    await user.click(
-      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_OAUTH_EXCHANGE_BTN),
-    );
-    await waitFor(() => {
-      expect(settingsRepository.settings.cloud.connected).toBe(true);
-    });
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_BACKEND_CLOUD),
-      ).toBeEnabled();
-    });
-    await user.click(
-      screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_CLOUD_BACKEND_CLOUD),
-    );
-    await waitFor(() => {
-      expect(settingsRepository.settings.cloud.storage_backend).toBe('cloud');
-    });
 
     // Switch to Consoles & Target OS tab and enable Linux + Steam Deck
     await user.click(

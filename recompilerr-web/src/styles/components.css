@@ -644,6 +644,22 @@
   color: var(--text-secondary);
 }
 
+.server-pill__storage {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.server-pill__storage:hover {
+  color: var(--brand-text);
+}
+
 /* 8. UploadFloatingWidget (Background multi-GB resumable upload pill) */
 .upload-widget {
   width: min(360px, calc(100vw - 32px));
@@ -1292,7 +1308,7 @@
   color: var(--text-primary);
 }
 
-/* Cloud Storage Providers, Backend Mode & Drive File Picker */
+/* Storage Modes, Cloud Providers & Cloud File Picker */
 .cloud-provider-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -1315,32 +1331,79 @@
   opacity: 0.72;
 }
 
-.cloud-mode-grid {
+.storage-mode-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: var(--space-3);
 }
-.cloud-mode-card {
+.storage-mode-card {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
-  gap: 8px;
+  gap: var(--space-3);
   padding: var(--space-4);
-  border-radius: var(--radius-input);
-  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  border: 2px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--text-primary);
+  text-align: left;
   cursor: pointer;
   transition: border-color var(--dur-fast), background-color var(--dur-fast);
 }
-.cloud-mode-card[aria-pressed="true"] {
-  border-color: var(--brand-primary);
-  background: var(--brand-soft);
+.storage-mode-card:hover {
+  border-color: var(--border-strong);
 }
-.cloud-mode-card:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
+.storage-mode-card[data-shown="true"] {
+  border-color: var(--border-strong);
+  border-style: dashed;
+}
+.storage-mode-card[aria-checked="true"] {
+  border-color: var(--brand-primary);
+  border-style: solid;
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.storage-mode-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+.storage-mode-card__head > .t-title {
+  flex: 1;
+  min-width: min-content;
+}
+.storage-mode-card[aria-checked="true"] .storage-mode-card__head > .od-icon {
+  color: var(--brand-text);
+}
+.storage-mode-card__badge {
+  border-color: var(--brand-action);
+  background: var(--brand-action);
+  color: var(--brand-on-action);
+}
+.storage-activate-btn {
+  max-width: 100%;
+  white-space: normal;
+}
+.storage-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.storage-steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-input);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+.storage-steps li[data-done="true"] > .od-icon {
+  color: var(--status-ready-text);
 }
 
 .cloud-file-list {

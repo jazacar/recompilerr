@@ -25,6 +25,8 @@ export interface SettingsState {
   cloudTestLoading: boolean;
   cloudTestResult: CloudTestResponse | null;
   cloudAuthLoading: boolean;
+  storageSwitchLoading: boolean;
+  storageSwitchError: string | null;
   uploadingKeysConsoleId: string | null;
   newUserModalOpen: boolean;
   isCreatingUser: boolean;

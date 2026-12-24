@@ -6,7 +6,7 @@ import { useAppContainer } from '../../../../di/useAppContainer';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
-import { useSession } from '../../../app/useSession';
+import { useStorageMode } from '../../../app/useStorageMode';
 import { useUpload } from '../../../app/useUpload';
 import { AppButton } from '../../../components/AppButton';
 import { AppDialog } from '../../../components/AppDialog';
@@ -21,7 +21,7 @@ function isZipFileName(name: string): boolean {
 
 export function UploadRomModal() {
   const { gameRepository } = useAppContainer();
-  const { state: sessionState } = useSession();
+  const { isCloud, cloudConnected, providerName } = useStorageMode();
   const { showToast } = useToast();
   const {
     modalOpen,
@@ -36,11 +36,10 @@ export function UploadRomModal() {
   } = useUpload();
   const { t } = useI18n();
 
-  const cloudConnected = Boolean(sessionState.cloudStatus?.connected);
-
   const [consoles, setConsoles] = useState<ConsoleInfo[]>([]);
   const [selectedConsole, setSelectedConsole] = useState('switch');
-  const [sourceMode, setSourceMode] = useState<'local' | 'cloud'>('local');
+  const [chosenSource, setChosenSource] = useState<'local' | 'cloud'>('local');
+  const sourceMode = isCloud ? chosenSource : 'local';
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedCloudFile, setSelectedCloudFile] = useState<CloudFileEntry | null>(null);
   const [gameName, setGameName] = useState('');
@@ -325,37 +324,52 @@ export function UploadRomModal() {
         </select>
       </div>
 
-      <div className="form-field">
-        <span className="form-label">{t('main_upload_source_label')}</span>
-        <div className="segmented" role="group" aria-label={t('main_upload_source_label')}>
-          <button
-            type="button"
-            className="segmented__btn od-fill"
-            aria-pressed={sourceMode === 'local'}
-            data-testid={RecompilerrTestTags.MODAL_UPLOAD_SOURCE_LOCAL}
-            onClick={() => {
-              setSourceMode('local');
-              setStartError(null);
-            }}
+      {isCloud ? (
+        <>
+          <div
+            className="info-banner info-banner--info"
+            data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_HINT}
           >
-            <AppIcon name="upload" size="14px" />
-            <span>{t('main_upload_source_local')}</span>
-          </button>
-          <button
-            type="button"
-            className="segmented__btn od-fill"
-            aria-pressed={sourceMode === 'cloud'}
-            data-testid={RecompilerrTestTags.MODAL_UPLOAD_SOURCE_CLOUD}
-            onClick={() => {
-              setSourceMode('cloud');
-              setStartError(null);
-            }}
-          >
-            <AppIcon name="cloud" size="14px" />
-            <span>{t('main_upload_source_cloud')}</span>
-          </button>
-        </div>
-      </div>
+            <div className="od-row" style={{ '--od-gap': '10px' } as React.CSSProperties}>
+              <AppIcon name="cloud" size="18px" />
+              <span className="t-caption od-fill">
+                {t('main_upload_cloud_stored_hint', { provider: providerName })}
+              </span>
+            </div>
+          </div>
+          <div className="form-field">
+            <span className="form-label">{t('main_upload_source_label')}</span>
+            <div className="segmented" role="group" aria-label={t('main_upload_source_label')}>
+              <button
+                type="button"
+                className="segmented__btn od-fill"
+                aria-pressed={sourceMode === 'local'}
+                data-testid={RecompilerrTestTags.MODAL_UPLOAD_SOURCE_LOCAL}
+                onClick={() => {
+                  setChosenSource('local');
+                  setStartError(null);
+                }}
+              >
+                <AppIcon name="upload" size="14px" />
+                <span>{t('main_upload_source_local')}</span>
+              </button>
+              <button
+                type="button"
+                className="segmented__btn od-fill"
+                aria-pressed={sourceMode === 'cloud'}
+                data-testid={RecompilerrTestTags.MODAL_UPLOAD_SOURCE_CLOUD}
+                onClick={() => {
+                  setChosenSource('cloud');
+                  setStartError(null);
+                }}
+              >
+                <AppIcon name="cloud" size="14px" />
+                <span>{t('main_upload_source_cloud')}</span>
+              </button>
+            </div>
+          </div>
+        </>
+      ) : null}
 
       {sourceMode === 'local' ? (
         <label

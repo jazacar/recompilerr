@@ -199,7 +199,10 @@ describe('LibraryScreen (RBAC, filters, search, sort, grid/list, consoles)', () 
     const container = {
       authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
       gameRepository,
-      settingsRepository: new FakeSettingsRepository({ cloudConnected: true }),
+      settingsRepository: new FakeSettingsRepository({
+        cloudConnected: true,
+        storageBackend: 'cloud',
+      }),
       userRepository: new FakeUserRepository([ADMIN_USER]),
     };
 

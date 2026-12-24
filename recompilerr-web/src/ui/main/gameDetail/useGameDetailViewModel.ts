@@ -5,6 +5,7 @@ import { useAppContainer } from '../../../di/useAppContainer';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { useSession } from '../../app/useSession';
+import { useStorageMode } from '../../app/useStorageMode';
 import { useToast } from '../../components/useToast';
 import type { GameDetailState } from './GameDetailState';
 
@@ -22,6 +23,7 @@ function openDownload(url: string) {
 export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const { gameRepository } = useAppContainer();
   const { subscribeEvents } = useSession();
+  const { scope: storageScope } = useStorageMode();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -60,9 +62,10 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     }
   }, [gameId, gameRepository, t]);
 
+  // The game is not available while the server works with another storage
   useEffect(() => {
     void loadGame();
-  }, [loadGame]);
+  }, [loadGame, storageScope]);
 
   useEffect(() => {
     return subscribeEvents((event) => {

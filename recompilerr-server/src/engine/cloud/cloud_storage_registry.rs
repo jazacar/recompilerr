@@ -61,14 +61,14 @@ impl CloudStorageRegistry {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Google Drive OAuth Client ID no configurado.".to_string())?
+            .ok_or_else(|| "The OAuth Client ID of the cloud provider is not configured in Settings → Storage.".to_string())?
             .to_string();
         let client_secret = cloud
             .client_secret_raw
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Google Drive OAuth Client Secret no configurado.".to_string())?
+            .ok_or_else(|| "The OAuth Client Secret of the cloud provider is not configured in Settings → Storage.".to_string())?
             .to_string();
         let refresh_token = cloud
             .refresh_token_raw
@@ -76,7 +76,7 @@ impl CloudStorageRegistry {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                "Google Drive is not connected yet. Complete the OAuth2 authorization in Settings → Cloud & Drive."
+                "The cloud provider is not connected yet. Complete the OAuth2 authorization in Settings → Storage."
                     .to_string()
             })?
             .to_string();

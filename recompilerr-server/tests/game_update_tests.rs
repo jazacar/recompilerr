@@ -21,6 +21,7 @@ use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use recompilerr_server::engine::cover::cover_fetcher::CoverFetcher;
 use recompilerr_server::engine::cover::cover_store::{save_cover, CoverSave};
 use recompilerr_server::engine::scheduler::job_game::JobGame;
+use recompilerr_server::engine::storage::active_games::ActiveGames;
 use tempfile::TempDir;
 use tokio::sync::{broadcast, Semaphore};
 use tokio::task::JoinHandle;
@@ -283,7 +284,11 @@ async fn a_cover_found_online_is_announced_only_if_it_is_saved() {
     repo.upsert(&sample_game(GAME_ID)).await.unwrap();
     let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), true).unwrap());
     let (sse_tx, mut events) = broadcast::channel(8);
-    let fetcher = CoverFetcher::new(config, repo, sse_tx);
+    let active_games = Arc::new(ActiveGames::new(
+        Arc::clone(&repo) as Arc<dyn GameRepository>,
+        Arc::new(FakeSettingsRepository::default()),
+    ));
+    let fetcher = CoverFetcher::new(config, repo, active_games, sse_tx);
     let save = async |bytes: &[u8], overwrite| {
         let cover = (bytes.to_vec(), "png", "test");
         fetcher.save_fetched_cover(GAME_ID, cover, overwrite).await.unwrap()

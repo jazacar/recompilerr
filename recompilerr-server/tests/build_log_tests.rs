@@ -19,6 +19,7 @@ use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::game::Game;
+use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
@@ -281,6 +282,7 @@ async fn test_a_game_deleted_during_its_build_leaves_no_log() {
     let game_repo = Arc::new(FakeGameRepository::new());
     let drive = Arc::new(FakeCloudStorageProvider::new());
     let cloud = CloudConfig {
+        storage_backend: StorageBackendMode::Cloud,
         connected: true,
         client_id: Some("client".to_string()),
         client_secret_raw: Some("client-secret".to_string()),

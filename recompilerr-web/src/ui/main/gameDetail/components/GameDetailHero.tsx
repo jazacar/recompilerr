@@ -14,7 +14,7 @@ import { GameDownloadBox } from './GameDownloadBox';
 export function GameDetailHero({
   game,
   isAdmin,
-  cloudConnected,
+  canExportCloud,
   isExportingCloud,
   isRequestingBuild,
   enabledOs,
@@ -30,7 +30,7 @@ export function GameDetailHero({
 }: {
   game: Game;
   isAdmin: boolean;
-  cloudConnected: boolean;
+  canExportCloud: boolean;
   isExportingCloud: boolean;
   isRequestingBuild: boolean;
   enabledOs?: TargetOsConfig;
@@ -150,7 +150,7 @@ export function GameDetailHero({
             <GameDownloadBox
               game={game}
               isAdmin={isAdmin}
-              cloudConnected={cloudConnected}
+              canExportCloud={canExportCloud}
               isExportingCloud={isExportingCloud}
               isRequestingBuild={isRequestingBuild}
               enabledOs={enabledOs}

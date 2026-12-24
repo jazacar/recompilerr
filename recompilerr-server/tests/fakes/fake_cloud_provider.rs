@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -24,6 +25,7 @@ pub struct StoredFakeFile {
 pub struct FakeCloudStorageProvider {
     pub files: Mutex<HashMap<String, StoredFakeFile>>,
     pub next_id: Mutex<u64>,
+    uploads_fail: AtomicBool,
 }
 
 #[allow(dead_code)]
@@ -32,7 +34,12 @@ impl FakeCloudStorageProvider {
         Self {
             files: Mutex::new(HashMap::new()),
             next_id: Mutex::new(1),
+            uploads_fail: AtomicBool::new(false),
         }
+    }
+
+    pub fn fail_uploads(&self, fail: bool) {
+        self.uploads_fail.store(fail, Ordering::SeqCst);
     }
 
     pub fn seed_file(&self, id: &str, name: &str, folder_id: &str, bytes: Vec<u8>) {
@@ -45,6 +52,11 @@ impl FakeCloudStorageProvider {
                 bytes,
             },
         );
+    }
+
+    /// Files that the server uploaded, without the seeded ones.
+    pub fn uploaded_count(&self) -> usize {
+        self.files.lock().unwrap().keys().filter(|id| id.starts_with("gd-")).count()
     }
 
     pub fn get_bytes(&self, id: &str) -> Option<Vec<u8>> {
@@ -149,6 +161,9 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         file_name: &str,
         folder_id: &str,
     ) -> Result<CloudUploadedFile, String> {
+        if self.uploads_fail.load(Ordering::SeqCst) {
+            return Err("the fake cloud is not available".to_string());
+        }
         let bytes = std::fs::read(local_path).map_err(|e| e.to_string())?;
         let mut next = self.next_id.lock().unwrap();
         let id = format!("gd-file-{}", *next);

@@ -42,6 +42,7 @@ pub async fn download_build(
     Path(id): Path<String>,
     Query(query): Query<DownloadQuery>,
 ) -> Result<Response, ApiError> {
+    state.active_games.require(&id).await?;
     let artifact = if let Some(art_id) = query
         .artifact_id
         .as_deref()

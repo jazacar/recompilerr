@@ -23,13 +23,18 @@ use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::console::console_registry::ConsoleRegistry;
 use crate::engine::cover::cover_fetcher::CoverFetcher;
 use crate::engine::scheduler::recomp_scheduler::RecompScheduler;
+use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::storage_gate::StorageGate;
+use crate::engine::storage::storage_switch::StorageSwitch;
 use crate::seed::maybe_seed_demo_data;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub user_repo: Arc<dyn UserRepository>,
+    /// Every game, also those of the inactive storage modes. See `active_games`.
     pub game_repo: Arc<dyn GameRepository>,
+    pub active_games: Arc<ActiveGames>,
     pub artifact_repo: Arc<dyn ArtifactRepository>,
     pub settings_repo: Arc<dyn SettingsRepository>,
     pub console_registry: Arc<ConsoleRegistry>,
@@ -40,6 +45,8 @@ pub struct AppState {
     pub build_runner: Arc<dyn BuildRunner>,
     pub scheduler: Arc<RecompScheduler>,
     pub upload_sessions: Arc<RwLock<HashMap<String, UploadSession>>>,
+    pub storage_gate: Arc<StorageGate>,
+    pub storage_switch: Arc<StorageSwitch>,
     pub sse_tx: broadcast::Sender<SseEvent>,
     /// Held while a login saves `last_login_at`, so that these writes use one connection at most.
     pub last_login_slot: Arc<Semaphore>,
@@ -131,6 +138,11 @@ impl AppState {
         build_runner: Arc<dyn BuildRunner>,
     ) -> Self {
         let (sse_tx, _) = broadcast::channel(256);
+        let storage_gate = Arc::new(StorageGate::default());
+        let active_games = Arc::new(ActiveGames::new(
+            Arc::clone(&game_repo),
+            Arc::clone(&settings_repo),
+        ));
 
         let discovery_service = Arc::new(DiscoveryService::new(
             Arc::clone(&config),
@@ -143,6 +155,7 @@ impl AppState {
         let cover_fetcher = Arc::new(CoverFetcher::new(
             Arc::clone(&config),
             Arc::clone(&game_repo),
+            Arc::clone(&active_games),
             sse_tx.clone(),
         ));
 
@@ -151,6 +164,8 @@ impl AppState {
             Arc::clone(&game_repo),
             Arc::clone(&artifact_repo),
             Arc::clone(&settings_repo),
+            Arc::clone(&active_games),
+            Arc::clone(&storage_gate),
             Arc::clone(&cloud_registry),
             Arc::clone(&ai_provider),
             Arc::clone(&discovery_service),
@@ -158,10 +173,20 @@ impl AppState {
             sse_tx.clone(),
         ));
 
+        let upload_sessions = Arc::new(RwLock::new(HashMap::new()));
+        let storage_switch = Arc::new(StorageSwitch::new(
+            Arc::clone(&storage_gate),
+            Arc::clone(&settings_repo),
+            Arc::clone(&scheduler),
+            Arc::clone(&cover_fetcher),
+            Arc::clone(&upload_sessions),
+        ));
+
         Self {
             config,
             user_repo,
             game_repo,
+            active_games,
             artifact_repo,
             settings_repo,
             console_registry,
@@ -171,7 +196,9 @@ impl AppState {
             cover_fetcher,
             build_runner,
             scheduler,
-            upload_sessions: Arc::new(RwLock::new(HashMap::new())),
+            upload_sessions,
+            storage_gate,
+            storage_switch,
             sse_tx,
             last_login_slot: Arc::new(Semaphore::new(1)),
         }

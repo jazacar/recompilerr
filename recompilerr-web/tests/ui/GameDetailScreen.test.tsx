@@ -138,13 +138,16 @@ describe('GameDetailScreen (ADMIN vs USER)', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('shows Save to Google Drive action when cloud is connected and exports build for standard USER', async () => {
+  it('shows the save to the cloud action in cloud mode and exports build for standard USER', async () => {
     const user = userEvent.setup();
     const gameRepository = new FakeGameRepository({ games: [DETAILED_GAME] });
     const container = {
       authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),
       gameRepository,
-      settingsRepository: new FakeSettingsRepository({ cloudConnected: true }),
+      settingsRepository: new FakeSettingsRepository({
+        cloudConnected: true,
+        storageBackend: 'cloud',
+      }),
       userRepository: new FakeUserRepository([STANDARD_USER]),
     };
 
@@ -194,7 +197,10 @@ describe('GameDetailScreen (ADMIN vs USER)', () => {
     const container = {
       authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),
       gameRepository,
-      settingsRepository: new FakeSettingsRepository({ cloudConnected: true }),
+      settingsRepository: new FakeSettingsRepository({
+        cloudConnected: true,
+        storageBackend: 'cloud',
+      }),
       userRepository: new FakeUserRepository([STANDARD_USER]),
     };
 

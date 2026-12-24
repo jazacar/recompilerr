@@ -10,13 +10,3 @@ pub enum SseEvent {
     GameDeleted { id: String },
     ServerStatus(Box<ServerStatus>),
 }
-
-impl SseEvent {
-    pub fn event_name(&self) -> &'static str {
-        match self {
-            SseEvent::GameUpdated(_) => "game_updated",
-            SseEvent::GameDeleted { .. } => "game_deleted",
-            SseEvent::ServerStatus(_) => "server_status",
-        }
-    }
-}

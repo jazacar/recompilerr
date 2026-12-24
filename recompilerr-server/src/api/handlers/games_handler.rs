@@ -68,7 +68,7 @@ pub async fn list_games(
         .and_then(ConsoleId::from_storage_value);
 
     let mut games = state
-        .game_repo
+        .active_games
         .list(
             console,
             query.status.as_deref(),
@@ -96,11 +96,7 @@ pub async fn get_game(
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Game>, ApiError> {
-    let game = state
-        .game_repo
-        .find_by_id(&id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+    let game = state.active_games.require(&id).await?;
 
     let out = if user.role == UserRole::Admin {
         game
@@ -130,6 +126,7 @@ pub async fn update_game(
         return Err(ApiError::BadRequest("title cannot be empty".to_string()));
     }
     let clear_cover = req.clear_cover == Some(true);
+    state.active_games.require(&id).await?;
 
     let mut title_changed = false;
     let mut removed_cover = None;
@@ -174,11 +171,7 @@ pub async fn upload_cover(
     mut multipart: Multipart,
 ) -> Result<Json<Game>, ApiError> {
     // Not used later: the game can change while the image arrives
-    state
-        .game_repo
-        .find_by_id(&id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+    state.active_games.require(&id).await?;
 
     let mut image_payload: Option<(String, Option<String>, Vec<u8>)> = None;
     while let Some(field) = multipart
@@ -250,6 +243,7 @@ pub async fn fetch_online_cover(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<Game>, ApiError> {
+    state.active_games.require(&id).await?;
     match state.cover_fetcher.fetch_and_save_cover(&id, true).await {
         Ok(Some(updated)) => Ok(Json(updated)),
         Ok(None) => Err(ApiError::NotFound(
@@ -273,11 +267,7 @@ pub async fn get_cover(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let game = state
-        .game_repo
-        .find_by_id(&id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+    let game = state.active_games.require(&id).await?;
 
     let cover_path = game
         .cover_path
@@ -322,11 +312,7 @@ pub async fn delete_game(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<GameDeletedResponse>, ApiError> {
-    let game = state
-        .game_repo
-        .find_by_id(&id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+    let game = state.active_games.require(&id).await?;
 
     let settings = state.settings_repo.get_settings().await.unwrap_or_default();
     let cloud_creds = CloudStorageRegistry::credentials_from_config(&settings.cloud).ok();
@@ -455,11 +441,7 @@ async fn requested_targets(
         }
         targets.retain(|os| requested.contains(os));
     } else {
-        let game = state
-            .game_repo
-            .find_by_id(game_id)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("game {} not found", game_id)))?;
+        let game = state.active_games.require(game_id).await?;
         targets.retain(|os| !game.os_ready.get_os(*os));
         if targets.is_empty() {
             return Err(ApiError::Conflict(
@@ -487,6 +469,7 @@ pub async fn cancel_game_build(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<Game>, ApiError> {
+    state.active_games.require(&id).await?;
     let cancelled = state
         .scheduler
         .cancel_build(&id)

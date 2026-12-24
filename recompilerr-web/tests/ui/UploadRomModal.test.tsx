@@ -30,7 +30,10 @@ async function openUploadDialog(lang: LanguageCode = 'en') {
   const container = {
     authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
     gameRepository,
-    settingsRepository: new FakeSettingsRepository({ cloudConnected: true }),
+    settingsRepository: new FakeSettingsRepository({
+      cloudConnected: true,
+      storageBackend: 'cloud',
+    }),
     userRepository: new FakeUserRepository([ADMIN_USER]),
   };
   renderWithProviders({ container, initialEntries: ['/library'], lang });
@@ -105,7 +108,7 @@ describe('UploadRomModal', () => {
     expect(gameRepository.uploadRequests).toHaveLength(0);
   });
 
-  it('does not send a title for a Google Drive import unless one is typed', async () => {
+  it('does not send a title for a cloud import unless one is typed', async () => {
     const { user, gameRepository, dialog, nameInput } = await openUploadDialog();
 
     await user.click(dialog.getByTestId(RecompilerrTestTags.MODAL_UPLOAD_SOURCE_CLOUD));
@@ -119,7 +122,7 @@ describe('UploadRomModal', () => {
     expect(gameRepository.importedCloudRequests[0].game_name).toBeUndefined();
   });
 
-  it('applies the same title and file type rules to Google Drive files', async () => {
+  it('applies the same title and file type rules to cloud files', async () => {
     const { user, gameRepository, dialog, nameInput } = await openUploadDialog();
     const cloudFile = (id: string) =>
       dialog.findByTestId(`${RecompilerrTestTags.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${id}`);

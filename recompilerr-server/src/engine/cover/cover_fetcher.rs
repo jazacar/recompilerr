@@ -10,6 +10,7 @@ use crate::data::model::game::Game;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::repo::game_repository::GameRepository;
 use crate::engine::cover::cover_store::{has_cover_file, save_cover, CoverSave};
+use crate::engine::storage::active_games::ActiveGames;
 use crate::util::app_logger;
 
 const MIN_COVER_BYTES: usize = 2 * 1024;
@@ -19,6 +20,7 @@ pub struct CoverFetcher {
     http: Client,
     config: Arc<ServerConfig>,
     game_repo: Arc<dyn GameRepository>,
+    active_games: Arc<ActiveGames>,
     sse_tx: broadcast::Sender<SseEvent>,
 }
 
@@ -26,6 +28,7 @@ impl CoverFetcher {
     pub fn new(
         config: Arc<ServerConfig>,
         game_repo: Arc<dyn GameRepository>,
+        active_games: Arc<ActiveGames>,
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
         let http = Client::builder()
@@ -37,6 +40,7 @@ impl CoverFetcher {
             http,
             config,
             game_repo,
+            active_games,
             sse_tx,
         }
     }
@@ -62,7 +66,7 @@ impl CoverFetcher {
         }
         let fetcher = Arc::clone(self);
         tokio::spawn(async move {
-            let Ok(games) = fetcher.game_repo.list(None, None, None, None).await else {
+            let Ok(games) = fetcher.active_games.list(None, None, None, None).await else {
                 return;
             };
             for game in games {

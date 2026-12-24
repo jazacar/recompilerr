@@ -26,7 +26,7 @@ This project adapts the Playbook's philosophy of pragmatic simplicity:
    - Each persisted entity defines its interface in `<entity>_repository.rs` and its SQLx implementation in `<entity>_repository_impl.rs`.
    - This lets all logic be tested with **in-memory Fakes** (`tests/fakes/`) and no mocking frameworks.
 4. **Single DI container (`src/di/app_state.rs`):**
-   - `AppState` holds every dependency (`Arc<ServerConfig>`, repositories, `ConsoleRegistry`, `AiProvider`, `DiscoveryService`, `CoverFetcher`, `BuildRunner`, `RecompScheduler`, `upload_sessions`, `sse_tx`).
+   - `AppState` holds every dependency (`Arc<ServerConfig>`, repositories, `ConsoleRegistry`, `AiProvider`, `DiscoveryService`, `CoverFetcher`, `BuildRunner`, `RecompScheduler`, `ActiveGames`, `StorageGate`, `StorageSwitch`, `upload_sessions`, `sse_tx`).
    - It exposes `AppState::from_config(...)` for production/integration and `AppState::from_parts(...)` to inject Fakes in unit tests.
 
 ---
@@ -80,6 +80,12 @@ recompilerr-server/
 │   │   ├── cover/
 │   │   │   ├── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
 │   │   │   └── cover_store.rs        # Cover files: saves a new one and deletes the one it replaces
+│   │   ├── storage/
+│   │   │   ├── storage_scope.rs      # Storage of a game (local, or a cloud provider) and the active one
+│   │   │   ├── active_games.rs       # The games of the active storage: lists, counts and lookups by ID
+│   │   │   ├── storage_gate.rs       # Keeps the storage mode unchanged while something works in it
+│   │   │   ├── storage_switch.rs     # Saves the settings that can change the storage mode
+│   │   │   └── cloud_folder.rs       # Folders of the server in the cloud provider
 │   │   └── scheduler/
 │   │       ├── build_cancellation.rs # Cancellation of queued and running builds
 │   │       ├── running_job.rs        # A job taken from the queue, with its cancellation
@@ -93,6 +99,7 @@ recompilerr-server/
 │       └── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
+    ├── storage_mode_tests.rs         # Isolation and change of the storage mode, over HTTP with a fake cloud
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
     └── api_tests.rs                  # End-to-end HTTP tests against the Axum Router + temporary SQLite
 ```
@@ -106,7 +113,7 @@ recompilerr-server/
 - **Strict RBAC:**
   - `AdminUser`: user management, global settings, OpenCode/models/quotas, ROM uploads, console keys, game editing/deletion, search and recompilation.
   - `AuthUser`: catalog reads, server status, portable build downloads and SSE.
-  - **Mandatory redaction for `USER`:** never expose `strategy`, technical `logs` or tokens to regular users (use `Game::redact_for_user()`).
+  - **Mandatory redaction for `USER`:** never expose `strategy`, technical `logs`, tokens, server folders or the cloud account to regular users (use `Game::redact_for_user()` and `ServerStatus::redact_for_user()`).
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
 
 ### 4.2 AI Engine and OpenCode (`src/engine/ai/`)
@@ -145,6 +152,14 @@ recompilerr-server/
 
 ### 4.5 Multi-Console Extensibility (`src/engine/console/`)
 - To add a new console (e.g. N64 or Xbox 360): create `<console>_adapter.rs` implementing `ConsoleAdapter`, register it in `ConsoleRegistry::new_default()`, and extend the `CoverFetcher` sources if applicable. No HTTP handler needs console-specific changes.
+
+### 4.6 Storage Modes (`src/engine/storage/`)
+- The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.
+- **Games of the other storage are hidden, never changed.** Handlers and background tasks get games through `ActiveGames` (`list`, `require`), so that a hidden ID answers 404 like an unknown one. Use `GameRepository` directly only for a game already checked, or for what concerns every storage (unique IDs, leftover folders), and say why in a comment.
+- The builds of a game are stored where its ROM is.
+- **Change of mode:** save any setting that can change the active storage through `StorageSwitch::update_settings`. It answers 409 while a job is queued or running, a ROM is being uploaded, or a search, import or export runs. An upload without activity for 10 minutes does not block it, and can be completed only in the mode it started in.
+- An operation that depends on the mode enters `StorageGate`, reads the settings after that, and keeps a `StorageWork` if it takes long. Take the gate before any other lock and never enter it twice in the same task.
+- Change settings with `SettingsRepository::update_settings`, which reads and writes them in one step. Saving a copy read before can undo the change of another request.
 
 ---
 

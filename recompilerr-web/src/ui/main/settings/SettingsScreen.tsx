@@ -9,16 +9,16 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { MainRoute } from '../route/MainRoute';
 import { AccountSettingsTab } from './components/AccountSettingsTab';
 import { AiSettingsTab } from './components/AiSettingsTab';
-import { CloudSettingsTab } from './components/CloudSettingsTab';
 import { ConsolesSettingsTab } from './components/ConsolesSettingsTab';
 import { NewUserModal } from './components/NewUserModal';
 import { PerformanceSettingsTab } from './components/PerformanceSettingsTab';
 import { SettingsTabsNav } from './components/SettingsTabsNav';
+import { StorageSettingsTab } from './components/StorageSettingsTab';
 import { UsersSettingsTab } from './components/UsersSettingsTab';
 import { useSettingsViewModel } from './useSettingsViewModel';
 
 const TAG = 'SettingsScreen';
-const VALID_TABS: SettingsTabId[] = ['account', 'ai', 'cloud', 'perf', 'consoles', 'users'];
+const VALID_TABS: SettingsTabId[] = ['account', 'ai', 'storage', 'perf', 'consoles', 'users'];
 
 export function SettingsScreen() {
   const { tab } = useParams<{ tab?: string }>();
@@ -104,13 +104,18 @@ export function SettingsScreen() {
                 void vm.saveSettingsPatch({ github_token: token }, 'main_settings_ai_toast_saved')
               }
             />
-          ) : activeTab === 'cloud' ? (
-            <CloudSettingsTab
+          ) : activeTab === 'storage' ? (
+            <StorageSettingsTab
               settings={vm.state.settings}
+              serverStatus={vm.state.serverStatus ?? sessionState.serverStatus}
               cloudStatus={vm.state.cloudStatus}
               cloudTestLoading={vm.state.cloudTestLoading}
               cloudTestResult={vm.state.cloudTestResult}
               cloudAuthLoading={vm.state.cloudAuthLoading}
+              modeSwitchLoading={vm.state.storageSwitchLoading}
+              modeSwitchError={vm.state.storageSwitchError}
+              onSwitchMode={(mode) => void vm.switchStorageMode(mode)}
+              onDismissSwitchError={vm.dismissStorageSwitchError}
               onSavePatch={(patch, toastKey) => void vm.saveSettingsPatch(patch, toastKey)}
               onStartOAuth={vm.startCloudOAuth}
               onExchangeOAuth={vm.exchangeCloudOAuth}

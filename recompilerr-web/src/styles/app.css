@@ -506,6 +506,11 @@
   background: var(--status-error-bg);
 }
 
+.info-banner--info {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+}
+
 .terminal-console {
   border-radius: var(--radius-input);
   border: 1px solid rgba(255, 255, 255, 0.12);
