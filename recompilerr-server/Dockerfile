@@ -3,12 +3,20 @@
 FROM rust:bookworm AS builder
 WORKDIR /app
 
-COPY Cargo.toml Cargo.lock* ./
+# Dependencies only, built against an empty crate: this layer is reused until Cargo.toml or Cargo.lock change
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src \
+    && touch src/lib.rs \
+    && echo 'fn main() {}' > src/main.rs \
+    && cargo build --release --locked
+
 COPY migrations ./migrations
 COPY src ./src
 
+# "touch": the copied files can be older than the empty crate, and Cargo would then keep the empty build
 ARG APP_VERSION=""
-RUN APP_VERSION="${APP_VERSION}" cargo build --release --locked
+RUN touch src/lib.rs src/main.rs \
+    && APP_VERSION="${APP_VERSION}" cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
 
@@ -68,14 +76,15 @@ RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path \
 
 WORKDIR /app
 
-COPY --from=builder /app/target/release/recompilerr-server /usr/local/bin/recompilerr-server
+RUN mkdir -p /data/roms /data/builds /data/work/.opencode /data/covers /data/keys /data/logs
+
+# Keep this as the last step that changes files: with --link, the layers above are reused without downloading them
+COPY --link --from=builder /app/target/release/recompilerr-server /usr/local/bin/recompilerr-server
 
 ARG APP_VERSION=""
 LABEL org.opencontainers.image.title="recompilerr-server" \
       org.opencontainers.image.description="Self-hosted static recompilation server" \
       org.opencontainers.image.version="${APP_VERSION}"
-
-RUN mkdir -p /data/roms /data/builds /data/work/.opencode /data/covers /data/keys /data/logs
 
 VOLUME ["/data"]
 
