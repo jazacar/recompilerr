@@ -15,6 +15,10 @@ import { ProgressBar } from '../../../components/ProgressBar';
 import { useToast } from '../../../components/useToast';
 import { CloudRomPicker } from './CloudRomPicker';
 
+function isZipFileName(name: string): boolean {
+  return name.trim().toLowerCase().endsWith('.zip');
+}
+
 export function UploadRomModal() {
   const { gameRepository } = useAppContainer();
   const { state: sessionState } = useSession();
@@ -65,7 +69,7 @@ export function UploadRomModal() {
   }, [modalOpen, gameRepository]);
 
   const handleFilePicked = (file: File | null) => {
-    if (file && !file.name.trim().toLowerCase().endsWith('.zip')) {
+    if (file && !isZipFileName(file.name)) {
       setSelectedFile(null);
       setStartError(t('main_upload_error_not_zip'));
       return;
@@ -75,6 +79,11 @@ export function UploadRomModal() {
   };
 
   const handleCloudFilePicked = (file: CloudFileEntry | null) => {
+    if (file && !isZipFileName(file.name)) {
+      setSelectedCloudFile(null);
+      setStartError(t('main_upload_error_not_zip'));
+      return;
+    }
     setSelectedCloudFile(file);
     setStartError(null);
   };

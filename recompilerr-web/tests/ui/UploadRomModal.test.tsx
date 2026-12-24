@@ -118,4 +118,26 @@ describe('UploadRomModal', () => {
     await waitFor(() => expect(gameRepository.importedCloudRequests).toHaveLength(1));
     expect(gameRepository.importedCloudRequests[0].game_name).toBeUndefined();
   });
+
+  it('applies the same title and file type rules to Google Drive files', async () => {
+    const { user, gameRepository, dialog, nameInput } = await openUploadDialog();
+    const cloudFile = (id: string) =>
+      dialog.findByTestId(`${RecompilerrTestTags.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${id}`);
+
+    await user.click(dialog.getByTestId(RecompilerrTestTags.MODAL_UPLOAD_SOURCE_CLOUD));
+    const importButton = dialog.getByTestId(RecompilerrTestTags.MODAL_UPLOAD_CLOUD_IMPORT_BTN);
+    await user.click(await cloudFile('drive-file-1'));
+    await user.type(nameInput, 'My Title');
+    await user.click(await cloudFile('drive-file-3'));
+    expect(dialog.getByRole('alert')).toHaveTextContent(/only \.zip files can be uploaded/i);
+    expect(importButton).toBeDisabled();
+
+    await user.click(await cloudFile('drive-file-2'));
+    expect(dialog.queryByRole('alert')).not.toBeInTheDocument();
+    expect(nameInput).toHaveValue('My Title');
+    await user.click(importButton);
+
+    await waitFor(() => expect(gameRepository.importedCloudRequests).toHaveLength(1));
+    expect(gameRepository.importedCloudRequests[0].game_name).toBe('My Title');
+  });
 });
