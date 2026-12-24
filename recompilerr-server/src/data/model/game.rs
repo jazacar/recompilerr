@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -38,6 +38,10 @@ pub struct Game {
     pub latest_build_at: Option<String>,
     pub os_ready: TargetOsFlags,
     pub repo: Option<GameRepoInfo>,
+    /// When the last search for a project ended, also if it found nothing.
+    #[serde(skip_serializing, default)]
+    #[schema(ignore)]
+    pub last_search_at: Option<String>,
     pub update_summary: Option<String>,
     pub error_diagnosis: Option<String>,
     pub improvements: Vec<String>,
@@ -59,6 +63,18 @@ impl Game {
         }
         JobLog::append_capped(&mut self.logs, update.new_logs.iter().cloned());
         self.updated_at = Utc::now().to_rfc3339();
+    }
+
+    /// True if the periodic check has to look for this game's project again. A game without a
+    /// project and without a date was last searched before the date was stored, so it is due.
+    pub fn is_check_due(&self, cutoff: DateTime<Utc>) -> bool {
+        let without_project = self.status == GameStatus::NoProjectFound;
+        let last_search = self.last_search_at.as_deref().filter(|_| without_project);
+        let last_check = self.repo.as_ref().and_then(|r| r.last_check_at.as_deref());
+        last_search
+            .or(last_check)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map_or(without_project, |date| date < cutoff)
     }
 
     pub fn redact_for_user(mut self) -> Self {

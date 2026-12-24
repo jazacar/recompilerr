@@ -69,6 +69,7 @@ fn sample_game(status: GameStatus) -> Game {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
         improvements: vec![],
@@ -397,4 +398,18 @@ async fn test_build_commands_run_with_low_disk_priority() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("idle"), "{}", text);
     assert!(text.contains("two words"), "{}", text);
+}
+
+#[tokio::test]
+async fn test_the_date_of_the_last_search_is_stored() {
+    let tmp = TempDir::new().unwrap();
+    let pool = init_database(&tmp.path().join("test.db")).await.unwrap();
+    let repo = GameRepositoryImpl::new(pool);
+    let mut game = sample_game(GameStatus::NoProjectFound);
+    for last_search_at in [None, Some("2026-01-02T03:04:05+00:00".to_string())] {
+        game.last_search_at = last_search_at.clone();
+        repo.upsert(&game).await.unwrap();
+        let stored = repo.find_by_id(GAME_ID).await.unwrap().unwrap();
+        assert_eq!(stored.last_search_at, last_search_at);
+    }
 }

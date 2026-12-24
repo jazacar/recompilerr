@@ -42,7 +42,8 @@ recompilerr-server/
 ├── migrations/
 │   ├── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
 │   ├── 002_recomp_jobs.sql           # Pending build jobs, recovered on startup
-│   └── 004_recomp_job_targets.sql    # Platforms requested for each job
+│   ├── 004_recomp_job_targets.sql    # Platforms requested for each job
+│   └── 006_last_search.sql           # Date of the last project search of each game
 ├── src/
 │   ├── main.rs                       # Entrypoint: logging, ServerConfig, AppState, Axum server
 │   ├── lib.rs                        # Re-exports for integration and unit tests
