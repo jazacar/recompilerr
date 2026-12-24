@@ -31,7 +31,7 @@ tracing-appender = "0.2"
 thiserror = "2"
 utoipa = { version = "6", features = ["axum_extras", "chrono"] }
 bytes = "1"
-sysinfo = { version = "0.32", default-features = false, features = ["disk", "system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
