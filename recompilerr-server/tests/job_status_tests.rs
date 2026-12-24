@@ -133,6 +133,7 @@ fn new_game(id: &str) -> Game {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
         improvements: vec![],
@@ -268,6 +269,94 @@ async fn periodic_check_with_a_new_commit_follows_auto_recompile() {
     lab.state.scheduler.run_periodic_check(7).await;
     assert_eq!(lab.game("g").await.status, GameStatus::UpdateAvailable);
     assert_eq!(lab.queue_len().await, 0);
+}
+
+/// A game without a project. Without a date, it was last searched before the date was stored.
+fn unknown_game(last_search_at: Option<String>) -> Game {
+    Game {
+        status: GameStatus::NoProjectFound,
+        last_search_at,
+        ..new_game("g")
+    }
+}
+
+fn days_ago(days: i64) -> Option<String> {
+    Some((Utc::now() - chrono::Duration::days(days)).to_rfc3339())
+}
+
+/// Searches of `FakeAiProvider` that found nothing for the game.
+fn searches(game: &Game) -> usize {
+    let logs = game.logs.iter();
+    logs.filter(|l| l.msg.contains("0 repos found")).count()
+}
+
+#[tokio::test]
+async fn games_without_a_project_are_searched_again_at_the_interval() {
+    let lab = Lab::new(FakeAiProvider::not_found(), settings(true));
+    let scheduler = &lab.state.scheduler;
+
+    lab.add(unknown_game(days_ago(6))).await;
+    scheduler.run_periodic_check(7).await;
+    assert_eq!(searches(&lab.game("g").await), 0);
+
+    // An old date and no date at all: one search, and then not until the next interval
+    for last_search_at in [days_ago(8), None] {
+        lab.add(unknown_game(last_search_at)).await;
+        scheduler.run_periodic_check(7).await;
+        scheduler.run_periodic_check(7).await;
+        let game = lab.game("g").await;
+        assert_eq!(searches(&game), 1);
+        assert_eq!(game.status, GameStatus::NoProjectFound);
+        assert!(game.last_search_at.is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_search_by_hand_counts_for_the_interval() {
+    let lab = Lab::new(FakeAiProvider::not_found(), settings(true));
+    lab.add(new_game("g")).await;
+    lab.search("g", false).await;
+    lab.wait_until_not_searching("g").await;
+    lab.state.scheduler.run_periodic_check(7).await;
+    assert_eq!(searches(&lab.game("g").await), 1);
+}
+
+#[tokio::test]
+async fn a_project_that_appears_later_is_found_by_the_periodic_check() {
+    let lab = Lab::new(FakeAiProvider::found(), settings(true));
+    lab.add(unknown_game(None)).await;
+    lab.state.scheduler.run_periodic_check(7).await;
+    let game = lab.game("g").await;
+    assert!(game.repo.is_some());
+    // Only games that already have a build are built automatically
+    assert_eq!(game.status, GameStatus::Uncompiled);
+    assert_eq!(lab.queue_len().await, 0);
+}
+
+#[tokio::test]
+async fn a_failed_search_is_tried_again_in_the_next_check() {
+    let lab = Lab::new(FakeAiProvider::failing(), settings(true));
+    lab.add(unknown_game(None)).await;
+    lab.state.scheduler.run_periodic_check(7).await;
+    let game = lab.game("g").await;
+    assert_eq!(game.status, GameStatus::NoProjectFound);
+    assert_eq!(game.last_search_at, None);
+}
+
+/// Runs the real loop, with its hourly waits skipped by the paused clock.
+#[tokio::test(start_paused = true)]
+async fn manual_frequency_never_searches_by_itself() {
+    for (frequency, expected) in [("manual", 0), ("weekly", 1)] {
+        let settings = AppSettings {
+            check_frequency: frequency.to_string(),
+            ..Default::default()
+        };
+        let lab = Lab::new(FakeAiProvider::not_found(), settings);
+        lab.add(unknown_game(None)).await;
+        lab.state.scheduler.start_background_loops();
+        tokio::time::sleep(Duration::from_secs(48 * 3600)).await;
+        assert_eq!(searches(&lab.game("g").await), expected, "{frequency}");
+    }
 }
 
 #[tokio::test]

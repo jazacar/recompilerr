@@ -203,6 +203,7 @@ impl DiscoveryService {
 
         updated.logs.extend(discovery.logs);
         updated.updated_at = Utc::now().to_rfc3339();
+        updated.last_search_at = Some(updated.updated_at.clone());
 
         if discovery.found {
             updated.repo = discovery.repo;

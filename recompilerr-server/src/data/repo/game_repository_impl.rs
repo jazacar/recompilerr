@@ -80,6 +80,7 @@ impl GameRepositoryImpl {
             latest_build_at: row.get("latest_build_at"),
             os_ready,
             repo,
+            last_search_at: row.get("last_search_at"),
             update_summary: row.get("update_summary"),
             error_diagnosis: row.get("error_diagnosis"),
             improvements,
@@ -231,8 +232,8 @@ impl GameRepository for GameRepositoryImpl {
                 rom_size_bytes, status, progress, progress_label, phase_index, queue_position,
                 has_build, latest_build_size_bytes, latest_build_at, os_ready_json, repo_json,
                 update_summary, error_diagnosis, improvements_json, strategy_json, logs_json,
-                created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_search_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 console_id = excluded.console_id,
                 title = excluded.title,
@@ -257,6 +258,7 @@ impl GameRepository for GameRepositoryImpl {
                 improvements_json = excluded.improvements_json,
                 strategy_json = excluded.strategy_json,
                 logs_json = excluded.logs_json,
+                last_search_at = excluded.last_search_at,
                 updated_at = excluded.updated_at",
         )
         .bind(&game.id)
@@ -283,6 +285,7 @@ impl GameRepository for GameRepositoryImpl {
         .bind(&improvements_json)
         .bind(&strategy_json)
         .bind(&logs_json)
+        .bind(&game.last_search_at)
         .bind(&game.created_at)
         .bind(&game.updated_at)
         .execute(&self.pool)

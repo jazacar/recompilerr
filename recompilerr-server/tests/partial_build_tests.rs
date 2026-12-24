@@ -198,6 +198,7 @@ fn new_game() -> Game {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
         improvements: vec![],

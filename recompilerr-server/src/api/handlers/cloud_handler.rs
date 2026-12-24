@@ -589,6 +589,7 @@ pub async fn import_rom_from_cloud(
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
         improvements: vec![

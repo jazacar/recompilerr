@@ -63,7 +63,7 @@ impl AppState {
             config.opencode_model.clone(),
             config.simulate_pipeline,
         ));
-        let build_runner = create_build_runner(&config.build_runner);
+        let build_runner = create_build_runner(&config.build_runner, &config.data_dir);
 
         let state = Self::from_parts_with_cloud(
             Arc::new(config),
@@ -77,8 +77,10 @@ impl AppState {
             build_runner,
         );
 
-        // Both run before anything can start a job or an upload. Leftovers go first, so that no
-        // interrupted job is in the queue while its folder is cleaned.
+        // All of this runs before anything can start a job or an upload. Old containers go first,
+        // because they write to the folders that are cleaned next and that resumed builds use.
+        state.build_runner.remove_leftovers().await;
+        // Then the files, so that no interrupted job is in the queue while its folder is cleaned.
         state.scheduler.clean_leftovers().await;
         // Before the seed, whose sample games show working statuses without a real job
         state.scheduler.recover_interrupted_jobs().await?;
