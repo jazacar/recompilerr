@@ -40,7 +40,8 @@ recompilerr-server/
 ├── Dockerfile                        # Multi-stage: rust:bookworm -> debian:bookworm-slim + toolchains + OpenCode CLI v2
 ├── export-docker.sh / .command       # Builds linux/amd64 and exports .tar.gz (version from the git tag)
 ├── migrations/
-│   └── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
+│   ├── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
+│   └── 002_recomp_jobs.sql           # Pending build jobs, recovered on startup
 ├── src/
 │   ├── main.rs                       # Entrypoint: logging, ServerConfig, AppState, Axum server
 │   ├── lib.rs                        # Re-exports for integration and unit tests

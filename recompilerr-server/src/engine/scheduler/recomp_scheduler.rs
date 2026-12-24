@@ -35,6 +35,9 @@ use crate::util::app_logger;
 use crate::util::file_storage::compute_storage_stats;
 use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
 
+/// A build interrupted this many times by a restart is not retried: it may be what stops the server.
+pub const MAX_JOB_INTERRUPTIONS: u32 = 3;
+
 #[derive(Debug, Clone)]
 struct QueuedJob {
     game_id: String,
@@ -173,10 +176,18 @@ impl RecompScheduler {
         let Some(run) = run else {
             return Ok(saved); // already being worked on
         };
+        if auto_compile_after {
+            // A restart during the discovery must not forget that a build was requested
+            self.persist_job(&game_id, true).await;
+        }
 
         let sched = Arc::clone(self);
         tokio::spawn(async move {
-            match sched.discovery_service.finish(run).await {
+            let result = sched.discovery_service.finish(run).await;
+            if auto_compile_after {
+                sched.forget_job_unless_working(&game_id).await;
+            }
+            match result {
                 Ok(outcome) if outcome.build_requested => {
                     sched.enqueue_after_discovery(game_id, true).await;
                 }
@@ -219,10 +230,146 @@ impl RecompScheduler {
         self.queue.lock().await.iter().any(|j| j.game_id == game_id)
     }
 
+    async fn persist_job(&self, game_id: &str, force: bool) {
+        if let Err(err) = self.game_repo.save_job(game_id, force).await {
+            app_logger::error(
+                "RecompScheduler::persist_job",
+                &format!("job of game={} would not survive a restart: {}", game_id, err),
+            );
+        }
+    }
+
+    /// Deletes the stored job, unless the game is in the queue again.
+    async fn forget_job(&self, game_id: &str) {
+        let q = self.queue.lock().await;
+        if q.iter().any(|j| j.game_id == game_id) {
+            return;
+        }
+        if let Err(err) = self.game_repo.delete_job(game_id).await {
+            app_logger::error(
+                "RecompScheduler::forget_job",
+                &format!("could not delete the job of game={}: {}", game_id, err),
+            );
+        }
+    }
+
+    /// Deletes the job stored for an upload whose discovery ended without a build to queue.
+    async fn forget_job_unless_working(&self, game_id: &str) {
+        match self.game_repo.find_by_id(game_id).await {
+            Ok(Some(game)) if !game.status.is_working() => self.forget_job(game_id).await,
+            _ => {} // the job needs it, or recovery will sort it out
+        }
+    }
+
+    /// Puts the jobs that a restart interrupted back in the queue, in their order, and takes the
+    /// other games out of working statuses. Call it before the loops start and requests come in.
+    pub async fn recover_interrupted_jobs(self: &Arc<Self>) -> Result<(), String> {
+        let mut games = self
+            .game_repo
+            .list(None, Some("working"), None, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        let jobs = self.game_repo.list_jobs().await.map_err(|e| e.to_string())?;
+
+        for job in jobs {
+            let Some(idx) = games.iter().position(|g| g.id == job.game_id) else {
+                // It ended, but the server stopped before deleting it
+                self.forget_job(&job.game_id).await;
+                continue;
+            };
+            games.remove(idx);
+            if job.starts >= MAX_JOB_INTERRUPTIONS {
+                self.fail_interrupted_job(&job.game_id).await;
+            } else {
+                let note = if job.starts == 0 {
+                    "[Scheduler] The server restarted before this job started. It keeps its place in the queue."
+                        .to_string()
+                } else {
+                    format!(
+                        "[Scheduler] A server restart interrupted this job ({}/{}). Trying again.",
+                        job.starts, MAX_JOB_INTERRUPTIONS
+                    )
+                };
+                self.requeue_interrupted(job.game_id, job.force, note).await;
+            }
+        }
+
+        // Working games without a stored job. Versions before the job table left builds like this,
+        // but their "searching" and "preparing" games were mostly not waiting for a build.
+        games.sort_by_key(|g| (g.status != GameStatus::Recompiling, g.queue_position));
+        for game in games {
+            if matches!(game.status, GameStatus::Queued | GameStatus::Recompiling) {
+                self.persist_job(&game.id, false).await;
+                let note = "[Scheduler] A server restart interrupted this job. Trying again.";
+                self.requeue_interrupted(game.id, false, note.to_string())
+                    .await;
+            } else {
+                self.discovery_service
+                    .release_status(&game.id, |g| {
+                        g.settle_status();
+                        g.logs.push(JobLog::now(
+                            "warn",
+                            "[Scheduler] A server restart interrupted the project search.",
+                        ));
+                        true
+                    })
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn requeue_interrupted(self: &Arc<Self>, game_id: String, force: bool, note: String) {
+        app_logger::info(
+            "RecompScheduler::requeue_interrupted",
+            &format!("game={} {}", game_id, note),
+        );
+        if let Err(err) = self.push_job(game_id.clone(), force, Some(note)).await {
+            app_logger::error(
+                "RecompScheduler::requeue_interrupted",
+                &format!("game={} was queued with errors: {}", game_id, err),
+            );
+        }
+    }
+
+    async fn fail_interrupted_job(&self, game_id: &str) {
+        let message = format!(
+            "The server restarted {} times during this build, so it is not retried automatically. \
+             The build may be using too much memory: check the server, then retry it by hand.",
+            MAX_JOB_INTERRUPTIONS
+        );
+        app_logger::error(
+            "RecompScheduler::fail_interrupted_job",
+            &format!("game={}: {}", game_id, message),
+        );
+        self.discovery_service
+            .release_status(game_id, |game| {
+                game.status = GameStatus::Failed;
+                game.progress_label = Some("Build failed".to_string());
+                game.queue_position = None;
+                game.error_diagnosis = Some(message.clone());
+                game.logs
+                    .push(JobLog::now("error", format!("[Scheduler] {}", message)));
+                true
+            })
+            .await;
+        self.forget_job(game_id).await;
+    }
+
     pub async fn enqueue_recompile(
         self: &Arc<Self>,
         game_id: String,
         force: bool,
+    ) -> Result<Game, String> {
+        self.push_job(game_id, force, None).await
+    }
+
+    /// `recovered` is the log note of a job that is already stored, and whose interruptions count.
+    async fn push_job(
+        self: &Arc<Self>,
+        game_id: String,
+        force: bool,
+        recovered: Option<String>,
     ) -> Result<Game, String> {
         let mut owners = self.discovery_service.lock_owners().await;
         let mut game = self
@@ -250,8 +397,14 @@ impl RecompScheduler {
                     force,
                 });
             }
+            if recovered.is_none() {
+                self.persist_job(&game_id, force).await;
+            }
             q.len() as u32
         };
+        if let Some(note) = recovered {
+            game.logs.push(JobLog::now("warn", note));
+        }
 
         game.status = GameStatus::Queued;
         game.progress = 0;
@@ -327,12 +480,43 @@ impl RecompScheduler {
             self.active_jobs.fetch_add(1, Ordering::SeqCst);
             let sched = Arc::clone(self);
             tokio::spawn(async move {
-                sched.execute_build_job(job.game_id).await;
+                if let Err(err) = sched.game_repo.mark_job_started(&job.game_id).await {
+                    app_logger::error(
+                        "RecompScheduler::try_dispatch_next",
+                        &format!("could not mark game={} as started: {}", job.game_id, err),
+                    );
+                }
+                sched.execute_build_job(job.game_id.clone()).await;
+                sched.close_job(&job.game_id).await;
                 sched.active_jobs.fetch_sub(1, Ordering::SeqCst);
                 sched.broadcast_server_status().await;
                 sched.notify.notify_waiters();
             });
         }
+    }
+
+    /// Deletes a job that ended, and frees its game if the job could not save the final status.
+    async fn close_job(&self, game_id: &str) {
+        self.forget_job(game_id).await;
+        if self.is_queued(game_id).await {
+            return;
+        }
+        self.discovery_service
+            .release_status(game_id, |game| {
+                let stuck = matches!(
+                    game.status,
+                    GameStatus::Queued | GameStatus::Preparing | GameStatus::Recompiling
+                );
+                if stuck {
+                    game.settle_status();
+                    game.logs.push(JobLog::now(
+                        "error",
+                        "[Scheduler] The job ended without saving its result.",
+                    ));
+                }
+                stuck
+            })
+            .await;
     }
 
     pub async fn execute_build_job(&self, game_id: String) {

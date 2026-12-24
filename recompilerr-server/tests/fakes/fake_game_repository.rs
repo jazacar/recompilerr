@@ -7,6 +7,7 @@ use recompilerr_server::data::model::build_progress_update::BuildProgressUpdate;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::recomp_job::RecompJob;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::repo_error::RepoError;
 use tokio::sync::Semaphore;
@@ -25,6 +26,7 @@ pub struct FakeGameRepository {
     failing_upserts: Mutex<u32>,
     /// When set, saving a game as `searching` waits for one permit
     pub searching_gate: Mutex<Option<Arc<Semaphore>>>,
+    jobs: Mutex<Vec<RecompJob>>,
 }
 
 #[allow(dead_code)]
@@ -147,5 +149,37 @@ impl GameRepository for FakeGameRepository {
 
     async fn delete(&self, id: &str) -> Result<bool, RepoError> {
         Ok(self.games.lock().unwrap().remove(id).is_some())
+    }
+
+    async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
+        Ok(self.jobs.lock().unwrap().clone())
+    }
+
+    async fn save_job(&self, game_id: &str, force: bool) -> Result<(), RepoError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.iter_mut().find(|j| j.game_id == game_id) {
+            job.force |= force;
+            job.starts = 0;
+        } else {
+            jobs.push(RecompJob {
+                game_id: game_id.to_string(),
+                force,
+                starts: 0,
+            });
+        }
+        Ok(())
+    }
+
+    async fn mark_job_started(&self, game_id: &str) -> Result<(), RepoError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.iter_mut().find(|j| j.game_id == game_id) {
+            job.starts += 1;
+        }
+        Ok(())
+    }
+
+    async fn delete_job(&self, game_id: &str) -> Result<(), RepoError> {
+        self.jobs.lock().unwrap().retain(|j| j.game_id != game_id);
+        Ok(())
     }
 }

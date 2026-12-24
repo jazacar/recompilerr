@@ -9,6 +9,7 @@ use std::time::Duration;
 use chrono::Utc;
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::build_strategy::BuildStrategy;
 use recompilerr_server::data::model::console_id::ConsoleId;
@@ -21,6 +22,7 @@ use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
+use recompilerr_server::engine::scheduler::recomp_scheduler::MAX_JOB_INTERRUPTIONS;
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
 
@@ -427,5 +429,233 @@ async fn discovery_of_a_running_job_works_from_any_status() {
         lab.state.scheduler.execute_build_job("g".to_string()).await;
         assert_eq!(lab.game("g").await.status, GameStatus::Ready);
         assert_eq!(lab.queue_len().await, 0);
+    }
+}
+
+fn working_game(id: &str, status: GameStatus, queue_position: Option<u32>) -> Game {
+    let mut game = new_game(id);
+    game.status = status;
+    game.progress = 50;
+    game.queue_position = queue_position;
+    game
+}
+
+/// Quiet hours all day long.
+fn always_quiet() -> AppSettings {
+    let days: Vec<String> = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+        .map(String::from)
+        .to_vec();
+    let window = |id: &str, start: &str, end: &str| BlackoutWindow {
+        id: id.to_string(),
+        start: start.to_string(),
+        end: end.to_string(),
+        days: days.clone(),
+    };
+    AppSettings {
+        quiet_enabled: true,
+        quiet_rules: vec![window("am", "00:00", "12:00"), window("pm", "12:00", "00:00")],
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn restart_recovers_games_in_every_working_status() {
+    let lab = Lab::new(FakeAiProvider::found(), settings(false));
+    // With a stored job, any working status goes back to the queue
+    for (id, status) in [
+        ("searching", GameStatus::Searching),
+        ("preparing", GameStatus::Preparing),
+        ("recompiling", GameStatus::Recompiling),
+        ("queued", GameStatus::Queued),
+    ] {
+        lab.add(working_game(id, status, None)).await;
+        lab.games.save_job(id, false).await.unwrap();
+    }
+    // Without one, only builds do: they come from a version without stored jobs
+    lab.add(working_game("old-queued-2", GameStatus::Queued, Some(2)))
+        .await;
+    lab.add(working_game("old-queued-1", GameStatus::Queued, Some(1)))
+        .await;
+    lab.add(working_game("old-recompiling", GameStatus::Recompiling, None))
+        .await;
+    lab.add(working_game("old-searching", GameStatus::Searching, None))
+        .await;
+    let mut built = built_game("old-preparing", LATEST);
+    built.status = GameStatus::Preparing;
+    lab.add(built).await;
+    let mut found = built_game("old-found", LATEST);
+    found.status = GameStatus::Preparing;
+    found.has_build = false;
+    found.builds.clear();
+    lab.add(found).await;
+    // A job that ended just before the server stopped
+    lab.add(built_game("done", LATEST)).await;
+    lab.games.save_job("done", false).await.unwrap();
+
+    lab.state.scheduler.recover_interrupted_jobs().await.unwrap();
+
+    let expected = [
+        "searching",
+        "preparing",
+        "recompiling",
+        "queued",
+        "old-recompiling",
+        "old-queued-1",
+        "old-queued-2",
+    ];
+    for (idx, id) in expected.iter().enumerate() {
+        let game = lab.game(id).await;
+        assert_eq!(game.status, GameStatus::Queued, "{}", id);
+        assert_eq!(game.queue_position, Some(idx as u32 + 1), "{}", id);
+        assert!(game.logs.iter().any(|l| l.msg.contains("restart")));
+    }
+    assert_eq!(lab.queue_len().await, expected.len());
+    let jobs = lab.games.list_jobs().await.unwrap();
+    let ids: Vec<&str> = jobs.iter().map(|j| j.game_id.as_str()).collect();
+    assert_eq!(ids, expected);
+
+    let searching = lab.game("old-searching").await;
+    assert_eq!(searching.status, GameStatus::Uncompiled);
+    assert!(searching.logs.last().unwrap().msg.contains("restart"));
+    assert_eq!(lab.game("old-preparing").await.status, GameStatus::Ready);
+    let found = lab.game("old-found").await;
+    assert_eq!(found.status, GameStatus::Uncompiled);
+    assert!(found.repo.is_some() && found.strategy.is_some());
+    assert_eq!(lab.game("done").await.status, GameStatus::Ready);
+}
+
+#[tokio::test]
+async fn repeated_interruptions_end_in_failed_and_keep_the_previous_build() {
+    let lab = Lab::new(FakeAiProvider::found(), settings(false));
+    lab.add(built_game("crasher", LATEST)).await;
+    lab.add(new_game("waiting")).await;
+    for id in ["crasher", "waiting"] {
+        lab.state
+            .scheduler
+            .enqueue_recompile(id.to_string(), false)
+            .await
+            .unwrap();
+    }
+
+    for restart in 1..=MAX_JOB_INTERRUPTIONS {
+        lab.games.mark_job_started("crasher").await.unwrap();
+        lab.state.scheduler.recover_interrupted_jobs().await.unwrap();
+        let expected = if restart < MAX_JOB_INTERRUPTIONS {
+            GameStatus::Queued
+        } else {
+            GameStatus::Failed
+        };
+        assert_eq!(lab.game("crasher").await.status, expected);
+    }
+
+    let game = lab.game("crasher").await;
+    assert!(game.error_diagnosis.unwrap().contains("restarted 3 times"));
+    assert!(game.has_build);
+    assert_eq!(game.builds.len(), 1);
+    // The job that only waited is not blamed
+    assert_eq!(lab.game("waiting").await.status, GameStatus::Queued);
+
+    // Retrying by hand starts counting again
+    lab.state
+        .scheduler
+        .enqueue_recompile("crasher".to_string(), false)
+        .await
+        .unwrap();
+    let jobs = lab.games.list_jobs().await.unwrap();
+    assert!(jobs.iter().all(|j| j.starts == 0));
+}
+
+#[tokio::test]
+async fn finished_jobs_are_not_recovered() {
+    let lab = Lab::new(FakeAiProvider::found(), settings(false));
+    lab.add(new_game("g")).await;
+    lab.state.scheduler.start_background_loops();
+    lab.search("g", true).await;
+    lab.wait_until("g", |g| g.status == GameStatus::Ready).await;
+    for _ in 0..100 {
+        if lab.games.list_jobs().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(lab.games.list_jobs().await.unwrap().is_empty());
+
+    let lab = Lab::new(FakeAiProvider::not_found(), settings(false));
+    lab.add(new_game("g")).await;
+    lab.search("g", true).await;
+    assert_eq!(lab.games.list_jobs().await.unwrap().len(), 1);
+    lab.wait_until_not_searching("g").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(lab.games.list_jobs().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
+    let tmp = TempDir::new().unwrap();
+    let start = || AppState::from_config(ServerConfig::for_temp_dir(tmp.path(), true).unwrap());
+
+    let before = start().await.unwrap();
+    before
+        .settings_repo
+        .save_settings(&always_quiet())
+        .await
+        .unwrap();
+    for id in ["b", "a", "c", "deleted", "crasher"] {
+        let mut game = working_game(id, GameStatus::Queued, None);
+        if id == "b" {
+            game.status = GameStatus::Recompiling;
+        }
+        before.game_repo.upsert(&game).await.unwrap();
+        before.game_repo.save_job(id, false).await.unwrap();
+    }
+    before.game_repo.mark_job_started("b").await.unwrap();
+    for _ in 0..MAX_JOB_INTERRUPTIONS {
+        before.game_repo.mark_job_started("crasher").await.unwrap();
+    }
+    for (id, status) in [
+        ("old-searching", GameStatus::Searching),
+        ("old-preparing", GameStatus::Preparing),
+    ] {
+        let game = working_game(id, status, None);
+        before.game_repo.upsert(&game).await.unwrap();
+    }
+    // Asking again keeps the place in the queue
+    before.game_repo.save_job("a", false).await.unwrap();
+    before.game_repo.delete("deleted").await.unwrap();
+    drop(before);
+
+    let after = start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(after.scheduler.active_jobs_count(), 0);
+    assert_eq!(after.scheduler.queue_len().await, 3);
+    for (idx, id) in ["b", "a", "c"].iter().enumerate() {
+        let game = after.game_repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(game.status, GameStatus::Queued);
+        assert_eq!(game.queue_position, Some(idx as u32 + 1));
+        assert!(game.progress_label.unwrap().contains("quiet hours"));
+    }
+    let crasher = after.game_repo.find_by_id("crasher").await.unwrap().unwrap();
+    assert_eq!(crasher.status, GameStatus::Failed);
+    for id in ["old-searching", "old-preparing"] {
+        let game = after.game_repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(game.status, GameStatus::Uncompiled);
+    }
+
+    // Once quiet hours are off, the recovered jobs run to the end
+    after
+        .settings_repo
+        .save_settings(&AppSettings::default())
+        .await
+        .unwrap();
+    after.scheduler.notify_settings_changed();
+    for _ in 0..600 {
+        if after.game_repo.list_jobs().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for id in ["b", "a", "c"] {
+        let game = after.game_repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(game.status, GameStatus::Ready);
     }
 }
