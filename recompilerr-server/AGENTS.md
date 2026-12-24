@@ -7,7 +7,7 @@ Guía de arquitectura, diseño, capas y reglas de desarrollo para agentes y desa
 ## 1. Contexto y Principios del Proyecto
 
 - **Qué es:** Servidor API REST + SSE + motor de compilación en segundo plano que ingesta dumps `.zip` de consolas (Nintendo Switch V1 inicialmente, escalable a N64, Xbox 360, etc.), busca repositorios de recompilación estática con **OpenCode CLI v2**, compila ejecutables portables listos para doble clic (Windows x64 inicialmente, preparado para Linux/macOS) y gestiona multiusuario, cuotas de CPU, horarios silenciosos y carátulas automáticas.
-- **Desacople estricto:** `recompilerr-server` y `recompilerr-web` son **dos repositorios Git completamente independientes**. El único contrato entre backend y clientes (web actual o futura app nativa Android) es la API versionada `/api/v1/*`, el stream SSE `/api/v1/events` y el esquema OpenAPI 3.1 en `/api/v1/openapi.json`.
+- **Desacople estricto:** `recompilerr-server` y `recompilerr-web` son **dos paquetes independientes del mismo monorepo**, sin código ni tipos compartidos. El único contrato entre backend y clientes (web actual o futura app nativa Android) es la API versionada `/api/v1/*`, el stream SSE `/api/v1/events` y el esquema OpenAPI 3.1 en `/api/v1/openapi.json`.
 - **Contenedor autocontenido y stateless en código:** toda la información persistente (SQLite, `jwt.secret`, carátulas, `prod.keys`, ROMs, builds portables, cachés de repos y datos de OpenCode) vive exclusivamente bajo `RECOMPILERR_DATA_DIR` (`/data` en Docker) o sus volúmenes configurables (`ROMS_DIR`, `BUILDS_DIR`, `WORK_DIR`). Actualizar la imagen Docker nunca debe perder datos.
 
 ---

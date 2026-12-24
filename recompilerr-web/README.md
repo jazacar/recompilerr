@@ -78,7 +78,7 @@ Cada vez que subas un tag `web-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Actio
 git tag web-v0.0.7 && git push origin web-v0.0.7
 ```
 
-También puedes disparar la publicación manualmente desde **Actions → Web CI & Publish GHCR → Run workflow**.
+También puedes disparar la publicación manualmente desde **Actions → Web Release (GHCR) → Run workflow**.
 
 ### Versionado (`VERSION`) y exportación local en 1 clic / 1 comando
 

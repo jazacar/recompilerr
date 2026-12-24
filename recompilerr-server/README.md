@@ -118,7 +118,7 @@ Cada vez que subas un tag `server-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Ac
 git tag server-v0.0.9 && git push origin server-v0.0.9
 ```
 
-También puedes disparar la publicación manualmente desde **Actions → Server CI & Publish GHCR → Run workflow**.
+También puedes disparar la publicación manualmente desde **Actions → Server Release (GHCR) → Run workflow**.
 
 ### Versionado (`VERSION`) y exportación local en 1 clic / 1 comando
 

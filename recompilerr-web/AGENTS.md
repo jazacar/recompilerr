@@ -7,7 +7,7 @@ Guía de arquitectura, diseño, capas y reglas de desarrollo para agentes y desa
 ## 1. Contexto y Principios del Proyecto
 
 - **Qué es:** Interfaz web SPA moderna (estética gaming limpia, tema Oscuro / Claro / Automático, bilingüe ES/EN) para gestionar bibliotecas de ROMs, seguir compilaciones en tiempo real por SSE, descargar builds portables en un clic y configurar OpenCode, CPU, horarios silenciosos, consolas y usuarios.
-- **Desacople total del backend:** `recompilerr-web` y `recompilerr-server` son **dos repositorios Git independientes**. El frontend es **100% stateless** (en producción se sirve con Nginx haciendo proxy de `/api/*` hacia `recompilerr-server:8080`; en desarrollo usa el proxy de `vite.config.ts`). Solo guarda en `localStorage` el token JWT, el tema visual y el idioma.
+- **Desacople total del backend:** `recompilerr-web` y `recompilerr-server` son **dos paquetes independientes del mismo monorepo**, sin código ni tipos compartidos. El frontend es **100% stateless** (en producción se sirve con Nginx haciendo proxy de `/api/*` hacia `recompilerr-server:8080`; en desarrollo usa el proxy de `vite.config.ts`). Solo guarda en `localStorage` el token JWT, el tema visual y el idioma.
 - **Contrato único:** la API REST `/api/v1/*` y el canal SSE `/api/v1/events` de `recompilerr-server`. Nunca hardcodear datos demo en producción ni duplicar lógica de negocio del servidor en el cliente.
 
 ---
