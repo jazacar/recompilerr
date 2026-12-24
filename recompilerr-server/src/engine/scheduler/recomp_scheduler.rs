@@ -296,7 +296,10 @@ impl RecompScheduler {
 
         // Working games without a stored job. Versions before the job table left builds like this,
         // but their "searching" and "preparing" games were mostly not waiting for a build.
-        games.sort_by_key(|g| (g.status != GameStatus::Recompiling, g.queue_position));
+        games.sort_by_key(|g| {
+            let position = g.queue_position.unwrap_or(u32::MAX);
+            (g.status != GameStatus::Recompiling, position)
+        });
         for game in games {
             if matches!(game.status, GameStatus::Queued | GameStatus::Recompiling) {
                 self.persist_job(&game.id, false).await;

@@ -21,6 +21,8 @@ pub struct FakeGameRepository {
     pub progress_busy: AtomicBool,
     /// Makes this many saves of a finished build fail as with a locked database
     pub busy_final_saves: AtomicUsize,
+    /// Makes every save of a finished build fail with an error that is not worth retrying
+    pub final_saves_broken: AtomicBool,
     /// Makes every `find_by_id` fail as with a locked database
     pub reads_busy: AtomicBool,
     failing_upserts: Mutex<u32>,
@@ -110,6 +112,11 @@ impl GameRepository for FakeGameRepository {
                 .is_ok()
         {
             return Err(RepoError::Busy("database is locked".to_string()));
+        }
+        if matches!(game.status, GameStatus::Ready | GameStatus::Failed)
+            && self.final_saves_broken.load(Ordering::SeqCst)
+        {
+            return Err(RepoError::Database("disk I/O error".to_string()));
         }
         let gate = self.searching_gate.lock().unwrap().clone();
         if let (Some(gate), GameStatus::Searching) = (gate, game.status) {

@@ -3,6 +3,7 @@
 #[allow(dead_code)]
 mod fakes;
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -472,6 +473,8 @@ async fn restart_recovers_games_in_every_working_status() {
         lab.games.save_job(id, false).await.unwrap();
     }
     // Without one, only builds do: they come from a version without stored jobs
+    lab.add(working_game("old-queued-unknown", GameStatus::Queued, None))
+        .await;
     lab.add(working_game("old-queued-2", GameStatus::Queued, Some(2)))
         .await;
     lab.add(working_game("old-queued-1", GameStatus::Queued, Some(1)))
@@ -502,6 +505,7 @@ async fn restart_recovers_games_in_every_working_status() {
         "old-recompiling",
         "old-queued-1",
         "old-queued-2",
+        "old-queued-unknown",
     ];
     for (idx, id) in expected.iter().enumerate() {
         let game = lab.game(id).await;
@@ -590,6 +594,25 @@ async fn finished_jobs_are_not_recovered() {
 }
 
 #[tokio::test]
+async fn a_job_that_cannot_save_its_result_does_not_leave_the_game_working() {
+    let lab = Lab::new(FakeAiProvider::found(), settings(false));
+    lab.add(new_game("g")).await;
+    lab.games.final_saves_broken.store(true, Ordering::SeqCst);
+    lab.state.scheduler.start_background_loops();
+    lab.state
+        .scheduler
+        .enqueue_recompile("g".to_string(), false)
+        .await
+        .unwrap();
+
+    let game = lab.wait_until("g", |g| !g.status.is_working()).await;
+    assert_eq!(game.status, GameStatus::Uncompiled);
+    let last = &game.logs.last().unwrap().msg;
+    assert!(last.contains("ended without saving its result"), "{}", last);
+    assert!(lab.games.list_jobs().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
     let tmp = TempDir::new().unwrap();
     let start = || AppState::from_config(ServerConfig::for_temp_dir(tmp.path(), true).unwrap());
@@ -608,6 +631,11 @@ async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
         before.game_repo.upsert(&game).await.unwrap();
         before.game_repo.save_job(id, false).await.unwrap();
     }
+    let forced = working_game("forced", GameStatus::Queued, None);
+    before.game_repo.upsert(&forced).await.unwrap();
+    before.game_repo.save_job("forced", true).await.unwrap();
+    // Asking again without force does not take it away
+    before.game_repo.save_job("forced", false).await.unwrap();
     before.game_repo.mark_job_started("b").await.unwrap();
     for _ in 0..MAX_JOB_INTERRUPTIONS {
         before.game_repo.mark_job_started("crasher").await.unwrap();
@@ -625,6 +653,15 @@ async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
     drop(before);
 
     let after = start().await.unwrap();
+    // Only the forced job runs during quiet hours, although it was the last one in the queue
+    for _ in 0..600 {
+        if after.game_repo.list_jobs().await.unwrap().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let forced = after.game_repo.find_by_id("forced").await.unwrap().unwrap();
+    assert_eq!(forced.status, GameStatus::Ready);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(after.scheduler.active_jobs_count(), 0);
     assert_eq!(after.scheduler.queue_len().await, 3);
