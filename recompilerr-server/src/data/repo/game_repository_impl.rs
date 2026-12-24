@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use sqlx::{Row, SqlitePool};
 
 use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
@@ -294,6 +295,42 @@ impl GameRepository for GameRepositoryImpl {
             .map(|_| format!("/api/v1/games/{}/cover", out.id));
         out.builds = builds;
         Ok(out)
+    }
+
+    async fn append_build_progress(
+        &self,
+        id: &str,
+        update: &BuildProgressUpdate,
+    ) -> Result<bool, RepoError> {
+        // Take the write lock before reading, so that nothing changes the game in between
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(row) = sqlx::query("SELECT * FROM games WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let mut game = Self::row_to_game(&row, Vec::new());
+        game.apply_build_progress(update);
+        let logs_json = serde_json::to_string(&game.logs)
+            .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        sqlx::query(
+            "UPDATE games
+             SET progress = ?, progress_label = ?, phase_index = ?, logs_json = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(game.progress as i64)
+        .bind(&game.progress_label)
+        .bind(game.phase_index as i64)
+        .bind(&logs_json)
+        .bind(&game.updated_at)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn delete(&self, id: &str) -> Result<bool, RepoError> {

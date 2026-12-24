@@ -131,4 +131,19 @@ describe('AuthFlows (Setup & Login)', () => {
       expect(screen.getByTestId(RecompilerrTestTags.MAIN_LIBRARY_SCREEN)).toBeInTheDocument();
     });
   });
+
+  it.each(['en', 'es'] as const)('describes portable builds without assuming Windows in %s', async (lang) => {
+    const container = {
+      authRepository: new FakeAuthRepository({ needsSetup: false }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository(),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/login'], lang });
+
+    expect(await screen.findByTestId(RecompilerrTestTags.AUTH_LOGIN_SCREEN)).not.toHaveTextContent(
+      '.exe',
+    );
+  });
 });

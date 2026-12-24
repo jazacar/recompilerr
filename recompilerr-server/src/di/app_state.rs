@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, RwLock, Semaphore};
 
 use crate::config::ServerConfig;
 use crate::data::local::database::init_database;
@@ -41,6 +41,8 @@ pub struct AppState {
     pub scheduler: Arc<RecompScheduler>,
     pub upload_sessions: Arc<RwLock<HashMap<String, UploadSession>>>,
     pub sse_tx: broadcast::Sender<SseEvent>,
+    /// Held while a login saves `last_login_at`, so that these writes use one connection at most.
+    pub last_login_slot: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -163,6 +165,7 @@ impl AppState {
             scheduler,
             upload_sessions: Arc::new(RwLock::new(HashMap::new())),
             sse_tx,
+            last_login_slot: Arc::new(Semaphore::new(1)),
         }
     }
 }

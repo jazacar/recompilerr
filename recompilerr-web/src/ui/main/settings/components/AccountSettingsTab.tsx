@@ -155,7 +155,6 @@ export function AccountSettingsTab({
               id="pw-current"
               type="password"
               required
-              minLength={4}
               autoComplete="current-password"
               aria-invalid="false"
               data-error="pw-current-err"
@@ -177,7 +176,7 @@ export function AccountSettingsTab({
               id="pw-new"
               type="password"
               required
-              minLength={8}
+              pattern={FormValidationHelper.NEW_PASSWORD_PATTERN}
               autoComplete="new-password"
               aria-describedby="pw-new-hint"
               aria-invalid="false"

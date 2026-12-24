@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use recompilerr_server::data::model::build_progress_update::BuildProgressUpdate;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
@@ -11,6 +13,14 @@ use recompilerr_server::data::repo::repo_error::RepoError;
 #[derive(Default)]
 pub struct FakeGameRepository {
     games: Mutex<HashMap<String, Game>>,
+    /// Calls to `append_build_progress`, failed ones included
+    pub progress_writes: AtomicUsize,
+    /// Makes every `append_build_progress` fail as with a locked database
+    pub progress_busy: AtomicBool,
+    /// Makes this many saves of a finished build fail as with a locked database
+    pub busy_final_saves: AtomicUsize,
+    /// Makes every `find_by_id` fail as with a locked database
+    pub reads_busy: AtomicBool,
 }
 
 #[allow(dead_code)]
@@ -65,6 +75,9 @@ impl GameRepository for FakeGameRepository {
     }
 
     async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError> {
+        if self.reads_busy.load(Ordering::SeqCst) {
+            return Err(RepoError::Busy("database is locked".to_string()));
+        }
         Ok(self.games.lock().unwrap().get(id).cloned())
     }
 
@@ -79,11 +92,37 @@ impl GameRepository for FakeGameRepository {
     }
 
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
+        if matches!(game.status, GameStatus::Ready | GameStatus::Failed)
+            && self
+                .busy_final_saves
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            return Err(RepoError::Busy("database is locked".to_string()));
+        }
         self.games
             .lock()
             .unwrap()
             .insert(game.id.clone(), game.clone());
         Ok(game.clone())
+    }
+
+    async fn append_build_progress(
+        &self,
+        id: &str,
+        update: &BuildProgressUpdate,
+    ) -> Result<bool, RepoError> {
+        self.progress_writes.fetch_add(1, Ordering::SeqCst);
+        if self.progress_busy.load(Ordering::SeqCst) {
+            return Err(RepoError::Busy("database is locked".to_string()));
+        }
+        let mut games = self.games.lock().unwrap();
+        let game = games.get_mut(id);
+        let exists = game.is_some();
+        if let Some(game) = game {
+            game.apply_build_progress(update);
+        }
+        Ok(exists)
     }
 
     async fn delete(&self, id: &str) -> Result<bool, RepoError> {

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -13,7 +16,12 @@ use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
-use crate::util::crypto::{decoy_password_hash, hash_password, sign_jwt, verify_password};
+use crate::util::crypto::{
+    decoy_password_hash, hash_password, sign_jwt, validate_new_password, verify_password,
+};
+
+/// How long a login waits for its `last_login_at` write, which goes on in the background after that.
+const LAST_LOGIN_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HealthResponse {
@@ -115,11 +123,7 @@ pub async fn setup(
             "username must be at least 3 characters".to_string(),
         ));
     }
-    if req.password.len() < 6 {
-        return Err(ApiError::BadRequest(
-            "password must be at least 6 characters".to_string(),
-        ));
-    }
+    validate_new_password(&req.password).map_err(ApiError::BadRequest)?;
 
     let display_name = req
         .display_name
@@ -178,7 +182,8 @@ pub async fn setup(
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Authenticated session", body = AuthResponse),
-        (status = 401, description = "Invalid credentials or disabled user")
+        (status = 401, description = "Invalid credentials or disabled user"),
+        (status = 503, description = "Database busy; retry after the seconds in Retry-After")
     )
 )]
 pub async fn login(
@@ -211,7 +216,28 @@ pub async fn login(
     }
 
     let now = Utc::now().to_rfc3339();
-    state.user_repo.update_last_login(&user.id, &now).await?;
+    // Best effort: a busy database must neither reject nor delay a correct login. A write that waits
+    // for the lock keeps its connection for the whole busy timeout, even if it is cancelled, so only
+    // one runs at a time: otherwise a few logins would use up the pool.
+    let user_repo = Arc::clone(&state.user_repo);
+    let slot = Arc::clone(&state.last_login_slot);
+    let (user_id, timestamp) = (user.id.clone(), now.clone());
+    let write = tokio::spawn(async move {
+        let Ok(Ok(_permit)) = tokio::time::timeout(LAST_LOGIN_WAIT, slot.acquire()).await else {
+            app_logger::warn(
+                "auth_handler::login",
+                &format!("last login of user id={} not saved: the database is busy", user_id),
+            );
+            return;
+        };
+        if let Err(err) = user_repo.update_last_login(&user_id, &timestamp).await {
+            app_logger::warn(
+                "auth_handler::login",
+                &format!("could not save last login of user id={}: {}", user_id, err),
+            );
+        }
+    });
+    let _ = tokio::time::timeout(LAST_LOGIN_WAIT, write).await;
     user.last_login_at = Some(now);
 
     let token = sign_jwt(&user, &state.config.jwt_secret, req.remember.unwrap_or(false))
@@ -252,11 +278,7 @@ pub async fn change_password(
             "current password is incorrect".to_string(),
         ));
     }
-    if req.new_password.len() < 6 {
-        return Err(ApiError::BadRequest(
-            "new password must be at least 6 characters".to_string(),
-        ));
-    }
+    validate_new_password(&req.new_password).map_err(ApiError::BadRequest)?;
 
     user.password_hash =
         hash_password(&req.new_password).map_err(ApiError::Internal)?;

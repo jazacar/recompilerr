@@ -9,38 +9,37 @@ use crate::util::zip_crypto::inspect_zip_archive;
 pub struct SwitchAdapter;
 
 impl SwitchAdapter {
-    pub fn extract_title_id_from_str(input: &str) -> Option<String> {
-        let bytes = input.as_bytes();
-        if bytes.len() < 16 {
+    /// Every standalone 16-digit hexadecimal identifier in `input`, in order.
+    fn title_ids_in(input: &str) -> impl Iterator<Item = String> + '_ {
+        input
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .filter(|run| run.len() == 16)
+            .map(str::to_ascii_uppercase)
+    }
+
+    /// Base game TitleID for a base, update (base + 0x800) or DLC (base + 0x1000 + n) TitleID.
+    /// Returns `None` if `title_id` does not look like a Switch TitleID.
+    pub fn base_title_id(title_id: &str) -> Option<String> {
+        if title_id.len() != 16 || !(title_id.starts_with("0100") || title_id.starts_with("0101")) {
             return None;
         }
-        // Prefer standard Nintendo Switch TitleID prefix "0100"
-        for i in 0..=(bytes.len() - 16) {
-            let slice = &input[i..i + 16];
-            if (slice.starts_with("0100") || slice.starts_with("0101"))
-                && slice.chars().all(|c| c.is_ascii_hexdigit())
-            {
-                let before_ok = i == 0 || !bytes[i - 1].is_ascii_hexdigit();
-                let after_ok =
-                    i + 16 == bytes.len() || !bytes[i + 16].is_ascii_hexdigit();
-                if before_ok && after_ok {
-                    return Some(slice.to_ascii_uppercase());
-                }
-            }
-        }
-        // Fallback: any standalone 16-hex identifier
-        for i in 0..=(bytes.len() - 16) {
-            let slice = &input[i..i + 16];
-            if slice.chars().all(|c| c.is_ascii_hexdigit()) {
-                let before_ok = i == 0 || !bytes[i - 1].is_ascii_hexdigit();
-                let after_ok =
-                    i + 16 == bytes.len() || !bytes[i + 16].is_ascii_hexdigit();
-                if before_ok && after_ok {
-                    return Some(slice.to_ascii_uppercase());
-                }
-            }
-        }
-        None
+        let id = u64::from_str_radix(title_id, 16).ok()?;
+        Some(format!("{:016X}", id & !0x1FFF))
+    }
+
+    /// Picks the base game TitleID among all the names of an archive: a base ID found as such,
+    /// then the base of an update or DLC, then any other identifier. Earlier names win ties.
+    pub fn detect_title_id<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+        names
+            .into_iter()
+            .flat_map(Self::title_ids_in)
+            .map(|id| match Self::base_title_id(&id) {
+                Some(base) if base == id => (0, base),
+                Some(base) => (1, base),
+                None => (2, id),
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, id)| id)
     }
 
     pub fn known_title_for_id(title_id: &str) -> Option<&'static str> {
@@ -143,19 +142,16 @@ impl ConsoleAdapter for SwitchAdapter {
         let zip_summary = inspect_zip_archive(zip_path, password)?;
 
         let mut detected_files = Vec::new();
-        let mut found_title_id = Self::extract_title_id_from_str(original_file_name);
-
         for entry_name in &zip_summary.entry_names {
-            if found_title_id.is_none() {
-                found_title_id = Self::extract_title_id_from_str(entry_name);
-            }
             if detected_files.len() < 12 && !entry_name.ends_with('/') {
                 detected_files.push(entry_name.clone());
             }
         }
 
-        let title_id =
-            found_title_id.unwrap_or_else(|| Self::fallback_title_id(original_file_name));
+        let names = std::iter::once(original_file_name)
+            .chain(zip_summary.entry_names.iter().map(String::as_str));
+        let title_id = Self::detect_title_id(names)
+            .unwrap_or_else(|| Self::fallback_title_id(original_file_name));
         let inferred_title = Self::known_title_for_id(&title_id)
             .map(|s| s.to_string())
             .or_else(|| {
