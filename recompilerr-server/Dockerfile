@@ -56,6 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     jq \
     file \
     xz-utils \
+    tini \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust toolchain + Windows GNU cross-compilation target (for Rust-based Switch recompilers)
@@ -107,4 +108,5 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1
 
-ENTRYPOINT ["/usr/local/bin/recompilerr-server"]
+# As PID 1, tini collects the build processes that lose their parent, which would stay as zombies
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/recompilerr-server"]
