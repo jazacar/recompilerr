@@ -17,7 +17,7 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
-use crate::engine::cover::cover_store::{remove_cover_file, save_cover};
+use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
 use crate::util::app_logger;
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -213,7 +213,7 @@ pub async fn upload_cover(
     let ext = detect_image_extension(&fname, content_type.as_deref(), &data)
         .ok_or_else(|| ApiError::BadRequest("unsupported image format (use jpg, png, or webp)".to_string()))?;
 
-    let updated = save_cover(
+    let result = save_cover(
         state.game_repo.as_ref(),
         &state.config.covers_dir(),
         &id,
@@ -222,8 +222,13 @@ pub async fn upload_cover(
         true,
     )
     .await
-    .map_err(ApiError::from_engine_error)?
-    .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+    .map_err(ApiError::from_engine_error)?;
+    let updated = match result {
+        CoverSave::Saved(game) | CoverSave::Kept(game) => game,
+        CoverSave::NoGame => {
+            return Err(ApiError::NotFound(format!("game '{}' not found", id)));
+        }
+    };
     let _ = state
         .sse_tx
         .send(SseEvent::GameUpdated(Box::new(updated.clone())));
@@ -353,10 +358,9 @@ pub async fn delete_game(
         let _ = std::fs::remove_dir_all(game_builds_dir);
     }
 
-    // Read again: the cover may have changed while the files were deleted
-    let latest = state.game_repo.find_by_id(&id).await?;
-    state.game_repo.delete(&id).await?;
-    remove_cover_file(latest.and_then(|g| g.cover_path).as_deref());
+    // The cover may have changed since the game was read
+    let deleted = state.game_repo.delete(&id).await?;
+    remove_cover_file(deleted.and_then(|g| g.cover_path).as_deref());
     state.scheduler.remove_work_folder(id.clone()).await;
     let _ = state.sse_tx.send(SseEvent::GameDeleted { id: id.clone() });
     state.scheduler.broadcast_server_status().await;

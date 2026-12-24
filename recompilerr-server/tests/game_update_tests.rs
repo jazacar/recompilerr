@@ -12,14 +12,16 @@ use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::job_log::{JobLog, MAX_GAME_LOGS};
+use recompilerr_server::data::model::sse_event::SseEvent;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
-use recompilerr_server::engine::cover::cover_store::save_cover;
+use recompilerr_server::engine::cover::cover_fetcher::CoverFetcher;
+use recompilerr_server::engine::cover::cover_store::{save_cover, CoverSave};
 use recompilerr_server::engine::scheduler::job_game::JobGame;
 use tempfile::TempDir;
-use tokio::sync::Semaphore;
+use tokio::sync::{broadcast, Semaphore};
 use tokio::task::JoinHandle;
 
 use fakes::fake_ai_provider::FakeAiProvider;
@@ -110,6 +112,24 @@ async fn an_update_never_creates_a_game() {
     }
 }
 
+#[tokio::test]
+async fn a_deletion_returns_the_game_as_it_was() {
+    let tmp = TempDir::new().unwrap();
+    for repo in both_repositories(&tmp).await {
+        repo.update(GAME_ID, &mut |game| {
+            game.cover_path = Some("/covers/latest.png".to_string());
+            true
+        })
+        .await
+        .unwrap();
+        let deleted = repo.delete(GAME_ID).await.unwrap().unwrap();
+        assert_eq!(deleted.id, GAME_ID);
+        assert_eq!(deleted.cover_path.as_deref(), Some("/covers/latest.png"));
+        assert!(repo.find_by_id(GAME_ID).await.unwrap().is_none());
+        assert!(repo.delete(GAME_ID).await.unwrap().is_none());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn updates_at_the_same_time_are_all_saved() {
     let tmp = TempDir::new().unwrap();
@@ -186,20 +206,26 @@ async fn a_cover_file_lives_as_long_as_the_game_points_to_it() {
         };
         let files = || std::fs::read_dir(&dir).unwrap().count();
 
-        let uploaded = save(b"uploaded", false).await.unwrap();
+        let CoverSave::Saved(uploaded) = save(b"uploaded", false).await else {
+            panic!("not saved");
+        };
         assert!(uploaded.cover_url.unwrap().contains("/cover?v="));
         // Found online, but there is one already
-        let kept = save(b"online", false).await.unwrap();
+        let CoverSave::Kept(kept) = save(b"online", false).await else {
+            panic!("not kept");
+        };
         assert_eq!(kept.cover_path, uploaded.cover_path);
         assert_eq!(std::fs::read(kept.cover_path.unwrap()).unwrap(), b"uploaded");
         assert_eq!(files(), 1);
 
-        let replaced = save(b"newer", true).await.unwrap();
+        let CoverSave::Saved(replaced) = save(b"newer", true).await else {
+            panic!("not saved");
+        };
         assert_eq!(std::fs::read(replaced.cover_path.unwrap()).unwrap(), b"newer");
         assert_eq!(files(), 1);
 
         repo.delete(GAME_ID).await.unwrap();
-        assert!(save(b"late", true).await.is_none());
+        assert!(matches!(save(b"late", true).await, CoverSave::NoGame));
         assert_eq!(files(), 1);
     }
 }
@@ -213,9 +239,33 @@ async fn a_failed_save_of_a_cover_keeps_the_current_one() {
     repo.fail_next_updates(1);
     let second = save_cover(&repo, tmp.path(), GAME_ID, "png", b"second", true).await;
     assert!(second.is_err());
-    let path = first.unwrap().unwrap().cover_path.unwrap();
+    let CoverSave::Saved(first) = first.unwrap() else {
+        panic!("not saved");
+    };
+    let path = first.cover_path.unwrap();
     assert_eq!(std::fs::read(path).unwrap(), b"first");
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn a_cover_found_online_is_announced_only_if_it_is_saved() {
+    let tmp = TempDir::new().unwrap();
+    let repo = Arc::new(FakeGameRepository::new());
+    repo.upsert(&sample_game(GAME_ID)).await.unwrap();
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), true).unwrap());
+    let (sse_tx, mut events) = broadcast::channel(8);
+    let fetcher = CoverFetcher::new(config, repo, sse_tx);
+    let save = async |bytes: &[u8], overwrite| {
+        let cover = (bytes.to_vec(), "png", "test");
+        fetcher.save_fetched_cover(GAME_ID, cover, overwrite).await.unwrap()
+    };
+
+    let first = save(b"first", false).await;
+    assert!(matches!(events.try_recv(), Ok(SseEvent::GameUpdated(_))));
+    assert_eq!(save(b"second", false).await.cover_path, first.cover_path);
+    assert!(events.try_recv().is_err());
+    save(b"third", true).await;
+    assert!(matches!(events.try_recv(), Ok(SseEvent::GameUpdated(_))));
 }
 
 /// A request of a build that waits, for one permit of `gate`, to save the game as queued.

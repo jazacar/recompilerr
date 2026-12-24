@@ -265,6 +265,27 @@ async fn a_cover_that_arrives_slowly_does_not_bring_back_a_deleted_game() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn covers_uploaded_during_a_deletion_leave_no_files() {
+    let lab = Lab::with_gated_build().await;
+    for _ in 0..60 {
+        lab.state.game_repo.upsert(&sample_game(GAME_ID)).await.unwrap();
+        let uploads = async {
+            loop {
+                let body = [COVER_START.as_bytes(), PNG, COVER_END.as_bytes()].concat();
+                let (status, body) = lab.post_cover(Body::from(body)).await;
+                if status == StatusCode::NOT_FOUND {
+                    break;
+                }
+                assert_eq!(status, StatusCode::OK, "{body}");
+            }
+        };
+        tokio::join!(uploads, lab.delete_game());
+        assert!(lab.find().await.is_none());
+        assert_eq!(lab.cover_files(), Vec::<PathBuf>::new());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn edits_do_not_lose_the_output_of_a_build() {
     const LINES: usize = 150;
     let lab = Lab::with_gated_build().await;
@@ -316,15 +337,19 @@ async fn an_edit_and_a_discovery_at_the_same_time_are_both_saved() {
         let service = Arc::clone(&lab.state.discovery_service);
         let discovery =
             tokio::spawn(async move { service.run_discovery(GAME_ID, DiscoveryFollowUp::None).await });
-        let mut title = String::new();
-        while !discovery.is_finished() {
-            title = format!("Title {n} {}", title.len());
+        let mut edits = 0;
+        let title = loop {
+            edits += 1;
+            let title = format!("Title {n} {edits}");
             lab.rename(&title).await;
-        }
+            if discovery.is_finished() {
+                break title;
+            }
+        };
         discovery.await.unwrap().unwrap();
         let game = lab.find().await.unwrap();
         assert_eq!(game.status, GameStatus::Uncompiled);
-        assert!(title.is_empty() || game.title == title, "{} != {title}", game.title);
+        assert_eq!(game.title, title);
     }
 }
 

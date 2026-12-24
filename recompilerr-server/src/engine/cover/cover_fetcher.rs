@@ -9,7 +9,7 @@ use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::repo::game_repository::GameRepository;
-use crate::engine::cover::cover_store::{has_cover_file, save_cover};
+use crate::engine::cover::cover_store::{has_cover_file, save_cover, CoverSave};
 use crate::util::app_logger;
 
 const MIN_COVER_BYTES: usize = 2 * 1024;
@@ -96,15 +96,24 @@ impl CoverFetcher {
             return Ok(Some(game));
         }
 
-        let Some((bytes, ext, source)) = self
-            .fetch_cover_bytes(game.console_id, &game.title)
-            .await
-        else {
-            return Ok(None);
-        };
+        match self.fetch_cover_bytes(game.console_id, &game.title).await {
+            Some(cover) => self
+                .save_fetched_cover(game_id, cover, overwrite_existing)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
 
-        // The game may have changed, or got a cover, during the download
-        let Some(game) = save_cover(
+    /// Saves the result of `fetch_cover_bytes`. The game may have changed, or got a cover, during
+    /// the download.
+    pub async fn save_fetched_cover(
+        &self,
+        game_id: &str,
+        (bytes, ext, source): (Vec<u8>, &'static str, &'static str),
+        overwrite_existing: bool,
+    ) -> Result<Game, String> {
+        let result = save_cover(
             self.game_repo.as_ref(),
             &self.config.covers_dir(),
             game_id,
@@ -112,9 +121,11 @@ impl CoverFetcher {
             &bytes,
             overwrite_existing,
         )
-        .await?
-        else {
-            return Err(format!("game '{}' not found", game_id));
+        .await?;
+        let game = match result {
+            CoverSave::Saved(game) => game,
+            CoverSave::Kept(game) => return Ok(game),
+            CoverSave::NoGame => return Err(format!("game '{}' not found", game_id)),
         };
 
         let _ = self
@@ -132,7 +143,7 @@ impl CoverFetcher {
             ),
         );
 
-        Ok(Some(game))
+        Ok(game)
     }
 
     pub async fn fetch_cover_bytes(

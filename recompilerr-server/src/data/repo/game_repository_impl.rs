@@ -371,13 +371,14 @@ impl GameRepository for GameRepositoryImpl {
         Ok(true)
     }
 
-    async fn delete(&self, id: &str) -> Result<bool, RepoError> {
+    async fn delete(&self, id: &str) -> Result<Option<Game>, RepoError> {
         app_logger::debug("GameRepositoryImpl::delete", &format!("deleting game id={}", id));
-        let res = sqlx::query("DELETE FROM games WHERE id = ?")
+        // `fetch_all` runs the statement to its end, so an error of the commit is not missed
+        let rows = sqlx::query("DELETE FROM games WHERE id = ? RETURNING *")
             .bind(id)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await?;
-        Ok(res.rows_affected() > 0)
+        Ok(rows.first().map(|row| Self::row_to_game(row, vec![])))
     }
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {

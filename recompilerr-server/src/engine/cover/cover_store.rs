@@ -6,9 +6,16 @@ use uuid::Uuid;
 use crate::data::model::game::Game;
 use crate::data::repo::game_repository::GameRepository;
 
+/// Result of `save_cover`, with the stored game.
+pub enum CoverSave {
+    Saved(Game),
+    /// The game has a cover already, and it was not to be overwritten
+    Kept(Game),
+    NoGame,
+}
+
 /// Writes a cover to a new file, points the game to it and deletes the file that it replaces.
 /// Without `overwrite_existing`, keeps the cover that the game may have got meanwhile.
-/// Returns the stored game, or `None` if it does not exist.
 pub async fn save_cover(
     game_repo: &dyn GameRepository,
     covers_dir: &Path,
@@ -16,7 +23,7 @@ pub async fn save_cover(
     ext: &str,
     bytes: &[u8],
     overwrite_existing: bool,
-) -> Result<Option<Game>, String> {
+) -> Result<CoverSave, String> {
     std::fs::create_dir_all(covers_dir)
         .map_err(|e| format!("failed to create covers dir: {}", e))?;
     // A name of its own, so that the file of the current cover stays intact until it is replaced
@@ -41,16 +48,18 @@ pub async fn save_cover(
         .await;
     if !saved || !matches!(result, Ok(Some(_))) {
         remove_cover_file(Some(&new_path));
-        return result.map_err(|e| e.to_string());
+    }
+    let Some(mut game) = result.map_err(|e| e.to_string())? else {
+        return Ok(CoverSave::NoGame);
+    };
+    if !saved {
+        return Ok(CoverSave::Kept(game));
     }
     remove_cover_file(replaced.as_deref());
-    let mut game = result.map_err(|e| e.to_string())?;
-    if let Some(game) = &mut game {
-        // Another URL, or browsers would show the old cover from their cache
-        let version = Utc::now().timestamp();
-        game.cover_url = Some(format!("/api/v1/games/{}/cover?v={}", game.id, version));
-    }
-    Ok(game)
+    // Another URL, or browsers would show the old cover from their cache
+    let version = Utc::now().timestamp();
+    game.cover_url = Some(format!("/api/v1/games/{}/cover?v={}", game.id, version));
+    Ok(CoverSave::Saved(game))
 }
 
 pub fn has_cover_file(game: &Game) -> bool {

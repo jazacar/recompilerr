@@ -182,8 +182,9 @@ impl GameRepository for FakeGameRepository {
         Ok(exists)
     }
 
-    async fn delete(&self, id: &str) -> Result<bool, RepoError> {
-        Ok(self.games.lock().unwrap().remove(id).is_some())
+    async fn delete(&self, id: &str) -> Result<Option<Game>, RepoError> {
+        let deleted = self.games.lock().unwrap().remove(id);
+        Ok(deleted.map(|game| Game { builds: vec![], ..game }))
     }
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {

@@ -38,7 +38,9 @@ pub trait GameRepository: Send + Sync {
         id: &str,
         update: &BuildProgressUpdate,
     ) -> Result<bool, RepoError>;
-    async fn delete(&self, id: &str) -> Result<bool, RepoError>;
+    /// Deletes a game and returns it as it was at that moment, without its builds. Returns `None`
+    /// if it does not exist.
+    async fn delete(&self, id: &str) -> Result<Option<Game>, RepoError>;
 
     /// Pending build jobs, in queue order.
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError>;
