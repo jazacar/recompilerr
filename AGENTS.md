@@ -14,6 +14,6 @@ This repository contains the **Recompilerr** ecosystem as a monorepo. Backend an
    - Backend: `cd recompilerr-server && cargo clippy --all-targets -- -D warnings && cargo test`
    - Frontend: `cd recompilerr-web && npm run typecheck && npm test && npm run build`
 5. **CI and GHCR**:
-   - `ci-server.yml` and `ci-web.yml` verify each package on PRs to `develop` and `main`. They always report a result, but only run the full checks when their package changes.
+   - `ci-server.yml` and `ci-web.yml` verify each package on PRs to `develop` and `main`. They always report a result, but only run the full checks when their package changes (for the server, also `docker-compose.yml`). `ci-server.yml` also attacks the real `docker-compose.yml` with hostile projects (`recompilerr-server/tests/isolation/`).
    - `release-server.yml` and `release-web.yml` publish `ghcr.io/jazacar/recompilerr/{server,web}`: `next` from `develop`, `X.Y.Z-rc.N` from candidate tags, and `X.Y.Z` + `latest` from stable tags on `main`.
 6. **Branches**: work branches start from `develop` and PRs target `develop`. `main` only receives releases and hotfixes. See [`CONTRIBUTING.md`](CONTRIBUTING.md).

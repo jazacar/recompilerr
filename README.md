@@ -233,7 +233,7 @@ Every compiled package is self-contained and designed to run without installers 
 
 ### Quick Start (`docker-compose.yml`)
 
-Download the canonical [`docker-compose.yml`](docker-compose.yml) (or copy it directly below) and start both containers:
+Download the canonical [`docker-compose.yml`](docker-compose.yml) (or copy it directly below) and start the containers:
 
 ```bash
 curl -O https://raw.githubusercontent.com/jazacar/recompilerr/main/docker-compose.yml
@@ -242,6 +242,15 @@ docker compose up -d
 ```
 
 ```yaml
+# Builds run third-party code, so these containers have no privileges and a read-only system
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    disable: true
+
 services:
   recompilerr-server:
     image: ghcr.io/jazacar/recompilerr/server:latest
@@ -254,13 +263,14 @@ services:
       # - /mnt/ssd/builds:/data/builds
       # - /mnt/nvme/work:/data/work
       #
-      # Optional (advanced isolation): run each build in an ephemeral container
-      # - /var/run/docker.sock:/var/run/docker.sock
+      # Shared with the build worker, which must have the same line. Needs a local Linux disk
+      - ./worker:/worker
     environment:
       - RECOMPILERR_DATA_DIR=/data
       - RECOMPILERR_ROMS_DIR=/data/roms
       - RECOMPILERR_BUILDS_DIR=/data/builds
       - RECOMPILERR_WORK_DIR=/data/work
+      - RECOMPILERR_WORKER_DIR=/worker
 
   recompilerr-web:
     image: ghcr.io/jazacar/recompilerr/web:latest
@@ -270,9 +280,56 @@ services:
       - recompilerr-server
     ports:
       - "3000:80" # Web interface at http://<server-ip>:3000
+
+  # Runs each build away from the data of the server, without any network (see SECURITY.md). It
+  # restarts after every job. Its user and entrypoint must not change.
+  recompilerr-build-worker:
+    <<: *hardened
+    image: ghcr.io/jazacar/recompilerr/server:latest
+    container_name: recompilerr-build-worker
+    depends_on:
+      - recompilerr-server
+      - recompilerr-build-proxy
+    entrypoint: ["/usr/local/bin/recompilerr-server", "build-worker"]
+    user: "10001:10001"
+    network_mode: none
+    stop_signal: SIGKILL
+    mem_limit: ${RECOMPILERR_WORKER_MEMORY:-12g}
+    pids_limit: 4096
+    tmpfs:
+      - /tmp:exec,mode=1777,size=${RECOMPILERR_WORKER_TMP:-2g}
+    volumes:
+      - ./worker:/worker
+      - egress:/run/recompilerr-egress:ro
+
+  # The only way out to the internet for the builds. It refuses private addresses.
+  recompilerr-build-proxy:
+    <<: *hardened
+    image: ghcr.io/jazacar/recompilerr/server:latest
+    container_name: recompilerr-build-proxy
+    command: ["egress-proxy"]
+    environment:
+      - RECOMPILERR_EGRESS_EXTRA_PORTS=${RECOMPILERR_EGRESS_EXTRA_PORTS:-}
+    user: "10002:10002"
+    mem_limit: 256m
+    pids_limit: 256
+    networks:
+      - egress
+    volumes:
+      - egress:/run/recompilerr-egress
+
+networks:
+  # Separate from the network of the server
+  egress:
+
+volumes:
+  # Only holds the socket of the proxy
+  egress:
 ```
 
-Once both containers are healthy, open **`http://<server-ip>:3000`** to finish the setup wizard.
+Once the containers are running, open **`http://<server-ip>:3000`** to finish the setup wizard.
+
+The build worker and its proxy use the same image as the server: always update the three together. On **Docker Desktop** (Windows or macOS), replace `./worker` in both places with a named volume, because shared folders there do not keep Linux permissions. The server refuses to build if they do not work.
 
 ### Container Images & Release Channels (GHCR)
 
@@ -302,8 +359,10 @@ docker compose pull
 docker compose up -d
 ```
 
+**Installed before the build worker existed?** Builds keep running inside the server, with a warning in its log, until you copy the new [`docker-compose.yml`](docker-compose.yml): the `./worker` volume and `RECOMPILERR_WORKER_DIR` of the server, and the `recompilerr-build-worker` and `recompilerr-build-proxy` services. Remove the `/var/run/docker.sock` volume if you had it. The first build of each game then starts from zero. The old caches are not used any more: to free their space, delete the folders of the games in `./data/work` while the server is stopped, but not `.opencode`.
+
 - **Back up regularly:** `/data/recompilerr.db`, `/data/jwt.secret` (or store `RECOMPILERR_JWT_SECRET` in your secrets manager), `/data/keys/`, `/data/covers/`, and `/data/roms/`.
-- **Safe to exclude from backups:** `/data/work/` (incremental Git/CMake/Cargo build caches and temporary upload chunks that regenerate automatically).
+- **Safe to exclude from backups:** `/data/work/` (incremental Git/CMake/Cargo build caches and temporary upload chunks that regenerate automatically) and `./worker/` (build caches of the build worker).
 - **Never share `/data` with `:next`:** SQLite schema migrations are forward-only; always keep pre-release testing in a separate folder (`./data-next`).
 
 ---
@@ -320,6 +379,7 @@ By default, everything lives under a single `./data:/data` mount. On a homelab s
 | `/data/roms` | `RECOMPILERR_ROMS_DIR` | Verified `.zip` game backups | HDD / NAS friendly (large sequential reads) |
 | `/data/builds` | `RECOMPILERR_BUILDS_DIR` | Compiled portable `.zip` artifacts per OS | SSD or HDD depending on LAN download speed |
 | `/data/work` | `RECOMPILERR_WORK_DIR` | Incremental Git/CMake/Cargo build caches, staging, upload chunks, OpenCode XDG data (`.opencode/`) | **NVMe / SSD strongly recommended**; safe to skip in backups |
+| `/worker` | `RECOMPILERR_WORKER_DIR` | Projects, build caches and output of the build worker | **Local Linux disk, NVMe / SSD strongly recommended** (no NFS or SMB); safe to skip in backups |
 
 ### Environment Variables Reference
 
@@ -334,7 +394,9 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_BUILDS_DIR` | `<DATA_DIR>/builds` | Directory storing compiled portable `.zip` build artifacts |
 | `RECOMPILERR_WORK_DIR` | `<DATA_DIR>/work` | Staging, incremental build cache, upload temp chunks, and `.opencode/` state |
 | `RECOMPILERR_JWT_SECRET` | Auto-generated | HS256 JWT signing key; auto-generated and persisted to `<DATA_DIR>/jwt.secret` when unset |
-| `RECOMPILERR_BUILD_RUNNER` | `auto` | Build execution mode: `auto` (uses Docker if `/var/run/docker.sock` is mounted, else local subprocess), `local`, or `docker` |
+| `RECOMPILERR_BUILD_RUNNER` | `auto` | Build execution mode: `auto` (build worker if `RECOMPILERR_WORKER_DIR` is set, else Docker if `/var/run/docker.sock` is mounted, else local subprocess), `worker`, `local`, or `docker`. Only `worker` isolates builds from the server, and it never falls back to another mode |
+| `RECOMPILERR_WORKER_DIR` | — (`/worker` in `docker-compose.yml`) | Folder shared with the build worker. The worker runs one build at a time, whatever the concurrency in Settings |
+| `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | The server stops a build when the disk of `/worker` has less free space than this (`0` = never) |
 | `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when `RECOMPILERR_BUILD_RUNNER` resolves to `docker` |
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional hard timeout per build in seconds (`0` disables timeout, recommended for long C++/Rust builds) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
@@ -343,6 +405,14 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | **Dev/testing only:** runs fast simulated discovery and builds producing synthetic `.zip` archives |
 | `RECOMPILERR_DEMO_SEED` | `false` | **Dev/testing only:** seeds sample accounts and catalog when the database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
 | `RECOMPILERR_DEMO_PASSWORD` | — | Password for seeded demo accounts when `RECOMPILERR_DEMO_SEED=true` (minimum 6 characters) |
+
+`docker-compose.yml` also reads these from the shell or from an `.env` file next to it:
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `RECOMPILERR_WORKER_MEMORY` | `12g` | Memory limit of each build. Large C++ projects need a lot of it to link |
+| `RECOMPILERR_WORKER_TMP` | `2g` | Size of `/tmp` in the build worker. It counts as memory. Builds have a temporary folder on disk too |
+| `RECOMPILERR_EGRESS_EXTRA_PORTS` | — | More ports that builds can reach on the internet, separated by commas. Only 80 and 443 by default |
 
 ### Reverse Proxy & Networking Requirements
 
@@ -407,10 +477,11 @@ recompilerr.example.internal {
 >
 > Recompilerr clones and compiles upstream community repositories.
 >
-> - **Default (`LocalSubprocessRunner`):** When `/var/run/docker.sock` is not mounted, builds run as subprocesses inside the `recompilerr-server` container (`nice` + `taskset` enforce CPU limits, **not** a security sandbox). A malicious build script could read `/data`.
-> - **Optional (`DockerRunner`):** Mounting `/var/run/docker.sock` runs each build inside an ephemeral container, but note that exposing the Docker socket effectively grants the server container host-root-equivalent Docker privileges.
+> - **Build worker (default `docker-compose.yml`):** each build runs in its own container, as a user without privileges, without access to `/data`, to other games or to any network. It only reaches public internet addresses, through a proxy. The OpenCode token stays in the server.
+> - **`LocalSubprocessRunner` (without a worker):** builds run inside the `recompilerr-server` container (`nice` + `taskset` enforce CPU limits, **not** a security sandbox). A malicious build script could read `/data`.
+> - **`DockerRunner` (`/var/run/docker.sock` mounted):** not recommended. The Docker socket effectively grants the server container host-root-equivalent privileges.
 >
-> Always review the selected upstream repository before compiling, use a dedicated revocable OpenCode token and minimal-scope GitHub PAT, and run Recompilerr on a dedicated VM or isolated homelab host.
+> Isolation has limits: see [`SECURITY.md`](SECURITY.md). Review the selected upstream repository before compiling, use a dedicated revocable OpenCode token and minimal-scope GitHub PAT, and run Recompilerr on a dedicated VM or isolated homelab host.
 
 Additional security design highlights:
 
@@ -521,7 +592,7 @@ recompilerr/
 ├── docker-compose.next.yml   # Isolated pre-release environment (:next / :X.Y.Z-rc.N)
 ├── AGENTS.md                 # Monorepo architecture & engineering guidelines
 ├── CONTRIBUTING.md           # Contribution workflow, new adapters & release process
-├── SECURITY.md               # Security model, build runner trade-offs & reporting
+├── SECURITY.md               # Security model, build isolation & reporting
 └── LICENSE                   # MIT License
 ```
 
