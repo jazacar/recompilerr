@@ -6,18 +6,44 @@ on:
     paths:
       - 'recompilerr-web/**'
       - '.github/workflows/ci-web.yml'
+  # Sin filtro "paths": el check obligatorio debe informar en todos los PRs.
   pull_request:
     branches: [main]
-    paths:
-      - 'recompilerr-web/**'
-      - '.github/workflows/ci-web.yml'
 
 concurrency:
   group: ci-web-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  changes:
+    name: Detect changes (Web)
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.diff.outputs.relevant }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Compare against base branch
+        id: diff
+        shell: bash
+        run: |
+          relevant=true
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            # HEAD es el merge commit del PR; HEAD^1 es la rama base.
+            files="$(git diff --name-only HEAD^1 HEAD -- recompilerr-web .github/workflows/ci-web.yml)"
+            [[ -n "${files}" ]] || relevant=false
+          fi
+          echo "relevant=${relevant}" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     name: Typecheck, Tests & Build (Web)
     runs-on: ubuntu-latest
     defaults:
@@ -25,10 +51,10 @@ jobs:
         working-directory: recompilerr-web
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -45,3 +71,25 @@ jobs:
 
       - name: Production Build
         run: npm run build
+
+  # Check obligatorio en la protección de main.
+  gate:
+    name: Web CI passed
+    needs: [changes, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate results
+        shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          VERIFY: ${{ needs.verify.result }}
+        run: |
+          echo "changes=${CHANGES} relevant=${RELEVANT} verify=${VERIFY}"
+          [[ "${CHANGES}" == "success" ]] || exit 1
+          if [[ "${RELEVANT}" == "true" ]]; then
+            [[ "${VERIFY}" == "success" ]]
+          else
+            [[ "${VERIFY}" == "skipped" ]]
+          fi
