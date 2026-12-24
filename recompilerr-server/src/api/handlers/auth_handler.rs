@@ -218,10 +218,20 @@ pub async fn login(
     }
 
     let now = Utc::now().to_rfc3339();
-    // Best effort: a busy database must neither reject nor delay a correct login
+    // Best effort: a busy database must neither reject nor delay a correct login. A write that waits
+    // for the lock keeps its connection for the whole busy timeout, even if it is cancelled, so only
+    // one runs at a time: otherwise a few logins would use up the pool.
     let user_repo = Arc::clone(&state.user_repo);
+    let slot = Arc::clone(&state.last_login_slot);
     let (user_id, timestamp) = (user.id.clone(), now.clone());
     let write = tokio::spawn(async move {
+        let Ok(Ok(_permit)) = tokio::time::timeout(LAST_LOGIN_WAIT, slot.acquire()).await else {
+            app_logger::warn(
+                "auth_handler::login",
+                &format!("last login of user id={} not saved: the database is busy", user_id),
+            );
+            return;
+        };
         if let Err(err) = user_repo.update_last_login(&user_id, &timestamp).await {
             app_logger::warn(
                 "auth_handler::login",

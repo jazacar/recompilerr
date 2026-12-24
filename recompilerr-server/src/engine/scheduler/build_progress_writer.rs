@@ -5,6 +5,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use crate::data::model::build_progress_update::BuildProgressUpdate;
+use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::repo::game_repository::GameRepository;
@@ -19,6 +20,8 @@ pub struct BuildProgressWriter {
     sse_tx: broadcast::Sender<SseEvent>,
     game_id: String,
     pending: Option<BuildProgressUpdate>,
+    /// Last game sent, used when the stored one cannot be read
+    last_sent: Option<Game>,
     next_write: Instant,
 }
 
@@ -33,6 +36,7 @@ impl BuildProgressWriter {
             sse_tx,
             game_id,
             pending: None,
+            last_sent: None,
             next_write: Instant::now(),
         }
     }
@@ -51,15 +55,34 @@ impl BuildProgressWriter {
     }
 
     pub async fn record(&mut self, mut update: BuildProgressUpdate) {
+        let latest = update.clone();
         if let Some(previous) = self.pending.take() {
             let new_logs = std::mem::replace(&mut update.new_logs, previous.new_logs);
             JobLog::append_capped(&mut update.new_logs, new_logs);
         }
-        // Read the stored game every time: it may have been edited or deleted meanwhile
-        if let Ok(Some(mut game)) = self.game_repo.find_by_id(&self.game_id).await {
-            game.apply_build_progress(&update);
-            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game)));
+        // Read the stored game every time: it may have been edited or deleted meanwhile, and an old
+        // copy would show the previous title or bring a deleted game back to the clients
+        let game = match self.game_repo.find_by_id(&self.game_id).await {
+            Ok(Some(mut game)) => {
+                game.apply_build_progress(&update);
+                Some(game)
+            }
+            Ok(None) => None,
+            Err(err) => {
+                app_logger::warn(
+                    "BuildProgressWriter::record",
+                    &format!("could not read game={}, using the last copy: {}", self.game_id, err),
+                );
+                self.last_sent.take().map(|mut game| {
+                    game.apply_build_progress(&latest);
+                    game
+                })
+            }
+        };
+        if let Some(game) = &game {
+            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game.clone())));
         }
+        self.last_sent = game;
         self.pending = Some(update);
     }
 

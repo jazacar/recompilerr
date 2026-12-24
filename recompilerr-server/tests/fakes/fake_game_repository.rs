@@ -19,6 +19,8 @@ pub struct FakeGameRepository {
     pub progress_busy: AtomicBool,
     /// Makes this many saves of a finished build fail as with a locked database
     pub busy_final_saves: AtomicUsize,
+    /// Makes every `find_by_id` fail as with a locked database
+    pub reads_busy: AtomicBool,
 }
 
 #[allow(dead_code)]
@@ -73,6 +75,9 @@ impl GameRepository for FakeGameRepository {
     }
 
     async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError> {
+        if self.reads_busy.load(Ordering::SeqCst) {
+            return Err(RepoError::Busy("database is locked".to_string()));
+        }
         Ok(self.games.lock().unwrap().get(id).cloned())
     }
 

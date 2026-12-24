@@ -31,10 +31,10 @@ pub enum ApiError {
 impl ApiError {
     /// Maps the plain-text errors of the engine services, which embed a `RepoError` message.
     pub fn from_engine_error(err: String) -> Self {
-        if err.contains("not found") {
-            ApiError::NotFound(err)
-        } else if err.starts_with("database busy") {
+        if err.starts_with("database busy") {
             RepoError::Busy(err).into()
+        } else if err.contains("not found") {
+            ApiError::NotFound(err)
         } else {
             ApiError::Internal(err)
         }

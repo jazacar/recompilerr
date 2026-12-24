@@ -171,6 +171,36 @@ async fn test_locked_database_allows_login_and_answers_503_to_other_writes() {
     assert_eq!(resp.status(), StatusCode::CREATED);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_many_logins_during_a_long_lock_do_not_use_up_the_connections() {
+    let tmp = TempDir::new().unwrap();
+    let config = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    let db_path = config.db_path();
+    let app = build_router(AppState::from_config(config).await.unwrap());
+    let token = setup_admin(&app).await;
+
+    let other_pool = init_database(&db_path).await.unwrap();
+    let lock = other_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+
+    // More logins than connections in the pool
+    let logins: Vec<_> = (0..12)
+        .map(|_| {
+            let app = app.clone();
+            tokio::spawn(async move { login(&app).await.status() })
+        })
+        .collect();
+    for login in logins {
+        assert_eq!(login.await.unwrap(), StatusCode::OK);
+    }
+
+    let read = request(&app, Method::GET, "/api/v1/games", Some(&token), json!({}));
+    let resp = tokio::time::timeout(Duration::from_secs(2), read)
+        .await
+        .expect("no connection left for reads");
+    assert_eq!(resp.status(), StatusCode::OK);
+    drop(lock);
+}
+
 #[tokio::test]
 async fn test_scheduler_errors_keep_their_busy_and_not_found_status() {
     use axum::response::IntoResponse;
@@ -251,6 +281,35 @@ async fn test_build_output_is_grouped_in_few_writes_but_every_line_goes_to_sse()
     assert_eq!(game.logs.len(), MAX_GAME_LOGS);
     assert_eq!(game.logs[0].msg, "line 1501");
     assert_eq!(game.logs[MAX_GAME_LOGS - 1].msg, "line 2000");
+}
+
+#[tokio::test]
+async fn test_progress_reaches_sse_when_the_game_cannot_be_read() {
+    let repo = Arc::new(FakeGameRepository::new());
+    repo.upsert(&sample_game(GameStatus::Recompiling)).await.unwrap();
+    let (sse_tx, mut sse_rx) = broadcast::channel(16);
+    let mut writer = BuildProgressWriter::new(repo.clone(), sse_tx, GAME_ID.to_string());
+
+    writer.record(update(10, "first")).await;
+    repo.reads_busy.store(true, Ordering::SeqCst);
+    writer.record(update(20, "second")).await;
+    writer.record(update(30, "third")).await;
+
+    let mut last = String::new();
+    for _ in 0..3 {
+        last = serde_json::to_string(&sse_rx.try_recv().unwrap()).unwrap();
+    }
+    for line in ["first", "second", "third"] {
+        assert_eq!(last.matches(&format!("\"{}\"", line)).count(), 1, "{}", line);
+    }
+
+    // A deleted game is never sent again
+    repo.reads_busy.store(false, Ordering::SeqCst);
+    repo.delete(GAME_ID).await.unwrap();
+    writer.record(update(40, "fourth")).await;
+    repo.reads_busy.store(true, Ordering::SeqCst);
+    writer.record(update(50, "fifth")).await;
+    assert!(sse_rx.try_recv().is_err());
 }
 
 #[tokio::test]
