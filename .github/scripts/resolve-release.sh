@@ -47,6 +47,9 @@ else
 fi
 
 echo "Version: ${version} | image tags: ${tags[*]}"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  echo "**${component}** version \`${version}\`, image tags: \`${tags[*]}\`" >> "${GITHUB_STEP_SUMMARY}"
+fi
 {
   echo "version=${version}"
   echo "tags<<TAGS_END"

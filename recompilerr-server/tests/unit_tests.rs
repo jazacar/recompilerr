@@ -40,8 +40,8 @@ use recompilerr_server::engine::cover::cover_fetcher::{
 };
 use recompilerr_server::engine::scheduler::recomp_scheduler::is_in_blackout_at;
 use recompilerr_server::util::crypto::{
-    hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt, verify_jwt, verify_password,
-    JwtClaims,
+    decoy_password_hash, hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt,
+    verify_jwt, verify_password, JwtClaims,
 };
 use recompilerr_server::util::zip_crypto::{
     decrypt_zip_to_plain_streaming, encrypt_zip_aes256_streaming, inspect_zip_archive,
@@ -803,6 +803,16 @@ async fn test_multi_os_windows_linux_steamdeck_pipeline_and_per_os_retention() {
         }
     }
     assert!(found_exec_launcher, "Expected -SteamDeck.sh launcher in portable zip");
+}
+
+#[test]
+fn test_decoy_password_hash_costs_the_same_as_real_ones() {
+    // "$argon2id$v=19$m=...,t=...,p=...$salt$hash": everything before the salt sets the cost.
+    let cost = |hash: &str| hash.split('$').take(4).collect::<Vec<_>>().join("$");
+    let decoy = decoy_password_hash();
+    assert!(decoy.starts_with("$argon2id$"));
+    assert_eq!(cost(decoy), cost(&hash_password("any").unwrap()));
+    assert!(!verify_password("", decoy));
 }
 
 const JWT_TEST_SECRET: &str = "super-secret-key";
