@@ -87,6 +87,7 @@ pub struct RecompScheduler {
     work_locks: Arc<WorkLocks>,
     /// Jobs taken from the queue until `close_job`, by game id.
     pub(super) running: std::sync::Mutex<HashMap<String, RunningJob>>,
+    /// Wakes `worker_loop`, its only consumer. Use `notify_one`: it is kept if the worker is busy.
     notify: Notify,
 }
 
@@ -134,7 +135,7 @@ impl RecompScheduler {
     }
 
     pub fn notify_settings_changed(&self) {
-        self.notify.notify_waiters();
+        self.notify.notify_one();
     }
 
     pub async fn queue_len(&self) -> usize {
@@ -585,7 +586,7 @@ impl RecompScheduler {
             .sse_tx
             .send(SseEvent::GameUpdated(Box::new(saved.clone())));
         self.broadcast_server_status().await;
-        self.notify.notify_waiters();
+        self.notify.notify_one();
         Ok(saved)
     }
 
@@ -646,7 +647,7 @@ impl RecompScheduler {
                 drop(using_folder);
                 sched.active_jobs.fetch_sub(1, Ordering::SeqCst);
                 sched.broadcast_server_status().await;
-                sched.notify.notify_waiters();
+                sched.notify.notify_one();
             });
         }
     }
