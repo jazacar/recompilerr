@@ -15,6 +15,7 @@ use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_phase::PHASE_MARKERS_PROMPT;
 use crate::engine::builder::docker_containers::{
@@ -45,6 +46,7 @@ pub struct BuildRequest {
     pub simulate: bool,
     /// Stops the build with all its processes.
     pub cancel: CancellationToken,
+    pub full_log: Arc<BuildLog>,
 }
 
 /// `phase_index` of a running build, after the preparation
@@ -351,7 +353,7 @@ async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 async fn execute_logged_command(
     mut cmd: Command,
-    cancel: &CancellationToken,
+    req: &BuildRequest,
     progress_tx: &mpsc::Sender<BuildProgress>,
     logs: &mut Vec<JobLog>,
     progress_pct: u8,
@@ -362,7 +364,7 @@ async fn execute_logged_command(
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    if cancel.is_cancelled() {
+    if req.cancel.is_cancelled() {
         return Err(BUILD_CANCELLED.to_string());
     }
     let (mut child, tree) = ProcessTree::spawn(&mut cmd)
@@ -381,6 +383,7 @@ async fn execute_logged_command(
             log: None,
         },
         progress_tx.clone(),
+        Arc::clone(&req.full_log),
     );
     let out_task = tokio::spawn(reader.clone().read(stdout_pipe));
     let err_task = tokio::spawn(reader.read(stderr_pipe));
@@ -395,7 +398,7 @@ async fn execute_logged_command(
         result = child.wait() => {
             Ok(result.map_err(|e| format!("failed waiting for build process: {}", e))?)
         }
-        _ = cancel.cancelled() => Err(BUILD_CANCELLED.to_string()),
+        _ = req.cancel.cancelled() => Err(BUILD_CANCELLED.to_string()),
         _ = timeout => {
             Err(format!("build process timed out after {}s", timeout_secs.unwrap_or_default()))
         }
@@ -832,7 +835,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 ]);
                 let fetched = execute_logged_command(
                     fetch_cmd,
-                    &req.cancel,
+                    &req,
                     &progress_tx,
                     &mut logs,
                     27,
@@ -854,7 +857,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         reset_cmd,
-                        &req.cancel,
+                        &req,
                         &progress_tx,
                         &mut logs,
                         29,
@@ -904,7 +907,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 ]);
                 if execute_logged_command(
                     git_cmd,
-                    &req.cancel,
+                    &req,
                     &progress_tx,
                     &mut logs,
                     28,
@@ -927,7 +930,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         plain_clone,
-                        &req.cancel,
+                        &req,
                         &progress_tx,
                         &mut logs,
                         30,
@@ -1004,7 +1007,7 @@ impl BuildRunner for LocalSubprocessRunner {
 
                 match execute_logged_command(
                     cmd,
-                    &req.cancel,
+                    &req,
                     &progress_tx,
                     &mut logs,
                     40,
@@ -1080,7 +1083,7 @@ impl BuildRunner for LocalSubprocessRunner {
 
             execute_logged_command(
                 cmd,
-                &req.cancel,
+                &req,
                 &progress_tx,
                 &mut logs,
                 45,
@@ -1215,7 +1218,7 @@ impl BuildRunner for DockerRunner {
 
         let result = execute_logged_command(
             cmd,
-            &req.cancel,
+            &req,
             &progress_tx,
             &mut logs,
             40,

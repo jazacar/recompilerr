@@ -93,6 +93,7 @@ export function GameDetailScreen() {
             onToggleLogsExpanded={vm.toggleLogsExpanded}
             onToggleLogsErrorsOnly={vm.toggleLogsErrorsOnly}
             onCopyLogs={vm.copyLogs}
+            onDownloadFullLog={() => void vm.downloadFullLog()}
             onRecompile={() => void vm.triggerRecompile()}
             onCancelBuild={vm.openCancelBuildConfirm}
           />

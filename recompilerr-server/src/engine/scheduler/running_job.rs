@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::{Mutex, MutexGuard, OwnedRwLockReadGuard, RwLock};
 use tokio_util::sync::CancellationToken;
 
+use crate::engine::builder::build_log::BuildLog;
 use crate::engine::scheduler::recomp_scheduler::QueuedJob;
 
 /// A job taken from the queue. Clones refer to the same job, but `request` is a copy.
@@ -21,6 +22,8 @@ pub(super) struct RunningJob {
     released: Arc<AtomicBool>,
     /// Held while the job saves the game.
     saving: Arc<Mutex<()>>,
+    /// Set once the build starts.
+    pub full_log: Arc<OnceLock<Arc<BuildLog>>>,
     work: Arc<RwLock<()>>,
 }
 
@@ -33,6 +36,7 @@ impl RunningJob {
             waiting_cancelled: Arc::default(),
             released: Arc::default(),
             saving: Arc::default(),
+            full_log: Arc::default(),
             work: Arc::default(),
         }
     }

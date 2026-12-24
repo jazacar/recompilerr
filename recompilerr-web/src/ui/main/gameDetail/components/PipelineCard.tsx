@@ -25,6 +25,7 @@ export function PipelineCard({
   onToggleLogsExpanded,
   onToggleLogsErrorsOnly,
   onCopyLogs,
+  onDownloadFullLog,
   onRecompile,
   onCancelBuild,
 }: {
@@ -36,6 +37,7 @@ export function PipelineCard({
   onToggleLogsExpanded: () => void;
   onToggleLogsErrorsOnly: () => void;
   onCopyLogs: () => void;
+  onDownloadFullLog: () => void;
   onRecompile: () => void;
   onCancelBuild: () => void;
 }) {
@@ -178,6 +180,7 @@ export function PipelineCard({
           onToggleExpanded={onToggleLogsExpanded}
           onToggleErrorsOnly={onToggleLogsErrorsOnly}
           onCopyLogs={onCopyLogs}
+          onDownloadFullLog={onDownloadFullLog}
         />
       ) : (
         <p

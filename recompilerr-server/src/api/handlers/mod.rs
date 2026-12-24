@@ -1,4 +1,5 @@
 pub mod auth_handler;
+pub mod build_logs_handler;
 pub mod cloud_handler;
 pub mod consoles_handler;
 pub mod downloads_handler;

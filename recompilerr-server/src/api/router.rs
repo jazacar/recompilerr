@@ -7,13 +7,14 @@ use utoipa::OpenApi;
 
 use crate::api::error::ErrorBody;
 use crate::api::handlers::{
-    auth_handler, cloud_handler, consoles_handler, downloads_handler, events_handler,
-    games_handler, settings_handler, upload_handler, users_handler,
+    auth_handler, build_logs_handler, cloud_handler, consoles_handler, downloads_handler,
+    events_handler, games_handler, settings_handler, upload_handler, users_handler,
 };
 use crate::config::APP_VERSION;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::build_log_info::BuildLogInfo;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
@@ -70,6 +71,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         games_handler::search_game_projects,
         games_handler::recompile_game,
         games_handler::cancel_game_build,
+        build_logs_handler::list_build_logs,
+        build_logs_handler::download_build_log,
         downloads_handler::download_build,
         upload_handler::create_upload,
         upload_handler::upload_chunk,
@@ -104,6 +107,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         GameRepoInfo,
         BuildStrategy,
         JobLog,
+        BuildLogInfo,
         Game,
         BlackoutWindow,
         AppSettings,
@@ -241,6 +245,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/games/{id}/cancel",
             post(games_handler::cancel_game_build),
+        )
+        .route(
+            "/api/v1/games/{id}/build-logs",
+            get(build_logs_handler::list_build_logs),
+        )
+        .route(
+            "/api/v1/games/{id}/build-logs/{log_id}",
+            get(build_logs_handler::download_build_log),
         )
         .route(
             "/api/v1/games/{id}/download",

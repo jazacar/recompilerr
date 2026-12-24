@@ -361,6 +361,8 @@ pub async fn delete_game(
     // The cover may have changed since the game was read
     let deleted = state.game_repo.delete(&id).await?;
     remove_cover_file(deleted.and_then(|g| g.cover_path).as_deref());
+    // A job that is still running removes what it writes later
+    state.config.build_logs().delete_game(&id);
     state.scheduler.remove_work_folder(id.clone()).await;
     let _ = state.sse_tx.send(SseEvent::GameDeleted { id: id.clone() });
     state.scheduler.broadcast_server_status().await;

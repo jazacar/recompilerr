@@ -10,6 +10,15 @@ import type { GameDetailState } from './GameDetailState';
 
 const TAG = 'useGameDetailViewModel';
 
+function openDownload(url: string) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const { gameRepository } = useAppContainer();
   const { subscribeEvents } = useSession();
@@ -73,12 +82,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
         TAG,
         `downloadBuild - gameId=${state.game.id} os=${targetOs} artifactId=${artifactId ?? 'latest'}`,
       );
-      const link = document.createElement('a');
-      link.href = url;
-      link.rel = 'noopener';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      openDownload(url);
       showToast(t('main_library_toast_download_started', { title: state.game.title }), 'success');
     },
     [gameRepository, showToast, state.game, t],
@@ -194,6 +198,22 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     showToast(t('main_game_detail_logs_copied'), 'success');
   }, [showToast, state.game?.logs, t]);
 
+  const downloadFullLog = useCallback(async () => {
+    if (!state.game) return;
+    AppLogger.debug(TAG, `downloadFullLog - gameId=${state.game.id}`);
+    try {
+      const [latest] = await gameRepository.getBuildLogs(state.game.id);
+      if (latest) {
+        openDownload(gameRepository.getBuildLogUrl(state.game.id, latest.id));
+      } else {
+        showToast(t('main_game_detail_full_log_empty'), 'info');
+      }
+    } catch (err) {
+      AppLogger.error(TAG, 'downloadFullLog - failed', err);
+      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+    }
+  }, [gameRepository, showToast, state.game, t]);
+
   const openEditModal = useCallback(() => {
     setState((prev) => ({ ...prev, editModalOpen: true }));
   }, []);
@@ -295,6 +315,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     toggleLogsExpanded,
     toggleLogsErrorsOnly,
     copyLogs,
+    downloadFullLog,
     openEditModal,
     closeEditModal,
     saveEdit,

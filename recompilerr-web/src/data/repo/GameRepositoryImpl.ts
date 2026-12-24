@@ -2,6 +2,7 @@ import { AppLogger } from '../../util/AppLogger';
 import type { CloudExportResult } from '../model/CloudExportResult';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
 import type { ConsoleInfo } from '../model/ConsoleInfo';
+import type { BuildLogInfo } from '../model/BuildLogInfo';
 import type { Game } from '../model/Game';
 import type { GameQueryParams } from '../model/GameQueryParams';
 import type { RecompileRequest } from '../model/RecompileRequest';
@@ -110,6 +111,17 @@ export class GameRepositoryImpl implements GameRepository {
     return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
     });
+  }
+
+  async getBuildLogs(id: string): Promise<BuildLogInfo[]> {
+    AppLogger.debug(TAG, `getBuildLogs - id=${id}`);
+    return this.apiClient.requestJson<BuildLogInfo[]>(
+      `/api/v1/games/${encodeURIComponent(id)}/build-logs`,
+    );
+  }
+
+  getBuildLogUrl(gameId: string, logId: string): string {
+    return this.apiClient.buildLogUrl(gameId, logId);
   }
 
   getDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {

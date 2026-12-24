@@ -307,5 +307,6 @@ fn request(dir: &Path) -> BuildRequest {
         cpu_cores: 1,
         simulate: false,
         cancel: CancellationToken::new(),
+        full_log: Default::default(),
     }
 }
