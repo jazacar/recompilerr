@@ -11,6 +11,7 @@ use zip::{AesMode, CompressionMethod, ZipWriter};
 
 use crate::data::model::game::Game;
 use crate::data::model::target_os::TargetOs;
+use crate::util::app_logger;
 use crate::util::file_storage::sha256_file;
 
 const PORTABLE_SAVES_DIR_NAME: &str = "recompilerr-saves";
@@ -31,7 +32,13 @@ struct PartialArchive(PathBuf);
 
 impl Drop for PartialArchive {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        match std::fs::remove_file(&self.0) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => app_logger::warn(
+                "PartialArchive::drop",
+                &format!("failed to remove {:?}: {}", self.0, e),
+            ),
+            _ => {}
+        }
     }
 }
 

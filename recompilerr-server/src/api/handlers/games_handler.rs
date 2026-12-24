@@ -358,12 +358,9 @@ pub async fn delete_game(
     if game_builds_dir.exists() {
         let _ = std::fs::remove_dir_all(game_builds_dir);
     }
-    let game_work_dir = state.config.work_dir.join(&id);
-    if game_work_dir.exists() {
-        let _ = std::fs::remove_dir_all(game_work_dir);
-    }
 
     state.game_repo.delete(&id).await?;
+    state.scheduler.remove_work_folder(id.clone()).await;
     let _ = state.sse_tx.send(SseEvent::GameDeleted { id: id.clone() });
     state.scheduler.broadcast_server_status().await;
 

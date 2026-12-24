@@ -77,6 +77,9 @@ impl AppState {
             build_runner,
         );
 
+        // Before anything can start a job or an upload
+        state.scheduler.clean_leftovers().await;
+
         if state.config.demo_seed {
             maybe_seed_demo_data(&state).await?;
         }

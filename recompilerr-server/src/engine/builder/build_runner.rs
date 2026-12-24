@@ -15,6 +15,7 @@ use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
 use crate::util::app_logger;
 
 #[derive(Debug, Clone)]
@@ -478,6 +479,25 @@ pub fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> C
     c
 }
 
+/// The folders of the job for game data (deleted at the end) and for tools and objects (kept).
+fn job_folders(staged_dir: &Path) -> (PathBuf, PathBuf) {
+    let job_dir = staged_dir.parent().unwrap_or(staged_dir);
+    let job_dir = std::path::absolute(job_dir).unwrap_or_else(|_| job_dir.to_path_buf());
+    (job_dir.join(TMP_DIR), job_dir.join(CACHE_DIR))
+}
+
+fn work_folders_prompt(staged_dir: &Path) -> String {
+    let (tmp, cache) = job_folders(staged_dir);
+    format!(
+        "\n\nWORKING FILES (mandatory):\n\
+         - Put EVERYTHING extracted or decrypted from the ROM (NSP/NCA, exefs, romfs, assets) and any copy of the keys in `$RECOMPILERR_TMP_DIR` ({}). Never put it in the repository, `/tmp` or any other folder. It is deleted when the build ends.\n\
+         - Put downloaded tools and reusable object files that live outside the repository in `$RECOMPILERR_CACHE_DIR` ({}). It is kept for the next build, so never put game data there.\n\
+         - Any other folder you create outside the repository is deleted.",
+        tmp.display(),
+        cache.display()
+    )
+}
+
 fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     let cores = req.cpu_cores.max(1);
     // Builds run third-party code: never let them inherit server credentials.
@@ -491,6 +511,9 @@ fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
         .env("RECOMPILERR_TITLE_ID", &req.title_id)
         .env("RECOMPILERR_TARGET_OS", req.target_os.as_str())
         .env("RECOMPILERR_OUT_DIR", staged_dir);
+    let (tmp_dir, cache_dir) = job_folders(staged_dir);
+    cmd.env("RECOMPILERR_TMP_DIR", tmp_dir)
+        .env("RECOMPILERR_CACHE_DIR", cache_dir);
 
     match req.target_os {
         TargetOs::Linux => {
@@ -993,7 +1016,8 @@ impl BuildRunner for LocalSubprocessRunner {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(none)".to_string());
 
-            let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir);
+            let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir)
+                + &work_folders_prompt(&staged_dir);
 
             let mut models_to_try = vec![req.opencode_model.clone()];
             let fallback_model = if req.opencode_model == "opencode/big-pickle" {
@@ -1198,6 +1222,10 @@ impl BuildRunner for DockerRunner {
             &format!("RECOMPILERR_TARGET_OS={}", req.target_os.as_str()),
             "-e",
             &format!("RECOMPILERR_OUT_DIR=/work/{}", staged_sub),
+            "-e",
+            &format!("RECOMPILERR_TMP_DIR=/work/{}", TMP_DIR),
+            "-e",
+            &format!("RECOMPILERR_CACHE_DIR=/work/{}", CACHE_DIR),
             &self.image,
             "sh",
             "-c",
