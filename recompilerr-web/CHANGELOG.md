@@ -1,3 +1,8 @@
+[0.0.8]
+> Security: generated passwords for new users now come from the browser's cryptographic random generator, with no character bias
+> Security: log messages no longer reach the console as a format string
+> Updated development dependencies (`vitest` 5, `jsdom` 31) to clear every `npm audit` finding
+
 [0.0.7]
 > English is now the default language; Spanish is still available in Settings → My Account & Appearance
 

@@ -4,6 +4,7 @@ import type { CreateUserRequest } from '../../../../data/model/CreateUserRequest
 import type { UserRole } from '../../../../data/model/UserRole';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormValidationHelper } from '../../../../util/FormValidationHelper';
+import { PasswordGenerator } from '../../../../util/PasswordGenerator';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppDialog } from '../../../components/AppDialog';
@@ -30,14 +31,7 @@ export function NewUserModal({
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('USER');
 
-  const generatePassword = () => {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
-    let generated = '';
-    for (let i = 0; i < 14; i += 1) {
-      generated += chars[Math.floor(Math.random() * chars.length)];
-    }
-    setPassword(generated);
-  };
+  const generatePassword = () => setPassword(PasswordGenerator.generate());
 
   useEffect(() => {
     if (open) {
