@@ -408,6 +408,8 @@ async fn edits_during_a_cancellation_are_kept_and_do_not_undo_it() {
     let lab = Lab::with_gated_build().await;
     lab.state.scheduler.start_background_loops();
     for round in 1..=15 {
+        // Left if the last build was cancelled before it began to wait
+        lab.gate.forget_permits(usize::MAX);
         let scheduler = &lab.state.scheduler;
         scheduler.enqueue_recompile(GAME_ID.to_string(), true).await.unwrap();
         lab.wait_for(GameStatus::Recompiling).await;
