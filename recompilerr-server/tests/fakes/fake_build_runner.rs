@@ -8,16 +8,22 @@ use tokio::sync::mpsc;
 
 pub struct FakeBuildRunner {
     pub should_fail: bool,
+    /// Extra output lines, named "output line N" from 1
+    pub output_lines: usize,
 }
 
 #[allow(dead_code)]
 impl FakeBuildRunner {
     pub fn succeeding() -> Self {
-        Self { should_fail: false }
+        Self { should_fail: false, output_lines: 0 }
     }
 
     pub fn failing() -> Self {
-        Self { should_fail: true }
+        Self { should_fail: true, output_lines: 0 }
+    }
+
+    pub fn printing(output_lines: usize) -> Self {
+        Self { should_fail: false, output_lines }
     }
 }
 
@@ -40,6 +46,17 @@ impl BuildRunner for FakeBuildRunner {
                 log: Some(JobLog::now("info", "[FakeRunner] Compiling half-way")),
             })
             .await;
+
+        for n in 1..=self.output_lines {
+            let _ = progress_tx
+                .send(BuildProgress {
+                    progress: 60,
+                    phase_index: 3,
+                    label: "Fake compiling · 60%".to_string(),
+                    log: Some(JobLog::now("info", format!("output line {}", n))),
+                })
+                .await;
+        }
 
         if self.should_fail {
             return Err("simulated linker error code 2".to_string());
