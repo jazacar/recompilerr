@@ -12,7 +12,7 @@ use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
-use crate::util::crypto::hash_password;
+use crate::util::crypto::{hash_password, validate_new_password};
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateUserRequest {
@@ -70,11 +70,7 @@ pub async fn create_user(
             "username must be at least 3 characters".to_string(),
         ));
     }
-    if req.password.len() < 6 {
-        return Err(ApiError::BadRequest(
-            "password must be at least 6 characters".to_string(),
-        ));
-    }
+    validate_new_password(&req.password).map_err(ApiError::BadRequest)?;
     if state.user_repo.find_by_username(&username).await?.is_some() {
         return Err(ApiError::Conflict(format!(
             "username '{}' already exists",
@@ -157,11 +153,7 @@ pub async fn update_user(
         target.active = active;
     }
     if let Some(password) = req.password {
-        if password.len() < 6 {
-            return Err(ApiError::BadRequest(
-                "password must be at least 6 characters".to_string(),
-            ));
-        }
+        validate_new_password(&password).map_err(ApiError::BadRequest)?;
         target.password_hash = hash_password(&password).map_err(ApiError::Internal)?;
     }
 
