@@ -18,7 +18,7 @@ use crate::engine::ai::opencode_provider::OpenCodeProvider;
 use crate::engine::builder::docker_containers::{
     container_label, load_or_create_server_id, remove_leftover_containers,
 };
-use crate::engine::builder::staged_files::{create_staged_dir, list_staged_files};
+use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, list_staged_files};
 use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
 use crate::util::app_logger;
 
@@ -575,6 +575,10 @@ pub fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> 
 
     let staged = list_staged_files(staged_dir)?;
     let file_count = staged.files.len();
+    let with_skipped = |error: String| match describe_skipped(&staged.skipped) {
+        Some(note) => format!("{} {}", error, note),
+        None => error,
+    };
     let mut found_valid_windows_exe = false;
     let mut found_valid_linux_elf = false;
 
@@ -593,24 +597,24 @@ pub fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> 
     }
 
     if file_count == 0 {
-        return Err(
+        return Err(with_skipped(
             "The build finished without creating any files in the portable output folder ($RECOMPILERR_OUT_DIR)."
                 .to_string(),
-        );
+        ));
     }
 
     if target_os == TargetOs::Windows && !found_valid_windows_exe {
-        return Err(
+        return Err(with_skipped(
             "No valid Windows PE executable (.exe) was created in the portable output. The project may require a native Windows environment, or the dump may not match the supported version."
                 .to_string(),
-        );
+        ));
     }
 
     if target_os.is_linux_based() && !found_valid_linux_elf {
-        return Err(format!(
+        return Err(with_skipped(format!(
             "No valid x86_64 ELF binary for {} was created in the portable output. The project may be Windows-only, or a dependency may be missing.",
             target_os.display_name()
-        ));
+        )));
     }
 
     Ok(file_count)

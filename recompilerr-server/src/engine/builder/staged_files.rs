@@ -144,6 +144,19 @@ pub fn list_staged_files(staged_dir: &Path) -> Result<StagedFiles, String> {
     Ok(out)
 }
 
+/// One line for the log or an error, with the first entries that were left out.
+pub fn describe_skipped(skipped: &[String]) -> Option<String> {
+    const SHOWN: usize = 10;
+    if skipped.is_empty() {
+        return None;
+    }
+    let mut list = skipped[..skipped.len().min(SHOWN)].join("; ");
+    if skipped.len() > SHOWN {
+        list.push_str(&format!("; and {} more", skipped.len() - SHOWN));
+    }
+    Some(format!("Left out of the package: {}.", list))
+}
+
 fn is_saves(name: &str) -> bool {
     name.eq_ignore_ascii_case(PORTABLE_SAVES_DIR_NAME)
 }

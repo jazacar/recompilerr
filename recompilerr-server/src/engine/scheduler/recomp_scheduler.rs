@@ -31,6 +31,7 @@ use crate::engine::ai::ai_provider::AiProvider;
 use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
 use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
 use crate::engine::builder::portable_packager::package_portable_zip;
+use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
@@ -1249,19 +1250,10 @@ impl RecompScheduler {
                     )
                 };
 
-            if !skipped.is_empty() {
-                const SHOWN: usize = 10;
-                let mut list = skipped[..skipped.len().min(SHOWN)].join("; ");
-                if skipped.len() > SHOWN {
-                    list.push_str(&format!("; and {} more", skipped.len() - SHOWN));
-                }
+            if let Some(note) = describe_skipped(&skipped) {
                 game.logs.push(JobLog::now(
                     "warn",
-                    format!(
-                        "[Packager/{}] Left out of the package: {}.",
-                        target_os.short_label(),
-                        list
-                    ),
+                    format!("[Packager/{}] {}", target_os.short_label(), note),
                 ));
             }
 

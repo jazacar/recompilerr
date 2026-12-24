@@ -11,7 +11,7 @@ use zip::{AesMode, CompressionMethod, ZipWriter};
 
 use crate::data::model::game::Game;
 use crate::data::model::target_os::TargetOs;
-use crate::engine::builder::staged_files::list_staged_files;
+use crate::engine::builder::staged_files::{describe_skipped, list_staged_files};
 use crate::util::app_logger;
 use crate::util::file_storage::sha256_file;
 
@@ -112,10 +112,11 @@ pub fn package_portable_zip(
 
     if !wrote_from_staged {
         if !allow_stub_fallback {
-            return Err(
-                "Build finished without producing any files in the portable output directory."
-                    .to_string(),
-            );
+            let error = "Build finished without producing any files in the portable output directory.";
+            return Err(match describe_skipped(&skipped) {
+                Some(note) => format!("{} {}", error, note),
+                None => error.to_string(),
+            });
         }
 
         let exe_name = match target_os {

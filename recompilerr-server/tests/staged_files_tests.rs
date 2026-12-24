@@ -199,6 +199,19 @@ fn test_entries_without_content_are_left_out_and_reported() {
 }
 
 #[test]
+fn test_errors_name_the_entries_left_out() {
+    let f = fixture();
+    std::fs::remove_file(f.staged.join("game")).unwrap();
+    symlink("../staged-linux/gone", f.staged.join("game")).unwrap();
+    f.fails_with("Left out of the package: \"game\": link to a file that does not exist.");
+
+    put(f.staged.join("readme.txt"), b"text");
+    let err = f.verify().unwrap_err();
+    assert!(err.starts_with("No valid x86_64 ELF"), "{err}");
+    assert!(err.contains("\"game\": link to a file"), "{err}");
+}
+
+#[test]
 fn test_repeated_folder_links_have_a_limit() {
     let f = fixture();
     for i in 0..30 {
