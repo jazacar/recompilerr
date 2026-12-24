@@ -77,6 +77,9 @@ impl AppState {
             build_runner,
         );
 
+        // Before the seed, whose sample games show working statuses without a real job
+        state.scheduler.recover_interrupted_jobs().await?;
+
         if state.config.demo_seed {
             maybe_seed_demo_data(&state).await?;
         }

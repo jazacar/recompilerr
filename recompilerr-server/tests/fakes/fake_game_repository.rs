@@ -7,6 +7,7 @@ use recompilerr_server::data::model::build_progress_update::BuildProgressUpdate;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::recomp_job::RecompJob;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::repo_error::RepoError;
 use tokio::sync::Semaphore;
@@ -20,11 +21,14 @@ pub struct FakeGameRepository {
     pub progress_busy: AtomicBool,
     /// Makes this many saves of a finished build fail as with a locked database
     pub busy_final_saves: AtomicUsize,
+    /// Makes every save of a finished build fail with an error that is not worth retrying
+    pub final_saves_broken: AtomicBool,
     /// Makes every `find_by_id` fail as with a locked database
     pub reads_busy: AtomicBool,
     failing_upserts: Mutex<u32>,
     /// When set, saving a game as `searching` waits for one permit
     pub searching_gate: Mutex<Option<Arc<Semaphore>>>,
+    jobs: Mutex<Vec<RecompJob>>,
 }
 
 #[allow(dead_code)]
@@ -109,6 +113,11 @@ impl GameRepository for FakeGameRepository {
         {
             return Err(RepoError::Busy("database is locked".to_string()));
         }
+        if matches!(game.status, GameStatus::Ready | GameStatus::Failed)
+            && self.final_saves_broken.load(Ordering::SeqCst)
+        {
+            return Err(RepoError::Database("disk I/O error".to_string()));
+        }
         let gate = self.searching_gate.lock().unwrap().clone();
         if let (Some(gate), GameStatus::Searching) = (gate, game.status) {
             gate.acquire().await.unwrap().forget();
@@ -147,5 +156,37 @@ impl GameRepository for FakeGameRepository {
 
     async fn delete(&self, id: &str) -> Result<bool, RepoError> {
         Ok(self.games.lock().unwrap().remove(id).is_some())
+    }
+
+    async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
+        Ok(self.jobs.lock().unwrap().clone())
+    }
+
+    async fn save_job(&self, game_id: &str, force: bool) -> Result<(), RepoError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.iter_mut().find(|j| j.game_id == game_id) {
+            job.force |= force;
+            job.starts = 0;
+        } else {
+            jobs.push(RecompJob {
+                game_id: game_id.to_string(),
+                force,
+                starts: 0,
+            });
+        }
+        Ok(())
+    }
+
+    async fn mark_job_started(&self, game_id: &str) -> Result<(), RepoError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.iter_mut().find(|j| j.game_id == game_id) {
+            job.starts += 1;
+        }
+        Ok(())
+    }
+
+    async fn delete_job(&self, game_id: &str) -> Result<(), RepoError> {
+        self.jobs.lock().unwrap().retain(|j| j.game_id != game_id);
+        Ok(())
     }
 }
