@@ -868,7 +868,7 @@ fn encode_test_jwt(alg: Algorithm, claims: &JwtClaims, secret: &str) -> String {
     encode(
         &Header::new(alg),
         claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
+        &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
     )
     .unwrap()
 }
@@ -930,10 +930,31 @@ fn test_jwt_rejects_expired_wrong_signature_and_other_algorithms() {
     let without_exp = encode(
         &Header::default(),
         &serde_json::json!({ "sub": "u-1", "username": "admin", "role": "ADMIN", "iat": 0 }),
-        &EncodingKey::from_secret(JWT_TEST_SECRET.as_bytes()),
+        &EncodingKey::from_secret(JWT_TEST_SECRET.as_bytes()).unwrap(),
     )
     .unwrap();
     assert!(verify_jwt(&without_exp, JWT_TEST_SECRET).is_err());
+}
+
+#[test]
+fn test_jwt_empty_secret_returns_an_error() {
+    let user = User {
+        id: "u-1".to_string(),
+        username: "admin".to_string(),
+        display_name: "Admin User".to_string(),
+        initials: "AU".to_string(),
+        role: UserRole::Admin,
+        active: true,
+        password_hash: String::new(),
+        last_login_at: None,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    assert!(sign_jwt(&user, "", false)
+        .unwrap_err()
+        .contains("jwt signing failed"));
+    assert!(verify_jwt(LEGACY_JWT, "")
+        .unwrap_err()
+        .contains("invalid token"));
 }
 
 #[test]
