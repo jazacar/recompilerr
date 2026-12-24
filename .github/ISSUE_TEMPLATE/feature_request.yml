@@ -1,0 +1,23 @@
+name: Feature Request
+description: Suggest a new console adapter, cloud provider, target OS, or UI improvement
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Console Adapter (N64, Xbox 360, etc.)
+        - Cloud Storage Provider (Dropbox, OneDrive, S3, etc.)
+        - Target OS / Build Pipeline
+        - Web UI / UX
+        - OpenCode AI Integration
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Describe your idea
+      description: What problem does it solve and how should it work?
+    validations:
+      required: true
