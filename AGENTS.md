@@ -8,12 +8,12 @@ This repository contains the **Recompilerr** ecosystem as a monorepo. Backend an
 ## Global monorepo rules
 
 1. **Strict decoupling**: `recompilerr-web` only talks to `recompilerr-server` over HTTP/SSE (`/api/v1/*`). Never import code or types directly across packages.
-2. **Independent versions**: each package keeps its own `VERSION` (`x.x.x`) and `CHANGELOG.md`, using the `[x.x.x]` format and `> ...` lines.
+2. **Independent versions from git tags**: `server-vX.Y.Z` and `web-vX.Y.Z` tags are the only source of versions. Never bump versions or add `CHANGELOG.md` entries in a PR; release notes live in GitHub Releases.
 3. **English only**: write code, comments, logs, API messages, documentation, commits and pull requests in English. The only exception is the translated UI text in `recompilerr-web/src/i18n/`.
 4. **Mandatory verification before pushing**:
    - Backend: `cd recompilerr-server && cargo clippy --all-targets -- -D warnings && cargo test`
    - Frontend: `cd recompilerr-web && npm run typecheck && npm test && npm run build`
 5. **CI and GHCR**:
-   - `.github/workflows/ci-server.yml` and `ci-web.yml` verify each package on pushes and PRs to `main`. On PRs they always report a result, but only run the full checks when their package changes.
-   - `.github/workflows/release-server.yml` publishes `ghcr.io/jazacar/recompilerr/server` on `server-v*.*.*` and `v*.*.*` tags or `workflow_dispatch`.
-   - `.github/workflows/release-web.yml` publishes `ghcr.io/jazacar/recompilerr/web` on `web-v*.*.*` and `v*.*.*` tags or `workflow_dispatch`.
+   - `ci-server.yml` and `ci-web.yml` verify each package on PRs to `develop` and `main`. They always report a result, but only run the full checks when their package changes.
+   - `release-server.yml` and `release-web.yml` publish `ghcr.io/jazacar/recompilerr/{server,web}`: `next` from `develop`, `X.Y.Z-rc.N` from candidate tags, and `X.Y.Z` + `latest` from stable tags on `main`.
+6. **Branches**: work branches start from `develop` and PRs target `develop`. `main` only receives releases and hotfixes. See [`CONTRIBUTING.md`](CONTRIBUTING.md).

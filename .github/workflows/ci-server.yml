@@ -8,7 +8,7 @@ on:
       - '.github/workflows/ci-server.yml'
   # No "paths" filter: the required check must report on every PR.
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 concurrency:
   group: ci-server-${{ github.ref }}
@@ -70,7 +70,7 @@ jobs:
       - name: Run Unit & API Tests
         run: cargo test
 
-  # Required check for main branch protection.
+  # Required check for main and develop branch protection.
   gate:
     name: Server CI passed
     needs: [changes, verify]

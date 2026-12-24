@@ -72,22 +72,22 @@ docker run -d --name recompilerr-web --restart unless-stopped -p 3000:80 recompi
 
 ### Automatic publishing to GitHub Container Registry (GHCR)
 
-Whenever you push a `web-vX.Y.Z` (or `vX.Y.Z`) tag to the monorepo, GitHub Actions runs `typecheck` + tests + build and automatically publishes `ghcr.io/jazacar/recompilerr/web:X.Y.Z` and `:latest` (`linux/amd64`):
+GitHub Actions runs `typecheck` + tests + build and publishes `ghcr.io/jazacar/recompilerr/web` (`linux/amd64`):
 
-```bash
-git tag web-vX.Y.Z && git push origin web-vX.Y.Z
-```
+| Trigger | Image tags |
+|---|---|
+| Merge to `develop` | `next` |
+| `web-vX.Y.Z-rc.N` tag | `X.Y.Z-rc.N` |
+| `web-vX.Y.Z` tag on `main` | `X.Y.Z` and `latest` |
 
-You can also publish manually from **Actions → Web Release (GHCR) → Run workflow**.
+See [Releases](../CONTRIBUTING.md#releases-maintainers) for the steps.
 
-### Versioning (`VERSION`) and local export in 1 click / 1 command
-
-The Web/Node equivalent of `build.gradle` is **`package.json`**, but for convenience you only need to edit the **`VERSION`** file (`x.x.x` format, e.g. `1.0.0`) and run the exporter:
+### Local export in 1 click / 1 command
 
 - **1 command (terminal):** `./export-docker.sh` (or `npm run docker:export`)
 - **1 click (Finder on macOS):** double-click **`export-docker.command`**
 
-The script validates the `x.x.x` format, automatically syncs `package.json`, builds the image tagged `recompilerr-web:<version>` + `latest` for `linux/amd64`, and writes the portable package to `./dist-docker/recompilerr-web-<version>-linux-amd64.tar.gz`.
+The script takes the version from the latest `web-v*` git tag (or from `--version`), builds the image tagged `recompilerr-web:<version>` + `latest` for `linux/amd64`, and writes the portable package to `./dist-docker/recompilerr-web-<version>-linux-amd64.tar.gz`.
 
 ```bash
 # Export a .tar.gz file to copy to your Linux VM (linux/amd64 by default)
@@ -97,8 +97,9 @@ The script validates the `x.x.x` format, automatically syncs `package.json`, bui
 docker load -i recompilerr-web-1.0.0-linux-amd64.tar.gz
 
 # Useful options:
+./export-docker.sh --version 1.0.0                # Set the version by hand
 ./export-docker.sh --platform native              # Build for the local architecture
 ./export-docker.sh --push ghcr.io/<your-user>     # Publish directly to a Docker registry
 ./export-docker.sh --api-url https://api.example.com
-./export-docker.sh --dry-run                      # Validate VERSION and show commands without Docker
+./export-docker.sh --dry-run                      # Show the commands without running Docker
 ```

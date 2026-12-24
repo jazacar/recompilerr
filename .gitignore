@@ -11,6 +11,7 @@ Diseño-UI_UX-Recompilerr/
 
 # Runtime data & Docker exports (leading slash so src/data/ is NEVER ignored!)
 /data/
+/data-next/
 recompilerr-server/data/
 /dist-docker/
 */dist-docker/

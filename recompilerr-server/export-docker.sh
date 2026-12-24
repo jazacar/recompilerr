@@ -11,26 +11,31 @@ PLATFORM="${DOCKER_PLATFORM:-linux/amd64}"
 PUSH_PREFIX=""
 EXPORT_TAR="true"
 DRY_RUN="false"
+VERSION=""
 
 usage() {
   cat <<'EOF'
 Usage: ./export-docker.sh [options]
 
-Reads the version (x.x.x) from ./VERSION, syncs it to Cargo.toml,
-builds the Docker image tagged with that version + latest, and exports it
+Builds the Docker image tagged with the version + latest, and exports it
 as a .tar.gz file in ./dist-docker/, ready to copy to your server/VM.
 
 Options:
+  --version <x.x.x>   Version to build (default: derived from the latest server-v* git tag)
   --platform <arch>   Target platform (default: linux/amd64; use "native" for the host's)
   --push <prefix>     Publish to a registry instead of exporting .tar.gz (e.g. ghcr.io/myuser)
   --no-tar            Only load the image into local Docker (no .tar.gz)
-  --dry-run           Validate VERSION, sync Cargo.toml and show the commands without running Docker
+  --dry-run           Show the commands without running Docker
   -h, --help          Show this help
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --version)
+      VERSION="${2:?Missing value for --version}"
+      shift 2
+      ;;
     --platform)
       PLATFORM="${2:?Missing value for --platform}"
       shift 2
@@ -60,34 +65,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -f "VERSION" ]]; then
-  echo "Error: ./VERSION file not found" >&2
+# Without --version: 0.1.0 on the tagged commit, 0.1.0-5-gabc1234 five commits later.
+if [[ -z "$VERSION" ]]; then
+  VERSION="$(git describe --tags --match 'server-v*' 2>/dev/null || true)"
+  VERSION="${VERSION#server-v}"
+fi
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "Error: could not resolve a valid version ('$VERSION'). Pass it with --version x.x.x" >&2
   exit 1
 fi
 
-VERSION="$(tr -d '[:space:]' < VERSION)"
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Error: VERSION must use the semver format x.x.x (e.g. 1.0.0). Current value: '$VERSION'" >&2
-  exit 1
-fi
-
-echo "==> Version found in VERSION: $VERSION"
-
-# Sync only the `version = "..."` line inside [package] in Cargo.toml
-awk -v ver="$VERSION" '
-  BEGIN { in_pkg = 0; updated = 0 }
-  /^\[package\]/ { in_pkg = 1; print; next }
-  /^\[/ { in_pkg = 0; print; next }
-  in_pkg && !updated && /^version[[:space:]]*=[[:space:]]*"[^"]*"/ {
-    print "version = \"" ver "\""
-    updated = 1
-    next
-  }
-  { print }
-  END { if (!updated) exit 2 }
-' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
-
-echo "==> Cargo.toml synced to version = \"$VERSION\""
+echo "==> Version: $VERSION"
 
 if [[ -n "$PUSH_PREFIX" ]]; then
   PUSH_PREFIX="${PUSH_PREFIX%/}"

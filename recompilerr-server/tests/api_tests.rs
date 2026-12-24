@@ -396,6 +396,7 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     let (st, openapi) = send_json(&app, Method::GET, "/api/v1/openapi.json", None, None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(openapi["openapi"].as_str().unwrap().starts_with("3.1"));
+    assert_eq!(openapi["info"]["version"], APP_VERSION);
     assert!(openapi["paths"]["/api/v1/games"].is_object());
     assert!(openapi["paths"]["/api/v1/uploads"].is_object());
     assert!(openapi["paths"]["/api/v1/cloud/providers"].is_object());

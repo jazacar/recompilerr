@@ -1,16 +1,20 @@
 name: Web Release (GHCR)
 
+# develop -> :next | web-vX.Y.Z-rc.N -> :X.Y.Z-rc.N | web-vX.Y.Z -> :X.Y.Z and :latest
+# There is no manual trigger on purpose: it would allow publishing from an unreviewed branch.
 on:
   push:
+    branches: [develop]
+    paths:
+      - 'recompilerr-web/**'
+      - '.github/workflows/release-web.yml'
+      - '.github/scripts/resolve-release.sh'
     tags:
-      - 'web-v*.*.*'
-      - 'v*.*.*'
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Web version (empty = read recompilerr-web/VERSION)'
-        required: false
-        default: ''
+      - 'web-v*'
+
+concurrency:
+  group: release-web-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/develop' }}
 
 permissions:
   contents: read
@@ -55,25 +59,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
-      - name: Resolve release version
+      - name: Resolve version and image tags
         id: ver
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/web-v* ]]; then
-            VER="${GITHUB_REF#refs/tags/web-v}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VER="${GITHUB_REF#refs/tags/v}"
-          elif [[ -n "${INPUT_VERSION}" ]]; then
-            VER="${INPUT_VERSION}"
-            VER="${VER#v}"
-          else
-            VER="$(tr -d '[:space:]' < recompilerr-web/VERSION)"
-          fi
-          echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "Resolved web version: ${VER}"
+        run: .github/scripts/resolve-release.sh web
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -90,9 +81,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}/web
-          tags: |
-            type=raw,value=${{ steps.ver.outputs.version }}
-            type=raw,value=latest
+          flavor: latest=false
+          tags: ${{ steps.ver.outputs.tags }}
 
       - name: Build and push Docker image (linux/amd64)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

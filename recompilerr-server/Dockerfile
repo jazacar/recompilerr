@@ -7,7 +7,8 @@ COPY Cargo.toml Cargo.lock* ./
 COPY migrations ./migrations
 COPY src ./src
 
-RUN cargo build --release --locked 2>/dev/null || cargo build --release
+ARG APP_VERSION=""
+RUN APP_VERSION="${APP_VERSION}" cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
 
@@ -69,7 +70,7 @@ WORKDIR /app
 
 COPY --from=builder /app/target/release/recompilerr-server /usr/local/bin/recompilerr-server
 
-ARG APP_VERSION=1.0.0
+ARG APP_VERSION=""
 LABEL org.opencontainers.image.title="recompilerr-server" \
       org.opencontainers.image.description="Self-hosted static recompilation server" \
       org.opencontainers.image.version="${APP_VERSION}"
