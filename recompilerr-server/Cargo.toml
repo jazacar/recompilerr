@@ -40,3 +40,10 @@ libc = "0.2"
 tokio = { version = "1", features = ["test-util"] }
 http-body-util = "0.1"
 tempfile = "3"
+
+# Password hashing is very slow without optimizations, and most API tests create users or log in
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

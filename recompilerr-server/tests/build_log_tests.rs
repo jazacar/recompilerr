@@ -203,9 +203,11 @@ async fn test_the_full_log_of_a_build_is_only_for_administrators() {
     let work_dir = config.work_dir.join("game");
     std::fs::create_dir_all(&work_dir).unwrap();
     let long_line = "x".repeat(2000);
+    // The game keeps only its last lines, and the order between stdout and stderr is not fixed: the
+    // error goes to stdout so that it is always one of them
     let script = format!(
-        "seq -f 'object %g.' 1 1500\necho {}\nsleep 0.5\necho 'token {}' >&2\necho 'error: {} rejected' >&2\nexit 1\n",
-        long_line, TOKEN, TOKEN
+        "echo 'token {}' >&2\nseq -f 'object %g.' 1 1500\necho {}\necho 'error: {} rejected'\nexit 1\n",
+        TOKEN, long_line, TOKEN
     );
     std::fs::write(work_dir.join("build.sh"), script).unwrap();
     std::fs::write(work_dir.join("Makefile"), "all:\n\t@sh build.sh\n").unwrap();

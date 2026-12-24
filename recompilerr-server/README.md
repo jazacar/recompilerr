@@ -119,7 +119,7 @@ docker run -d \
 
 ### Automatic publishing to GitHub Container Registry (GHCR)
 
-GitHub Actions runs `cargo clippy` + `cargo test` and publishes `ghcr.io/jazacar/recompilerr/server` (`linux/amd64`):
+GitHub Actions runs `cargo clippy` + the tests (with `cargo nextest`) and publishes `ghcr.io/jazacar/recompilerr/server` (`linux/amd64`):
 
 | Trigger | Image tags |
 |---|---|
