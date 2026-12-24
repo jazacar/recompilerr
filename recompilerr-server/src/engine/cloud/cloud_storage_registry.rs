@@ -76,7 +76,7 @@ impl CloudStorageRegistry {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                "Google Drive no está conectado todavía. Completa la autorización OAuth2 en Ajustes → Nube y Drive."
+                "Google Drive is not connected yet. Complete the OAuth2 authorization in Settings → Cloud & Drive."
                     .to_string()
             })?
             .to_string();

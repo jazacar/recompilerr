@@ -6,7 +6,7 @@ on:
     paths:
       - 'recompilerr-server/**'
       - '.github/workflows/ci-server.yml'
-  # Sin filtro "paths": el check obligatorio debe informar en todos los PRs.
+  # No "paths" filter: the required check must report on every PR.
   pull_request:
     branches: [main]
 
@@ -35,7 +35,7 @@ jobs:
         run: |
           relevant=true
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
-            # HEAD es el merge commit del PR; HEAD^1 es la rama base.
+            # HEAD is the PR merge commit; HEAD^1 is the base branch.
             files="$(git diff --name-only HEAD^1 HEAD -- recompilerr-server .github/workflows/ci-server.yml)"
             [[ -n "${files}" ]] || relevant=false
           fi
@@ -70,7 +70,7 @@ jobs:
       - name: Run Unit & API Tests
         run: cargo test
 
-  # Check obligatorio en la protección de main.
+  # Required check for main branch protection.
   gate:
     name: Server CI passed
     needs: [changes, verify]

@@ -162,7 +162,7 @@ pub async fn update_settings(
     if let Some(os) = req.target_os {
         if !os.any_enabled() {
             return Err(ApiError::BadRequest(
-                "Activa al menos un sistema operativo objetivo.".to_string(),
+                "Enable at least one target operating system.".to_string(),
             ));
         }
         settings.target_os = os;
@@ -172,7 +172,7 @@ pub async fn update_settings(
         if let Some(prov) = state.cloud_registry.get(provider_id) {
             if !prov.enabled() {
                 return Err(ApiError::BadRequest(format!(
-                    "{} todavía no está habilitado",
+                    "{} is not enabled yet",
                     prov.name()
                 )));
             }
@@ -191,7 +191,7 @@ pub async fn update_settings(
         let trimmed = pw.trim().to_string();
         if !trimmed.is_empty() && trimmed.len() < 4 {
             return Err(ApiError::BadRequest(
-                "La contraseña ZIP debe tener al menos 4 caracteres.".to_string(),
+                "The ZIP password must be at least 4 characters long.".to_string(),
             ));
         }
         settings.cloud.zip_password_raw = if trimmed.is_empty() { None } else { Some(trimmed) };
@@ -222,13 +222,13 @@ pub async fn update_settings(
         if mode == StorageBackendMode::Cloud {
             if !settings.cloud.connected {
                 return Err(ApiError::BadRequest(
-                    "Conecta primero Google Drive antes de activarlo como almacenamiento principal."
+                    "Connect Google Drive before enabling it as primary storage."
                         .to_string(),
                 ));
             }
             if !settings.cloud.zip_password_set {
                 return Err(ApiError::BadRequest(
-                    "Define primero la contraseña ZIP (AES-256) antes de activar la nube como almacenamiento principal."
+                    "Set the ZIP password (AES-256) before enabling the cloud as primary storage."
                         .to_string(),
                 ));
             }

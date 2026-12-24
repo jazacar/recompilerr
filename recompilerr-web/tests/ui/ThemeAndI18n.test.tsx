@@ -1,7 +1,8 @@
-import { screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { User } from '../../src/data/model/User';
+import { I18nProvider } from '../../src/i18n/I18nContext';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
 import { FakeGameRepository } from '../fakes/FakeGameRepository';
@@ -33,7 +34,7 @@ describe('Theme & Language switching', () => {
       userRepository: new FakeUserRepository([ADMIN_USER]),
     };
 
-    renderWithProviders({ container, initialEntries: ['/settings/account'] });
+    renderWithProviders({ container, initialEntries: ['/settings/account'], lang: 'es' });
 
     expect(
       await screen.findByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_THEME_PREFIX}light`),
@@ -56,5 +57,17 @@ describe('Theme & Language switching', () => {
     });
 
     meta.remove();
+  });
+
+  it('defaults to English and restores a saved Spanish preference', () => {
+    window.localStorage.removeItem('recompilerr.lang');
+    const { unmount } = render(<I18nProvider>content</I18nProvider>);
+    expect(document.documentElement.lang).toBe('en');
+    unmount();
+
+    window.localStorage.setItem('recompilerr.lang', 'es');
+    render(<I18nProvider>content</I18nProvider>);
+    expect(document.documentElement.lang).toBe('es');
+    window.localStorage.removeItem('recompilerr.lang');
   });
 });

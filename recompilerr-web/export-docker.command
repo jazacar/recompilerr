@@ -3,5 +3,5 @@ cd "$(dirname "$0")" || exit 1
 ./export-docker.sh
 STATUS=$?
 echo ""
-read -r -p "Finalizado (código $STATUS). Pulsa Enter para cerrar esta ventana..."
+read -r -p "Finished (exit code $STATUS). Press Enter to close this window..."
 exit $STATUS

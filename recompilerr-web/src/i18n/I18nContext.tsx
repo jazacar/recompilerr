@@ -28,7 +28,7 @@ export function I18nProvider({
     } catch {
       // Ignore storage access errors
     }
-    return 'es';
+    return 'en';
   });
 
   useEffect(() => {
@@ -47,7 +47,7 @@ export function I18nProvider({
 
   const t = useCallback(
     (key: string, params?: Record<string, string | number>): string => {
-      const template = DICTS[lang][key] ?? DICTS.es[key] ?? key;
+      const template = DICTS[lang][key] ?? DICTS.en[key] ?? key;
       if (!params) return template;
       return template.replace(/\{\{(\w+)\}\}/g, (_, token: string) =>
         params[token] !== undefined ? String(params[token]) : `{{${token}}}`,

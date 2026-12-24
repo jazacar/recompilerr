@@ -1,22 +1,25 @@
+[0.0.7]
+> English is now the default language; Spanish is still available in Settings → My Account & Appearance
+
 [0.0.6]
-> Nuevos switches independientes en Ajustes → Consolas y SOs Objetivo para activar compilaciones de **Linux x86_64 (Portable)** y **Steam Deck (SteamOS · Zen 2)** junto a Windows
-> Selector interactivo de plataforma (Windows / Linux / Steam Deck) en la caja de descarga de la ficha del juego integrado tanto con descarga directa como con «Guardar en Google Drive», mostrando instrucciones y tamaño exactos de cada SO
-> Insignias multi-SO en biblioteca e historial de builds etiquetado por sistema operativo
+> New independent switches in Settings → Consoles & Target OS to enable **Linux x86_64 (Portable)** and **Steam Deck (SteamOS · Zen 2)** builds alongside Windows
+> Interactive platform selector (Windows / Linux / Steam Deck) in the game page download box, for both direct downloads and "Save to Google Drive", showing exact instructions and size for each OS
+> Multi-OS badges in the library, and build history labeled by operating system
 
 [0.0.5]
-> Nueva pestaña **Nube y Drive** en Ajustes (ADMIN) para conectar Google Drive mediante OAuth2, definir la contraseña global de cifrado ZIP (AES-256), elegir carpetas y alternar entre disco local y Google Drive como almacenamiento principal
-> Selector de origen en el modal «Añadir juego» con explorador de Google Drive para importar ROMs directamente desde la nube
-> Acción «Guardar en Google Drive» disponible en la ficha del juego, historial de builds y biblioteca para enviar builds portables directamente a Drive en `.zip` cifrado con contraseña
+> New **Cloud & Drive** tab in Settings (ADMIN) to connect Google Drive via OAuth2, set the global ZIP encryption password (AES-256), choose folders, and switch between local disk and Google Drive as primary storage
+> Source selector in the "Add game" dialog with a Google Drive browser to import ROMs directly from the cloud
+> "Save to Google Drive" action on the game page, build history and library to send portable builds straight to Drive as password-encrypted `.zip` files
 
 [0.0.4]
-> Botón «Buscar en internet» en el modal de edición de juego para descargar o actualizar la carátula online en un clic
+> "Search online" button in the game edit dialog to download or update cover art in one click
 
 [0.0.3]
-> Panel de uso y cuotas de OpenCode en Ajustes → Agente IA mostrando cuota restante y reinicio de ventana 5h, semanal y mensual junto al consumo local del servidor
+> OpenCode usage and quota panel in Settings → AI Agent, showing the remaining quota and reset time for the 5h, weekly and monthly windows alongside the server's local usage
 
 [0.0.2]
-> Selector de modelo de OpenCode en Ajustes → Agente IA agrupado por proveedor (OpenCode Zen / OpenCode Go), recarga en vivo desde CLI y soporte para modelo personalizado
+> OpenCode model selector in Settings → AI Agent grouped by provider (OpenCode Zen / OpenCode Go), with live reload from the CLI and custom model support
 
 [0.0.1]
-> Primera versión de la interfaz web moderna (React + TypeScript + Vite) desacoplada del backend
-> Asistente de setup inicial, login multiusuario (ADMIN/USER), biblioteca por consolas con filtros/búsqueda, ficha de juego con logs en tiempo real por SSE, subida resumible de ROMs, ajustes y exportación Docker
+> First version of the modern web interface (React + TypeScript + Vite), decoupled from the backend
+> Initial setup wizard, multi-user login (ADMIN/USER), per-console library with filters/search, game page with real-time logs over SSE, resumable ROM uploads, settings and Docker export

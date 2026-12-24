@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versión del servidor (vacío = leer recompilerr-server/VERSION)'
+        description: 'Server version (empty = read recompilerr-server/VERSION)'
         required: false
         default: ''
 

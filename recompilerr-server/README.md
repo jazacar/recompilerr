@@ -25,7 +25,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_WORK_DIR` | `<DATA_DIR>/work` | Staging, build cache, and chunked upload temp files |
 | `RECOMPILERR_JWT_SECRET` | Auto-generated | Persisted to `<DATA_DIR>/jwt.secret` when unset |
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | `auto` (detects `/var/run/docker.sock`), `local`, or `docker` |
-| `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (sin límite) | Optional max build duration in seconds (`0` = no timeout) |
+| `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Default OpenCode CLI model for discovery, build orchestration, and diagnostics |
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | Fast simulated discovery/build producing genuine portable `.zip` packages |
 | `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty |
@@ -40,13 +40,13 @@ RECOMPILERR_DEMO_SEED=true RECOMPILERR_SIMULATE_PIPELINE=true cargo run
 cargo test
 ```
 
-## Docker (Guía para usuario final)
+## Docker (End-user guide)
 
-La imagen es **autocontenida** (incluye el binario Rust, SQLite, **OpenCode CLI v2**, toolchain Rust con cross-compilación `x86_64-pc-windows-gnu` y compiladores C/C++ `clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), sin necesidad de bases de datos externas.
+The image is **self-contained**: it includes the Rust binary, SQLite, **OpenCode CLI v2**, a Rust toolchain with `x86_64-pc-windows-gnu` cross-compilation, and C/C++ compilers (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`). No external database is needed.
 
-### Opción 1 — Despliegue completo con Docker Compose (recomendado)
+### Option 1 — Full deployment with Docker Compose (recommended)
 
-Levanta el servidor y la interfaz web (`recompilerr-web`) conectados entre sí:
+Starts the server and the web interface (`recompilerr-web`) connected to each other:
 
 ```yaml
 services:
@@ -56,12 +56,12 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/data
-      # Opcional: separar carpetas de entrada (ROMs raw) y salida (builds compiladas)
+      # Optional: separate input (raw ROMs) and output (compiled builds) folders
       # - /mnt/hdd/roms:/data/roms
       # - /mnt/ssd/builds:/data/builds
       # - /mnt/nvme/work:/data/work
       #
-      # Opcional (aislamiento avanzado): ejecutar cada compilación en un contenedor efímero
+      # Optional (advanced isolation): run each build in an ephemeral container
       # - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - RECOMPILERR_DATA_DIR=/data
@@ -76,19 +76,19 @@ services:
     depends_on:
       - recompilerr-server
     ports:
-      - "3000:80" # Interfaz web en http://<ip-del-servidor>:3000
+      - "3000:80" # Web interface at http://<server-ip>:3000
 ```
 
-Arranque:
+Start it:
 ```bash
 docker compose up -d
 ```
-En el primer acceso a `http://<ip-del-servidor>:3000` aparecerá el **asistente de configuración inicial** para crear el usuario administrador y conectar tu token de OpenCode.
+The first time you open `http://<server-ip>:3000`, the **setup wizard** guides you through creating the administrator account and connecting your OpenCode token.
 
-### Opción 2 — Solo el servidor (headless / API para otros clientes)
+### Option 2 — Server only (headless / API for other clients)
 
 ```bash
-# Modo simple (un único volumen para BD, ROMs y builds)
+# Simple mode (a single volume for the database, ROMs and builds)
 docker run -d \
   --name recompilerr-server \
   --restart unless-stopped \
@@ -96,7 +96,7 @@ docker run -d \
   -v ./data:/data \
   recompilerr-server:latest
 
-# Modo rutas personalizadas (ROMs en HDD y builds en SSD)
+# Custom paths mode (ROMs on HDD and builds on SSD)
 docker run -d \
   --name recompilerr-server \
   --restart unless-stopped \
@@ -107,37 +107,37 @@ docker run -d \
   recompilerr-server:latest
 ```
 
-> **¿Qué ocurre si no se monta `/var/run/docker.sock`?**  
-> El servidor cambia automáticamente a modo local (`LocalSubprocessRunner`), compilando en subprocesos aislados por carpeta temporal dentro del propio contenedor y respetando igualmente el límite de núcleos CPU configurado en Ajustes.
+> **What happens if `/var/run/docker.sock` is not mounted?**  
+> The server automatically switches to local mode (`LocalSubprocessRunner`). It builds in subprocesses with a separate temporary folder each, inside the container itself, and still honors the CPU core limit configured in Settings. This is not a security sandbox: see [`SECURITY.md`](../SECURITY.md).
 
-### Publicación automática en GitHub Container Registry (GHCR)
+### Automatic publishing to GitHub Container Registry (GHCR)
 
-Cada vez que subas un tag `server-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Actions ejecuta `cargo clippy` + `cargo test` y publica automáticamente `ghcr.io/jazacar/recompilerr/server:X.Y.Z` y `:latest` (`linux/amd64`):
+Whenever you push a `server-vX.Y.Z` (or `vX.Y.Z`) tag to the monorepo, GitHub Actions runs `cargo clippy` + `cargo test` and automatically publishes `ghcr.io/jazacar/recompilerr/server:X.Y.Z` and `:latest` (`linux/amd64`):
 
 ```bash
-git tag server-v0.0.9 && git push origin server-v0.0.9
+git tag server-vX.Y.Z && git push origin server-vX.Y.Z
 ```
 
-También puedes disparar la publicación manualmente desde **Actions → Server Release (GHCR) → Run workflow**.
+You can also publish manually from **Actions → Server Release (GHCR) → Run workflow**.
 
-### Versionado (`VERSION`) y exportación local en 1 clic / 1 comando
+### Versioning (`VERSION`) and local export in 1 click / 1 command
 
-El equivalente a `build.gradle` en Rust es **`Cargo.toml`**, pero para máxima comodidad solo tienes que editar el fichero **`VERSION`** (formato `x.x.x`, ej. `1.0.0`) y ejecutar el exportador:
+Rust's equivalent of `build.gradle` is **`Cargo.toml`**, but for convenience you only need to edit the **`VERSION`** file (`x.x.x` format, e.g. `1.0.0`) and run the exporter:
 
-- **1 comando (terminal):** `./export-docker.sh`
-- **1 clic (Finder en macOS):** doble clic en **`export-docker.command`**
+- **1 command (terminal):** `./export-docker.sh`
+- **1 click (Finder on macOS):** double-click **`export-docker.command`**
 
-El script valida el formato `x.x.x`, sincroniza automáticamente `Cargo.toml` (y con ello la versión del binario y OpenAPI), construye la imagen etiquetada `recompilerr-server:<version>` + `latest` para `linux/amd64` y genera el paquete portable en `./dist-docker/recompilerr-server-<version>-linux-amd64.tar.gz`.
+The script validates the `x.x.x` format, automatically syncs `Cargo.toml` (and with it the binary and OpenAPI version), builds the image tagged `recompilerr-server:<version>` + `latest` for `linux/amd64`, and writes the portable package to `./dist-docker/recompilerr-server-<version>-linux-amd64.tar.gz`.
 
 ```bash
-# Exportar archivo .tar.gz para copiar a tu VM Linux (por defecto linux/amd64)
+# Export a .tar.gz file to copy to your Linux VM (linux/amd64 by default)
 ./export-docker.sh
 
-# En tu VM, cargar el contenedor exportado:
+# On your VM, load the exported image:
 docker load -i recompilerr-server-1.0.0-linux-amd64.tar.gz
 
-# Opciones útiles:
-./export-docker.sh --platform native              # Compilar para la arquitectura local
-./export-docker.sh --push ghcr.io/<tu-usuario>    # Publicar directo en un registro Docker
-./export-docker.sh --dry-run                      # Validar VERSION y ver comandos sin Docker
+# Useful options:
+./export-docker.sh --platform native              # Build for the local architecture
+./export-docker.sh --push ghcr.io/<your-user>     # Publish directly to a Docker registry
+./export-docker.sh --dry-run                      # Validate VERSION and show commands without Docker
 ```

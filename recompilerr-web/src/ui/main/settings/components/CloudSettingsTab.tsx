@@ -327,7 +327,7 @@ export function CloudSettingsTab({
               className="form-input t-mono od-fill"
               type="text"
               aria-describedby="cloud-oauth-code-hint"
-              placeholder="http://localhost/?code=4/0A... o código directo"
+              placeholder="http://localhost/?code=4/0A... or the code itself"
               data-testid={RecompilerrTestTags.MAIN_SETTINGS_CLOUD_OAUTH_CODE_INPUT}
               value={authCodeInput}
               onChange={(e) => setAuthCodeInput(e.target.value)}

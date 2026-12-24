@@ -15,7 +15,7 @@ import { RecompilerrTheme } from '../../src/ui/theme/RecompilerrTheme';
 export function renderWithProviders({
   container,
   initialEntries = ['/'],
-  lang = 'es',
+  lang = 'en',
   ui,
 }: {
   container: AppContainerType;

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versión de la web (vacío = leer recompilerr-web/VERSION)'
+        description: 'Web version (empty = read recompilerr-web/VERSION)'
         required: false
         default: ''
 

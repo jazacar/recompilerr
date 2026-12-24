@@ -47,7 +47,7 @@ export const FormatHelper = {
     return clean.slice(0, 2).toUpperCase();
   },
 
-  formatDateTime(iso?: string | null, lang: LanguageCode = 'es'): string {
+  formatDateTime(iso?: string | null, lang: LanguageCode = 'en'): string {
     if (!iso) return '—';
     const parsed = new Date(iso);
     if (Number.isNaN(parsed.getTime())) return iso;
@@ -59,7 +59,7 @@ export const FormatHelper = {
     }).format(parsed);
   },
 
-  formatCompactNumber(value: number, lang: LanguageCode = 'es'): string {
+  formatCompactNumber(value: number, lang: LanguageCode = 'en'): string {
     if (!Number.isFinite(value) || value <= 0) return '0';
     const locale = lang === 'es' ? 'es-ES' : 'en-US';
     return new Intl.NumberFormat(locale, {
@@ -68,7 +68,7 @@ export const FormatHelper = {
     }).format(value);
   },
 
-  formatCurrencyUsd(amount: number, lang: LanguageCode = 'es'): string {
+  formatCurrencyUsd(amount: number, lang: LanguageCode = 'en'): string {
     const safe = Number.isFinite(amount) && amount > 0 ? amount : 0;
     const locale = lang === 'es' ? 'es-ES' : 'en-US';
     return new Intl.NumberFormat(locale, {
@@ -79,7 +79,7 @@ export const FormatHelper = {
     }).format(safe);
   },
 
-  formatResetCountdown(iso?: string | null, lang: LanguageCode = 'es'): string | null {
+  formatResetCountdown(iso?: string | null, lang: LanguageCode = 'en'): string | null {
     if (!iso) return null;
     const locale = lang === 'es' ? 'es-ES' : 'en-US';
     const globalWithTemporal = globalThis as unknown as {

@@ -176,7 +176,7 @@ impl OpenCodeProvider {
                 false,
                 "unavailable".to_string(),
                 Some(
-                    "Configura un API token de OpenCode para consultar las cuotas remotas (5h, semanal y mensual)."
+                    "Configure an OpenCode API token to check remote quotas (5h, weekly and monthly)."
                         .to_string(),
                 ),
                 None,
@@ -186,7 +186,7 @@ impl OpenCodeProvider {
         }
 
         let mut last_status_msg =
-            "No se pudo consultar la cuota de OpenCode Go con el token actual.".to_string();
+            "Could not check the OpenCode Go quota with the current token.".to_string();
 
         for url in OPENCODE_GO_USAGE_URLS {
             let resp = match self
@@ -199,7 +199,7 @@ impl OpenCodeProvider {
             {
                 Ok(r) => r,
                 Err(err) => {
-                    last_status_msg = format!("Error de red consultando OpenCode Go: {}", err);
+                    last_status_msg = format!("Network error while querying OpenCode Go: {}", err);
                     continue;
                 }
             };
@@ -219,18 +219,18 @@ impl OpenCodeProvider {
                     );
                 }
                 last_status_msg =
-                    "Respuesta inesperada de la API de cuotas de OpenCode Go.".to_string();
+                    "Unexpected response from the OpenCode Go quota API.".to_string();
                 continue;
             }
 
             if status_code.as_u16() == 401 || status_code.as_u16() == 403 {
-                last_status_msg = "La clave configurada no corresponde a una suscripción OpenCode Go con cuotas remotas (5h/semanal/mensual) o no está autorizada."
+                last_status_msg = "The configured key does not belong to an OpenCode Go subscription with remote quotas (5h/weekly/monthly) or is not authorized."
                     .to_string();
                 break;
             }
 
             last_status_msg = format!(
-                "La API de cuotas de OpenCode Go devolvió HTTP {}.",
+                "The OpenCode Go quota API returned HTTP {}.",
                 status_code.as_u16()
             );
         }
@@ -539,7 +539,7 @@ impl OpenCodeProvider {
              1. Only set \"found\": true if a candidate is a real static recompilation / native PC project for THIS EXACT game (do NOT match Mario Kart World for Mario Kart 8 Deluxe, do NOT match iOS-only/Android-only ports if no PC/Windows support exists, do NOT match emulators or unrelated libraries).\n\
              2. If a repo targets a specific game update or Switch 2 Edition while the user's dump might be Switch 1, still match if it's the same game title and note the requirement clearly in compatibility_note.\n\
              3. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust.\n\
-             4. Write improvements and compatibility_note in concise Spanish.\n\
+             4. Write improvements and compatibility_note in concise English.\n\
              5. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
              {{\"found\":bool,\"repo_full_name\":string|null,\"repo_url\":string|null,\"version\":string|null,\"commit_hash\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}",
             title = game.title,
@@ -879,19 +879,19 @@ fn infer_strategy_for_candidate(c: &CandidateDossier) -> BuildStrategy {
         BuildStrategy {
             deps: "OpenCode Agent + Rust (Cargo) + x86_64-pc-windows-gnu + mingw-w64".to_string(),
             command: "opencode-agent".to_string(),
-            packaging: "OpenCode inspecciona el repo Rust, compila/genera los binarios Windows x64 y empaqueta .zip portable.".to_string(),
+            packaging: "OpenCode inspects the Rust repo, builds the Windows x64 binaries and packages a portable .zip.".to_string(),
         }
     } else if readme_low.contains("cmake") || lang == "c++" || lang == "c" {
         BuildStrategy {
             deps: "OpenCode Agent + Clang + CMake + Ninja + mingw-w64".to_string(),
             command: "opencode-agent".to_string(),
-            packaging: "OpenCode inspecciona el repo C/C++, compila objetivo Windows x64 y empaqueta .zip portable.".to_string(),
+            packaging: "OpenCode inspects the C/C++ repo, builds the Windows x64 target and packages a portable .zip.".to_string(),
         }
     } else {
         BuildStrategy {
             deps: format!("OpenCode Agent + {} toolchain + mingw-w64", c.language),
             command: "opencode-agent".to_string(),
-            packaging: "OpenCode analiza el README y ejecuta el flujo de compilación portable para Windows.".to_string(),
+            packaging: "OpenCode analyzes the README and runs the portable build flow for Windows.".to_string(),
         }
     }
 }
@@ -1158,9 +1158,9 @@ impl AiProvider for OpenCodeProvider {
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
                 message: if cli_detected {
-                    "OpenCode CLI detectado, pero no hay ningún API token configurado.".to_string()
+                    "OpenCode CLI detected, but no API token is configured.".to_string()
                 } else {
-                    "No se ha proporcionado API token de OpenCode.".to_string()
+                    "No OpenCode API token was provided.".to_string()
                 },
                 cli_detected,
             };
@@ -1170,7 +1170,7 @@ impl AiProvider for OpenCodeProvider {
             return AiConnectionTest {
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
-                message: "El token de OpenCode parece demasiado corto.".to_string(),
+                message: "The OpenCode token looks too short.".to_string(),
                 cli_detected,
             };
         }
@@ -1192,7 +1192,7 @@ impl AiProvider for OpenCodeProvider {
             return AiConnectionTest {
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
-                message: "El binario `opencode` no está instalado en el servidor. Reconstruye la imagen Docker actualizada.".to_string(),
+                message: "The `opencode` binary is not installed on the server. Rebuild the updated Docker image.".to_string(),
                 cli_detected: false,
             };
         }
@@ -1211,7 +1211,7 @@ impl AiProvider for OpenCodeProvider {
                 ok: true,
                 latency_ms: start.elapsed().as_millis().max(15) as u64,
                 message: format!(
-                    "OpenCode CLI conectado y operativo (modelo {}).",
+                    "OpenCode CLI connected and working (model {}).",
                     target_model
                 ),
                 cli_detected: true,
@@ -1219,7 +1219,7 @@ impl AiProvider for OpenCodeProvider {
             Err(err) => AiConnectionTest {
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
-                message: format!("OpenCode CLI rechazó el modelo {}: {}", target_model, err),
+                message: format!("OpenCode CLI rejected model {}: {}", target_model, err),
                 cli_detected: true,
             },
         }
@@ -1236,7 +1236,7 @@ impl AiProvider for OpenCodeProvider {
         let mut logs = vec![JobLog::now(
             "info",
             format!(
-                "[OpenCode] Iniciando búsqueda para {} (TitleID {})...",
+                "[OpenCode] Starting search for {} (TitleID {})...",
                 game.title, game.title_id
             ),
         )];
@@ -1304,7 +1304,7 @@ impl AiProvider for OpenCodeProvider {
             logs.push(JobLog::now(
                 "info",
                 format!(
-                    "[Catalog] Referencias detectadas en awesome-switch-recomp: {}",
+                    "[Catalog] References found in awesome-switch-recomp: {}",
                     catalog_repos.join(", ")
                 ),
             ));
@@ -1317,7 +1317,7 @@ impl AiProvider for OpenCodeProvider {
         logs.push(JobLog::now(
             "info",
             format!(
-                "[GitHub] Recopilados {} candidato(s) para evaluación con OpenCode.",
+                "[GitHub] Collected {} candidate(s) for OpenCode evaluation.",
                 candidates.len()
             ),
         ));
@@ -1359,7 +1359,7 @@ impl AiProvider for OpenCodeProvider {
                             logs.push(JobLog::now(
                                 "ok",
                                 format!(
-                                    "[OpenCode] Proyecto verificado: {} ({} @ {}).",
+                                    "[OpenCode] Verified project: {} ({} @ {}).",
                                     repo_name, version, commit_hash
                                 ),
                             ));
@@ -1369,11 +1369,11 @@ impl AiProvider for OpenCodeProvider {
                                 decision.compatibility_note.filter(|s| !s.trim().is_empty())
                             {
                                 logs.push(JobLog::now("warn", format!("[OpenCode] {}", warn)));
-                                improvements.push(format!("Aviso de compatibilidad: {}", warn));
+                                improvements.push(format!("Compatibility note: {}", warn));
                             }
                             if improvements.is_empty() {
                                 improvements.push(format!(
-                                    "Proyecto de recompilación estática verificado por OpenCode: {}.",
+                                    "Static recompilation project verified by OpenCode: {}.",
                                     repo_name
                                 ));
                             }
@@ -1389,7 +1389,7 @@ impl AiProvider for OpenCodeProvider {
                                     .filter(|s| !s.trim().is_empty())
                                     .unwrap_or_else(|| "opencode-agent".to_string()),
                                 packaging: decision.packaging.unwrap_or_else(|| {
-                                    "Empaquetado portable Windows x64 (.zip con .exe listo para ejecutar).".to_string()
+                                    "Portable Windows x64 package (.zip with a ready-to-run .exe).".to_string()
                                 }),
                             };
 
@@ -1414,13 +1414,13 @@ impl AiProvider for OpenCodeProvider {
                     logs.push(JobLog::now(
                         "info",
                         format!(
-                            "[OpenCode] Ningún candidato es una recompilación PC/Windows compatible con {} ({}).",
+                            "[OpenCode] No candidate is a PC/Windows recompilation compatible with {} ({}).",
                             game.title, game.title_id
                         ),
                     ));
                     let improvements = if decision.improvements.is_empty() {
                         vec![format!(
-                            "OpenCode evaluó {} repositorio(s) pero todavía no existe una recompilación estática pública para Windows compatible con {}. Revisión semanal activa.",
+                            "OpenCode evaluated {} repository(ies), but there is no public static recompilation for Windows compatible with {} yet. Weekly checks are active.",
                             candidates.len(),
                             game.title
                         )]
@@ -1440,7 +1440,7 @@ impl AiProvider for OpenCodeProvider {
                     logs.push(JobLog::now(
                         "warn",
                         format!(
-                            "[OpenCode] Evaluación IA no disponible ({}); aplicando filtro determinista.",
+                            "[OpenCode] AI evaluation unavailable ({}); applying the deterministic filter.",
                             err
                         ),
                     ));
@@ -1449,7 +1449,7 @@ impl AiProvider for OpenCodeProvider {
         } else {
             logs.push(JobLog::now(
                 "warn",
-                "[OpenCode] No hay API token configurado; usando filtro determinista de repositorios.",
+                "[OpenCode] No API token configured; using the deterministic repository filter.",
             ));
         }
 
@@ -1462,7 +1462,7 @@ impl AiProvider for OpenCodeProvider {
             logs.push(JobLog::now(
                 "ok",
                 format!(
-                    "[Discovery] Candidato compatible detectado: {} ({} @ {}, {}).",
+                    "[Discovery] Compatible candidate found: {} ({} @ {}, {}).",
                     best.full_name, version, best.commit_sha, best.language
                 ),
             ));
@@ -1470,7 +1470,7 @@ impl AiProvider for OpenCodeProvider {
             if !best.description.trim().is_empty() {
                 improvements.push(best.description.clone());
             } else {
-                improvements.push(format!("Repositorio detectado: {}.", best.full_name));
+                improvements.push(format!("Repository found: {}.", best.full_name));
             }
             return Ok(DiscoveryResult {
                 found: true,
@@ -1492,7 +1492,7 @@ impl AiProvider for OpenCodeProvider {
         logs.push(JobLog::now(
             "info",
             format!(
-                "[OpenCode] Escaneo completado para TitleID {}: 0 proyectos compatibles para Windows.",
+                "[OpenCode] Scan completed for TitleID {}: 0 compatible Windows projects.",
                 game.title_id
             ),
         ));
@@ -1501,7 +1501,7 @@ impl AiProvider for OpenCodeProvider {
             repo: None,
             strategy: None,
             improvements: vec![format!(
-                "Todavía no se ha encontrado ningún proyecto público de recompilación estática para Windows compatible con {}. El servidor volverá a comprobarlo automáticamente cada semana.",
+                "No public static recompilation project for Windows compatible with {} has been found yet. The server will check again automatically every week.",
                 game.title
             )],
             update_summary: None,
@@ -1529,7 +1529,7 @@ impl AiProvider for OpenCodeProvider {
         if !self.simulate_mode {
             if let Some(tok) = opencode_token.filter(|t| !t.trim().is_empty()) {
                 let prompt = format!(
-                    "Explain in 2-3 clear Spanish sentences why this static recompilation build failed for {} ({}) from repo {} and what the user should do. No markdown headings.\n\nLOGS:\n{}",
+                    "Explain in 2-3 clear English sentences why this static recompilation build failed for {} ({}) from repo {} and what the user should do. No markdown headings.\n\nLOGS:\n{}",
                     game.title,
                     game.title_id,
                     game.repo
@@ -1561,16 +1561,16 @@ impl AiProvider for OpenCodeProvider {
             .rev()
             .find(|l| l.level == "error" || l.level == "warn")
             .map(|l| l.msg.as_str())
-            .unwrap_or("Error desconocido durante la compilación");
+            .unwrap_or("Unknown error during the build");
 
         if game.has_build {
             format!(
-                "La compilación se detuvo con: {}. La build portable anterior sigue intacta y lista para descargar.",
+                "The build stopped with: {}. The previous portable build is still intact and ready to download.",
                 last_err
             )
         } else {
             format!(
-                "No se pudo completar la compilación: {}. Revisa los logs técnicos y verifica que el dump y el proyecto sean compatibles.",
+                "The build could not be completed: {}. Check the technical logs and make sure the dump and the project are compatible.",
                 last_err
             )
         }
