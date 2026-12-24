@@ -32,7 +32,6 @@ pub struct BuildRequest {
     pub opencode_home: PathBuf,
     pub opencode_token: Option<String>,
     pub opencode_model: String,
-    pub github_token: Option<String>,
     pub target_os: TargetOs,
     pub cpu_cores: u32,
     pub simulate: bool,
@@ -477,6 +476,9 @@ fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Comma
 
 fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     let cores = req.cpu_cores.max(1);
+    // Builds run third-party code: never let them inherit server credentials.
+    cmd.env_remove("GITHUB_TOKEN")
+        .env_remove("RECOMPILERR_JWT_SECRET");
     cmd.env("CMAKE_BUILD_PARALLEL_LEVEL", cores.to_string())
         .env("MAKEFLAGS", format!("-j{}", cores))
         .env("CARGO_BUILD_JOBS", cores.to_string())
@@ -515,9 +517,6 @@ fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     }
     if let Some(keys) = &req.keys_dir {
         cmd.env("RECOMPILERR_KEYS_DIR", keys);
-    }
-    if let Some(gh) = req.github_token.as_deref().filter(|s| !s.trim().is_empty()) {
-        cmd.env("GITHUB_TOKEN", gh.trim());
     }
     if let Some(tok) = req.opencode_token.as_deref().filter(|s| !s.trim().is_empty()) {
         let data = req.opencode_home.join("data");
@@ -621,21 +620,21 @@ fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> Resu
 
     if file_count == 0 {
         return Err(
-            "La compilación terminó sin generar archivos en la carpeta portable de salida ($RECOMPILERR_OUT_DIR)."
+            "The build finished without creating any files in the portable output folder ($RECOMPILERR_OUT_DIR)."
                 .to_string(),
         );
     }
 
     if target_os == TargetOs::Windows && !found_valid_windows_exe {
         return Err(
-            "No se generó ningún ejecutable PE válido de Windows (.exe) en la salida portable. Es posible que el proyecto requiera un entorno Windows nativo o que el dump no coincida con la versión soportada."
+            "No valid Windows PE executable (.exe) was created in the portable output. The project may require a native Windows environment, or the dump may not match the supported version."
                 .to_string(),
         );
     }
 
     if target_os.is_linux_based() && !found_valid_linux_elf {
         return Err(format!(
-            "No se generó ningún binario ELF x86_64 válido para {} en la salida portable. Es posible que el proyecto sea exclusivo de Windows o falte alguna dependencia.",
+            "No valid x86_64 ELF binary for {} was created in the portable output. The project may be Windows-only, or a dependency may be missing.",
             target_os.display_name()
         ));
     }
@@ -680,7 +679,7 @@ fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetOs) -
         return Ok("make".to_string());
     }
     Err(
-        "El repositorio no usa un sistema de build estándar (Cargo/CMake/Make) y no hay CLI/token de OpenCode configurado para analizarlo."
+        "The repository does not use a standard build system (Cargo/CMake/Make), and no OpenCode CLI/token is configured to analyze it."
             .to_string(),
     )
 }
@@ -705,8 +704,8 @@ fn build_opencode_target_prompt(
              1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
              2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
              3. Build or cross-compile the project for Windows x64 (x86_64-pc-windows-gnu / x86_64-w64-mingw32) using a separate build dir (e.g. `build-win64` or Cargo target `x86_64-pc-windows-gnu`) and run its recompilation/asset-extraction pipeline against the user's ROM & keys, OR if the project distributes official Windows portable binaries plus a CLI builder, use them to assemble the ready-to-run game. Reuse existing compiled object files for this target so retries continue incrementally.\n\
-             4. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Configure or patch the project's save/config directory resolution in source code (`SDL_GetPrefPath`, `SHGetKnownFolderPath`, `APPDATA`/`LOCALAPPDATA`, `dirs::data_dir`, `./save`, `./user`, etc.) so ALL game saves and user settings are stored in `<exe_dir>/recompilerr-saves` (resolved relative to the executable's own directory via `GetModuleFileNameW`/`current_exe()`, auto-created on launch if missing). If assembling prebuilt binaries whose source cannot be patched, place internal binaries inside `bin/` and compile a tiny Windows root launcher `.exe` with `x86_64-w64-mingw32-gcc` that creates `<exe_dir>\\recompilerr-saves` and redirects `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_DATA_HOME`, and `XDG_CONFIG_HOME` to it before launching the game (if a closed prebuilt binary ignores env vars via `SHGetKnownFolderPath`, note it clearly in `LEEME.txt`). NEVER bundle save files inside `recompilerr-saves/` in the output.\n\
-             5. Place ALL final runnable Windows portable files (single clear `.exe` in the root, required DLLs, runtime assets/data, plus a short Spanish `LEEME.txt` explaining double-click launch and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR` so the user only needs to unzip (or unzip on top of an older version to update without losing saves) and double-click the `.exe`.\n\
+             4. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Configure or patch the project's save/config directory resolution in source code (`SDL_GetPrefPath`, `SHGetKnownFolderPath`, `APPDATA`/`LOCALAPPDATA`, `dirs::data_dir`, `./save`, `./user`, etc.) so ALL game saves and user settings are stored in `<exe_dir>/recompilerr-saves` (resolved relative to the executable's own directory via `GetModuleFileNameW`/`current_exe()`, auto-created on launch if missing). If assembling prebuilt binaries whose source cannot be patched, place internal binaries inside `bin/` and compile a tiny Windows root launcher `.exe` with `x86_64-w64-mingw32-gcc` that creates `<exe_dir>\\recompilerr-saves` and redirects `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_DATA_HOME`, and `XDG_CONFIG_HOME` to it before launching the game (if a closed prebuilt binary ignores env vars via `SHGetKnownFolderPath`, note it clearly in `README.txt`). NEVER bundle save files inside `recompilerr-saves/` in the output.\n\
+             5. Place ALL final runnable Windows portable files (single clear `.exe` in the root, required DLLs, runtime assets/data, plus a short English `README.txt` explaining double-click launch and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR` so the user only needs to unzip (or unzip on top of an older version to update without losing saves) and double-click the `.exe`.\n\
              6. STRICT HONESTY RULE: NEVER create fake/dummy/placeholder .exe files. If this repository cannot be built on Linux or is incompatible with the user's dump (e.g. requires Switch 2 Edition v2.4.0 while user provided Switch 1 dump, or requires Windows-only MSVC/proprietary SDK), print a clear concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
             target = req.target_os.display_name(),
             title = req.game_title,
@@ -730,7 +729,7 @@ fn build_opencode_target_prompt(
              3. Compile natively for **generic x86_64 Linux** using a dedicated build directory (`build-linux` for CMake or `--target-dir target-linux` for Cargo) so objects never clash with Windows or Steam Deck builds. Use portable flags (`-O3 -march=x86-64`, Rust `RUSTFLAGS=\"-C target-cpu=x86-64\"`) — NEVER use `-march=native` or AVX-512 so the binary runs on any 64-bit Linux PC. Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing build artifacts for this target on retries.\n\
              4. SELF-CONTAINED PORTABILITY: Inspect dynamic dependencies of the compiled ELF binary with `ldd`. Copy all non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`) into `$RECOMPILERR_OUT_DIR/lib/`, and run `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` on the ELF binary so it runs cleanly across Ubuntu, Fedora, Arch, Mint, etc. without missing-library errors.\n\
              5. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Patch save/config resolution in source code (`SDL_GetPrefPath`, `XDG_DATA_HOME`, `HOME`, `dirs::data_dir`, etc.) so ALL saves & config live in `<exe_dir>/recompilerr-saves` (or `<root>/recompilerr-saves` relative to the executable, auto-created if missing). Also create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}.sh` that creates `\"$SCRIPT_DIR/recompilerr-saves\"`, exports `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` to it and sets `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"` before `exec`ing the real ELF binary. NEVER bundle save files inside `recompilerr-saves/`.\n\
-             6. Place the final runnable ELF binary (e.g. inside `bin/` or root), `lib/`, assets/data, executable `{slug}.sh` in the root, and a concise Spanish `LEEME.txt` explaining how to unzip and launch `./{slug}.sh` (and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
+             6. Place the final runnable ELF binary (e.g. inside `bin/` or root), `lib/`, assets/data, executable `{slug}.sh` in the root, and a concise English `README.txt` explaining how to unzip and launch `./{slug}.sh` (and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
              7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only (e.g. Direct3D11/Win32-only without Linux support) or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
             target = req.target_os.display_name(),
             title = req.game_title,
@@ -762,7 +761,7 @@ fn build_opencode_target_prompt(
                 - Patch save/config paths to `<root>/recompilerr-saves` when possible, and create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}-SteamDeck.sh`.\n\
                 - In `{slug}-SteamDeck.sh`, create `\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, set `XDG_DATA_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CONFIG_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CACHE_HOME=\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"`, and `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0` (Switch/Xbox controller ergonomics) while PRESERVING Steam/Gamescope variables (`STEAM_*`, `SDL_GAMECONTROLLERCONFIG`, `GAMESCOPE_*`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`). If the game accepts resolution/fullscreen/Vulkan config or CLI flags, pre-configure 1280x800 fullscreen/borderless + Vulkan + gamepad enabled by default.\n\
                 - NEVER bundle save files inside `recompilerr-saves/`.\n\
-             6. Place the compiled Zen 2 ELF binary, `lib/`, game assets/data, executable `{slug}-SteamDeck.sh`, and a clear Spanish `LEEME-SteamDeck.txt` (explaining: 1. Descomprimir en Modo Escritorio, 2. Clic derecho en `{slug}-SteamDeck.sh` -> Añadir a Steam, 3. Jugar en Modo Juego a 1280x800; partidas guardadas en `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
+             6. Place the compiled Zen 2 ELF binary, `lib/`, game assets/data, executable `{slug}-SteamDeck.sh`, and a clear English `README-SteamDeck.txt` (explaining: 1. Extract in Desktop Mode, 2. Right-click `{slug}-SteamDeck.sh` -> Add to Steam, 3. Play in Gaming Mode at 1280x800; saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
              7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
             target = req.target_os.display_name(),
             title = req.game_title,
@@ -810,7 +809,7 @@ impl BuildRunner for LocalSubprocessRunner {
         let init_log = JobLog::now(
             "info",
             format!(
-                "[LocalRunner] Iniciando compilación en {} con {} núcleo(s) CPU (objetivo: {}).",
+                "[LocalRunner] Starting build in {} with {} CPU core(s) (target: {}).",
                 job_dir.display(),
                 req.cpu_cores,
                 req.target_os.short_label()
@@ -832,11 +831,11 @@ impl BuildRunner for LocalSubprocessRunner {
                     .send(BuildProgress {
                         progress: 25,
                         phase_index: 2,
-                        label: "Actualizando repositorio (caché incremental)...".to_string(),
+                        label: "Updating repository (incremental cache)...".to_string(),
                         log: Some(JobLog::now(
                             "info",
                             format!(
-                                "[Git] Reutilizando workspace y caché incremental de {}",
+                                "[Git] Reusing workspace and incremental cache from {}",
                                 repo_url
                             ),
                         )),
@@ -858,7 +857,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     &mut logs,
                     27,
                     2,
-                    "Actualizando repositorio...",
+                    "Updating repository...",
                     Some(300),
                 )
                 .await
@@ -879,7 +878,7 @@ impl BuildRunner for LocalSubprocessRunner {
                         &mut logs,
                         29,
                         2,
-                        "Actualizando repositorio...",
+                        "Updating repository...",
                         Some(120),
                     )
                     .await
@@ -896,10 +895,10 @@ impl BuildRunner for LocalSubprocessRunner {
                     .send(BuildProgress {
                         progress: 25,
                         phase_index: 2,
-                        label: "Clonando repositorio...".to_string(),
+                        label: "Cloning repository...".to_string(),
                         log: Some(JobLog::now(
                             "info",
-                            format!("[Git] Clonando {}", repo_url),
+                            format!("[Git] Cloning {}", repo_url),
                         )),
                     })
                     .await;
@@ -924,7 +923,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     &mut logs,
                     28,
                     2,
-                    "Clonando repositorio...",
+                    "Cloning repository...",
                     Some(300),
                 )
                 .await
@@ -946,7 +945,7 @@ impl BuildRunner for LocalSubprocessRunner {
                         &mut logs,
                         30,
                         2,
-                        "Clonando repositorio...",
+                        "Cloning repository...",
                         Some(300),
                     )
                     .await?;
@@ -967,11 +966,11 @@ impl BuildRunner for LocalSubprocessRunner {
                 .send(BuildProgress {
                     progress: 40,
                     phase_index: 3,
-                    label: "OpenCode analizando y compilando...".to_string(),
+                    label: "OpenCode analyzing and building...".to_string(),
                     log: Some(JobLog::now(
                         "info",
                         format!(
-                            "[OpenCode] Ejecutando agente de compilación en {} (modelo {}).",
+                            "[OpenCode] Running build agent in {} (model {}).",
                             work_cwd.display(),
                             req.opencode_model
                         ),
@@ -1020,7 +1019,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     &mut logs,
                     65,
                     3,
-                    "OpenCode compilando...",
+                    "OpenCode building...",
                     configured_build_timeout(),
                 )
                 .await
@@ -1041,12 +1040,12 @@ impl BuildRunner for LocalSubprocessRunner {
                                 .send(BuildProgress {
                                     progress: 42,
                                     phase_index: 3,
-                                    label: "Reintentando OpenCode con modelo alternativo..."
+                                    label: "Retrying OpenCode with an alternative model..."
                                         .to_string(),
                                     log: Some(JobLog::now(
                                         "warn",
                                         format!(
-                                            "[OpenCode] Reintentando con modelo alternativo {}.",
+                                            "[OpenCode] Retrying with alternative model {}.",
                                             models_to_try[1]
                                         ),
                                     )),
@@ -1071,11 +1070,11 @@ impl BuildRunner for LocalSubprocessRunner {
                 .send(BuildProgress {
                     progress: 45,
                     phase_index: 3,
-                    label: "Compilando proyecto...".to_string(),
+                    label: "Building project...".to_string(),
                     log: Some(JobLog::now(
                         "warn",
                         format!(
-                            "[LocalRunner] OpenCode CLI/token no activo; ejecutando receta detectada: {}",
+                            "[LocalRunner] OpenCode CLI/token not active; running detected recipe: {}",
                             fallback_cmd
                         ),
                     )),
@@ -1093,7 +1092,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 &mut logs,
                 70,
                 3,
-                "Compilando proyecto...",
+                "Building project...",
                 configured_build_timeout(),
             )
             .await?;
@@ -1111,7 +1110,7 @@ impl BuildRunner for LocalSubprocessRunner {
         let ok_log = JobLog::now(
             "ok",
             format!(
-                "[LocalRunner] Salida portable verificada ({} archivo(s) listos para empaquetar).",
+                "[LocalRunner] Portable output verified ({} file(s) ready to package).",
                 staged_files
             ),
         );
@@ -1120,7 +1119,7 @@ impl BuildRunner for LocalSubprocessRunner {
             .send(BuildProgress {
                 progress: 92,
                 phase_index: 4,
-                label: "Empaquetando .zip portable...".to_string(),
+                label: "Packaging portable .zip...".to_string(),
                 log: Some(ok_log),
             })
             .await;
@@ -1207,7 +1206,7 @@ impl BuildRunner for DockerRunner {
             &mut logs,
             65,
             3,
-            "Compilando en contenedor...",
+            "Building in container...",
             configured_build_timeout(),
         )
         .await?;

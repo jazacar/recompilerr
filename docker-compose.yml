@@ -5,12 +5,12 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/data
-      # Opcional: separar discos para ROMs raw, builds compiladas y caché de trabajo
+      # Optional: use separate disks for raw ROMs, compiled builds and the work cache
       # - /mnt/hdd/roms:/data/roms
       # - /mnt/ssd/builds:/data/builds
       # - /mnt/nvme/work:/data/work
       #
-      # Opcional (aislamiento avanzado): ejecutar cada compilación en un contenedor efímero
+      # Optional (advanced isolation): run each build in an ephemeral container
       # - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - RECOMPILERR_DATA_DIR=/data
@@ -25,4 +25,4 @@ services:
     depends_on:
       - recompilerr-server
     ports:
-      - "3000:80" # Interfaz web en http://<ip-del-servidor>:3000
+      - "3000:80" # Web interface at http://<server-ip>:3000

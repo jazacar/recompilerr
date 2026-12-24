@@ -131,7 +131,7 @@ impl ConsoleAdapter for SwitchAdapter {
     }
 
     fn default_aux_summary(&self) -> &'static str {
-        "prod.keys / title.keys no subidos"
+        "prod.keys / title.keys not uploaded"
     }
 
     fn inspect_rom_archive_with_password(

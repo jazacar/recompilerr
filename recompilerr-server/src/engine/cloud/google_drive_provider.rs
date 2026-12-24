@@ -73,20 +73,20 @@ impl GoogleDriveProvider {
             ])
             .send()
             .await
-            .map_err(|e| format!("error conectando con Google OAuth2: {}", e))?;
+            .map_err(|e| format!("failed to connect to Google OAuth2: {}", e))?;
 
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(format!(
-                "Google OAuth2 rechazó la renovación del token (HTTP {}): {}",
+                "Google OAuth2 rejected the token refresh (HTTP {}): {}",
                 status.as_u16(),
                 truncate_err(&body)
             ));
         }
 
         let parsed: TokenResponse = serde_json::from_str(&body)
-            .map_err(|e| format!("respuesta OAuth2 inválida de Google: {}", e))?;
+            .map_err(|e| format!("invalid OAuth2 response from Google: {}", e))?;
         let ttl = parsed.expires_in.unwrap_or(3600).max(120);
 
         let mut guard = self.cached_token.write().await;
@@ -127,7 +127,7 @@ impl GoogleDriveProvider {
             ])
             .send()
             .await
-            .map_err(|e| format!("error buscando carpeta '{}' en Drive: {}", name, e))?;
+            .map_err(|e| format!("failed to look up folder '{}' in Drive: {}", name, e))?;
 
         if resp.status().is_success() {
             if let Ok(list) = resp.json::<DriveFileListResponse>().await {
@@ -153,13 +153,13 @@ impl GoogleDriveProvider {
             .json(&meta)
             .send()
             .await
-            .map_err(|e| format!("error creando carpeta '{}' en Drive: {}", name, e))?;
+            .map_err(|e| format!("failed to create folder '{}' in Drive: {}", name, e))?;
 
         let status = create_resp.status();
         let body = create_resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(format!(
-                "Google Drive no pudo crear la carpeta '{}' (HTTP {}): {}",
+                "Google Drive could not create folder '{}' (HTTP {}): {}",
                 name,
                 status.as_u16(),
                 truncate_err(&body)
@@ -167,7 +167,7 @@ impl GoogleDriveProvider {
         }
 
         let created: DriveIdOnly = serde_json::from_str(&body)
-            .map_err(|e| format!("respuesta inválida al crear carpeta en Drive: {}", e))?;
+            .map_err(|e| format!("invalid response while creating Drive folder: {}", e))?;
         Ok(created.id)
     }
 }
@@ -209,10 +209,10 @@ impl CloudStorageProvider for GoogleDriveProvider {
         let cid = client_id.trim();
         let ruri = redirect_uri.trim();
         if cid.is_empty() {
-            return Err("Introduce el OAuth Client ID de Google Cloud primero.".to_string());
+            return Err("Enter the Google Cloud OAuth Client ID first.".to_string());
         }
         if ruri.is_empty() {
-            return Err("Redirect URI inválido.".to_string());
+            return Err("Invalid Redirect URI.".to_string());
         }
 
         let url = reqwest::Url::parse_with_params(
@@ -227,7 +227,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
                 ("state", state),
             ],
         )
-        .map_err(|e| format!("error construyendo URL OAuth2: {}", e))?;
+        .map_err(|e| format!("failed to build OAuth2 URL: {}", e))?;
 
         Ok(url.to_string())
     }
@@ -241,7 +241,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
     ) -> Result<OAuthTokens, String> {
         let clean_code = extract_oauth_code_from_input(code);
         if clean_code.is_empty() {
-            return Err("El código de autorización de Google está vacío.".to_string());
+            return Err("The Google authorization code is empty.".to_string());
         }
 
         let resp = self
@@ -256,20 +256,20 @@ impl CloudStorageProvider for GoogleDriveProvider {
             ])
             .send()
             .await
-            .map_err(|e| format!("error intercambiando código OAuth2 con Google: {}", e))?;
+            .map_err(|e| format!("failed to exchange OAuth2 code with Google: {}", e))?;
 
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(format!(
-                "Google OAuth2 rechazó el código (HTTP {}): {}",
+                "Google OAuth2 rejected the code (HTTP {}): {}",
                 status.as_u16(),
                 truncate_err(&body)
             ));
         }
 
         let parsed: TokenResponse = serde_json::from_str(&body)
-            .map_err(|e| format!("respuesta de token inválida: {}", e))?;
+            .map_err(|e| format!("invalid token response: {}", e))?;
 
         Ok(OAuthTokens {
             access_token: parsed.access_token,
@@ -287,20 +287,20 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .query(&[("fields", "user(emailAddress,displayName),storageQuota(limit,usage)")])
             .send()
             .await
-            .map_err(|e| format!("error consultando cuenta de Google Drive: {}", e))?;
+            .map_err(|e| format!("failed to query Google Drive account: {}", e))?;
 
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(format!(
-                "Google Drive devolvió HTTP {}: {}",
+                "Google Drive returned HTTP {}: {}",
                 status.as_u16(),
                 truncate_err(&body)
             ));
         }
 
         let about: DriveAboutResponse = serde_json::from_str(&body)
-            .map_err(|e| format!("respuesta inválida de Google Drive /about: {}", e))?;
+            .map_err(|e| format!("invalid response from Google Drive /about: {}", e))?;
 
         Ok(CloudAccountInfo {
             email: about
@@ -366,20 +366,20 @@ impl CloudStorageProvider for GoogleDriveProvider {
             ])
             .send()
             .await
-            .map_err(|e| format!("error listando archivos en Google Drive: {}", e))?;
+            .map_err(|e| format!("failed to list Google Drive files: {}", e))?;
 
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(format!(
-                "Google Drive rechazó listar archivos (HTTP {}): {}",
+                "Google Drive refused to list files (HTTP {}): {}",
                 status.as_u16(),
                 truncate_err(&body)
             ));
         }
 
         let parsed: DriveFileListResponse = serde_json::from_str(&body)
-            .map_err(|e| format!("respuesta de listado inválida en Drive: {}", e))?;
+            .map_err(|e| format!("invalid Drive listing response: {}", e))?;
 
         let entries = parsed
             .files
@@ -443,10 +443,10 @@ impl CloudStorageProvider for GoogleDriveProvider {
         let token = self.get_access_token(creds).await?;
         let meta_fs = tokio::fs::metadata(local_path)
             .await
-            .map_err(|e| format!("no se pudo leer tamaño de {:?}: {}", local_path, e))?;
+            .map_err(|e| format!("could not read size of {:?}: {}", local_path, e))?;
         let total_size = meta_fs.len();
         if total_size == 0 {
-            return Err("no se puede subir un archivo vacío a Google Drive".to_string());
+            return Err("cannot upload an empty file to Google Drive".to_string());
         }
 
         // 1. Initiate Resumable Upload session
@@ -469,13 +469,13 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .json(&metadata)
             .send()
             .await
-            .map_err(|e| format!("error iniciando subida resumible a Drive: {}", e))?;
+            .map_err(|e| format!("failed to start resumable Drive upload: {}", e))?;
 
         if !init_resp.status().is_success() {
             let st = init_resp.status().as_u16();
             let err_body = init_resp.text().await.unwrap_or_default();
             return Err(format!(
-                "Google Drive rechazó iniciar la subida (HTTP {}): {}",
+                "Google Drive refused to start the upload (HTTP {}): {}",
                 st,
                 truncate_err(&err_body)
             ));
@@ -486,12 +486,12 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .get("location")
             .and_then(|v| v.to_str().ok())
             .map(String::from)
-            .ok_or_else(|| "Google Drive no devolvió cabecera Location para subida resumible".to_string())?;
+            .ok_or_else(|| "Google Drive did not return a Location header for the resumable upload".to_string())?;
 
         // 2. Stream file in 8 MiB chunks (constant RAM even for 20+ GB Switch ROMs)
         let mut file = File::open(local_path)
             .await
-            .map_err(|e| format!("error abriendo {:?} para subir a Drive: {}", local_path, e))?;
+            .map_err(|e| format!("failed to open {:?} for Drive upload: {}", local_path, e))?;
 
         let mut offset: u64 = 0;
         let mut buf = vec![0u8; UPLOAD_CHUNK_BYTES];
@@ -503,7 +503,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
                 let n = file
                     .read(&mut buf[filled..])
                     .await
-                    .map_err(|e| format!("error leyendo bloque local: {}", e))?;
+                    .map_err(|e| format!("failed to read local chunk: {}", e))?;
                 if n == 0 {
                     break;
                 }
@@ -526,7 +526,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
                 .body(chunk_bytes)
                 .send()
                 .await
-                .map_err(|e| format!("error subiendo bloque {} a Drive: {}", content_range, e))?;
+                .map_err(|e| format!("failed to upload chunk {} to Drive: {}", content_range, e))?;
 
             let st = put_resp.status().as_u16();
             if st == 308 {
@@ -539,7 +539,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
             }
             let err_body = put_resp.text().await.unwrap_or_default();
             return Err(format!(
-                "Google Drive falló en bloque {} (HTTP {}): {}",
+                "Google Drive failed on chunk {} (HTTP {}): {}",
                 content_range,
                 st,
                 truncate_err(&err_body)
@@ -547,7 +547,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
         }
 
         let uploaded: DriveFileMeta = serde_json::from_str(&final_body)
-            .map_err(|e| format!("respuesta final inválida de subida Drive: {}", e))?;
+            .map_err(|e| format!("invalid final Drive upload response: {}", e))?;
 
         app_logger::info(
             "GoogleDriveProvider::upload_file_streaming",
@@ -583,13 +583,13 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .query(&[("alt", "media"), ("supportsAllDrives", "true")])
             .send()
             .await
-            .map_err(|e| format!("error descargando archivo {} desde Drive: {}", file_id, e))?;
+            .map_err(|e| format!("failed to download file {} from Drive: {}", file_id, e))?;
 
         if !resp.status().is_success() {
             let st = resp.status().as_u16();
             let err_body = resp.text().await.unwrap_or_default();
             return Err(format!(
-                "Google Drive rechazó la descarga de {} (HTTP {}): {}",
+                "Google Drive refused the download of {} (HTTP {}): {}",
                 file_id,
                 st,
                 truncate_err(&err_body)
@@ -599,24 +599,24 @@ impl CloudStorageProvider for GoogleDriveProvider {
         if let Some(parent) = dest_path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
-                .map_err(|e| format!("error creando directorio temporal: {}", e))?;
+                .map_err(|e| format!("failed to create temporary directory: {}", e))?;
         }
 
         let mut out = File::create(dest_path)
             .await
-            .map_err(|e| format!("error creando destino {:?}: {}", dest_path, e))?;
+            .map_err(|e| format!("failed to create destination {:?}: {}", dest_path, e))?;
         let mut total: u64 = 0;
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| format!("error leyendo stream de Drive: {}", e))?;
+            let bytes = chunk.map_err(|e| format!("failed to read Drive stream: {}", e))?;
             out.write_all(&bytes)
                 .await
-                .map_err(|e| format!("error escribiendo descarga de Drive: {}", e))?;
+                .map_err(|e| format!("failed to write Drive download: {}", e))?;
             total = total.saturating_add(bytes.len() as u64);
         }
         out.flush()
             .await
-            .map_err(|e| format!("error cerrando archivo descargado: {}", e))?;
+            .map_err(|e| format!("failed to close downloaded file: {}", e))?;
 
         Ok(total)
     }
@@ -634,13 +634,13 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .query(&[("alt", "media"), ("supportsAllDrives", "true")])
             .send()
             .await
-            .map_err(|e| format!("error abriendo stream de Drive {}: {}", file_id, e))?;
+            .map_err(|e| format!("failed to open Drive stream {}: {}", file_id, e))?;
 
         if !resp.status().is_success() {
             let st = resp.status().as_u16();
             let err_body = resp.text().await.unwrap_or_default();
             return Err(format!(
-                "Google Drive devolvió HTTP {} al descargar {}: {}",
+                "Google Drive returned HTTP {} while downloading {}: {}",
                 st,
                 file_id,
                 truncate_err(&err_body)
@@ -682,20 +682,20 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("error copiando archivo en Google Drive: {}", e))?;
+            .map_err(|e| format!("failed to copy file in Google Drive: {}", e))?;
 
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(format!(
-                "Google Drive no pudo copiar el archivo (HTTP {}): {}",
+                "Google Drive could not copy the file (HTTP {}): {}",
                 status.as_u16(),
                 truncate_err(&text)
             ));
         }
 
         let copied: DriveFileMeta = serde_json::from_str(&text)
-            .map_err(|e| format!("respuesta inválida al copiar en Drive: {}", e))?;
+            .map_err(|e| format!("invalid response while copying in Drive: {}", e))?;
         Ok(CloudUploadedFile {
             file_id: copied.id,
             file_name: copied.name,
@@ -717,7 +717,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .query(&[("supportsAllDrives", "true")])
             .send()
             .await
-            .map_err(|e| format!("error borrando archivo {} en Drive: {}", file_id, e))?;
+            .map_err(|e| format!("failed to delete file {} in Drive: {}", file_id, e))?;
 
         if resp.status().is_success() || resp.status().as_u16() == 404 {
             return Ok(());

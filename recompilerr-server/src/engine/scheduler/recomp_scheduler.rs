@@ -350,7 +350,7 @@ impl RecompScheduler {
                     let Some(provider) = self.cloud_registry.get(provider_id) else {
                         self.mark_job_failed(
                             &mut game,
-                            format!("proveedor cloud '{}' no disponible", provider_id),
+                            format!("cloud provider '{}' is not available", provider_id),
                         )
                         .await;
                         return;
@@ -367,7 +367,7 @@ impl RecompScheduler {
                     game.logs.push(JobLog::now(
                         "info",
                         format!(
-                            "[Cloud] Descargando ROM temporal desde {} para compilar...",
+                            "[Cloud] Downloading temporary ROM from {} for the build...",
                             provider.name()
                         ),
                     ));
@@ -408,7 +408,7 @@ impl RecompScheduler {
                     }
                     self.mark_job_failed(
                         &mut game,
-                        "La ROM está cifrada con contraseña pero no hay contraseña ZIP configurada en Ajustes → Nube y Drive."
+                        "The ROM is password-encrypted, but no ZIP password is configured in Settings → Cloud & Drive."
                             .to_string(),
                     )
                     .await;
@@ -487,7 +487,7 @@ impl RecompScheduler {
                 game.logs.push(JobLog::now(
                     "info",
                     format!(
-                        "[Scheduler] [{}/{}] Iniciando compilación para {}.",
+                        "[Scheduler] [{}/{}] Starting build for {}.",
                         target_idx + 1,
                         total_targets,
                         target_os.display_name()
@@ -563,7 +563,6 @@ impl RecompScheduler {
                 opencode_home: self.config.opencode_home_dir(),
                 opencode_token: settings.opencode_token_raw.clone(),
                 opencode_model: effective_model,
-                github_token: settings.github_token_raw.clone(),
                 target_os,
                 cpu_cores,
                 simulate: self.config.simulate_pipeline,
@@ -608,7 +607,7 @@ impl RecompScheduler {
                         }
                         self.mark_job_failed(
                             &mut game,
-                            "El almacenamiento principal está en la Nube pero falta la contraseña ZIP (AES-256) en Ajustes → Nube y Drive."
+                            "Primary storage is set to Cloud, but the ZIP password (AES-256) is missing in Settings → Cloud & Drive."
                                 .to_string(),
                         )
                         .await;
@@ -647,7 +646,7 @@ impl RecompScheduler {
                         }
                         self.mark_job_failed(
                             &mut game,
-                            format!("proveedor cloud '{}' no disponible", provider_id),
+                            format!("cloud provider '{}' is not available", provider_id),
                         )
                         .await;
                         return;
@@ -821,7 +820,7 @@ impl RecompScheduler {
 
         if succeeded_targets == 0 {
             let combined_err = if target_failures.is_empty() {
-                "La compilación terminó sin generar artefactos.".to_string()
+                "The build finished without producing any artifacts.".to_string()
             } else {
                 target_failures.join(" | ")
             };
@@ -839,7 +838,7 @@ impl RecompScheduler {
             None
         } else {
             Some(format!(
-                "Compilación parcial completada ({}/{} plataformas listas). Fallos: {}",
+                "Partial build completed ({}/{} platforms ready). Failures: {}",
                 succeeded_targets,
                 total_targets,
                 target_failures.join(" · ")

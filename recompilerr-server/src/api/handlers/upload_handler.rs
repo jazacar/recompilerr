@@ -281,7 +281,7 @@ pub async fn complete_upload(
         if settings.cloud.storage_backend == StorageBackendMode::Cloud && settings.cloud.connected {
             let pw = zip_pw.clone().ok_or_else(|| {
                 ApiError::BadRequest(
-                    "El almacenamiento principal está en la Nube pero falta la contraseña ZIP (AES-256) en Ajustes → Nube y Drive."
+                    "Primary storage is set to Cloud, but the ZIP password (AES-256) is missing in Settings → Cloud & Drive."
                         .to_string(),
                 )
             })?;
@@ -289,7 +289,7 @@ pub async fn complete_upload(
             let provider = state
                 .cloud_registry
                 .get(provider_id)
-                .ok_or_else(|| ApiError::BadRequest("proveedor cloud no disponible".to_string()))?;
+                .ok_or_else(|| ApiError::BadRequest("cloud provider is not available".to_string()))?;
             let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
                 .map_err(ApiError::BadRequest)?;
 
@@ -334,7 +334,7 @@ pub async fn complete_upload(
             (
                 format_cloud_uri(provider_id, &uploaded.file_id),
                 format!(
-                    "[Cloud] Subido cifrado AES-256 a {} ({}, {} bytes) — sin copia permanente en disco local.",
+                    "[Cloud] Uploaded with AES-256 encryption to {} ({}, {} bytes) — no permanent copy on local disk.",
                     provider.name(),
                     settings.cloud.roms_folder_name,
                     uploaded.size_bytes

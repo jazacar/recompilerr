@@ -7,7 +7,7 @@ Production TypeScript + React + Vite frontend for **Recompilerr**, the self-host
 - **React 19 + TypeScript + Vite 6 + React Router 7**
 - **Pragmatic Playbook architecture**: unidirectional `Screen -> ViewModel -> Repository -> ApiClient / EventStreamClient`, all-in-one models in `src/data/model/`, single DI container (`src/di/appContainer.ts`), 5-file theme system (`src/ui/theme/`), strictly 1 top-level element per file.
 - **Design system**: dark-first semantic tokens (`light-dark()` + `color-scheme` + `@supports` fallback), `Space Grotesk` / `Plus Jakarta Sans` / `JetBrains Mono`, native `<dialog>` modals, native `[popover]` menus with CSS Anchor Positioning + fallbacks, `:user-invalid` accessible validation, and real resumable chunked multi-GB uploads.
-- **Bilingual i18n**: Spanish (`es`) and English (`en`) with zero hardcoded UI strings.
+- **Bilingual i18n**: English (`en`, default) and Spanish (`es`) with zero hardcoded UI strings.
 
 ## Development
 
@@ -26,11 +26,11 @@ npm test
 npm run build
 ```
 
-## Docker (Guía para usuario final)
+## Docker (End-user guide)
 
-La imagen sirve la SPA compilada mediante **Nginx** y ya incluye en `nginx.conf` el proxy inverso de `/api/` (con soporte para subidas grandes por chunks y streaming SSE sin buffering) apuntando a `http://recompilerr-server:8080`.
+The image serves the compiled SPA with **Nginx**. Its `nginx.conf` already includes the `/api/` reverse proxy (with support for large chunked uploads and unbuffered SSE streaming) pointing to `http://recompilerr-server:8080`.
 
-### Despliegue recomendado junto a `recompilerr-server` (Docker Compose)
+### Recommended deployment alongside `recompilerr-server` (Docker Compose)
 
 ```yaml
 services:
@@ -40,7 +40,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/data
-      # Opcional: montar rutas personalizadas de entrada/salida
+      # Optional: mount custom input/output paths
       # - /mnt/hdd/roms:/data/roms
       # - /mnt/ssd/builds:/data/builds
 
@@ -51,54 +51,54 @@ services:
     depends_on:
       - recompilerr-server
     ports:
-      - "3000:80" # Abre http://<ip-del-servidor>:3000
+      - "3000:80" # Open http://<server-ip>:3000
 ```
 
 ```bash
 docker compose up -d
 ```
 
-### Despliegue independiente (apuntando a un servidor externo)
+### Standalone deployment (pointing to an external server)
 
-Si el backend corre en otra máquina o dominio, pasa `VITE_API_BASE_URL` en el build:
+If the backend runs on another machine or domain, pass `VITE_API_BASE_URL` at build time:
 
 ```bash
 docker build \
-  --build-arg VITE_API_BASE_URL=https://api.mi-servidor.com \
+  --build-arg VITE_API_BASE_URL=https://api.example.com \
   -t recompilerr-web:latest .
 
 docker run -d --name recompilerr-web --restart unless-stopped -p 3000:80 recompilerr-web:latest
 ```
 
-### Publicación automática en GitHub Container Registry (GHCR)
+### Automatic publishing to GitHub Container Registry (GHCR)
 
-Cada vez que subas un tag `web-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Actions ejecuta `typecheck` + tests + build y publica automáticamente `ghcr.io/jazacar/recompilerr/web:X.Y.Z` y `:latest` (`linux/amd64`):
+Whenever you push a `web-vX.Y.Z` (or `vX.Y.Z`) tag to the monorepo, GitHub Actions runs `typecheck` + tests + build and automatically publishes `ghcr.io/jazacar/recompilerr/web:X.Y.Z` and `:latest` (`linux/amd64`):
 
 ```bash
-git tag web-v0.0.7 && git push origin web-v0.0.7
+git tag web-vX.Y.Z && git push origin web-vX.Y.Z
 ```
 
-También puedes disparar la publicación manualmente desde **Actions → Web CI & Publish GHCR → Run workflow**.
+You can also publish manually from **Actions → Web Release (GHCR) → Run workflow**.
 
-### Versionado (`VERSION`) y exportación local en 1 clic / 1 comando
+### Versioning (`VERSION`) and local export in 1 click / 1 command
 
-El equivalente a `build.gradle` en Web/Node es **`package.json`**, pero para máxima comodidad solo tienes que editar el fichero **`VERSION`** (formato `x.x.x`, ej. `1.0.0`) y ejecutar el exportador:
+The Web/Node equivalent of `build.gradle` is **`package.json`**, but for convenience you only need to edit the **`VERSION`** file (`x.x.x` format, e.g. `1.0.0`) and run the exporter:
 
-- **1 comando (terminal):** `./export-docker.sh` (o `npm run docker:export`)
-- **1 clic (Finder en macOS):** doble clic en **`export-docker.command`**
+- **1 command (terminal):** `./export-docker.sh` (or `npm run docker:export`)
+- **1 click (Finder on macOS):** double-click **`export-docker.command`**
 
-El script valida el formato `x.x.x`, sincroniza automáticamente `package.json`, construye la imagen etiquetada `recompilerr-web:<version>` + `latest` para `linux/amd64` y genera el paquete portable en `./dist-docker/recompilerr-web-<version>-linux-amd64.tar.gz`.
+The script validates the `x.x.x` format, automatically syncs `package.json`, builds the image tagged `recompilerr-web:<version>` + `latest` for `linux/amd64`, and writes the portable package to `./dist-docker/recompilerr-web-<version>-linux-amd64.tar.gz`.
 
 ```bash
-# Exportar archivo .tar.gz para copiar a tu VM Linux (por defecto linux/amd64)
+# Export a .tar.gz file to copy to your Linux VM (linux/amd64 by default)
 ./export-docker.sh
 
-# En tu VM, cargar el contenedor exportado:
+# On your VM, load the exported image:
 docker load -i recompilerr-web-1.0.0-linux-amd64.tar.gz
 
-# Opciones útiles:
-./export-docker.sh --platform native              # Compilar para la arquitectura local
-./export-docker.sh --push ghcr.io/<tu-usuario>    # Publicar directo en un registro Docker
-./export-docker.sh --api-url https://api.midominio.com
-./export-docker.sh --dry-run                      # Validar VERSION y ver comandos sin Docker
+# Useful options:
+./export-docker.sh --platform native              # Build for the local architecture
+./export-docker.sh --push ghcr.io/<your-user>     # Publish directly to a Docker registry
+./export-docker.sh --api-url https://api.example.com
+./export-docker.sh --dry-run                      # Validate VERSION and show commands without Docker
 ```

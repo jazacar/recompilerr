@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "recompilerr-server"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "argon2",
  "async-trait",

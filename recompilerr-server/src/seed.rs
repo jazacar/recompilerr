@@ -108,7 +108,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
         (
             "u-guest",
             "salon",
-            "PC Salón",
+            "Living Room PC",
             "Salon2026!",
             UserRole::User,
             false,

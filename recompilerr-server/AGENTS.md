@@ -1,150 +1,151 @@
 # AGENTS.md — `recompilerr-server`
 
-Guía de arquitectura, diseño, capas y reglas de desarrollo para agentes y desarrolladores que trabajen en el backend de **Recompilerr** (servidor self-hosted de recompilación estática de videojuegos en **Rust**).
+Architecture, design, layering and development rules for agents and developers working on the **Recompilerr** backend (a self-hosted static game recompilation server written in **Rust**).
 
 ---
 
-## 1. Contexto y Principios del Proyecto
+## 1. Project Context and Principles
 
-- **Qué es:** Servidor API REST + SSE + motor de compilación en segundo plano que ingesta dumps `.zip` de consolas (Nintendo Switch V1 inicialmente, escalable a N64, Xbox 360, etc.), busca repositorios de recompilación estática con **OpenCode CLI v2**, compila ejecutables portables listos para doble clic (Windows x64 inicialmente, preparado para Linux/macOS) y gestiona multiusuario, cuotas de CPU, horarios silenciosos y carátulas automáticas.
-- **Desacople estricto:** `recompilerr-server` y `recompilerr-web` son **dos repositorios Git completamente independientes**. El único contrato entre backend y clientes (web actual o futura app nativa Android) es la API versionada `/api/v1/*`, el stream SSE `/api/v1/events` y el esquema OpenAPI 3.1 en `/api/v1/openapi.json`.
-- **Contenedor autocontenido y stateless en código:** toda la información persistente (SQLite, `jwt.secret`, carátulas, `prod.keys`, ROMs, builds portables, cachés de repos y datos de OpenCode) vive exclusivamente bajo `RECOMPILERR_DATA_DIR` (`/data` en Docker) o sus volúmenes configurables (`ROMS_DIR`, `BUILDS_DIR`, `WORK_DIR`). Actualizar la imagen Docker nunca debe perder datos.
-
----
-
-## 2. Filosofía Arquitectónica (Playbook Pragmático)
-
-Este proyecto adapta la filosofía de simplicidad pragmática del Playbook:
-
-1. **Prohibida la sobreingeniería:**
-   - **NO crear** carpetas `domain/`, `usecases/`, `interactors/` ni `mappers/`.
-   - **NO duplicar** modelos en `Entity` + `Dto` + `DomainModel` + `ResponseModel`.
-2. **Modelos "Todo en Uno" (`src/data/model/`):**
-   - Un único `struct` o `enum` en `snake_case` deriva `Serialize`, `Deserialize` y `utoipa::ToSchema`, y viaja sin transformaciones desde el repositorio hasta el handler HTTP y el evento SSE.
-   - **Regla de 1 elemento por fichero:** cada `struct`/`enum` de modelo vive en su propio archivo `.rs` (ej. `game.rs`, `game_status.rs`, `opencode_quota_window.rs`).
-3. **Repositorios por Trait + Impl (`src/data/repo/`):**
-   - Cada entidad persistida define su interfaz en `<entidad>_repository.rs` y su implementación SQLx en `<entidad>_repository_impl.rs`.
-   - Permite testear toda la lógica con **Fakes en memoria** (`tests/fakes/`) sin frameworks de mocking.
-4. **Contenedor DI único (`src/di/app_state.rs`):**
-   - `AppState` concentra todas las dependencias (`Arc<ServerConfig>`, repositorios, `ConsoleRegistry`, `AiProvider`, `DiscoveryService`, `CoverFetcher`, `BuildRunner`, `RecompScheduler`, `upload_sessions`, `sse_tx`).
-   - Expone `AppState::from_config(...)` para producción/integración y `AppState::from_parts(...)` para inyectar Fakes en tests unitarios.
+- **What it is:** a REST + SSE API server and background build engine that ingests console `.zip` dumps (Nintendo Switch V1 initially, extensible to N64, Xbox 360, etc.), finds static recompilation repositories with **OpenCode CLI v2**, builds portable executables ready to double-click (Windows x64 initially, prepared for Linux/macOS), and manages multiple users, CPU quotas, quiet hours and automatic cover art.
+- **Strict decoupling:** `recompilerr-server` and `recompilerr-web` are **two independent packages in the same monorepo**, with no shared code or types. The only contract between the backend and its clients (the current web app or a future native Android app) is the versioned `/api/v1/*` API, the `/api/v1/events` SSE stream and the OpenAPI 3.1 schema at `/api/v1/openapi.json`.
+- **Self-contained container with stateless code:** all persistent data (SQLite, `jwt.secret`, cover art, `prod.keys`, ROMs, portable builds, repository caches and OpenCode data) lives exclusively under `RECOMPILERR_DATA_DIR` (`/data` in Docker) or its configurable volumes (`ROMS_DIR`, `BUILDS_DIR`, `WORK_DIR`). Updating the Docker image must never lose data.
 
 ---
 
-## 3. Estructura de Capas y Módulos
+## 2. Architectural Philosophy (Pragmatic Playbook)
+
+This project adapts the Playbook's philosophy of pragmatic simplicity:
+
+1. **No overengineering:**
+   - **DO NOT create** `domain/`, `usecases/`, `interactors/` or `mappers/` folders.
+   - **DO NOT duplicate** models as `Entity` + `Dto` + `DomainModel` + `ResponseModel`.
+2. **"All-in-One" models (`src/data/model/`):**
+   - A single `snake_case` `struct` or `enum` derives `Serialize`, `Deserialize` and `utoipa::ToSchema`, and travels untransformed from the repository to the HTTP handler and the SSE event.
+   - **One item per file:** each model `struct`/`enum` lives in its own `.rs` file (e.g. `game.rs`, `game_status.rs`, `opencode_quota_window.rs`).
+3. **Trait + Impl repositories (`src/data/repo/`):**
+   - Each persisted entity defines its interface in `<entity>_repository.rs` and its SQLx implementation in `<entity>_repository_impl.rs`.
+   - This lets all logic be tested with **in-memory Fakes** (`tests/fakes/`) and no mocking frameworks.
+4. **Single DI container (`src/di/app_state.rs`):**
+   - `AppState` holds every dependency (`Arc<ServerConfig>`, repositories, `ConsoleRegistry`, `AiProvider`, `DiscoveryService`, `CoverFetcher`, `BuildRunner`, `RecompScheduler`, `upload_sessions`, `sse_tx`).
+   - It exposes `AppState::from_config(...)` for production/integration and `AppState::from_parts(...)` to inject Fakes in unit tests.
+
+---
+
+## 3. Layer and Module Structure
 
 ```text
 recompilerr-server/
-├── Cargo.toml / Cargo.lock           # Manifiesto Rust (sincronizado desde VERSION al exportar)
-├── VERSION                           # Versión semántica x.x.x (fuente de verdad para Docker)
-├── CHANGELOG.md                      # Historial de versiones en formato [x.x.x] + líneas "> ..."
+├── Cargo.toml / Cargo.lock           # Rust manifest (synced from VERSION on export)
+├── VERSION                           # Semantic version x.x.x (source of truth for Docker)
+├── CHANGELOG.md                      # Version history in [x.x.x] format + "> ..." lines
 ├── Dockerfile                        # Multi-stage: rust:bookworm -> debian:bookworm-slim + toolchains + OpenCode CLI v2
-├── export-docker.sh / .command       # Sincroniza VERSION -> Cargo.toml, compila linux/amd64 y exporta .tar.gz
+├── export-docker.sh / .command       # Syncs VERSION -> Cargo.toml, builds linux/amd64 and exports .tar.gz
 ├── migrations/
-│   └── 001_initial.sql               # Esquema inicial SQLite (WAL + foreign keys, auto-migrado al arrancar)
+│   └── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
 ├── src/
 │   ├── main.rs                       # Entrypoint: logging, ServerConfig, AppState, Axum server
-│   ├── lib.rs                        # Re-exports para tests de integración y unitarios
-│   ├── config.rs                     # ServerConfig desde variables de entorno + creación de subdirectorios
-│   ├── seed.rs                       # Seed opcional (RECOMPILERR_DEMO_SEED=true, desactivado por defecto)
+│   ├── lib.rs                        # Re-exports for integration and unit tests
+│   ├── config.rs                     # ServerConfig from environment variables + subdirectory creation
+│   ├── seed.rs                       # Optional seed (RECOMPILERR_DEMO_SEED=true, disabled by default)
 │   ├── di/
-│   │   └── app_state.rs              # Contenedor único de dependencias
+│   │   └── app_state.rs              # Single dependency container
 │   ├── data/
-│   │   ├── local/database.rs         # Pool SQLite con WAL, busy_timeout y sqlx::migrate!
-│   │   ├── model/                    # 1 struct/enum por archivo (snake_case, serde + utoipa)
-│   │   └── repo/                     # Traits (*_repository.rs) + implementaciones SQLx (*_repository_impl.rs)
+│   │   ├── local/database.rs         # SQLite pool with WAL, busy_timeout and sqlx::migrate!
+│   │   ├── model/                    # 1 struct/enum per file (snake_case, serde + utoipa)
+│   │   └── repo/                     # Traits (*_repository.rs) + SQLx implementations (*_repository_impl.rs)
 │   ├── api/
-│   │   ├── router.rs                 # Enrutado /api/v1/*, CORS, límites de body y OpenAPI 3.1 (ApiDoc)
-│   │   ├── auth_middleware.rs        # Extractores AuthUser y AdminUser (JWT Bearer o ?token= en descargas/SSE)
-│   │   ├── error.rs                  # ApiError -> JSON uniforme { code, error }
-│   │   └── handlers/                 # Handlers delgados por recurso (auth, users, consoles, games, upload, downloads, settings, events)
+│   │   ├── router.rs                 # /api/v1/* routing, CORS, body limits and OpenAPI 3.1 (ApiDoc)
+│   │   ├── auth_middleware.rs        # AuthUser and AdminUser extractors (JWT Bearer, or ?token= for downloads/SSE)
+│   │   ├── error.rs                  # ApiError -> uniform JSON { code, error }
+│   │   └── handlers/                 # Thin handlers per resource (auth, users, consoles, games, upload, downloads, settings, events)
 │   ├── engine/
 │   │   ├── ai/
-│   │   │   ├── ai_provider.rs        # Trait AiProvider (list_models, get_usage, test_connection, discover_project, diagnose_error)
-│   │   │   ├── opencode_provider.rs  # Integración real con OpenCode CLI v2, GitHub, awesome-switch-recomp y cuotas OpenCode Go
-│   │   │   └── discovery_service.rs  # Orquestación de descubrimiento, actualización de BD y eventos SSE
+│   │   │   ├── ai_provider.rs        # AiProvider trait (list_models, get_usage, test_connection, discover_project, diagnose_error)
+│   │   │   ├── opencode_provider.rs  # Real integration with OpenCode CLI v2, GitHub, awesome-switch-recomp and OpenCode Go quotas
+│   │   │   └── discovery_service.rs  # Discovery orchestration, database updates and SSE events
 │   │   ├── builder/
-│   │   │   ├── build_runner.rs       # Trait BuildRunner + LocalSubprocessRunner + DockerRunner
-│   │   │   └── portable_packager.rs  # Empaquetado .zip en streaming + protección de recompilerr-saves/
+│   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner
+│   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
 │   │   ├── console/
-│   │   │   ├── console_adapter.rs    # Trait ConsoleAdapter (inspección de ROMs y validación de claves)
-│   │   │   ├── console_registry.rs   # Registro extensible de consolas
-│   │   │   └── switch_adapter.rs     # Implementación Nintendo Switch (TitleID, .zip, prod.keys)
+│   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
+│   │   │   ├── console_registry.rs   # Extensible console registry
+│   │   │   └── switch_adapter.rs     # Nintendo Switch implementation (TitleID, .zip, prod.keys)
 │   │   ├── cover/
-│   │   │   └── cover_fetcher.rs      # Descarga automática de carátulas sin API keys (Nintendo EU -> Tinfoil -> Wikipedia)
+│   │   │   └── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
 │   │   └── scheduler/
-│   │       └── recomp_scheduler.rs   # Cola de compilación, límites de CPU, franjas silenciosas y escaneo periódico
+│   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
 │   └── util/
-│       ├── app_logger.rs             # Logging estructurado con tracing
-│       ├── crypto.rs                 # Argon2id, JWT HS256, enmascarado de tokens, jwt.secret
-│       └── file_storage.rs           # SHA-256 en streaming y estadísticas reales de disco (sysinfo)
+│       ├── app_logger.rs             # Structured logging with tracing
+│       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
+│       └── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 └── tests/
-    ├── fakes/                        # Implementaciones en memoria de repositorios, AiProvider y BuildRunner
-    ├── unit_tests.rs                 # Tests unitarios puros y de scheduler con Fakes
-    └── api_tests.rs                  # Tests HTTP end-to-end contra Axum Router + SQLite temporal
+    ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
+    ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
+    └── api_tests.rs                  # End-to-end HTTP tests against the Axum Router + temporary SQLite
 ```
 
 ---
 
-## 4. Flujo de Datos y Reglas de Cada Subsistema
+## 4. Data Flow and Rules per Subsystem
 
-### 4.1 API, Seguridad y RBAC (`src/api/`)
-- Todos los endpoints van bajo `/api/v1/*` y deben estar registrados en `ApiDoc` (`src/api/router.rs`) para mantener `/api/v1/openapi.json` actualizado.
-- **RBAC estricto:**
-  - `AdminUser`: gestión de usuarios, ajustes globales, OpenCode/modelos/cuotas, subida de ROMs, claves de consola, edición/borrado de juegos, búsqueda y recompilación.
-  - `AuthUser`: lectura de catálogo, estado del servidor, descarga de builds portables y SSE.
-  - **Redacción obligatoria para `USER`:** nunca exponer `strategy`, `logs` técnicos ni tokens a usuarios normales (usar `Game::redact_for_user()`).
-- **Compatibilidad de ajustes persistidos:** en `SettingsRepositoryImpl::PersistedSettings`, todo campo nuevo debe llevar `#[serde(default = "...")]` para no romper bases de datos SQLite de versiones anteriores al actualizar el contenedor.
+### 4.1 API, Security and RBAC (`src/api/`)
+- Every endpoint lives under `/api/v1/*` and must be registered in `ApiDoc` (`src/api/router.rs`) to keep `/api/v1/openapi.json` up to date.
+- **Strict RBAC:**
+  - `AdminUser`: user management, global settings, OpenCode/models/quotas, ROM uploads, console keys, game editing/deletion, search and recompilation.
+  - `AuthUser`: catalog reads, server status, portable build downloads and SSE.
+  - **Mandatory redaction for `USER`:** never expose `strategy`, technical `logs` or tokens to regular users (use `Game::redact_for_user()`).
+- **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
 
-### 4.2 Motor de IA y OpenCode (`src/engine/ai/`)
-- Invocar siempre OpenCode CLI v2 con **`--standalone`** (evita colisiones con el puerto del servicio gestionado `49374`) y con directorios `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` aislados en `<WORK_DIR>/.opencode/`.
-- Pasar tanto `OPENCODE_API_KEY` como `OPENCODE_GO_API_KEY` para dar soporte transparente a cuentas OpenCode Zen y OpenCode Go.
-- **Descubrimiento estricto:** combinar `awesome-switch-recomp` + búsquedas inteligentes en GitHub + evaluación de OpenCode. El filtro determinista (`text_matches_game`) nunca debe hacer falsos positivos por palabras genéricas de franquicia (ej. no confundir *Mario Kart World* con *Mario Kart 8 Deluxe* o *Super Mario Party Jamboree*).
-- **Modelos y cuotas:**
-  - `GET /api/v1/settings/opencode-models` ejecuta `opencode models --standalone` con fallback curado.
-  - `GET /api/v1/settings/opencode-usage` consulta en paralelo la API de OpenCode Go (`https://opencode.ai/inference/go/v1/usage` con fallback `/zen/go/v1/usage`) para ventana 5h/semanal/mensual y `opencode stats --standalone --all --cost --json` para consumo local del servidor.
+### 4.2 AI Engine and OpenCode (`src/engine/ai/`)
+- Always invoke OpenCode CLI v2 with **`--standalone`** (avoids collisions with the managed service port `49374`) and with isolated `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` directories under `<WORK_DIR>/.opencode/`.
+- Pass both `OPENCODE_API_KEY` and `OPENCODE_GO_API_KEY` to transparently support OpenCode Zen and OpenCode Go accounts.
+- **Strict discovery:** combine `awesome-switch-recomp` + smart GitHub searches + OpenCode evaluation. The deterministic filter (`text_matches_game`) must never produce false positives from generic franchise words (e.g. do not confuse *Mario Kart World* with *Mario Kart 8 Deluxe* or *Super Mario Party Jamboree*).
+- **Models and quotas:**
+  - `GET /api/v1/settings/opencode-models` runs `opencode models --standalone` with a curated fallback.
+  - `GET /api/v1/settings/opencode-usage` queries in parallel the OpenCode Go API (`https://opencode.ai/inference/go/v1/usage`, falling back to `/zen/go/v1/usage`) for the 5h/weekly/monthly windows, and `opencode stats --standalone --all --cost --json` for the server's local usage.
 
-### 4.3 Motor de Compilación y Empaquetado (`src/engine/builder/`)
-- **Runner adaptable:** `create_build_runner("auto")` usa `DockerRunner` si existe `/var/run/docker.sock` y cae automáticamente a `LocalSubprocessRunner` (con `nice` + `taskset` para respetar `cpu_assigned`) cuando no existe.
-- **Sin timeout fijo de compilación:** la recompilación estática puede durar horas. `configured_build_timeout()` devuelve `None` por defecto (solo aplica tope si `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
-- **Caché incremental:** al reintentar el mismo repositorio, no borrar `repo_dir`; ejecutar `git fetch --depth 1` + `git reset --hard FETCH_HEAD` conservando objetos `.o`, `build/`, `target/` y toolchains descargadas.
-- **Streaming de logs limpio:** leer `stdout` y `stderr` de forma concurrente en tareas Tokio separadas, limpiar códigos de escape ANSI (`strip_ansi_codes`) y acotar el historial en RAM y SQLite (máx. 500 líneas).
-- **Regla estricta de honestidad:** cuando `simulate == false`, **jamás** empaquetar ejecutables dummy/stub. `verify_staged_portable_output` verifica un ejecutable PE real (`MZ`, >= 1024 bytes) para Windows y `package_portable_zip(..., allow_stub_fallback = false)` falla limpiamente si no hay artefactos reales.
-- **Estándar portable `recompilerr-saves/`:**
-  - El prompt de OpenCode exige redirigir los guardados/ajustes del juego a `<exe_dir>/recompilerr-saves/` (parcheando el código fuente o mediante launcher ligero `.exe` con `mingw-w64`).
-  - `portable_packager.rs` **excluye siempre cualquier fichero o carpeta `recompilerr-saves/`** al crear el `.zip` (en streaming `std::io::copy` + `.large_file(true)`), garantizando que descomprimir una actualización encima nunca pise partidas del usuario.
+### 4.3 Build Engine and Packaging (`src/engine/builder/`)
+- **Adaptive runner:** `create_build_runner("auto")` uses `DockerRunner` if `/var/run/docker.sock` exists, and automatically falls back to `LocalSubprocessRunner` (with `nice` + `taskset` to honor `cpu_assigned`) when it does not.
+- **Credentials:** builds run third-party code. Never pass the GitHub token or `RECOMPILERR_JWT_SECRET` to them (see `apply_build_env` and [`SECURITY.md`](../SECURITY.md)).
+- **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
+- **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
+- **Clean log streaming:** read `stdout` and `stderr` concurrently in separate Tokio tasks, strip ANSI escape codes (`strip_ansi_codes`) and bound the history in RAM and SQLite (max. 500 lines).
+- **Strict honesty rule:** when `simulate == false`, **never** package dummy/stub executables. `verify_staged_portable_output` checks for a real PE executable (`MZ`, >= 1024 bytes) for Windows, and `package_portable_zip(..., allow_stub_fallback = false)` fails cleanly if there are no real artifacts.
+- **`recompilerr-saves/` portable standard:**
+  - The OpenCode prompt requires redirecting game saves/settings to `<exe_dir>/recompilerr-saves/` (by patching the source code or through a lightweight `.exe` launcher built with `mingw-w64`).
+  - `portable_packager.rs` **always excludes any `recompilerr-saves/` file or folder** when creating the `.zip` (streaming `std::io::copy` + `.large_file(true)`), guaranteeing that extracting an update on top never overwrites the user's saves.
 
-### 4.4 Carátulas Automáticas (`src/engine/cover/`)
-- Descarga sin API keys en cascada: **Nintendo Europe oficial** (priorizando packshots verticales `500×809` y luego arte oficial `500×500`) → **Tinfoil Media por TitleID base** (normalizando `...800` → `...000`) → **Wikipedia REST API**.
-- Verifica magic bytes reales (JPEG/PNG/WebP) antes de escribir en `<DATA_DIR>/covers/`.
-- Se ejecuta automáticamente en segundo plano al subir juegos (`complete_upload`), al renombrar si falta carátula, en backfill al arrancar el servidor (`spawn_backfill_missing_covers`), y bajo demanda en `POST /api/v1/games/:id/cover/fetch`. Nunca sobreescribe carátulas existentes salvo petición explícita (`overwrite_existing = true`).
-- En `cover_url` añadir siempre query de cache-busting `?v=<unix_ts>`.
+### 4.4 Automatic Cover Art (`src/engine/cover/`)
+- Cascading download without API keys: **official Nintendo Europe** (preferring vertical `500×809` packshots, then official `500×500` art) → **Wikipedia REST API**.
+- Verifies real magic bytes (JPEG/PNG/WebP) before writing to `<DATA_DIR>/covers/`.
+- Runs automatically in the background when games are uploaded (`complete_upload`), when renaming a game without cover art, as a backfill on server startup (`spawn_backfill_missing_covers`), and on demand via `POST /api/v1/games/:id/cover/fetch`. It never overwrites existing cover art unless explicitly requested (`overwrite_existing = true`).
+- Always add a `?v=<unix_ts>` cache-busting query to `cover_url`.
 
-### 4.5 Escalabilidad Multi-Consola (`src/engine/console/`)
-- Para añadir una nueva consola (ej. N64 o Xbox 360): crear `<consola>_adapter.rs` implementando `ConsoleAdapter`, registrarla en `ConsoleRegistry::new_default()` y extender las fuentes de `CoverFetcher` si aplica. Ningún handler HTTP necesita cambios específicos por consola.
+### 4.5 Multi-Console Extensibility (`src/engine/console/`)
+- To add a new console (e.g. N64 or Xbox 360): create `<console>_adapter.rs` implementing `ConsoleAdapter`, register it in `ConsoleRegistry::new_default()`, and extend the `CoverFetcher` sources if applicable. No HTTP handler needs console-specific changes.
 
 ---
 
-## 5. Dockerfile, Versionado, Changelog y Pruebas
+## 5. Dockerfile, Versioning, Changelog and Tests
 
-### 5.1 Dockerfile y Caché de Capas
-- La imagen final (`debian:bookworm-slim`) incluye compiladores C/C++ (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), toolchain **Rust + target `x86_64-pc-windows-gnu`**, utilidades de archivo (`unzip`, `zip`, `p7zip-full`, `jq`, `git`) y **OpenCode CLI v2**.
-- **Regla de caché:** mantener `ARG APP_VERSION` y `LABEL` **después** de las capas pesadas (`apt-get`, `rustup`, `opencode install`) para que los cambios de versión no invaliden la caché de toolchains.
+### 5.1 Dockerfile and Layer Cache
+- The final image (`debian:bookworm-slim`) includes C/C++ compilers (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), a **Rust toolchain + `x86_64-pc-windows-gnu` target**, archive utilities (`unzip`, `zip`, `p7zip-full`, `jq`, `git`) and **OpenCode CLI v2**.
+- **Cache rule:** keep `ARG APP_VERSION` and `LABEL` **after** the heavy layers (`apt-get`, `rustup`, `opencode install`) so version changes do not invalidate the toolchain cache.
 
-### 5.2 Reglas de Versionado y `CHANGELOG.md`
-- Al preparar una nueva release:
-  1. Incrementar `VERSION` en formato `x.x.x` (ej. `0.0.7`).
-  2. Añadir la entrada arriba de todo en `CHANGELOG.md` respetando el formato exacto:
+### 5.2 Versioning and `CHANGELOG.md` Rules
+- When preparing a new release:
+  1. Bump `VERSION` in `x.x.x` format (e.g. `0.0.7`).
+  2. Add the entry at the very top of `CHANGELOG.md`, following the exact format:
      ```markdown
      [0.0.7]
-     > Descripción clara del cambio o arreglo
+     > Clear description of the change or fix
      ```
-  3. Exportar la imagen con `./export-docker.sh` (sincroniza `Cargo.toml` automáticamente y genera `dist-docker/recompilerr-server-<ver>-linux-amd64.tar.gz`, excluido de Git).
+  3. Export the image with `./export-docker.sh` (automatically syncs `Cargo.toml` and creates `dist-docker/recompilerr-server-<ver>-linux-amd64.tar.gz`, excluded from Git).
 
-### 5.3 Validación Obligatoria Antes de Entregar Cambios
+### 5.3 Mandatory Validation Before Delivering Changes
 ```bash
 cargo clippy --all-targets -- -D warnings && cargo test
 ```
-- **0 warnings** en Clippy y **100% de tests en verde** (unitarios con Fakes + integración API).
-- Todo helper puro nuevo (parsers, filtros, normalizadores, empaquetado) debe llevar su test unitario en `tests/unit_tests.rs`.
-- Todo endpoint nuevo debe cubrirse en `tests/api_tests.rs` y quedar expuesto en `/api/v1/openapi.json`.
+- **0 warnings** in Clippy and **100% passing tests** (unit tests with Fakes + API integration).
+- Every new pure helper (parsers, filters, normalizers, packaging) must have a unit test in `tests/unit_tests.rs`.
+- Every new endpoint must be covered in `tests/api_tests.rs` and exposed in `/api/v1/openapi.json`.

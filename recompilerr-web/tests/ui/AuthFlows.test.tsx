@@ -98,8 +98,8 @@ describe('AuthFlows (Setup & Login)', () => {
     ).toBeInTheDocument();
 
     // Ensure prototype-only quick-login and setup buttons are NOT rendered
-    expect(screen.queryByText(/Asistente Setup/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Cuentas registradas/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Setup Wizard/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Registered accounts/i)).not.toBeInTheDocument();
 
     // Submit empty form -> flags username invalid
     await user.click(screen.getByTestId(RecompilerrTestTags.AUTH_LOGIN_BTN_SUBMIT));

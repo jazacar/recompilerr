@@ -34,7 +34,7 @@ impl FutureCloudProvider {
 
     fn not_available(&self) -> String {
         format!(
-            "{} todavía no está habilitado (próximamente disponible en el mismo formato modular).",
+            "{} is not enabled yet (coming soon as another modular provider).",
             self.name
         )
     }

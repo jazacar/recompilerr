@@ -250,7 +250,7 @@ pub async fn fetch_online_cover(
     match state.cover_fetcher.fetch_and_save_cover(&id, true).await {
         Ok(Some(updated)) => Ok(Json(updated)),
         Ok(None) => Err(ApiError::NotFound(
-            "No se ha encontrado carátula online para este título.".to_string(),
+            "No online cover art was found for this title.".to_string(),
         )),
         Err(err) if err.contains("not found") => Err(ApiError::NotFound(err)),
         Err(err) => Err(ApiError::Internal(err)),

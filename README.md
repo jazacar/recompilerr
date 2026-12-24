@@ -7,52 +7,51 @@
 
 **Self-hosted open-source static game recompilation orchestrator** built with **Rust (Axum + SQLite)**, **React 19 + TypeScript**, and **OpenCode AI**.
 
-> **English summary:** Recompilerr is a self-hosted build manager and preservation tool that automates building community open-source static recompilation projects against **your own legally dumped backups**, honoring CPU core limits and quiet hours, and producing plug-and-play portable packages for **Windows x64**, **Linux x86_64**, and **Steam Deck (Zen 2 / SteamOS)** — with optional AES-256 encrypted Google Drive integration.
+Recompilerr is a self-hosted build manager and preservation tool that automates building community open-source static recompilation projects against **your own legally dumped backups**, honoring CPU core limits and quiet hours, and producing plug-and-play portable packages for **Windows x64**, **Linux x86_64**, and **Steam Deck (Zen 2 / SteamOS)** — with optional AES-256 encrypted Google Drive integration.
 
 ---
 
-## Aviso Legal / Legal & Preservation Notice
+## Legal & Preservation Notice
 
-- **Recompilerr es una herramienta 100% open-source de orquestación y compilación.** No incluye, aloja, distribuye, descarga ni enlaza a ROMs, archivos de juego con copyright, firmware ni claves criptográficas de ninguna consola.
-- El usuario es el único responsable de aportar copias de seguridad (*backups*) y claves obtenidas legalmente de hardware y juegos de su propiedad.
-- **Recompilerr is strictly a build automation & preservation orchestrator.** It does **not** ship, host, distribute, or link to copyrighted game files, firmware, or console decryption keys. Users must supply their own legally obtained backups and keys from hardware they own.
-- Este proyecto es independiente y no está afiliado, patrocinado ni respaldado por Nintendo, Valve ni Microsoft.
+- **Recompilerr is strictly a 100% open-source build automation & preservation orchestrator.** It does **not** ship, host, distribute, download, or link to ROMs, copyrighted game files, firmware, or cryptographic keys for any console.
+- Users are solely responsible for supplying their own legally obtained backups and keys from hardware and games they own.
+- This is an independent project. It is not affiliated with, sponsored by, or endorsed by Nintendo, Valve, or Microsoft.
 
 ---
 
-## Estructura del monorepo
+## Monorepo structure
 
 ```text
 recompilerr/
-├── recompilerr-server/   # Backend en Rust (Axum + SQLite WAL + OpenAPI 3.1 + SSE + OpenCode CLI)
-├── recompilerr-web/      # Frontend web desacoplado (React 19 + TypeScript + Vite + Nginx)
-├── docker-compose.yml    # Despliegue listo para producción desde GHCR
-├── LICENSE               # Licencia MIT (OSI-approved)
-├── CONTRIBUTING.md       # Guía para contribuidores y nuevos adaptadores
-├── SECURITY.md           # Política de seguridad y cifrado AES-256
-└── .github/workflows/    # CI y publicación automática en ghcr.io por componente
+├── recompilerr-server/   # Rust backend (Axum + SQLite WAL + OpenAPI 3.1 + SSE + OpenCode CLI)
+├── recompilerr-web/      # Decoupled web frontend (React 19 + TypeScript + Vite + Nginx)
+├── docker-compose.yml    # Production-ready deployment from GHCR
+├── LICENSE               # MIT license (OSI-approved)
+├── CONTRIBUTING.md       # Guide for contributors and new adapters
+├── SECURITY.md           # Security policy and AES-256 encryption
+└── .github/workflows/    # CI and automatic per-component publishing to ghcr.io
 ```
 
-> El frontend y el backend permanecen completamente desacoplados mediante REST `/api/v1/*` + SSE, listos para añadir futuros clientes nativos (como `recompilerr-android/`) o nuevos adaptadores de consola/nube en este mismo monorepo.
+> Frontend and backend stay fully decoupled through REST `/api/v1/*` + SSE, ready for future native clients (such as `recompilerr-android/`) or new console/cloud adapters in this same monorepo.
 
 ---
 
-## Funcionalidades principales
+## Key features
 
-- **Descubrimiento y compilación asistida por OpenCode AI**: búsqueda multi-fuente de repositorios open-source de recompilación, selector de modelo en vivo (OpenCode Zen / OpenCode Go / personalizado), medidor de cuotas (5h, semanal, mensual) y diagnóstico automático de errores.
-- **Compilación multiplataforma real**:
-  - **Windows x64**: cross-compilación portable `.exe` listo para doble clic.
-  - **Linux x86_64 (Portable)**: compilación nativa `-O3 -march=x86-64`, librerías `.so` autocontenidas (`patchelf` `$ORIGIN/lib`) y lanzador `.sh` con permisos `+x`.
-  - **Steam Deck (SteamOS · Zen 2)**: compilación optimizada `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2`, Vulkan RADV + Gamescope 1280×800 y lanzador `-SteamDeck.sh` listo para **Añadir a Steam**.
-- **Estándar portable de partidas (`recompilerr-saves/`)**: las partidas se guardan junto al ejecutable y nunca se sobrescriben al descomprimir actualizaciones encima.
-- **Almacenamiento modular en la nube con cifrado obligatorio AES-256** (Google Drive incluido; extensible a Dropbox y OneDrive):
-  - **Transferencia directa**: importa backups `.zip` desde Google Drive y envía builds portables directamente a Drive en `.zip` cifrado con tu contraseña global.
-  - **Almacenamiento principal en la nube**: usa Google Drive como disco principal sin persistir archivos en el servidor local (solo caché temporal durante las compilaciones).
-- **Control 24/7 y multiusuario (RBAC)**: límite de núcleos CPU, franjas silenciosas de no recompilación, carátulas automáticas desde internet, retención independiente por SO y roles `ADMIN` / `USER`.
+- **Discovery and builds assisted by OpenCode AI**: multi-source search for open-source recompilation repositories, live model selector (OpenCode Zen / OpenCode Go / custom), quota meter (5h, weekly, monthly) and automatic error diagnosis.
+- **Real cross-platform builds**:
+  - **Windows x64**: portable cross-compiled `.exe`, ready to double-click.
+  - **Linux x86_64 (Portable)**: native `-O3 -march=x86-64` build, self-contained `.so` libraries (`patchelf` `$ORIGIN/lib`) and an executable (`+x`) `.sh` launcher.
+  - **Steam Deck (SteamOS · Zen 2)**: optimized `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2` build, Vulkan RADV + Gamescope 1280×800 and a `-SteamDeck.sh` launcher ready for **Add to Steam**.
+- **Portable save standard (`recompilerr-saves/`)**: saves live next to the executable and are never overwritten when you extract an update on top.
+- **Modular cloud storage with mandatory AES-256 encryption** (Google Drive included; extensible to Dropbox and OneDrive):
+  - **Direct transfer**: import `.zip` backups from Google Drive and send portable builds straight to Drive as `.zip` files encrypted with your global password.
+  - **Primary cloud storage**: use Google Drive as the main disk without keeping files on the local server (only a temporary cache during builds).
+- **24/7 and multi-user control (RBAC)**: CPU core limit, quiet hours without builds, automatic online cover art, independent retention per OS, and `ADMIN` / `USER` roles.
 
 ---
 
-## Despliegue rápido con Docker Compose (GHCR)
+## Quick deployment with Docker Compose (GHCR)
 
 ```bash
 curl -O https://raw.githubusercontent.com/jazacar/recompilerr/main/docker-compose.yml
@@ -60,24 +59,24 @@ docker compose pull
 docker compose up -d
 ```
 
-Abre `http://<ip-del-servidor>:3000` para completar el asistente inicial (cuenta administrador + token de OpenCode).
+Open `http://<server-ip>:3000` to complete the setup wizard (administrator account + OpenCode token).
 
-### Imágenes publicadas en GitHub Container Registry
+### Images published to GitHub Container Registry
 
 - Backend: `ghcr.io/jazacar/recompilerr/server:latest`
 - Frontend: `ghcr.io/jazacar/recompilerr/web:latest`
 
 ---
 
-## Desarrollo local
+## Local development
 
 ```bash
-# 1. Backend (puerto 8080)
+# 1. Backend (port 8080)
 cd recompilerr-server
 cargo clippy --all-targets -- -D warnings && cargo test
 RECOMPILERR_SIMULATE_PIPELINE=true cargo run
 
-# 2. Frontend (puerto 5173 con proxy a /api)
+# 2. Frontend (port 5173, proxies /api)
 cd recompilerr-web
 npm ci
 npm run typecheck && npm test
@@ -86,34 +85,34 @@ npm run dev
 
 ---
 
-## Publicación de versiones (GitHub Actions → GHCR)
+## Publishing releases (GitHub Actions → GHCR)
 
-Los workflows en `.github/workflows/` verifican y publican cada imagen de forma independiente:
+The workflows in `.github/workflows/` verify and publish each image independently:
 
 ```bash
-# Publicar nueva versión del backend (lee recompilerr-server/VERSION o el tag)
-git tag server-v0.0.9 && git push origin server-v0.0.9
+# Publish a new backend version
+git tag server-vX.Y.Z && git push origin server-vX.Y.Z
 
-# Publicar nueva versión del frontend
-git tag web-v0.0.7 && git push origin web-v0.0.7
+# Publish a new frontend version
+git tag web-vX.Y.Z && git push origin web-vX.Y.Z
 
-# Publicar ambos a la vez con un tag unificado
-git tag v0.1.0 && git push origin v0.1.0
+# Publish both at once with a unified tag
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
-También puedes lanzar cualquiera de los dos manualmente desde **GitHub → Actions → Run workflow**, o exportar bundles `.tar.gz` offline con `./recompilerr-server/export-docker.sh` y `./recompilerr-web/export-docker.sh`.
+You can also run either one manually from **GitHub → Actions → Run workflow**, or export offline `.tar.gz` bundles with `./recompilerr-server/export-docker.sh` and `./recompilerr-web/export-docker.sh`.
 
 ---
 
-## Contribuir y Licencia
+## Contributing and license
 
-¡Las contribuciones son bienvenidas! Consulta [`CONTRIBUTING.md`](CONTRIBUTING.md) para añadir nuevos adaptadores de consola (`ConsoleAdapter`), proveedores de nube (`CloudStorageProvider` como Dropbox/OneDrive) o mejoras de UI.
+Contributions are welcome! See [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new console adapters (`ConsoleAdapter`), cloud providers (`CloudStorageProvider`, such as Dropbox/OneDrive) or UI improvements.
 
-Distribuido bajo licencia **MIT** — consulta [`LICENSE`](LICENSE).
+Distributed under the **MIT** license — see [`LICENSE`](LICENSE).
 
 ---
 
-## Documentación por paquete
+## Package documentation
 
 - Backend: [`recompilerr-server/README.md`](recompilerr-server/README.md) · [`recompilerr-server/AGENTS.md`](recompilerr-server/AGENTS.md) · [`recompilerr-server/CHANGELOG.md`](recompilerr-server/CHANGELOG.md)
 - Frontend: [`recompilerr-web/README.md`](recompilerr-web/README.md) · [`recompilerr-web/AGENTS.md`](recompilerr-web/AGENTS.md) · [`recompilerr-web/CHANGELOG.md`](recompilerr-web/CHANGELOG.md)

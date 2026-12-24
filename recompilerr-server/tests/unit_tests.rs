@@ -35,7 +35,7 @@ use recompilerr_server::engine::console::console_adapter::ConsoleAdapter;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use recompilerr_server::engine::console::switch_adapter::SwitchAdapter;
 use recompilerr_server::engine::cover::cover_fetcher::{
-    detect_cover_bytes_extension, normalize_switch_base_title_id, pick_best_nintendo_eu_image,
+    detect_cover_bytes_extension, pick_best_nintendo_eu_image,
 };
 use recompilerr_server::engine::scheduler::recomp_scheduler::is_in_blackout_at;
 use recompilerr_server::util::crypto::{
@@ -475,16 +475,7 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
         "waiting for 1 background job"
     );
 
-    // CoverFetcher helpers: Switch update TitleID -> base TitleID, magic bytes, Nintendo EU ranking
-    assert_eq!(
-        normalize_switch_base_title_id("0100965017338800").as_deref(),
-        Some("0100965017338000")
-    );
-    assert_eq!(
-        normalize_switch_base_title_id("0100152000022000").as_deref(),
-        Some("0100152000022000")
-    );
-    assert_eq!(normalize_switch_base_title_id("invalid"), None);
+    // CoverFetcher helpers: magic bytes, Nintendo EU ranking
     assert_eq!(detect_cover_bytes_extension(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
     assert_eq!(detect_cover_bytes_extension(&[0x89, 0x50, 0x4E, 0x47]), Some("png"));
     assert_eq!(detect_cover_bytes_extension(b"<html>error</html>"), None);

@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to **Recompilerr**!
 
+By participating, you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Strict Legal Policy
 
 Never commit, link, or reference copyrighted game dumps, ROMs, firmware, or console decryption keys in code, tests, issues, or pull requests. All test fixtures must use synthetic placeholder payloads.

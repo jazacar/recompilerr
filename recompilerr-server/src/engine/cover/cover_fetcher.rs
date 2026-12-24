@@ -109,7 +109,7 @@ impl CoverFetcher {
         }
 
         let Some((bytes, ext, source)) = self
-            .fetch_cover_bytes(game.console_id, &game.title, &game.title_id)
+            .fetch_cover_bytes(game.console_id, &game.title)
             .await
         else {
             return Ok(None);
@@ -180,7 +180,6 @@ impl CoverFetcher {
         &self,
         console_id: ConsoleId,
         title: &str,
-        title_id: &str,
     ) -> Option<(Vec<u8>, &'static str, &'static str)> {
         if console_id == ConsoleId::Switch {
             // 1. Official Nintendo Europe Search API (prefer vertical 500x809 PEGI packshots, then 500x500 official art)
@@ -189,24 +188,13 @@ impl CoverFetcher {
                     if let Some((bytes, ext)) = self.download_verified_image(&url).await {
                         return Some((bytes, ext, "nintendo-eu-packshot"));
                     }
-                } else {
-                    // Save official square art candidate, but try TitleID-exact Tinfoil / Nintendo art
-                    if let Some((bytes, ext)) = self.download_verified_image(&url).await {
-                        return Some((bytes, ext, "nintendo-eu-official"));
-                    }
-                }
-            }
-
-            // 2. Official eShop artwork directly by normalized Switch base TitleID (via Tinfoil CDN)
-            if let Some(base_tid) = normalize_switch_base_title_id(title_id) {
-                let url = format!("https://tinfoil.media/ti/{}/512/512", base_tid);
-                if let Some((bytes, ext)) = self.download_verified_image(&url).await {
-                    return Some((bytes, ext, "tinfoil-titleid"));
+                } else if let Some((bytes, ext)) = self.download_verified_image(&url).await {
+                    return Some((bytes, ext, "nintendo-eu-official"));
                 }
             }
         }
 
-        // 3. Universal fallback across consoles (Switch / N64 / Xbox 360): Wikipedia REST summary image
+        // 2. Universal fallback across consoles (Switch / N64 / Xbox 360): Wikipedia REST summary image
         if let Some(url) = self.search_wikipedia_cover_url(title).await {
             if let Some((bytes, ext)) = self.download_verified_image(&url).await {
                 return Some((bytes, ext, "wikipedia"));
@@ -307,15 +295,6 @@ fn percent_encode_path_segment(input: &str) -> String {
         }
     }
     out
-}
-
-pub fn normalize_switch_base_title_id(title_id: &str) -> Option<String> {
-    let trimmed = title_id.trim().to_ascii_uppercase();
-    if trimmed.len() != 16 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    // Switch base game TitleIDs end in 000 (updates end in 800, DLC in 001..7FF)
-    Some(format!("{}000", &trimmed[..13]))
 }
 
 pub fn detect_cover_bytes_extension(bytes: &[u8]) -> Option<&'static str> {

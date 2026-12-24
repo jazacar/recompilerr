@@ -1,38 +1,43 @@
+[0.0.9]
+> Security: build processes, which run third-party code, no longer receive the GitHub token or inherit `GITHUB_TOKEN` or `RECOMPILERR_JWT_SECRET` from the server
+> Removed Tinfoil as a cover art source; Nintendo Europe and Wikipedia remain
+> All API messages, build logs and generated package instructions are now in English (`README.txt` / `README-SteamDeck.txt` replace `LEEME.txt` / `LEEME-SteamDeck.txt`)
+
 [0.0.8]
-> Soporte completo para compilar y empaquetar objetivos nativos de **Linux x86_64 general** (`-O3 -march=x86-64`, librerías `.so` autocontenidas + `patchelf` RPATH `$ORIGIN/lib` + lanzador `.sh`) y **Steam Deck optimizado** (AMD Zen 2 `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2`, Vulkan RADV, Gamescope 1280×800 y lanzador `-SteamDeck.sh` listo para añadir a Steam)
-> Preservación automática de permisos ejecutables Unix (`+x`) al empaquetar archivos `.zip` y verificación estricta de binarios reales ELF 64-bit x86_64
-> Retención de historial de artefactos independiente por SO objetivo y soporte de éxito parcial en compilaciones multi-SO
-> Librerías nativas Linux de compilación gráfica/audio (`libsdl2-dev`, `libvulkan-dev`, `libgl1-mesa-dev`, `libwayland-dev`, `libasound2-dev`, `patchelf`) preinstaladas en el `Dockerfile`
+> Full support for building and packaging native **generic Linux x86_64** (`-O3 -march=x86-64`, self-contained `.so` libraries + `patchelf` RPATH `$ORIGIN/lib` + `.sh` launcher) and **optimized Steam Deck** targets (AMD Zen 2 `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2`, Vulkan RADV, Gamescope 1280×800 and a `-SteamDeck.sh` launcher ready to add to Steam)
+> Unix executable permissions (`+x`) are preserved automatically when packaging `.zip` files, with strict verification of real 64-bit x86_64 ELF binaries
+> Independent artifact history retention per target OS and support for partial success in multi-OS builds
+> Native Linux graphics/audio build libraries (`libsdl2-dev`, `libvulkan-dev`, `libgl1-mesa-dev`, `libwayland-dev`, `libasound2-dev`, `patchelf`) preinstalled in the `Dockerfile`
 
 [0.0.7]
-> Arquitectura modular de almacenamiento en la nube (`CloudStorageProvider` + `CloudStorageRegistry`) con soporte completo para Google Drive (OAuth2, listado de carpetas, subida resumible por chunks de 8 MiB y descarga en streaming) y base lista para Dropbox y OneDrive
-> Modo de transferencia directa con Drive: importación de ROMs desde Google Drive (`POST /api/v1/cloud/import-rom`) copiando en local y exportación directa de builds compiladas a Drive (`POST /api/v1/games/:id/export-cloud`)
-> Modo alternativo de almacenamiento principal en la nube (`storage_backend = "cloud"`): ROMs y builds residen exclusivamente en Google Drive sin persistir archivos en el disco local salvo caché temporal durante las compilaciones
-> Cifrado obligatorio AES-256 en streaming para todos los `.zip` subidos o descargados en la nube usando la contraseña global configurada en Ajustes (con soporte de lectura para `.zip` cifrados AES-256 y ZipCrypto)
+> Modular cloud storage architecture (`CloudStorageProvider` + `CloudStorageRegistry`) with full Google Drive support (OAuth2, folder listing, resumable uploads in 8 MiB chunks and streaming downloads) and a foundation ready for Dropbox and OneDrive
+> Direct transfer mode with Drive: import ROMs from Google Drive (`POST /api/v1/cloud/import-rom`) with a local copy, and export compiled builds straight to Drive (`POST /api/v1/games/:id/export-cloud`)
+> Alternative primary cloud storage mode (`storage_backend = "cloud"`): ROMs and builds live only in Google Drive, with nothing kept on local disk except a temporary cache during builds
+> Mandatory streaming AES-256 encryption for every `.zip` uploaded to or downloaded from the cloud, using the global password configured in Settings (with read support for AES-256 and ZipCrypto encrypted `.zip` files)
 
 [0.0.6]
-> Estandarización de partidas guardadas portables en la carpeta `recompilerr-saves/` en la raíz del juego (OpenCode parchea la ruta de guardado al compilar o envuelve con launcher Windows)
-> Exclusión automática de `recompilerr-saves/` en el empaquetador `.zip` para poder descomprimir actualizaciones encima sin sobrescribir partidas
+> Standardized portable saves in the `recompilerr-saves/` folder at the game root (OpenCode patches the save path at build time or wraps the game with a Windows launcher)
+> The `.zip` packager automatically excludes `recompilerr-saves/`, so updates can be extracted on top without overwriting saves
 
 [0.0.5]
-> Descarga automática de carátulas desde internet (Nintendo Europe oficial, Tinfoil por TitleID base y Wikipedia) al subir juegos, al renombrar y en backfill al arrancar el servidor
-> Nuevo endpoint `POST /api/v1/games/:id/cover/fetch` para buscar o refrescar carátulas bajo demanda
-> Reordenación de capas del Dockerfile para cachear toolchains y acelerar futuras compilaciones Docker
+> Automatic online cover art download (official Nintendo Europe, Tinfoil by base TitleID and Wikipedia) when uploading or renaming games, plus a backfill on server startup
+> New `POST /api/v1/games/:id/cover/fetch` endpoint to find or refresh cover art on demand
+> Reordered Dockerfile layers to cache toolchains and speed up future Docker builds
 
 [0.0.4]
-> Nuevo endpoint `GET /api/v1/settings/opencode-usage` con cuotas restantes de OpenCode Go (ventana móvil 5h, semanal y mensual) y estadísticas locales de OpenCode CLI
-> Limpieza automática de códigos de color ANSI en los logs de compilación
+> New `GET /api/v1/settings/opencode-usage` endpoint with remaining OpenCode Go quotas (5h rolling window, weekly and monthly) and local OpenCode CLI statistics
+> ANSI color codes are stripped automatically from build logs
 
 [0.0.3]
-> Eliminación del timeout fijo de 30 minutos en compilaciones (sin límite por defecto, configurable opcionalmente con `RECOMPILERR_BUILD_TIMEOUT_SECS`)
-> Caché incremental de repositorios en reintentos (`git fetch/reset` conservando objetos y carpetas de build en lugar de borrar el workspace)
-> Mayor margen de espera en triage, diagnóstico y prueba de conexión con modelos de razonamiento
+> Removed the fixed 30-minute build timeout (no limit by default, optionally configurable with `RECOMPILERR_BUILD_TIMEOUT_SECS`)
+> Incremental repository cache on retries (`git fetch/reset` keeps objects and build folders instead of deleting the workspace)
+> Longer wait margins for triage, diagnosis and connection tests with reasoning models
 
 [0.0.2]
-> Integración real de OpenCode CLI v2 y toolchains de compilación (Rust con `x86_64-pc-windows-gnu`, `mingw-w64`, `clang`, `cmake`, `ninja`) dentro de la imagen Docker
-> Descubrimiento multi-fuente con `awesome-switch-recomp`, filtro estricto anti-falsos positivos, streaming concurrente de stdout/stderr y empaquetado `.zip` en streaming sin stubs falsos
-> Nuevo selector de modelo de OpenCode persistido en ajustes y endpoint `GET /api/v1/settings/opencode-models`
+> Real integration of OpenCode CLI v2 and build toolchains (Rust with `x86_64-pc-windows-gnu`, `mingw-w64`, `clang`, `cmake`, `ninja`) in the Docker image
+> Multi-source discovery with `awesome-switch-recomp`, a strict anti-false-positive filter, concurrent stdout/stderr streaming, and streaming `.zip` packaging without fake stubs
+> New OpenCode model selector persisted in settings, and a `GET /api/v1/settings/opencode-models` endpoint
 
 [0.0.1]
-> Primera versión funcional del servidor Rust (Axum + SQLite WAL + OpenAPI + SSE)
-> Autenticación JWT con roles ADMIN/USER, subida de ROMs por chunks, soporte inicial de Nintendo Switch (`prod.keys`), planificación de CPU/franjas silenciosas y exportación Docker
+> First working version of the Rust server (Axum + SQLite WAL + OpenAPI + SSE)
+> JWT authentication with ADMIN/USER roles, chunked ROM uploads, initial Nintendo Switch support (`prod.keys`), CPU/quiet-hours scheduling and Docker export

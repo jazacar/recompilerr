@@ -51,11 +51,11 @@ pub fn inspect_zip_archive(
         } else {
             encrypted = true;
             let pw = password.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-                "El archivo .zip está protegido con contraseña. Configura la contraseña ZIP en Ajustes → Nube y Drive."
+                "The .zip file is password-protected. Configure the ZIP password in Settings → Cloud & Drive."
                     .to_string()
             })?;
             let mut entry = archive.by_index_decrypt(i, pw.as_bytes()).map_err(|_| {
-                "Contraseña ZIP incorrecta para abrir el archivo cifrado. Verifica la contraseña en Ajustes → Nube y Drive."
+                "Incorrect ZIP password for the encrypted file. Check the password in Settings → Cloud & Drive."
                     .to_string()
             })?;
             let name = entry.name().to_string();
@@ -64,7 +64,7 @@ pub fn inspect_zip_archive(
             if !is_dir && !validated_decrypt {
                 let mut probe = [0u8; 256];
                 let _ = entry.read(&mut probe).map_err(|_| {
-                    "Contraseña ZIP incorrecta o archivo cifrado corrupto.".to_string()
+                    "Incorrect ZIP password or corrupted encrypted file.".to_string()
                 })?;
                 validated_decrypt = true;
             }
@@ -116,7 +116,7 @@ pub fn encrypt_zip_aes256_streaming(
     let dst_pw = dst_password.trim();
     if dst_pw.is_empty() {
         return Err(
-            "Debes definir una contraseña ZIP en Ajustes → Nube y Drive antes de subir archivos a la nube."
+            "You must set a ZIP password in Settings → Cloud & Drive before uploading files to the cloud."
                 .to_string(),
         );
     }
@@ -171,7 +171,7 @@ pub fn encrypt_zip_aes256_streaming(
             in_archive
                 .by_index_decrypt(i, read_pw.as_bytes())
                 .map_err(|_| {
-                    "Contraseña ZIP incorrecta al descifrar el archivo de origen.".to_string()
+                    "Incorrect ZIP password while decrypting the source file.".to_string()
                 })?
         } else {
             in_archive
@@ -209,7 +209,7 @@ pub fn decrypt_zip_to_plain_streaming(
     let pw = password.trim();
     if pw.is_empty() {
         return Err(
-            "Se requiere la contraseña ZIP de Ajustes para descifrar esta ROM durante la compilación."
+            "The ZIP password from Settings is required to decrypt this ROM during the build."
                 .to_string(),
         );
     }
@@ -244,7 +244,7 @@ pub fn decrypt_zip_to_plain_streaming(
 
         let mut entry = if needs_decrypt {
             in_archive.by_index_decrypt(i, pw.as_bytes()).map_err(|_| {
-                "Contraseña ZIP incorrecta al descifrar la ROM para compilar.".to_string()
+                "Incorrect ZIP password while decrypting the ROM for the build.".to_string()
             })?
         } else {
             in_archive

@@ -90,7 +90,7 @@ pub async fn download_build(
         let provider = state
             .cloud_registry
             .get(provider_id)
-            .ok_or_else(|| ApiError::Internal("proveedor cloud no disponible".to_string()))?;
+            .ok_or_else(|| ApiError::Internal("cloud provider is not available".to_string()))?;
         let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
             .map_err(ApiError::BadRequest)?;
 
