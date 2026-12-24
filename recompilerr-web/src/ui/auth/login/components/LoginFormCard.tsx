@@ -106,7 +106,6 @@ export function LoginFormCard({
                 name="password"
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={4}
                 autoComplete="current-password"
                 aria-invalid="false"
                 data-error="login-pass-err"

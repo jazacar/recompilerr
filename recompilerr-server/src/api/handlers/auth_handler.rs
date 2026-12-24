@@ -13,7 +13,9 @@ use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
-use crate::util::crypto::{decoy_password_hash, hash_password, sign_jwt, verify_password};
+use crate::util::crypto::{
+    decoy_password_hash, hash_password, sign_jwt, validate_new_password, verify_password,
+};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HealthResponse {
@@ -115,11 +117,7 @@ pub async fn setup(
             "username must be at least 3 characters".to_string(),
         ));
     }
-    if req.password.len() < 6 {
-        return Err(ApiError::BadRequest(
-            "password must be at least 6 characters".to_string(),
-        ));
-    }
+    validate_new_password(&req.password).map_err(ApiError::BadRequest)?;
 
     let display_name = req
         .display_name
@@ -252,11 +250,7 @@ pub async fn change_password(
             "current password is incorrect".to_string(),
         ));
     }
-    if req.new_password.len() < 6 {
-        return Err(ApiError::BadRequest(
-            "new password must be at least 6 characters".to_string(),
-        ));
-    }
+    validate_new_password(&req.new_password).map_err(ApiError::BadRequest)?;
 
     user.password_hash =
         hash_password(&req.new_password).map_err(ApiError::Internal)?;
