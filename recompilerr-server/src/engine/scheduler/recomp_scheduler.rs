@@ -12,6 +12,7 @@ use crate::config::{ServerConfig, APP_VERSION};
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
+use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
@@ -1478,15 +1479,14 @@ impl RecompScheduler {
     }
 
     async fn periodic_check_loop(self: Arc<Self>) {
-        // Periodic background check respecting configured cadence (daily/weekly/biweekly/manual)
+        // Periodic background check respecting the configured CheckFrequency
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
             let settings = self.settings_repo.get_settings().await.unwrap_or_default();
-            let interval_days: i64 = match settings.check_frequency.as_str() {
-                "daily" => 1,
-                "weekly" => 7,
-                "biweekly" => 14,
-                _ => continue,
+            let Some(interval_days) = CheckFrequency::from_value(&settings.check_frequency)
+                .and_then(|f| f.interval_days())
+            else {
+                continue;
             };
             let (quiet_active, _) =
                 is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);

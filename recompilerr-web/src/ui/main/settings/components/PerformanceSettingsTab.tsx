@@ -92,13 +92,15 @@ export function PerformanceSettingsTab({
             style={{ width: 'auto' }}
             value={settings.check_frequency}
             aria-label={t('main_settings_perf_freq_title')}
+            data-testid={RecompilerrTestTags.MAIN_SETTINGS_CHECK_FREQUENCY}
             onChange={(e) =>
               onSavePatch({ check_frequency: e.target.value }, 'main_settings_perf_toast_saved')
             }
           >
-            <option value="weekly">{t('main_settings_perf_freq_weekly')}</option>
+            <option value="daily">{t('main_settings_perf_freq_daily')}</option>
             <option value="3days">{t('main_settings_perf_freq_3days')}</option>
-            <option value="15days">{t('main_settings_perf_freq_15days')}</option>
+            <option value="weekly">{t('main_settings_perf_freq_weekly')}</option>
+            <option value="biweekly">{t('main_settings_perf_freq_biweekly')}</option>
             <option value="manual">{t('main_settings_perf_freq_manual')}</option>
           </select>
         </div>

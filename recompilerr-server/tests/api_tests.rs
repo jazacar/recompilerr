@@ -341,6 +341,39 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     assert_eq!(settings_body["target_os"]["linux"], true);
     assert_eq!(settings_body["target_os"]["steamdeck"], true);
 
+    // Every check frequency can be saved, and an unknown one is rejected without changing it
+    for (freq, expected) in [
+        ("3days", StatusCode::OK),
+        ("weekly", StatusCode::OK),
+        ("biweekly", StatusCode::OK),
+        ("manual", StatusCode::OK),
+        ("daily", StatusCode::OK),
+        ("15days", StatusCode::BAD_REQUEST),
+    ] {
+        let (st, body) = send_json(
+            &app,
+            Method::PUT,
+            "/api/v1/settings",
+            Some(&admin_token),
+            Some(json!({ "check_frequency": freq })),
+        )
+        .await;
+        assert_eq!(st, expected, "{freq}");
+        if st == StatusCode::OK {
+            assert_eq!(body["check_frequency"], freq);
+        }
+    }
+    let (st, current) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/settings",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(current["check_frequency"], "daily");
+
     // Reject disabling every target OS
     let (st, _) = send_json(
         &app,

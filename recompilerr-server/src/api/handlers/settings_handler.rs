@@ -7,6 +7,7 @@ use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
@@ -133,13 +134,13 @@ pub async fn update_settings(
         settings.concurrency = conc.clamp(1, 4);
     }
     if let Some(freq) = req.check_frequency {
-        let low = freq.trim().to_lowercase();
-        if !matches!(low.as_str(), "daily" | "weekly" | "biweekly" | "manual") {
-            return Err(ApiError::BadRequest(
-                "check_frequency must be one of: daily, weekly, biweekly, manual".to_string(),
-            ));
-        }
-        settings.check_frequency = low;
+        let Some(parsed) = CheckFrequency::from_value(&freq) else {
+            return Err(ApiError::BadRequest(format!(
+                "check_frequency must be one of: {}",
+                CheckFrequency::ALL.map(|f| f.as_str()).join(", ")
+            )));
+        };
+        settings.check_frequency = parsed.as_str().to_string();
     }
     if let Some(auto) = req.auto_recompile {
         settings.auto_recompile = auto;
