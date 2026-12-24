@@ -139,12 +139,6 @@ async fn run_simulated_pipeline(
     std::fs::create_dir_all(&staged_dir)
         .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
 
-    let opt_flags = match req.target_os {
-        TargetOs::Steamdeck => "-O3 -march=znver2 -mtune=znver2 -flto=thin (Steam Deck Zen 2)",
-        TargetOs::Linux => "-O3 -march=x86-64 -flto=thin (Linux x86_64 generic)",
-        _ => "-O3 -flto=thin",
-    };
-
     let mut logs = Vec::new();
     let steps = [
         (
@@ -174,9 +168,8 @@ async fn run_simulated_pipeline(
             3u8,
             format!("Compiling {} · 72%", req.target_os.short_label()),
             format!(
-                "[Clang] Compiling static object batches for {} target ({})...",
-                req.target_os.short_label(),
-                opt_flags
+                "[Clang] Compiling static object batches for {} target (project build flags)...",
+                req.target_os.short_label()
             ),
         ),
         (
@@ -474,7 +467,8 @@ fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Comma
     }
 }
 
-fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
+/// Must not set compiler flags: the project decides them.
+pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     let cores = req.cpu_cores.max(1);
     // Builds run third-party code: never let them inherit server credentials.
     cmd.env_remove("GITHUB_TOKEN")
@@ -490,22 +484,10 @@ fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
 
     match req.target_os {
         TargetOs::Linux => {
-            cmd.env("RECOMPILERR_TARGET_ARCH", "x86-64")
-                .env("RECOMPILERR_CFLAGS", "-O3 -march=x86-64")
-                .env("RECOMPILERR_CXXFLAGS", "-O3 -march=x86-64")
-                .env("RECOMPILERR_RUSTFLAGS", "-C target-cpu=x86-64");
+            cmd.env("RECOMPILERR_TARGET_ARCH", "x86-64");
         }
         TargetOs::Steamdeck => {
             cmd.env("RECOMPILERR_TARGET_ARCH", "znver2")
-                .env(
-                    "RECOMPILERR_CFLAGS",
-                    "-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer",
-                )
-                .env(
-                    "RECOMPILERR_CXXFLAGS",
-                    "-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer",
-                )
-                .env("RECOMPILERR_RUSTFLAGS", "-C target-cpu=znver2")
                 .env("RECOMPILERR_STEAMDECK_OPT", "1");
         }
         _ => {}
@@ -642,7 +624,8 @@ fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> Resu
     Ok(file_count)
 }
 
-fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetOs) -> Result<String, String> {
+/// Only asks for a release build. Extra compiler flags here would replace the ones of the project.
+pub fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetOs) -> Result<String, String> {
     if repo_dir.join("Cargo.toml").exists() {
         return match target_os {
             TargetOs::Windows => Ok(
@@ -650,11 +633,11 @@ fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetOs) -
                     .to_string(),
             ),
             TargetOs::Steamdeck => Ok(
-                "RUSTFLAGS=\"-C target-cpu=znver2\" cargo build --release --target-dir target-steamdeck && find target-steamdeck/release -maxdepth 1 -type f -executable ! -name '*.so*' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                "cargo build --release --target-dir target-steamdeck && find target-steamdeck/release -maxdepth 1 -type f -executable ! -name '*.so*' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
                     .to_string(),
             ),
             TargetOs::Linux | TargetOs::Macos => Ok(
-                "RUSTFLAGS=\"-C target-cpu=x86-64\" cargo build --release --target-dir target-linux && find target-linux/release -maxdepth 1 -type f -executable ! -name '*.so*' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                "cargo build --release --target-dir target-linux && find target-linux/release -maxdepth 1 -type f -executable ! -name '*.so*' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
                     .to_string(),
             ),
         };
@@ -666,11 +649,11 @@ fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetOs) -
                     .to_string(),
             ),
             TargetOs::Steamdeck => Ok(
-                "cmake -B build-steamdeck -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=\"-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer\" -DCMAKE_CXX_FLAGS=\"-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer\" && cmake --build build-steamdeck && find build-steamdeck -maxdepth 3 -type f -executable ! -name '*.so*' ! -name '*.sh' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                "cmake -B build-steamdeck -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-steamdeck && find build-steamdeck -maxdepth 3 -type f -executable ! -name '*.so*' ! -name '*.sh' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
                     .to_string(),
             ),
             TargetOs::Linux | TargetOs::Macos => Ok(
-                "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=\"-O3 -march=x86-64\" -DCMAKE_CXX_FLAGS=\"-O3 -march=x86-64\" && cmake --build build-linux && find build-linux -maxdepth 3 -type f -executable ! -name '*.so*' ! -name '*.sh' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
+                "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-linux && find build-linux -maxdepth 3 -type f -executable ! -name '*.so*' ! -name '*.sh' -exec cp {} \"$RECOMPILERR_OUT_DIR\"/ \\;"
                     .to_string(),
             ),
         };
@@ -684,7 +667,16 @@ fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetOs) -
     )
 }
 
-fn build_opencode_target_prompt(
+/// Shared by the build prompts of every platform.
+const PROJECT_BUILD_FLAGS_RULE: &str = "PROJECT BUILD FLAGS: Follow the project's own build recommendations. \
+Use the compiler, optimization level, LTO setting and other flags from its Makefile, CMake files/presets, Cargo profiles, \
+scripts or documentation, and do not raise them: no higher optimization level, and no LTO unless the project uses it. \
+If the project recommends nothing, use the default release build of its build system. \
+Generated recompilation code has huge functions that can take hours to compile at a higher level. \
+Use a lower optimization level ONLY for a single file that fails to compile or takes too long, and keep the project's level for all other files. \
+Whenever you deviate from the project's flags for any reason, print a line `BUILD_FLAGS_CHANGED: <file or target>: <old flags> -> <new flags>: <reason>`.";
+
+pub fn build_opencode_target_prompt(
     req: &BuildRequest,
     rom_info: &str,
     keys_info: &str,
@@ -704,6 +696,7 @@ fn build_opencode_target_prompt(
              1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
              2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
              3. Build or cross-compile the project for Windows x64 (x86_64-pc-windows-gnu / x86_64-w64-mingw32) using a separate build dir (e.g. `build-win64` or Cargo target `x86_64-pc-windows-gnu`) and run its recompilation/asset-extraction pipeline against the user's ROM & keys, OR if the project distributes official Windows portable binaries plus a CLI builder, use them to assemble the ready-to-run game. Reuse existing compiled object files for this target so retries continue incrementally.\n\
+                {flags_rule}\n\
              4. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Configure or patch the project's save/config directory resolution in source code (`SDL_GetPrefPath`, `SHGetKnownFolderPath`, `APPDATA`/`LOCALAPPDATA`, `dirs::data_dir`, `./save`, `./user`, etc.) so ALL game saves and user settings are stored in `<exe_dir>/recompilerr-saves` (resolved relative to the executable's own directory via `GetModuleFileNameW`/`current_exe()`, auto-created on launch if missing). If assembling prebuilt binaries whose source cannot be patched, place internal binaries inside `bin/` and compile a tiny Windows root launcher `.exe` with `x86_64-w64-mingw32-gcc` that creates `<exe_dir>\\recompilerr-saves` and redirects `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_DATA_HOME`, and `XDG_CONFIG_HOME` to it before launching the game (if a closed prebuilt binary ignores env vars via `SHGetKnownFolderPath`, note it clearly in `README.txt`). NEVER bundle save files inside `recompilerr-saves/` in the output.\n\
              5. Place ALL final runnable Windows portable files (single clear `.exe` in the root, required DLLs, runtime assets/data, plus a short English `README.txt` explaining double-click launch and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR` so the user only needs to unzip (or unzip on top of an older version to update without losing saves) and double-click the `.exe`.\n\
              6. STRICT HONESTY RULE: NEVER create fake/dummy/placeholder .exe files. If this repository cannot be built on Linux or is incompatible with the user's dump (e.g. requires Switch 2 Edition v2.4.0 while user provided Switch 1 dump, or requires Windows-only MSVC/proprietary SDK), print a clear concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
@@ -714,6 +707,7 @@ fn build_opencode_target_prompt(
             keys = keys_info,
             out = staged_dir.display(),
             cores = req.cpu_cores.max(1),
+            flags_rule = PROJECT_BUILD_FLAGS_RULE,
         ),
         TargetOs::Linux => format!(
             "You are building a real plug-and-play {target} portable game package inside a Linux x86_64 server container.\n\
@@ -726,7 +720,8 @@ fn build_opencode_target_prompt(
              INSTRUCTIONS (GENERIC PORTABLE LINUX x86_64):\n\
              1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
              2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
-             3. Compile natively for **generic x86_64 Linux** using a dedicated build directory (`build-linux` for CMake or `--target-dir target-linux` for Cargo) so objects never clash with Windows or Steam Deck builds. Use portable flags (`-O3 -march=x86-64`, Rust `RUSTFLAGS=\"-C target-cpu=x86-64\"`) — NEVER use `-march=native` or AVX-512 so the binary runs on any 64-bit Linux PC. Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing build artifacts for this target on retries.\n\
+             3. Compile natively for **generic x86_64 Linux** using a dedicated build directory (`build-linux` for CMake or `--target-dir target-linux` for Cargo) so objects never clash with Windows or Steam Deck builds. The binary must run on any 64-bit Linux PC, so NEVER tune it for this server's CPU: if the project uses `-march=native` or `target-cpu=native`, replace only that flag with the generic x86-64 one and report it as described below. Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing build artifacts for this target on retries.\n\
+                {flags_rule}\n\
              4. SELF-CONTAINED PORTABILITY: Inspect dynamic dependencies of the compiled ELF binary with `ldd`. Copy all non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`) into `$RECOMPILERR_OUT_DIR/lib/`, and run `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` on the ELF binary so it runs cleanly across Ubuntu, Fedora, Arch, Mint, etc. without missing-library errors.\n\
              5. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Patch save/config resolution in source code (`SDL_GetPrefPath`, `XDG_DATA_HOME`, `HOME`, `dirs::data_dir`, etc.) so ALL saves & config live in `<exe_dir>/recompilerr-saves` (or `<root>/recompilerr-saves` relative to the executable, auto-created if missing). Also create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}.sh` that creates `\"$SCRIPT_DIR/recompilerr-saves\"`, exports `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` to it and sets `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"` before `exec`ing the real ELF binary. NEVER bundle save files inside `recompilerr-saves/`.\n\
              6. Place the final runnable ELF binary (e.g. inside `bin/` or root), `lib/`, assets/data, executable `{slug}.sh` in the root, and a concise English `README.txt` explaining how to unzip and launch `./{slug}.sh` (and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
@@ -738,22 +733,24 @@ fn build_opencode_target_prompt(
             keys = keys_info,
             out = staged_dir.display(),
             cores = req.cpu_cores.max(1),
+            flags_rule = PROJECT_BUILD_FLAGS_RULE,
             slug = slug,
         ),
         TargetOs::Steamdeck => format!(
-            "You are building a real plug-and-play {target} portable game package optimized specifically for Valve Steam Deck (SteamOS / Arch-based immutable Linux, AMD Custom APU Van Gogh Zen 2 + RDNA 2 / RADV Vulkan, 1280x800 16:10 handheld screen, Gamescope).\n\
+            "You are building a real plug-and-play {target} portable game package specifically for Valve Steam Deck (SteamOS / Arch-based immutable Linux, AMD Custom APU Van Gogh Zen 2 + RDNA 2 / RADV Vulkan, 1280x800 16:10 handheld screen, Gamescope).\n\
              GAME: {title} (TitleID: {title_id})\n\
              USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
              FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
              CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
              \n\
-             INSTRUCTIONS (STEAM DECK / STEAMOS OPTIMIZED):\n\
+             INSTRUCTIONS (STEAM DECK / STEAMOS):\n\
              1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
              2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
-             3. Compile natively with **AMD Zen 2 Steam Deck optimizations** using a dedicated build directory (`build-steamdeck` for CMake or `--target-dir target-steamdeck` for Cargo) so objects NEVER mix with generic Linux or Windows builds:\n\
-                - C/C++: `-O3 -march=znver2 -mtune=znver2 -fomit-frame-pointer` (enable LTO if stable with the project).\n\
-                - Rust: `RUSTFLAGS=\"-C target-cpu=znver2\"` with `--release`.\n\
+             3. Compile natively for **Steam Deck** using a dedicated build directory (`build-steamdeck` for CMake or `--target-dir target-steamdeck` for Cargo) so objects NEVER mix with generic Linux or Windows builds:\n\
+                - {flags_rule}\n\
+                - If the project has its own Steam Deck instructions, preset or target, use them. Otherwise use its normal Linux build.\n\
+                - You may add `-march=znver2 -mtune=znver2` (Rust: `-C target-cpu=znver2`) to the project's flags, but only if that does not conflict with what the project recommends. If the project uses `-march=native` or `target-cpu=native`, replace only that flag with the Zen 2 one.\n\
                 - Prefer Vulkan (RADV) backend when the project offers graphics backend options.\n\
                 Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing Steam Deck build artifacts on retries.\n\
              4. STEAMOS SELF-CONTAINED PORTABILITY: SteamOS is Arch-based and immutable, whereas this build container is Debian-based. Inspect the compiled ELF binary with `ldd`, copy ALL non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`, `libstdc++.so*`, `libgcc_s.so*` — bundle `libstdc++` ONLY if newer symbols are needed, or prefer static linking of non-system libs!) into `$RECOMPILERR_OUT_DIR/lib/`, and patch RPATH with `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` so it runs zero-dependency on SteamOS 3.x.\n\
@@ -761,7 +758,7 @@ fn build_opencode_target_prompt(
                 - Patch save/config paths to `<root>/recompilerr-saves` when possible, and create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}-SteamDeck.sh`.\n\
                 - In `{slug}-SteamDeck.sh`, create `\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, set `XDG_DATA_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CONFIG_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CACHE_HOME=\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"`, and `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0` (Switch/Xbox controller ergonomics) while PRESERVING Steam/Gamescope variables (`STEAM_*`, `SDL_GAMECONTROLLERCONFIG`, `GAMESCOPE_*`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`). If the game accepts resolution/fullscreen/Vulkan config or CLI flags, pre-configure 1280x800 fullscreen/borderless + Vulkan + gamepad enabled by default.\n\
                 - NEVER bundle save files inside `recompilerr-saves/`.\n\
-             6. Place the compiled Zen 2 ELF binary, `lib/`, game assets/data, executable `{slug}-SteamDeck.sh`, and a clear English `README-SteamDeck.txt` (explaining: 1. Extract in Desktop Mode, 2. Right-click `{slug}-SteamDeck.sh` -> Add to Steam, 3. Play in Gaming Mode at 1280x800; saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
+             6. Place the compiled ELF binary, `lib/`, game assets/data, executable `{slug}-SteamDeck.sh`, and a clear English `README-SteamDeck.txt` (explaining: 1. Extract in Desktop Mode, 2. Right-click `{slug}-SteamDeck.sh` -> Add to Steam, 3. Play in Gaming Mode at 1280x800; saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
              7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
             target = req.target_os.display_name(),
             title = req.game_title,
@@ -770,13 +767,16 @@ fn build_opencode_target_prompt(
             keys = keys_info,
             out = staged_dir.display(),
             cores = req.cpu_cores.max(1),
+            flags_rule = PROJECT_BUILD_FLAGS_RULE,
             slug = slug,
         ),
         TargetOs::Macos => format!(
-            "Build a portable macOS package for {title} ({title_id}) into {out}. Print `BUILD_BLOCKED:` if macOS cross-compilation is unsupported on Linux.",
+            "Build a portable macOS package for {title} ({title_id}) into {out}. Print `BUILD_BLOCKED:` if macOS cross-compilation is unsupported on Linux.\n\
+             {flags_rule}",
             title = req.game_title,
             title_id = req.title_id,
             out = staged_dir.display(),
+            flags_rule = PROJECT_BUILD_FLAGS_RULE,
         ),
     }
 }
