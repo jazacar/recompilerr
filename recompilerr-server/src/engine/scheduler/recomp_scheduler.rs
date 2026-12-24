@@ -164,27 +164,19 @@ impl RecompScheduler {
         game_id: String,
         auto_compile_after: bool,
     ) -> Result<Game, String> {
-        let current = self
-            .game_repo
-            .find_by_id(&game_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("game {} not found", game_id))?;
-        // Its build job already owns the status, and runs discovery itself if needed
-        if matches!(current.status, GameStatus::Queued | GameStatus::Recompiling) {
-            return Ok(current);
-        }
-
-        let (saved, previous) = self.discovery_service.begin(&game_id).await?;
         let follow_up = if auto_compile_after {
             DiscoveryFollowUp::Build
         } else {
             DiscoveryFollowUp::None
         };
+        let (saved, run) = self.discovery_service.begin(&game_id, follow_up).await?;
+        let Some(run) = run else {
+            return Ok(saved); // already being worked on
+        };
 
         let sched = Arc::clone(self);
         tokio::spawn(async move {
-            match sched.discovery_service.finish(&previous, follow_up).await {
+            match sched.discovery_service.finish(run).await {
                 Ok(outcome) if outcome.build_requested => {
                     sched.enqueue_after_discovery(game_id, true).await;
                 }
@@ -232,6 +224,7 @@ impl RecompScheduler {
         game_id: String,
         force: bool,
     ) -> Result<Game, String> {
+        let mut owners = self.discovery_service.lock_owners().await;
         let mut game = self
             .game_repo
             .find_by_id(&game_id)
@@ -287,7 +280,9 @@ impl RecompScheduler {
             },
         ));
 
+        owners.remove(&game_id);
         let saved = self.game_repo.upsert(&game).await.map_err(|e| e.to_string())?;
+        drop(owners);
         let _ = self
             .sse_tx
             .send(SseEvent::GameUpdated(Box::new(saved.clone())));
@@ -349,7 +344,7 @@ impl RecompScheduler {
         if game.repo.is_none() || game.strategy.is_none() {
             match self
                 .discovery_service
-                .run_discovery(&game_id, DiscoveryFollowUp::Build)
+                .run_discovery(&game_id, DiscoveryFollowUp::ContinueJob)
                 .await
             {
                 Ok(outcome) if outcome.found => {

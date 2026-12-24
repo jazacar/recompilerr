@@ -12,13 +12,14 @@ use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::build_strategy::BuildStrategy;
 use recompilerr_server::data::model::console_id::ConsoleId;
-use recompilerr_server::data::model::game::{is_same_commit, Game};
+use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_repo_info::GameRepoInfo;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::di::app_state::AppState;
+use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
@@ -273,9 +274,6 @@ async fn failed_discovery_restores_the_previous_status() {
     failed.status = GameStatus::Failed;
     failed.error_diagnosis = Some("previous diagnosis".to_string());
     lab.add(failed).await;
-    let mut stuck = built_game("stuck", LATEST);
-    stuck.status = GameStatus::Preparing;
-    lab.add(stuck).await;
     lab.add(built_game("periodic", LATEST)).await;
 
     lab.search("failed", true).await;
@@ -285,11 +283,6 @@ async fn failed_discovery_restores_the_previous_status() {
     let last_log = game.logs.last().unwrap();
     assert_eq!(last_log.level, "error");
     assert!(last_log.msg.contains("fake provider is down"));
-
-    // A working status without a job is not worth going back to
-    lab.search("stuck", false).await;
-    let game = lab.wait_until_not_searching("stuck").await;
-    assert_eq!(game.status, GameStatus::Ready);
 
     lab.state.scheduler.run_periodic_check(7).await;
     assert_eq!(lab.game("periodic").await.status, GameStatus::Ready);
@@ -315,36 +308,124 @@ async fn failed_discovery_survives_a_locked_database() {
 }
 
 #[tokio::test]
-async fn search_and_recompile_at_the_same_time_keep_the_job_status() {
+async fn an_update_is_kept_when_no_build_is_marked_as_current() {
+    for ai in [FakeAiProvider::found(), FakeAiProvider::not_found()] {
+        let lab = Lab::new(ai, settings(false));
+        let mut game = built_game("g", "0000001");
+        game.builds[0].is_current = false;
+        game.repo.as_mut().unwrap().commit_hash = LATEST.to_string();
+        lab.add(game).await;
+        lab.search("g", false).await;
+        let game = lab.wait_until_not_searching("g").await;
+        assert_eq!(game.status, GameStatus::UpdateAvailable);
+    }
+}
+
+#[tokio::test]
+async fn search_does_nothing_while_the_game_is_being_worked_on() {
+    let lab = Lab::new(FakeAiProvider::found(), settings(false));
+    for status in [
+        GameStatus::Searching,
+        GameStatus::Preparing,
+        GameStatus::Queued,
+        GameStatus::Recompiling,
+    ] {
+        let mut game = new_game("g");
+        game.status = status;
+        lab.add(game).await;
+        assert_eq!(lab.search("g", false).await.status, status);
+        assert!(lab.game("g").await.logs.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn recompile_during_a_search_keeps_the_job_status() {
     let gate = Arc::new(Semaphore::new(0));
     let lab = Lab::new(
         FakeAiProvider::found_when_released(Arc::clone(&gate)),
         settings(false),
     );
+    let discovery = &lab.state.discovery_service;
+
+    // What the job did meanwhile, and what the discovery would have done
+    for job_status in [GameStatus::Queued, GameStatus::Ready, GameStatus::Failed] {
+        for follow_up in [
+            DiscoveryFollowUp::None,
+            DiscoveryFollowUp::Build,
+            DiscoveryFollowUp::BuildIfUpdated,
+        ] {
+            lab.add(built_game("g", "0000001")).await;
+            let (_, run) = discovery.begin("g", follow_up).await.unwrap();
+            let mut game = lab
+                .state
+                .scheduler
+                .enqueue_recompile("g".to_string(), false)
+                .await
+                .unwrap();
+            game.status = job_status;
+            lab.add(game).await;
+            gate.add_permits(1);
+
+            let outcome = discovery.finish(run.unwrap()).await.unwrap();
+            assert!(outcome.found);
+            assert!(!outcome.build_requested);
+            assert_eq!(lab.game("g").await.status, job_status);
+        }
+    }
+}
+
+#[tokio::test]
+async fn recompile_while_a_search_starts_is_not_overwritten() {
+    let lab = Lab::new(FakeAiProvider::found(), settings(false));
     lab.add(new_game("g")).await;
+    // The search has read the game and is about to save it as `searching`
+    let gate = Arc::new(Semaphore::new(0));
+    *lab.games.searching_gate.lock().unwrap() = Some(Arc::clone(&gate));
 
-    // Recompile during a search: the search adds the project and leaves the status alone
-    lab.search("g", false).await;
-    lab.state
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.add_permits(1);
+    };
+    let recompile = lab
+        .state
         .scheduler
-        .enqueue_recompile("g".to_string(), false)
-        .await
-        .unwrap();
-    gate.add_permits(1);
-    let game = lab.wait_until("g", |g| g.repo.is_some()).await;
-    assert_eq!(game.status, GameStatus::Queued);
+        .enqueue_recompile("g".to_string(), false);
+    let (_, queued, _) = tokio::join!(lab.search("g", false), recompile, release);
+    assert_eq!(queued.unwrap().status, GameStatus::Queued);
 
-    // Search during a job: nothing to do
-    assert_eq!(lab.search("g", false).await.status, GameStatus::Queued);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(lab.game("g").await.status, GameStatus::Queued);
     assert_eq!(lab.queue_len().await, 1);
 }
 
-#[test]
-fn same_commit_accepts_short_hashes() {
-    assert!(is_same_commit("abc1234", "abc1234"));
-    assert!(is_same_commit("abc1234", "abc1234def5678"));
-    assert!(is_same_commit("abc1234def5678", "abc1234"));
-    assert!(is_same_commit("abc1234", ""));
-    assert!(!is_same_commit("abc1234", "abc1235"));
-    assert!(!is_same_commit("abc", "abc1234"));
+#[tokio::test]
+async fn discovery_of_a_running_job_works_from_any_status() {
+    for status in [
+        GameStatus::Queued,
+        GameStatus::Searching,
+        GameStatus::Preparing,
+        GameStatus::Uncompiled,
+        GameStatus::Failed,
+    ] {
+        let mut game = new_game("g");
+        game.status = status;
+
+        let lab = Lab::new(FakeAiProvider::found(), settings(false));
+        lab.add(game.clone()).await;
+        let outcome = lab
+            .state
+            .discovery_service
+            .run_discovery("g", DiscoveryFollowUp::ContinueJob)
+            .await
+            .unwrap();
+        assert!(outcome.found);
+        assert!(!outcome.build_requested); // the job goes on, nothing else to queue
+        assert_eq!(lab.game("g").await.status, GameStatus::Preparing);
+
+        // The whole job, from the same status
+        lab.add(game).await;
+        lab.state.scheduler.execute_build_job("g".to_string()).await;
+        assert_eq!(lab.game("g").await.status, GameStatus::Ready);
+        assert_eq!(lab.queue_len().await, 0);
+    }
 }

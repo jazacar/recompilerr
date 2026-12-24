@@ -66,12 +66,19 @@ impl Game {
         self
     }
 
-    pub fn current_build_commit(&self) -> Option<&str> {
-        self.builds
+    /// True if the project has a newer commit than the current build, or than the newest one if
+    /// none is marked as current.
+    pub fn is_build_outdated(&self) -> bool {
+        let build = self
+            .builds
             .iter()
-            .filter(|b| b.is_current)
-            .max_by(|a, b| a.created_at.cmp(&b.created_at))
-            .map(|b| b.commit_hash.as_str())
+            .max_by(|a, b| (a.is_current, &a.created_at).cmp(&(b.is_current, &b.created_at)));
+        match (build, &self.repo) {
+            (Some(build), Some(repo)) => {
+                self.has_build && !is_same_commit(&build.commit_hash, &repo.commit_hash)
+            }
+            _ => false,
+        }
     }
 
     /// Sets the stable status that matches the game's data, for when no job is behind it.
@@ -79,11 +86,7 @@ impl Game {
         self.progress_label = None;
         self.queue_position = None;
         if self.has_build {
-            let outdated = match (self.current_build_commit(), &self.repo) {
-                (Some(built), Some(repo)) => !is_same_commit(built, &repo.commit_hash),
-                _ => false,
-            };
-            self.status = if outdated {
+            self.status = if self.is_build_outdated() {
                 GameStatus::UpdateAvailable
             } else {
                 GameStatus::Ready
