@@ -1,58 +1,239 @@
-# Recompilerr
+<div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Server CI](https://github.com/jazacar/recompilerr/actions/workflows/ci-server.yml/badge.svg)](https://github.com/jazacar/recompilerr/actions/workflows/ci-server.yml)
-[![Web CI](https://github.com/jazacar/recompilerr/actions/workflows/ci-web.yml/badge.svg)](https://github.com/jazacar/recompilerr/actions/workflows/ci-web.yml)
-[![Docker GHCR](https://img.shields.io/badge/GHCR-linux%2Famd64-2496ED?logo=docker&logoColor=white)](https://github.com/orgs/jazacar/packages?repo_name=recompilerr)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="recompilerr-web/public/assets/brand/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="recompilerr-web/public/assets/brand/logo-light.svg" />
+  <img alt="Recompilerr — Self-hosted open-source static game recompilation orchestrator" src="recompilerr-web/public/assets/brand/logo-light.svg" width="320" />
+</picture>
 
-**Self-hosted open-source static game recompilation orchestrator** built with **Rust (Axum + SQLite)**, **React 19 + TypeScript**, and **OpenCode AI**.
+<h1>Self-Hosted Static Game Recompilation Orchestrator</h1>
 
-Recompilerr is a self-hosted build manager and preservation tool that automates building community open-source static recompilation projects against **your own legally dumped backups**, honoring CPU core limits and quiet hours, and producing plug-and-play portable packages for **Windows x64**, **Linux x86_64**, and **Steam Deck (Zen 2 / SteamOS)** — with optional AES-256 encrypted Google Drive integration.
+<p>
+  <strong>Automate open-source static game recompilations from your own legally dumped backups</strong> — powered by <strong>Rust (Axum + SQLite)</strong>, <strong>React 19 + TypeScript</strong>, and <strong>OpenCode AI</strong> — into ready-to-play portable packages for <strong>Windows</strong>, <strong>Linux</strong>, and <strong>Steam Deck</strong>.
+</p>
+
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3B82F6.svg" alt="MIT License" /></a>
+  <a href="https://github.com/jazacar/recompilerr/actions/workflows/ci-server.yml"><img src="https://github.com/jazacar/recompilerr/actions/workflows/ci-server.yml/badge.svg" alt="Server CI status" /></a>
+  <a href="https://github.com/jazacar/recompilerr/actions/workflows/ci-web.yml"><img src="https://github.com/jazacar/recompilerr/actions/workflows/ci-web.yml/badge.svg" alt="Web CI status" /></a>
+  <a href="https://github.com/orgs/jazacar/packages?repo_name=recompilerr"><img src="https://img.shields.io/badge/GHCR-linux%2Famd64-2496ED?logo=docker&logoColor=white" alt="Docker images on GitHub Container Registry" /></a>
+  <a href="https://github.com/jazacar/recompilerr/tags"><img src="https://img.shields.io/github/v/tag/jazacar/recompilerr?filter=server-v*&sort=semver&label=Server&color=5B6CFF" alt="Latest Recompilerr server release tag" /></a>
+  <a href="https://github.com/jazacar/recompilerr/tags"><img src="https://img.shields.io/github/v/tag/jazacar/recompilerr?filter=web-v*&sort=semver&label=Web&color=10B981" alt="Latest Recompilerr web release tag" /></a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Rust-Axum%20%2B%20SQLite-DEA584?logo=rust&logoColor=white" alt="Rust Axum and SQLite backend" />
+  <img src="https://img.shields.io/badge/React%2019-TypeScript%20%2B%20Vite-3178C6?logo=react&logoColor=white" alt="React 19 TypeScript Vite frontend" />
+  <img src="https://img.shields.io/badge/OpenCode-AI%20CLI%20v2-5B6CFF" alt="OpenCode AI CLI v2 integration" />
+  <img src="https://img.shields.io/badge/Storage-Local%20%7C%20AES--256%20Cloud-10B981" alt="Local disk and AES-256 encrypted cloud storage" />
+</p>
+
+<p>
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#how-it-works">How It Works</a> ·
+  <a href="#user-guide">User Guide</a> ·
+  <a href="#docker-deployment">Docker Deployment</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#security">Security</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+<br />
+
+<img src="docs/screenshots/hero-library-dark.webp" alt="Recompilerr self-hosted web interface in dark theme showing a static game recompilation library with Ready, Recompiling 68 percent, Update available, and Queued statuses alongside Windows, Linux, and Steam Deck target badges" width="100%" />
+
+</div>
+
+> [!IMPORTANT]
+> **Legal & Preservation Notice**
+>
+> Recompilerr is strictly a **100% open-source build automation and game preservation orchestrator**. It does **not** ship, host, distribute, download, or link to ROMs, copyrighted game files, firmware, or console cryptographic keys.
+>
+> Users are solely responsible for supplying their own legally obtained backups and keys from hardware and games they own. This is an independent community project and is not affiliated with, sponsored by, or endorsed by Nintendo, Valve, or Microsoft.
 
 ---
 
-## Legal & Preservation Notice
+## Features
 
-- **Recompilerr is strictly a 100% open-source build automation & preservation orchestrator.** It does **not** ship, host, distribute, download, or link to ROMs, copyrighted game files, firmware, or cryptographic keys for any console.
-- Users are solely responsible for supplying their own legally obtained backups and keys from hardware and games they own.
-- This is an independent project. It is not affiliated with, sponsored by, or endorsed by Nintendo, Valve, or Microsoft.
+Built for homelabs, self-hosters, and open-source game preservation enthusiasts, Recompilerr turns manual C++/Rust recompilation workflows into a hands-off, multi-user web service:
+
+- **OpenCode AI Discovery & Build Intelligence** — Automatically searches open-source static recompilation repositories, tracks upstream commits and releases, analyzes build recipes, diagnoses failures, and monitors live **OpenCode Zen / OpenCode Go** 5-hour, weekly, and monthly quotas.
+- **Native Multi-OS Portable Builds** — Compiles real, standalone executables for **Windows x64**, **Linux x86_64**, and **Steam Deck (SteamOS · Zen 2)** from a single self-contained Docker container with preinstalled Clang, LLD, CMake, Ninja, MinGW-w64, `patchelf`, and Rust toolchains.
+- **Save-Safe Portable Standard (`recompilerr-saves/`)** — Redirects saves and configuration next to the executable and always excludes `recompilerr-saves/` from generated `.zip` archives so extracting a newer build never overwrites your progress.
+- **Modular AES-256 Cloud & Local Storage** — Store backups and portable builds on local disks (with multi-disk HDD/SSD/NVMe volume support) or use **Google Drive** with mandatory streaming **WinZip AES-256** encryption for direct transfers or primary cloud storage.
+- **24/7 Homelab Resource Control** — Configure CPU core affinity (`taskset` + `nice`), concurrent build limits, visual **24-hour quiet-hours schedules** (pausing builds during busy household/server hours), incremental Git/CMake/Cargo build caches, and per-OS build retention.
+- **Multi-User RBAC & Live SSE UI** — Separate `ADMIN` and `USER` roles, real-time Server-Sent Events (SSE) progress and terminal logs, resumable chunked multi-GB uploads, automatic online cover art, bilingual **English / Spanish** UI, and **Dark / Light / Auto** themes.
+
+### Target Platforms
+
+| Platform | Status | Compilation & Packaging Details |
+| :--- | :---: | :--- |
+| **Windows x64** | Active | Cross-compiled via `mingw-w64` & `x86_64-pc-windows-gnu`; portable `.zip` with double-click `.exe` and `recompilerr-saves/` isolation |
+| **Linux x86_64** | Active | Native `-O3 -march=x86-64` build with bundled `.so` libraries (`patchelf` `$ORIGIN/lib`) and executable `.sh` launcher |
+| **Steam Deck (SteamOS · Zen 2)** | Active | Tuned `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2`, Vulkan RADV + Gamescope 1280×800, `-SteamDeck.sh` launcher ready for *Add to Steam* |
+| **macOS Apple Silicon** | Planned | Native ARM64 `.app` bundle targeting Metal / MoltenVK |
+
+### Console Adapters (`ConsoleAdapter`)
+
+| Console | Status | Notes |
+| :--- | :---: | :--- |
+| **Nintendo Switch (V1)** | Active | `SwitchAdapter` — `.zip` backup inspection, TitleID detection, `prod.keys` validation, automatic cover lookup |
+| **Nintendo 64** | Planned | Extensible via `ConsoleAdapter` for open-source `N64Recomp` projects |
+| **Xbox 360** | Planned | Extensible via `ConsoleAdapter` for open-source `XenonRecomp` projects |
+
+### Storage Backends (`CloudStorageProvider`)
+
+| Backend | Status | Modes & Security |
+| :--- | :---: | :--- |
+| **Local Disk** | Active | Single `/data` volume or split `/data/roms`, `/data/builds`, and `/data/work` mounts with live disk usage telemetry |
+| **Google Drive** | Active | Direct encrypted import/export **and** Primary Cloud Storage mode with mandatory streaming WinZip AES-256 encryption |
+| **Dropbox** | Planned | Modular provider architecture ready in `recompilerr-server/src/engine/cloud/` |
+| **OneDrive** | Planned | Modular provider architecture ready in `recompilerr-server/src/engine/cloud/` |
 
 ---
 
-## Monorepo structure
+## Screenshots
 
-```text
-recompilerr/
-├── recompilerr-server/   # Rust backend (Axum + SQLite WAL + OpenAPI 3.1 + SSE + OpenCode CLI)
-├── recompilerr-web/      # Decoupled web frontend (React 19 + TypeScript + Vite + Nginx)
-├── docker-compose.yml    # Production-ready deployment from GHCR
-├── docker-compose.next.yml  # Pre-release environment (:next / :X.Y.Z-rc.N)
-├── LICENSE               # MIT license (OSI-approved)
-├── CONTRIBUTING.md       # Guide for contributors and new adapters
-├── SECURITY.md           # Security policy and AES-256 encryption
-└── .github/workflows/    # CI and automatic per-component publishing to ghcr.io
+> All screenshots below are captured from a clean instance populated exclusively with **100% synthetic, fictional titles** (`0100000000000001`–`0100000000000008`) and original geometric placeholder artwork.
+
+### Game Detail, Live 6-Stage Pipeline & Build Logs
+
+Follow every stage from archive verification to cross-platform packaging in real time over SSE, inspect OpenCode's detected improvements and build strategy, read live terminal logs, and download portable packages in one click.
+
+<img src="docs/screenshots/game-detail-pipeline.webp" alt="Recompilerr game detail page showing a one-click multi-OS download box for Windows, Linux, and Steam Deck, OpenCode Intelligence summary, six-stage live build pipeline at 68 percent, streaming terminal logs, and build artifact history" width="100%" />
+
+### OpenCode AI Models & Live Quota Dashboard
+
+Switch seamlessly between **OpenCode Zen**, **OpenCode Go**, and custom CLI models while tracking real-time 5-hour, weekly, and monthly remaining quota windows alongside cumulative local server token and cost statistics.
+
+<img src="docs/screenshots/settings-opencode-ai.webp" alt="Recompilerr AI Agent settings screen displaying OpenCode API connection, CLI model selector, live five-hour weekly and monthly quota gauges, local token usage stats, and optional GitHub Personal Access Token configuration" width="100%" />
+
+### Performance, CPU Limits & 24-Hour Quiet Hours
+
+Cap CPU cores allocated to compilation, define visual 24-hour blackout windows by day of week so builds never interrupt daytime workloads, and monitor local disk usage across ROMs, portable builds, and incremental caches.
+
+<img src="docs/screenshots/settings-performance-quiet.webp" alt="Recompilerr Performance and Scheduling settings showing the CPU core slider, concurrency pill, visual 24-hour quiet-hours blackout schedule editor, storage breakdown bar, and volume directory paths" width="100%" />
+
+### Target Operating Systems & Console Adapters
+
+Enable any combination of **Windows**, **Linux**, and **Steam Deck** targets per server and manage console decryption keys and adapters from one unified panel.
+
+<img src="docs/screenshots/settings-consoles-targets.webp" alt="Recompilerr Consoles and Target OS settings showing switches for Windows portable exe, Linux x86_64, and Steam Deck SteamOS Zen 2 builds alongside Nintendo Switch configured keys and planned N64 and Xbox 360 adapters" width="100%" />
+
+### Cloud Storage & Mandatory AES-256 Encryption
+
+Connect Google Drive via OAuth2, enforce a global AES-256 ZIP encryption password on every cloud archive, and choose between **Local Disk + Drive Transfers** or **Google Drive as Primary Storage**.
+
+<img src="docs/screenshots/settings-storage-cloud.webp" alt="Recompilerr Cloud and Drive settings displaying modular storage providers with Google Drive connected, OAuth2 configuration, mandatory AES-256 ZIP encryption password status, and local versus primary cloud storage mode cards" width="100%" />
+
+### Light Theme & Responsive Mobile Experience
+
+Designed dark-first with full semantic token parity in **Light** and **Automatic** modes, plus an ergonomic mobile layout with dedicated bottom navigation for browsing your library from a phone or handheld.
+
+<table>
+  <tr>
+    <th width="72%">Light Theme (Desktop)</th>
+    <th width="28%">Mobile Responsive (390px)</th>
+  </tr>
+  <tr>
+    <td valign="top">
+      <img src="docs/screenshots/library-light.webp" alt="Recompilerr web UI in Light theme showing the responsive game library grid with Ready, Recompiling, Update available, and Queued status badges" width="100%" />
+    </td>
+    <td valign="top">
+      <img src="docs/screenshots/mobile-library-dark.webp" alt="Recompilerr mobile web interface in Dark theme showing the sticky top bar, console filter chips, two-column game cards, and bottom navigation bar" width="100%" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## How It Works
+
+Recompilerr keeps its **Rust backend** (`recompilerr-server`) and **React 19 frontend** (`recompilerr-web`) completely decoupled over a versioned REST API (`/api/v1/*`), Server-Sent Events (`/api/v1/events`), and an auto-generated OpenAPI 3.1 spec (`/api/v1/openapi.json`).
+
+```mermaid
+flowchart LR
+    U["User Legal .zip Backup"] -->|"Chunked Upload or Cloud Import"| API["Recompilerr Server (Rust · Axum · SQLite)"]
+    API -->|"1. Inspect & Verify"| CA["ConsoleAdapter (TitleID · prod.keys)"]
+    API -->|"2. Discover & Analyze"| AI["OpenCode AI CLI v2 + GitHub"]
+    AI -->|"3. Recipe & Upstream Diff"| SCH["24/7 RecompScheduler (CPU Limits · Quiet Hours)"]
+    CA --> SCH
+    SCH -->|"4. Cross-Compile & Cache"| BLD["BuildRunner (Clang · MinGW · Rust · patchelf)"]
+    BLD -->|"5. Package (Exclude recompilerr-saves/)"| PKG["Portable .zip Artifacts"]
+    PKG -->|"Windows x64 (.exe)"| WIN["Windows PC"]
+    PKG -->|"Linux x86_64 (.sh)"| LIN["Linux Desktop"]
+    PKG -->|"Zen 2 · Gamescope (.sh)"| DECK["Steam Deck"]
+    API <-->|"Local Volumes or Streaming AES-256"| STR["Storage (Local Disk / Google Drive)"]
+    API -->|"REST + Real-Time SSE"| WEB["Recompilerr Web UI (React 19 · Nginx)"]
 ```
 
-> Frontend and backend stay fully decoupled through REST `/api/v1/*` + SSE, ready for future native clients (such as `recompilerr-android/`) or new console/cloud adapters in this same monorepo.
+Every game moves through a transparent **6-stage pipeline**:
+
+1. **Archive ready** — Verifies your uploaded `.zip` backup and inspects metadata via the active `ConsoleAdapter`.
+2. **OpenCode search** — Queries community indexes and GitHub repositories, filtering strictly to prevent franchise false positives.
+3. **Build analysis** — Evaluates upstream changes, dependencies, and portable save redirection (`./recompilerr-saves/`).
+4. **Compiling** — Runs incremental cross-platform compilation inside the scheduler's CPU core and quiet-hours budget.
+5. **Packaging** — Verifies real compiled binaries (never dummy stubs), bundles required Linux `.so` libraries, and streams portable `.zip` archives while excluding `recompilerr-saves/`.
+6. **Ready** — Publishes 1-click multi-OS downloads to all authorized users and schedules periodic upstream update checks.
 
 ---
 
-## Key features
+## User Guide
 
-- **Discovery and builds assisted by OpenCode AI**: multi-source search for open-source recompilation repositories, live model selector (OpenCode Zen / OpenCode Go / custom), quota meter (5h, weekly, monthly) and automatic error diagnosis.
-- **Real cross-platform builds**:
-  - **Windows x64**: portable cross-compiled `.exe`, ready to double-click.
-  - **Linux x86_64 (Portable)**: native `-O3 -march=x86-64` build, self-contained `.so` libraries (`patchelf` `$ORIGIN/lib`) and an executable (`+x`) `.sh` launcher.
-  - **Steam Deck (SteamOS · Zen 2)**: optimized `-O3 -march=znver2 -mtune=znver2` / `target-cpu=znver2` build, Vulkan RADV + Gamescope 1280×800 and a `-SteamDeck.sh` launcher ready for **Add to Steam**.
-- **Portable save standard (`recompilerr-saves/`)**: saves live next to the executable and are never overwritten when you extract an update on top.
-- **Modular cloud storage with mandatory AES-256 encryption** (Google Drive included; extensible to Dropbox and OneDrive):
-  - **Direct transfer**: import `.zip` backups from Google Drive and send portable builds straight to Drive as `.zip` files encrypted with your global password.
-  - **Primary cloud storage**: use Google Drive as the main disk without keeping files on the local server (only a temporary cache during builds).
-- **24/7 and multi-user control (RBAC)**: CPU core limit, quiet hours without builds, automatic online cover art, independent retention per OS, and `ADMIN` / `USER` roles.
+### 1. First-Run Setup Wizard
+
+When you open `http://<server-ip>:3000` for the first time on a fresh server, Recompilerr launches a two-step guided wizard:
+
+1. **Create the Administrator Account (`ADMIN`)** — Choose a username, display name, and strong password (hashed with Argon2id).
+2. **Connect OpenCode AI** — Paste your **OpenCode Zen** or **OpenCode Go** API token (or click *Skip* and configure it later under **Settings → AI Agent & Repositories**).
+3. **Configure Consoles & Targets (Optional)** — In **Settings → Consoles & Target OS**, enable the operating systems you want built (Windows, Linux, Steam Deck) and upload your own legally dumped console keys (such as `prod.keys` for Switch).
+4. **Add Your First Backup** — Click **+ Add game** to upload a legal `.zip` backup via resumable chunked upload (or import an encrypted backup from Google Drive) and let Recompilerr discover and build the open-source recompilation automatically.
+
+### 2. Roles at a Glance (`ADMIN` vs `USER`)
+
+| Capability | `ADMIN` | `USER` |
+| :--- | :---: | :---: |
+| Browse game library & search by title or TitleID | Yes | Yes |
+| Real-time status updates over SSE | Yes | Yes |
+| One-click portable `.zip` downloads (Windows / Linux / Steam Deck) | Yes | Yes |
+| Personal theme (`Dark` / `Light` / `Auto`), language (`EN` / `ES`) & password | Yes | Yes |
+| Upload ROM backups, trigger searches, recompile, edit & delete games | Yes | — |
+| Inspect OpenCode build strategy & live technical build terminal logs | Yes | Redacted |
+| Manage OpenCode / GitHub tokens, CPU limits, quiet hours, keys, cloud & users | Yes | — |
+
+### 3. Playing Portable Builds & Save Safety (`recompilerr-saves/`)
+
+Every compiled package is self-contained and designed to run without installers or registry entries:
+
+- **Windows x64** — Download the Windows `.zip`, extract it into any folder, and **double-click the `.exe`**.
+- **Linux x86_64** — Download the Linux `.zip`, extract it, and run the included **`.sh` launcher** (`chmod +x` is pre-applied; required shared libraries are bundled under `lib/` via `$ORIGIN/lib`).
+- **Steam Deck (SteamOS)** — Switch to **Desktop Mode**, extract the Steam Deck `.zip`, right-click the **`*-SteamDeck.sh`** launcher and select **Add to Steam**, then switch back to **Gaming Mode** to play at native 1280×800 via Vulkan RADV and Gamescope.
+
+> [!TIP]
+> **Upgrading Without Losing Saves (`recompilerr-saves/`)**
+>
+> Recompilerr configures portable builds to store saves and settings inside `<game-folder>/recompilerr-saves/` and **strictly excludes `recompilerr-saves/` from every generated `.zip` archive**. When a new upstream build is ready, simply extract the updated `.zip` directly over your existing game folder — your binaries update cleanly while your saves stay untouched.
 
 ---
 
-## Quick deployment with Docker Compose (GHCR)
+## Docker Deployment
+
+### Prerequisites
+
+- **Docker Engine 24+** and **Docker Compose v2** (`docker compose`) on a `linux/amd64` host.
+- **Hardware recommendations:**
+  - **CPU:** 4+ cores recommended (C++/Rust static recompilation projects are CPU-intensive; you can cap core usage live in Settings).
+  - **RAM:** 8 GB minimum; 16 GB+ recommended for large C++/LLVM link steps or concurrent builds.
+  - **Disk:** Fast SSD/NVMe strongly recommended for `/data/work` build caches; raw backups (`/data/roms`) can live on a larger HDD or NAS mount.
+- **Optional credentials:**
+  - **OpenCode API token** (OpenCode Zen or OpenCode Go) for AI repository discovery, recipe analysis, and error diagnostics.
+  - **GitHub Personal Access Token (PAT)** (public read-only scope) to avoid GitHub's anonymous API rate limits during periodic repo checks.
+  - **Google Cloud OAuth2 Desktop credentials** if you plan to use Google Drive AES-256 cloud storage.
+
+### Quick Start (`docker-compose.yml`)
+
+Download the canonical [`docker-compose.yml`](docker-compose.yml) (or copy it directly below) and start both containers:
 
 ```bash
 curl -O https://raw.githubusercontent.com/jazacar/recompilerr/main/docker-compose.yml
@@ -60,66 +241,303 @@ docker compose pull
 docker compose up -d
 ```
 
-Open `http://<server-ip>:3000` to complete the setup wizard (administrator account + OpenCode token).
+```yaml
+services:
+  recompilerr-server:
+    image: ghcr.io/jazacar/recompilerr/server:latest
+    container_name: recompilerr-server
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+      # Optional: use separate disks for raw ROMs, compiled builds and the work cache
+      # - /mnt/hdd/roms:/data/roms
+      # - /mnt/ssd/builds:/data/builds
+      # - /mnt/nvme/work:/data/work
+      #
+      # Optional (advanced isolation): run each build in an ephemeral container
+      # - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - RECOMPILERR_DATA_DIR=/data
+      - RECOMPILERR_ROMS_DIR=/data/roms
+      - RECOMPILERR_BUILDS_DIR=/data/builds
+      - RECOMPILERR_WORK_DIR=/data/work
 
-### Images published to GitHub Container Registry
+  recompilerr-web:
+    image: ghcr.io/jazacar/recompilerr/web:latest
+    container_name: recompilerr-web
+    restart: unless-stopped
+    depends_on:
+      - recompilerr-server
+    ports:
+      - "3000:80" # Web interface at http://<server-ip>:3000
+```
 
-- Backend: `ghcr.io/jazacar/recompilerr/server:latest`
-- Frontend: `ghcr.io/jazacar/recompilerr/web:latest`
+Once both containers are healthy, open **`http://<server-ip>:3000`** to finish the setup wizard.
 
-| Image tag | Content |
-|---|---|
-| `latest`, `X.Y.Z` | Stable releases |
-| `X.Y.Z-rc.N` | Release candidates |
-| `next` | Latest `develop` build; may break at any time |
+### Container Images & Release Channels (GHCR)
 
-### Trying pre-releases
+Official `linux/amd64` images are published automatically to GitHub Container Registry:
 
-[`docker-compose.next.yml`](docker-compose.next.yml) runs next to production with its own data (`./data-next`) and port (`3001`, only reachable from the same machine by default):
+- **Backend:** `ghcr.io/jazacar/recompilerr/server`
+- **Frontend:** `ghcr.io/jazacar/recompilerr/web`
+
+| Tag | Channel | Description |
+| :--- | :--- | :--- |
+| `latest`, `X.Y.Z` | Stable | Production releases tagged on `main` (`server-vX.Y.Z`, `web-vX.Y.Z`) |
+| `X.Y.Z-rc.N` | Release Candidate | Pre-release candidates tagged from `develop` |
+| `next` | Development | Latest build from `develop`; intended for testing only and may break |
+
+### Safe Upgrades & Backups
+
+Recompilerr containers are **stateless** — all application data lives inside your persistent `/data` volumes, and SQLite runs embedded automatic migrations on startup.
+
+**To upgrade safely:**
+
+```bash
+# 1. (Recommended) Back up your SQLite database, JWT secret, keys, and covers
+cp -a ./data/recompilerr.db ./data/jwt.secret ./data/keys ./data/covers /path/to/backup/
+
+# 2. Pull the latest images and recreate containers
+docker compose pull
+docker compose up -d
+```
+
+- **Back up regularly:** `/data/recompilerr.db`, `/data/jwt.secret` (or store `RECOMPILERR_JWT_SECRET` in your secrets manager), `/data/keys/`, `/data/covers/`, and `/data/roms/`.
+- **Safe to exclude from backups:** `/data/work/` (incremental Git/CMake/Cargo build caches and temporary upload chunks that regenerate automatically).
+- **Never share `/data` with `:next`:** SQLite schema migrations are forward-only; always keep pre-release testing in a separate folder (`./data-next`).
+
+---
+
+## Configuration
+
+### Volume & Multi-Disk Layout
+
+By default, everything lives under a single `./data:/data` mount. On a homelab server with mixed drives, you can bind-mount subdirectories onto separate disks:
+
+| Container Path | Env Variable | Contents | Storage Tip |
+| :--- | :--- | :--- | :--- |
+| `/data` | `RECOMPILERR_DATA_DIR` | SQLite DB (`recompilerr.db`), `jwt.secret`, `covers/`, `keys/`, `logs/` | Fast local SSD; **back up regularly** |
+| `/data/roms` | `RECOMPILERR_ROMS_DIR` | Verified `.zip` game backups | HDD / NAS friendly (large sequential reads) |
+| `/data/builds` | `RECOMPILERR_BUILDS_DIR` | Compiled portable `.zip` artifacts per OS | SSD or HDD depending on LAN download speed |
+| `/data/work` | `RECOMPILERR_WORK_DIR` | Incremental Git/CMake/Cargo build caches, staging, upload chunks, OpenCode XDG data (`.opencode/`) | **NVMe / SSD strongly recommended**; safe to skip in backups |
+
+### Environment Variables Reference
+
+All runtime variables below apply to `recompilerr-server` (verified against [`recompilerr-server/src/config.rs`](recompilerr-server/src/config.rs) and [`recompilerr-server/Dockerfile`](recompilerr-server/Dockerfile)):
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `RECOMPILERR_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP bind address |
+| `RECOMPILERR_PORT` | `8080` | HTTP listen port |
+| `RECOMPILERR_DATA_DIR` | `./data` (`/data` in Docker) | Base persistent directory (SQLite DB, JWT secret, covers, keys, logs) |
+| `RECOMPILERR_ROMS_DIR` | `<DATA_DIR>/roms` | Directory storing verified `.zip` game backups |
+| `RECOMPILERR_BUILDS_DIR` | `<DATA_DIR>/builds` | Directory storing compiled portable `.zip` build artifacts |
+| `RECOMPILERR_WORK_DIR` | `<DATA_DIR>/work` | Staging, incremental build cache, upload temp chunks, and `.opencode/` state |
+| `RECOMPILERR_JWT_SECRET` | Auto-generated | HS256 JWT signing key; auto-generated and persisted to `<DATA_DIR>/jwt.secret` when unset |
+| `RECOMPILERR_BUILD_RUNNER` | `auto` | Build execution mode: `auto` (uses Docker if `/var/run/docker.sock` is mounted, else local subprocess), `local`, or `docker` |
+| `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when `RECOMPILERR_BUILD_RUNNER` resolves to `docker` |
+| `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional hard timeout per build in seconds (`0` disables timeout, recommended for long C++/Rust builds) |
+| `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Initial default OpenCode CLI model (can be changed live in Settings) |
+| `RUST_LOG` | `recompilerr_server=info,tower_http=info` | Standard Rust `tracing` log filter (e.g. `recompilerr_server=debug`) |
+| `RECOMPILERR_SIMULATE_PIPELINE` | `false` | **Dev/testing only:** runs fast simulated discovery and builds producing synthetic `.zip` archives |
+| `RECOMPILERR_DEMO_SEED` | `false` | **Dev/testing only:** seeds sample accounts and catalog when the database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
+| `RECOMPILERR_DEMO_PASSWORD` | — | Password for seeded demo accounts when `RECOMPILERR_DEMO_SEED=true` (minimum 6 characters) |
+
+### Reverse Proxy & Networking Requirements
+
+The official `recompilerr-web` container ships with an optimized [`nginx.conf`](recompilerr-web/nginx.conf) that proxies `/api/` to `recompilerr-server:8080`. If you place an **external reverse proxy** (Nginx, Caddy, Traefik, NPM, Pangolin, etc.) in front of Recompilerr, make sure it satisfies two requirements:
+
+1. **Unbuffered SSE streaming (`/api/v1/events`):** Disable proxy buffering and caching (`proxy_buffering off; proxy_cache off;`) and raise read/send timeouts (e.g. `3600s`) so live build progress and terminal logs stream smoothly without timing out.
+2. **Chunked multi-GB uploads (`PATCH /api/v1/uploads/:id`):** Allow request bodies of **at least 64 MB** (`128 MB` recommended, matching `client_max_body_size 128m;`).
+
+> [!TIP]
+> **Networking Recommendation:** Recompilerr is built for a **private LAN** or **mesh VPN** (**Tailscale**, **WireGuard**, **Nebula**). Avoid exposing the admin interface directly to the public internet.
+
+<details>
+<summary>Reverse proxy configuration examples (Nginx &amp; Caddy)</summary>
+
+#### Nginx
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name recompilerr.example.internal;
+
+    # Allow 64 MB+ chunks for resumable multi-GB ROM uploads
+    client_max_body_size 128m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+
+        # Required for real-time Server-Sent Events (/api/v1/events)
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+```
+
+#### Caddy
+
+```caddyfile
+recompilerr.example.internal {
+    reverse_proxy 127.0.0.1:3000 {
+        # Flush immediately so /api/v1/events (SSE) streams in real time
+        flush_interval -1
+    }
+}
+```
+
+</details>
+
+---
+
+## Security
+
+> [!WARNING]
+> **Builds Execute Third-Party Code — Understand Runner Trade-Offs**
+>
+> Recompilerr clones and compiles upstream community repositories.
+>
+> - **Default (`LocalSubprocessRunner`):** When `/var/run/docker.sock` is not mounted, builds run as subprocesses inside the `recompilerr-server` container (`nice` + `taskset` enforce CPU limits, **not** a security sandbox). A malicious build script could read `/data`.
+> - **Optional (`DockerRunner`):** Mounting `/var/run/docker.sock` runs each build inside an ephemeral container, but note that exposing the Docker socket effectively grants the server container host-root-equivalent Docker privileges.
+>
+> Always review the selected upstream repository before compiling, use a dedicated revocable OpenCode token and minimal-scope GitHub PAT, and run Recompilerr on a dedicated VM or isolated homelab host.
+
+Additional security design highlights:
+
+- **Authentication & RBAC:** Argon2id password hashing, signed HS256 JWT tokens, and strict `ADMIN` / `USER` role enforcement with automatic response redaction.
+- **Mandatory Cloud Encryption:** All `.zip` archives transferred to or stored on Google Drive use streaming **WinZip AES-256** encryption protected by the administrator's global ZIP password.
+- **Secret Handling:** API keys and OAuth2 refresh tokens are masked in all API responses and OpenAPI schemas; GitHub tokens and `RECOMPILERR_JWT_SECRET` are never passed as environment variables to build subprocesses.
+
+Read the full threat model and vulnerability disclosure instructions in **[`SECURITY.md`](SECURITY.md)**.
+
+---
+
+## Advanced Deployment & Development
+
+<details>
+<summary>Pre-release &amp; testing environment (<code>docker-compose.next.yml</code>)</summary>
+
+Run bleeding-edge `:next` builds or `:X.Y.Z-rc.N` release candidates side-by-side with production using [`docker-compose.next.yml`](docker-compose.next.yml). It uses an isolated `./data-next` directory and binds to `127.0.0.1:3001` by default:
 
 ```bash
 curl -O https://raw.githubusercontent.com/jazacar/recompilerr/main/docker-compose.next.yml
 docker compose -f docker-compose.next.yml up -d
 ```
 
-Never point it at your production `data/` folder: database migrations cannot be undone.
-
----
-
-## Local development
+To test a specific release candidate tag:
 
 ```bash
-# 1. Backend (port 8080)
+RECOMPILERR_TAG=0.1.0-rc.1 docker compose -f docker-compose.next.yml up -d
+```
+
+Never point `docker-compose.next.yml` at your production `./data` directory.
+
+</details>
+
+<details>
+<summary>Headless server-only deployment &amp; custom frontend origin (<code>VITE_API_BASE_URL</code>)</summary>
+
+Run only the REST/SSE backend (for custom clients or separate frontend hosting):
+
+```bash
+docker run -d \
+  --name recompilerr-server \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v ./data:/data \
+  -v /mnt/hdd/roms:/data/roms \
+  -v /mnt/ssd/builds:/data/builds \
+  -v /mnt/nvme/work:/data/work \
+  ghcr.io/jazacar/recompilerr/server:latest
+```
+
+To build `recompilerr-web` pointing at an external backend URL:
+
+```bash
+cd recompilerr-web
+docker build \
+  --build-arg VITE_API_BASE_URL=https://api.recompilerr.example.internal \
+  -t recompilerr-web:custom .
+```
+
+</details>
+
+<details>
+<summary>Offline Docker <code>.tar.gz</code> image exports (<code>export-docker.sh</code>)</summary>
+
+Export portable `linux/amd64` Docker images for air-gapped hosts or VMs using the included scripts:
+
+```bash
+# Export server and web images to ./dist-docker/*.tar.gz
+./recompilerr-server/export-docker.sh
+./recompilerr-web/export-docker.sh
+
+# On the target host, load both archives:
+docker load -i recompilerr-server-<version>-linux-amd64.tar.gz
+docker load -i recompilerr-web-<version>-linux-amd64.tar.gz
+```
+
+</details>
+
+<details>
+<summary>Local development (Rust backend &amp; React 19 frontend)</summary>
+
+```bash
+# 1. Backend (Axum + SQLite on http://127.0.0.1:8080)
 cd recompilerr-server
 cargo clippy --all-targets -- -D warnings && cargo test
 RECOMPILERR_SIMULATE_PIPELINE=true cargo run
 
-# 2. Frontend (port 5173, proxies /api)
+# 2. Frontend (Vite dev server on http://127.0.0.1:5173, proxies /api -> 8080)
 cd recompilerr-web
 npm ci
-npm run typecheck && npm test
+npm run typecheck && npm test && npm run build
 npm run dev
 ```
 
+OpenAPI 3.1 documentation is served dynamically at `http://127.0.0.1:8080/api/v1/openapi.json`.
+
+</details>
+
+<details>
+<summary>Monorepo structure &amp; package documentation</summary>
+
+```text
+recompilerr/
+├── recompilerr-server/       # Rust backend (Axum + SQLx SQLite WAL + OpenAPI 3.1 + SSE + OpenCode CLI v2)
+├── recompilerr-web/          # Decoupled React 19 + TypeScript + Vite + Nginx web interface
+├── docs/screenshots/         # Copyright-free UI screenshots & social preview assets
+├── docker-compose.yml        # Production Docker Compose deployment from GHCR
+├── docker-compose.next.yml   # Isolated pre-release environment (:next / :X.Y.Z-rc.N)
+├── AGENTS.md                 # Monorepo architecture & engineering guidelines
+├── CONTRIBUTING.md           # Contribution workflow, new adapters & release process
+├── SECURITY.md               # Security model, build runner trade-offs & reporting
+└── LICENSE                   # MIT License
+```
+
+- **Backend docs:** [`recompilerr-server/README.md`](recompilerr-server/README.md) · [`recompilerr-server/AGENTS.md`](recompilerr-server/AGENTS.md) · [`recompilerr-server/CHANGELOG.md`](recompilerr-server/CHANGELOG.md)
+- **Frontend docs:** [`recompilerr-web/README.md`](recompilerr-web/README.md) · [`recompilerr-web/AGENTS.md`](recompilerr-web/AGENTS.md) · [`recompilerr-web/CHANGELOG.md`](recompilerr-web/CHANGELOG.md)
+
+</details>
+
 ---
 
-## Publishing releases
+## Contributing
 
-A maintainer publishes a release from **GitHub → Releases** by creating a `server-vX.Y.Z` or `web-vX.Y.Z` tag. No file needs editing: the version comes from the tag. See [Releases](CONTRIBUTING.md#releases-maintainers).
+Contributions of all kinds are welcome — especially new **console adapters** (`ConsoleAdapter` for N64 / Xbox 360), **cloud storage providers** (`CloudStorageProvider` for Dropbox / OneDrive / S3 / WebDAV), **macOS Apple Silicon** packaging, and **i18n translations**.
 
-You can also export offline `.tar.gz` bundles with `./recompilerr-server/export-docker.sh` and `./recompilerr-web/export-docker.sh`.
+- Read **[`CONTRIBUTING.md`](CONTRIBUTING.md)** for branch conventions (`develop` for PRs, `main` for releases), local test requirements, and tag-based release instructions.
+- Follow our **[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)** and strict no-ROMs / no-copyrighted-assets legal policy.
 
----
+### License
 
-## Contributing and license
-
-Contributions are welcome! See [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new console adapters (`ConsoleAdapter`), cloud providers (`CloudStorageProvider`, such as Dropbox/OneDrive) or UI improvements.
-
-Distributed under the **MIT** license — see [`LICENSE`](LICENSE).
-
----
-
-## Package documentation
-
-- Backend: [`recompilerr-server/README.md`](recompilerr-server/README.md) · [`recompilerr-server/AGENTS.md`](recompilerr-server/AGENTS.md) · [`recompilerr-server/CHANGELOG.md`](recompilerr-server/CHANGELOG.md)
-- Frontend: [`recompilerr-web/README.md`](recompilerr-web/README.md) · [`recompilerr-web/AGENTS.md`](recompilerr-web/AGENTS.md) · [`recompilerr-web/CHANGELOG.md`](recompilerr-web/CHANGELOG.md)
+Recompilerr is open-source software licensed under the **[MIT License](LICENSE)**.

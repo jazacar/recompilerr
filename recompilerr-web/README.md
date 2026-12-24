@@ -2,6 +2,8 @@
 
 Production TypeScript + React + Vite frontend for **Recompilerr**, the self-hosted static game recompilation server.
 
+> Looking for the full project overview, UI screenshots, end-user guide, or Docker Compose setup? See the root [`README.md`](../README.md).
+
 ## Stack & Architecture
 
 - **React 19 + TypeScript + Vite 6 + React Router 7**
@@ -40,9 +42,15 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/data
-      # Optional: mount custom input/output paths
+      # Optional: use separate disks for raw ROMs, compiled builds and the work cache
       # - /mnt/hdd/roms:/data/roms
       # - /mnt/ssd/builds:/data/builds
+      # - /mnt/nvme/work:/data/work
+    environment:
+      - RECOMPILERR_DATA_DIR=/data
+      - RECOMPILERR_ROMS_DIR=/data/roms
+      - RECOMPILERR_BUILDS_DIR=/data/builds
+      - RECOMPILERR_WORK_DIR=/data/work
 
   recompilerr-web:
     image: ghcr.io/jazacar/recompilerr/web:latest
