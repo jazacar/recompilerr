@@ -22,7 +22,11 @@ impl WorkLocks {
     }
 
     pub fn try_lock(self: &Arc<Self>, game_id: &str) -> Option<WorkLock> {
-        let guard = self.entry(game_id).try_lock_owned().ok()?;
+        // With the map locked until the end: the copy of a failed attempt must be gone before the
+        // holder's `drop` counts references, or the entry would stay forever.
+        let mut locks = self.map();
+        let lock = Arc::clone(locks.entry(game_id.to_string()).or_default());
+        let guard = lock.try_lock_owned().ok()?;
         Some(self.held(game_id, guard))
     }
 
@@ -43,7 +47,7 @@ impl WorkLocks {
         }
     }
 
-    /// The only place that copies a lock out of the map, and it does so with the map locked.
+    /// Locks are only copied out of the map here and in `try_lock`, with the map locked.
     fn entry(&self, game_id: &str) -> Arc<Mutex<()>> {
         Arc::clone(self.map().entry(game_id.to_string()).or_default())
     }
