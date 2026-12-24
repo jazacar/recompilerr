@@ -2,6 +2,8 @@
 
 Self-hosted Rust backend for **Recompilerr** — static recompilation server for console game dumps (Nintendo Switch V1, with pluggable console adapters for N64 and Xbox 360).
 
+> Looking for the full project overview, UI screenshots, end-user guide, or Docker Compose setup? See the root [`README.md`](../README.md).
+
 ## Architecture
 
 Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers/`):
@@ -25,8 +27,10 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_WORK_DIR` | `<DATA_DIR>/work` | Staging, build cache, and chunked upload temp files |
 | `RECOMPILERR_JWT_SECRET` | Auto-generated | Persisted to `<DATA_DIR>/jwt.secret` when unset |
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | `auto` (detects `/var/run/docker.sock`), `local`, or `docker` |
+| `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when Docker mode is active |
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Default OpenCode CLI model for discovery, build orchestration, and diagnostics |
+| `RUST_LOG` | `recompilerr_server=info,tower_http=info` | Standard Rust `tracing` log filter |
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | Fast simulated discovery/build producing genuine portable `.zip` packages |
 | `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
 | `RECOMPILERR_DEMO_PASSWORD` | — | Password for the seeded demo accounts, including `admin` (at least 6 characters) |
@@ -95,9 +99,9 @@ docker run -d \
   --restart unless-stopped \
   -p 8080:8080 \
   -v ./data:/data \
-  recompilerr-server:latest
+  ghcr.io/jazacar/recompilerr/server:latest
 
-# Custom paths mode (ROMs on HDD and builds on SSD)
+# Custom paths mode (ROMs on HDD, builds on SSD, work cache on NVMe)
 docker run -d \
   --name recompilerr-server \
   --restart unless-stopped \
@@ -105,7 +109,8 @@ docker run -d \
   -v ./data:/data \
   -v /mnt/hdd/roms:/data/roms \
   -v /mnt/ssd/builds:/data/builds \
-  recompilerr-server:latest
+  -v /mnt/nvme/work:/data/work \
+  ghcr.io/jazacar/recompilerr/server:latest
 ```
 
 > **What happens if `/var/run/docker.sock` is not mounted?**  
