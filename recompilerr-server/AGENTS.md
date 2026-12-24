@@ -66,6 +66,7 @@ recompilerr-server/
 │   │   │   └── discovery_service.rs  # Discovery orchestration, database updates and SSE events
 │   │   ├── builder/
 │   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner
+│   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
 │   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
 │   │   ├── console/
 │   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
@@ -78,6 +79,7 @@ recompilerr-server/
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
 │   └── util/
 │       ├── app_logger.rs             # Structured logging with tracing
+│       ├── disk_space.rs             # Free space check before a build
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       └── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 └── tests/
@@ -112,6 +114,7 @@ recompilerr-server/
 - **Project build flags:** builds follow the project's own compiler, optimization level and LTO settings on every platform. Never force them from prompts, environment variables or fallback commands. The agent lowers the level only for a single file that fails or takes too long, and logs a `BUILD_FLAGS_CHANGED:` line with the reason.
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
+- **Work folder (`<WORK_DIR>/<game>/`, see `work_cleaner.rs`):** `repo/` and `cache/` (`RECOMPILERR_CACHE_DIR`) survive a job; `tmp/` (`RECOMPILERR_TMP_DIR`), `rom/` (temporary ROM copies), `staged-*` and anything else are deleted when it ends, however it ends, and on startup if the server stopped halfway. Folders from older versions that hold a compiler cache stay in place. Known game formats are also deleted from `repo/` and the caches unless git tracks them. Use or clean this folder only while holding its lock (`WorkLocks`), and never delete in it with other code. Builds control everything in it: do not create files there after a build has run, follow its links or run git with its configuration. Folders in `<WORK_DIR>` without a game in the database are not touched.
 - **Clean log streaming:** read `stdout` and `stderr` concurrently in separate Tokio tasks, strip ANSI escape codes (`strip_ansi_codes`) and bound the history in RAM and SQLite (max. 500 lines).
 - **Grouped progress writes:** save build progress and logs through `BuildProgressWriter`, never with one database write per line. Save status changes right away.
 - **Strict honesty rule:** when `simulate == false`, **never** package dummy/stub executables. `verify_staged_portable_output` checks for a real PE executable (`MZ`, >= 1024 bytes) for Windows, and `package_portable_zip(..., allow_stub_fallback = false)` fails cleanly if there are no real artifacts.

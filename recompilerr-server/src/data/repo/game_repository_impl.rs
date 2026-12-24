@@ -299,6 +299,40 @@ impl GameRepository for GameRepositoryImpl {
         Ok(out)
     }
 
+    async fn update_build_state(&self, game: &Game) -> Result<Option<Game>, RepoError> {
+        let os_ready_json = serde_json::to_string(&game.os_ready)
+            .map_err(|e| RepoError::Database(e.to_string()))?;
+        let logs_json = serde_json::to_string(&game.logs)
+            .map_err(|e| RepoError::Database(e.to_string()))?;
+        let res = sqlx::query(
+            "UPDATE games
+             SET status = ?, progress = ?, progress_label = ?, phase_index = ?, queue_position = ?,
+                 has_build = ?, latest_build_size_bytes = ?, latest_build_at = ?, os_ready_json = ?,
+                 update_summary = ?, error_diagnosis = ?, logs_json = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(game.status.as_str())
+        .bind(game.progress as i64)
+        .bind(&game.progress_label)
+        .bind(game.phase_index as i64)
+        .bind(game.queue_position.map(|q| q as i64))
+        .bind(if game.has_build { 1i64 } else { 0i64 })
+        .bind(game.latest_build_size_bytes as i64)
+        .bind(&game.latest_build_at)
+        .bind(&os_ready_json)
+        .bind(&game.update_summary)
+        .bind(&game.error_diagnosis)
+        .bind(&logs_json)
+        .bind(&game.updated_at)
+        .bind(&game.id)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.find_by_id(&game.id).await
+    }
+
     async fn append_build_progress(
         &self,
         id: &str,

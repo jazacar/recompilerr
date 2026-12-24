@@ -77,6 +77,9 @@ impl AppState {
             build_runner,
         );
 
+        // Both run before anything can start a job or an upload. Leftovers go first, so that no
+        // interrupted job is in the queue while its folder is cleaned.
+        state.scheduler.clean_leftovers().await;
         // Before the seed, whose sample games show working statuses without a real job
         state.scheduler.recover_interrupted_jobs().await?;
 
