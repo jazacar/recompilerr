@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -14,6 +17,9 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
 use crate::util::crypto::{decoy_password_hash, hash_password, sign_jwt, verify_password};
+
+/// How long a login waits for its `last_login_at` write, which goes on in the background after that.
+const LAST_LOGIN_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HealthResponse {
@@ -178,7 +184,8 @@ pub async fn setup(
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Authenticated session", body = AuthResponse),
-        (status = 401, description = "Invalid credentials or disabled user")
+        (status = 401, description = "Invalid credentials or disabled user"),
+        (status = 503, description = "Database busy; retry after the seconds in Retry-After")
     )
 )]
 pub async fn login(
@@ -211,7 +218,18 @@ pub async fn login(
     }
 
     let now = Utc::now().to_rfc3339();
-    state.user_repo.update_last_login(&user.id, &now).await?;
+    // Best effort: a busy database must neither reject nor delay a correct login
+    let user_repo = Arc::clone(&state.user_repo);
+    let (user_id, timestamp) = (user.id.clone(), now.clone());
+    let write = tokio::spawn(async move {
+        if let Err(err) = user_repo.update_last_login(&user_id, &timestamp).await {
+            app_logger::warn(
+                "auth_handler::login",
+                &format!("could not save last login of user id={}: {}", user_id, err),
+            );
+        }
+    });
+    let _ = tokio::time::timeout(LAST_LOGIN_WAIT, write).await;
     user.last_login_at = Some(now);
 
     let token = sign_jwt(&user, &state.config.jwt_secret, req.remember.unwrap_or(false))

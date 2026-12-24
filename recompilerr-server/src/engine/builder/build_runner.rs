@@ -455,23 +455,27 @@ async fn execute_logged_command(
     Ok(())
 }
 
-fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Command {
-    let cores = cores.max(1);
-    if cfg!(target_os = "linux") && Path::new("/usr/bin/taskset").exists() {
-        let mut c = Command::new("nice");
-        c.args(["-n", "10", "taskset", "-c", &format!("0-{}", cores.saturating_sub(1)), program]);
-        c.args(args);
-        c
-    } else if cfg!(unix) {
-        let mut c = Command::new("nice");
-        c.args(["-n", "10", program]);
-        c.args(args);
-        c
-    } else {
+pub fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Command {
+    if !cfg!(unix) {
         let mut c = Command::new(program);
         c.args(args);
-        c
+        return c;
     }
+
+    let mut c = Command::new("nice");
+    c.args(["-n", "10"]);
+    if cfg!(target_os = "linux") {
+        if Path::new("/usr/bin/ionice").exists() {
+            // Idle I/O class, so that the server's own disk access goes first; -t runs the build
+            // anyway where the priority cannot be set
+            c.args(["ionice", "-t", "-c", "3"]);
+        }
+        if Path::new("/usr/bin/taskset").exists() {
+            c.args(["taskset", "-c", &format!("0-{}", cores.max(1) - 1)]);
+        }
+    }
+    c.arg(program).args(args);
+    c
 }
 
 fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {

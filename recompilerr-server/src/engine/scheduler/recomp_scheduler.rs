@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::config::{ServerConfig, APP_VERSION};
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -20,6 +21,7 @@ use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::AiProvider;
 use crate::engine::ai::discovery_service::DiscoveryService;
@@ -27,6 +29,7 @@ use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRun
 use crate::engine::builder::portable_packager::package_portable_zip;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::util::app_logger;
 use crate::util::file_storage::compute_storage_stats;
 use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
@@ -454,9 +457,8 @@ impl RecompScheduler {
             ),
         ));
 
-        if let Ok(saved) = self.game_repo.upsert(&game).await {
+        if let Some(saved) = self.save_build_state(&game).await {
             game = saved;
-            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game.clone())));
         }
         self.broadcast_server_status().await;
 
@@ -494,11 +496,8 @@ impl RecompScheduler {
                     ),
                 ));
                 trim_logs(&mut game.logs, 500);
-                if let Ok(saved) = self.game_repo.upsert(&game).await {
+                if let Some(saved) = self.save_build_state(&game).await {
                     game = saved;
-                    let _ = self
-                        .sse_tx
-                        .send(SseEvent::GameUpdated(Box::new(game.clone())));
                 }
             }
 
@@ -509,38 +508,36 @@ impl RecompScheduler {
             let target_short = target_os.short_label();
 
             let progress_task = tokio::spawn(async move {
-                while let Some(ev) = prog_rx.recv().await {
-                    if let Ok(Some(mut current)) = game_repo_prog.find_by_id(&gid_prog).await {
-                        let scaled_progress = if total_targets > 1 {
-                            let base = (target_idx as u32 * 100) / total_targets as u32;
-                            let span = 100 / total_targets as u32;
-                            (base + (ev.progress as u32 * span) / 100).min(99) as u8
-                        } else {
-                            ev.progress
-                        };
-                        current.progress = scaled_progress;
-                        current.phase_index = ev.phase_index;
-                        current.progress_label = Some(if total_targets > 1 {
-                            format!(
-                                "[{}/{} {}] {}",
-                                target_idx + 1,
-                                total_targets,
-                                target_short,
-                                ev.label
-                            )
-                        } else {
+                let mut writer = BuildProgressWriter::new(game_repo_prog, sse_prog, gid_prog);
+                while let Some(ev) = writer.next_event(&mut prog_rx).await {
+                    let scaled_progress = if total_targets > 1 {
+                        let base = (target_idx as u32 * 100) / total_targets as u32;
+                        let span = 100 / total_targets as u32;
+                        (base + (ev.progress as u32 * span) / 100).min(99) as u8
+                    } else {
+                        ev.progress
+                    };
+                    let label = if total_targets > 1 {
+                        format!(
+                            "[{}/{} {}] {}",
+                            target_idx + 1,
+                            total_targets,
+                            target_short,
                             ev.label
-                        });
-                        current.updated_at = Utc::now().to_rfc3339();
-                        if let Some(log) = ev.log {
-                            current.logs.push(log);
-                            trim_logs(&mut current.logs, 500);
-                        }
-                        if let Ok(saved) = game_repo_prog.upsert(&current).await {
-                            let _ = sse_prog.send(SseEvent::GameUpdated(Box::new(saved)));
-                        }
-                    }
+                        )
+                    } else {
+                        ev.label
+                    };
+                    writer
+                        .record(BuildProgressUpdate {
+                            progress: scaled_progress,
+                            progress_label: Some(label),
+                            phase_index: ev.phase_index,
+                            new_logs: ev.log.into_iter().collect(),
+                        })
+                        .await;
                 }
+                writer.finish().await
             });
 
             let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
@@ -569,12 +566,13 @@ impl RecompScheduler {
             };
 
             let build_res = self.build_runner.run_build(req, prog_tx).await;
-            let _ = progress_task.await;
+            let unsaved_logs = progress_task.await.unwrap_or_default();
 
             // Reload latest game after progress updates
             if let Ok(Some(reloaded)) = self.game_repo.find_by_id(&game.id).await {
                 game = reloaded;
             }
+            JobLog::append_capped(&mut game.logs, unsaved_logs);
 
             let output = match build_res {
                 Ok(out) => out,
@@ -846,9 +844,7 @@ impl RecompScheduler {
         };
         game.updated_at = Utc::now().to_rfc3339();
 
-        if let Ok(final_game) = self.game_repo.upsert(&game).await {
-            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(final_game)));
-        }
+        self.save_build_state(&game).await;
         app_logger::info(
             "RecompScheduler::execute_build_job",
             &format!("build completed cleanly for game={}", game.id),
@@ -887,8 +883,41 @@ impl RecompScheduler {
         game.error_diagnosis = Some(diagnosis);
         game.updated_at = Utc::now().to_rfc3339();
 
-        if let Ok(saved) = self.game_repo.upsert(game).await {
-            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(saved)));
+        self.save_build_state(game).await;
+    }
+
+    /// Saves a status change right away. A busy database is retried, because a lost change would
+    /// leave the game "recompiling" and drop its last logs.
+    async fn save_build_state(&self, game: &Game) -> Option<Game> {
+        const MAX_ATTEMPTS: u32 = 30;
+        let mut attempt = 1;
+        loop {
+            match self.game_repo.upsert(game).await {
+                Ok(saved) => {
+                    let _ = self
+                        .sse_tx
+                        .send(SseEvent::GameUpdated(Box::new(saved.clone())));
+                    return Some(saved);
+                }
+                Err(RepoError::Busy(err)) if attempt < MAX_ATTEMPTS => {
+                    app_logger::warn(
+                        "RecompScheduler::save_build_state",
+                        &format!("game={} not saved yet, will retry: {}", game.id, err),
+                    );
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if matches!(self.game_repo.find_by_id(&game.id).await, Ok(None)) {
+                        return None; // deleted while waiting: do not bring it back
+                    }
+                }
+                Err(err) => {
+                    app_logger::error(
+                        "RecompScheduler::save_build_state",
+                        &format!("could not save game={}: {}", game.id, err),
+                    );
+                    return None;
+                }
+            }
         }
     }
 

@@ -72,6 +72,7 @@ recompilerr-server/
 │   │   ├── cover/
 │   │   │   └── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
 │   │   └── scheduler/
+│   │       ├── build_progress_writer.rs # Sends every progress update over SSE, about one database write per second
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
 │   └── util/
 │       ├── app_logger.rs             # Structured logging with tracing
@@ -104,11 +105,12 @@ recompilerr-server/
   - `GET /api/v1/settings/opencode-usage` queries in parallel the OpenCode Go API (`https://opencode.ai/inference/go/v1/usage`, falling back to `/zen/go/v1/usage`) for the 5h/weekly/monthly windows, and `opencode stats --standalone --all --cost --json` for the server's local usage.
 
 ### 4.3 Build Engine and Packaging (`src/engine/builder/`)
-- **Adaptive runner:** `create_build_runner("auto")` uses `DockerRunner` if `/var/run/docker.sock` exists, and automatically falls back to `LocalSubprocessRunner` (with `nice` + `taskset` to honor `cpu_assigned`) when it does not.
+- **Adaptive runner:** `create_build_runner("auto")` uses `DockerRunner` if `/var/run/docker.sock` exists, and automatically falls back to `LocalSubprocessRunner` (with `nice` + `ionice` for low priority and `taskset` to honor `cpu_assigned`) when it does not.
 - **Credentials:** builds run third-party code. Never pass the GitHub token or `RECOMPILERR_JWT_SECRET` to them (see `apply_build_env` and [`SECURITY.md`](../SECURITY.md)).
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
 - **Clean log streaming:** read `stdout` and `stderr` concurrently in separate Tokio tasks, strip ANSI escape codes (`strip_ansi_codes`) and bound the history in RAM and SQLite (max. 500 lines).
+- **Grouped progress writes:** save build progress and logs through `BuildProgressWriter`, never with one database write per line. Save status changes right away.
 - **Strict honesty rule:** when `simulate == false`, **never** package dummy/stub executables. `verify_staged_portable_output` checks for a real PE executable (`MZ`, >= 1024 bytes) for Windows, and `package_portable_zip(..., allow_stub_fallback = false)` fails cleanly if there are no real artifacts.
 - **`recompilerr-saves/` portable standard:**
   - The OpenCode prompt requires redirecting game saves/settings to `<exe_dir>/recompilerr-saves/` (by patching the source code or through a lightweight `.exe` launcher built with `mingw-w64`).
