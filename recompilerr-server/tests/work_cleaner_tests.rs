@@ -604,6 +604,108 @@ async fn test_job_fails_if_its_folder_cannot_be_prepared() {
     assert_eq!(h.builds(), 0);
 }
 
+/// Waits until no job is stored, as it happens when the last one is closed.
+async fn wait_for_jobs(games: &dyn GameRepository) {
+    for _ in 0..1000 {
+        if games.list_jobs().await.unwrap().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("jobs left: {:?}", games.list_jobs().await.unwrap());
+}
+
+#[tokio::test]
+async fn test_queued_job_that_cannot_prepare_its_folder_is_closed() {
+    let h = Harness::new(false, false, |_| {}).await;
+    let folder = h.tmp.path().join("work").join(GAME);
+    put(folder.clone(), b"a file, not a folder");
+    let scheduler = &h.state.scheduler;
+    scheduler.start_background_loops();
+    scheduler
+        .enqueue_recompile(GAME.to_string(), false)
+        .await
+        .unwrap();
+    wait_for_jobs(h.games.as_ref()).await;
+    let game = h.games.find_by_id(GAME).await.unwrap().unwrap();
+    assert_eq!(game.status, GameStatus::Failed);
+    let error = game.error_diagnosis.unwrap();
+    assert!(error.starts_with("The work folder could not be prepared"), "{error}");
+    assert_eq!(h.builds(), 0);
+
+    // The game is not blocked: once fixed, it builds
+    std::fs::remove_file(&folder).unwrap();
+    scheduler
+        .enqueue_recompile(GAME.to_string(), false)
+        .await
+        .unwrap();
+    wait_for_jobs(h.games.as_ref()).await;
+    let game = h.games.find_by_id(GAME).await.unwrap().unwrap();
+    assert_eq!(game.status, GameStatus::Ready);
+}
+
+#[tokio::test]
+async fn test_recompile_asked_during_a_job_runs_after_it_is_closed() {
+    let h = Harness::new(false, false, |_| {}).await;
+    let mut settings = h.state.settings_repo.get_settings().await.unwrap();
+    settings.concurrency = 2;
+    h.state.settings_repo.save_settings(&settings).await.unwrap();
+    let scheduler = &h.state.scheduler;
+    scheduler.start_background_loops();
+    let program = h.tmp.path().join("work").join(GAME).join("tmp/program.nca");
+    scheduler
+        .enqueue_recompile(GAME.to_string(), false)
+        .await
+        .unwrap();
+    for _ in 0..1000 {
+        if program.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(program.exists());
+    scheduler
+        .enqueue_recompile(GAME.to_string(), false)
+        .await
+        .unwrap();
+    // There is a free slot, but not for the same game
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(scheduler.active_jobs_count(), 1);
+    assert_eq!(scheduler.queue_len().await, 1);
+
+    wait_for_jobs(h.games.as_ref()).await;
+    assert_eq!(h.builds(), 2);
+    let game = h.games.find_by_id(GAME).await.unwrap().unwrap();
+    assert_eq!(game.status, GameStatus::Ready);
+    assert!(!game.logs.iter().any(|l| l.msg.contains("without saving")));
+}
+
+#[tokio::test]
+async fn test_resumed_job_finds_a_clean_folder_with_its_cache() {
+    let tmp = TempDir::new().unwrap();
+    let start = || AppState::from_config(ServerConfig::for_temp_dir(tmp.path(), true).unwrap());
+    let before = start().await.unwrap();
+    let mut game = sample_game();
+    game.status = GameStatus::Recompiling;
+    before.game_repo.upsert(&game).await.unwrap();
+    before.game_repo.save_job(GAME, false).await.unwrap();
+    before.game_repo.mark_job_started(GAME).await.unwrap();
+    drop(before);
+    let folder = tmp.path().join("work").join(GAME);
+    put(folder.join("tmp/program.nca"), b"x");
+    put(folder.join("staged-linux/half.bin"), b"x");
+    put(folder.join("cache/a.o"), b"obj");
+
+    let after = start().await.unwrap();
+    // Cleaned before the queue starts, so the resumed job never loses its own files
+    assert!(!folder.join("tmp/program.nca").exists());
+    assert!(!folder.join("staged-linux/half.bin").exists());
+    wait_for_jobs(after.game_repo.as_ref()).await;
+    let game = after.game_repo.find_by_id(GAME).await.unwrap().unwrap();
+    assert_eq!(game.status, GameStatus::Ready, "{:?}", game.error_diagnosis);
+    assert_eq!(files_under(&folder), ["cache/a.o"]);
+}
+
 #[tokio::test]
 async fn test_saving_a_build_never_creates_a_game_or_undoes_an_edit() {
     let tmp = TempDir::new().unwrap();

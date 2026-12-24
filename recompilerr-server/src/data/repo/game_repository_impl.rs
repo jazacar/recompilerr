@@ -9,6 +9,7 @@ use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
+use crate::data::model::recomp_job::RecompJob;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
@@ -374,5 +375,51 @@ impl GameRepository for GameRepositoryImpl {
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
+        let rows = sqlx::query("SELECT game_id, force, starts FROM recomp_jobs ORDER BY id")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let force: i64 = row.get("force");
+                let starts: i64 = row.get("starts");
+                RecompJob {
+                    game_id: row.get("game_id"),
+                    force: force != 0,
+                    starts: starts.max(0) as u32,
+                }
+            })
+            .collect())
+    }
+
+    async fn save_job(&self, game_id: &str, force: bool) -> Result<(), RepoError> {
+        sqlx::query(
+            "INSERT INTO recomp_jobs (game_id, force) VALUES (?, ?)
+             ON CONFLICT(game_id) DO UPDATE SET force = MAX(force, excluded.force), starts = 0",
+        )
+        .bind(game_id)
+        .bind(if force { 1i64 } else { 0i64 })
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn mark_job_started(&self, game_id: &str) -> Result<(), RepoError> {
+        sqlx::query("UPDATE recomp_jobs SET starts = starts + 1 WHERE game_id = ?")
+            .bind(game_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn delete_job(&self, game_id: &str) -> Result<(), RepoError> {
+        sqlx::query("DELETE FROM recomp_jobs WHERE game_id = ?")
+            .bind(game_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }

@@ -18,6 +18,7 @@ pub mod opencode_local_stats;
 pub mod opencode_models_response;
 pub mod opencode_quota_window;
 pub mod opencode_usage_response;
+pub mod recomp_job;
 pub mod server_status;
 pub mod sse_event;
 pub mod storage_backend_mode;

@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
+use crate::data::model::recomp_job::RecompJob;
 use crate::data::repo::repo_error::RepoError;
 
 #[async_trait]
@@ -28,4 +29,11 @@ pub trait GameRepository: Send + Sync {
         update: &BuildProgressUpdate,
     ) -> Result<bool, RepoError>;
     async fn delete(&self, id: &str) -> Result<bool, RepoError>;
+
+    /// Pending build jobs, in queue order.
+    async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError>;
+    /// Stores a requested job with its interruptions at zero. One that exists keeps its place.
+    async fn save_job(&self, game_id: &str, force: bool) -> Result<(), RepoError>;
+    async fn mark_job_started(&self, game_id: &str) -> Result<(), RepoError>;
+    async fn delete_job(&self, game_id: &str) -> Result<(), RepoError>;
 }
