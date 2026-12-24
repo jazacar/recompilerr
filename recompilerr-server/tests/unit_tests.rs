@@ -15,6 +15,7 @@ use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::{is_same_commit, Game};
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
+use recompilerr_server::data::model::recomp_job::merge_targets;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::model::user::User;
@@ -1206,4 +1207,15 @@ fn same_commit_accepts_short_hashes() {
     assert!(is_same_commit("abc1234", ""));
     assert!(!is_same_commit("abc1234", "abc1235"));
     assert!(!is_same_commit("abc", "abc1234"));
+}
+
+#[test]
+fn merged_targets_are_a_union_that_a_full_build_absorbs() {
+    use TargetOs::{Linux, Steamdeck, Windows};
+    assert_eq!(
+        merge_targets(Some(vec![Linux, Windows]), Some(vec![Windows, Steamdeck])),
+        Some(vec![Linux, Windows, Steamdeck])
+    );
+    assert_eq!(merge_targets(None, Some(vec![Linux])), None);
+    assert_eq!(merge_targets(Some(vec![Linux]), None), None);
 }

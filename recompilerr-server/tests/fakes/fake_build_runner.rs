@@ -1,13 +1,22 @@
+use std::sync::{Arc, Mutex};
+
 use async_trait::async_trait;
 use recompilerr_server::data::model::job_log::JobLog;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::builder::build_runner::{
     BuildOutput, BuildProgress, BuildRequest, BuildRunner,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 
+#[derive(Default)]
 pub struct FakeBuildRunner {
     pub should_fail: bool,
+    /// Platforms whose builds fail, even without `should_fail`
+    pub failing_targets: Mutex<Vec<TargetOs>>,
+    /// Platforms that were asked for, in order
+    pub requested: Mutex<Vec<TargetOs>>,
+    /// When set, each build waits for one permit
+    pub gate: Option<Arc<Semaphore>>,
     /// Extra output lines, named "output line N" from 1
     pub output_lines: usize,
 }
@@ -15,15 +24,19 @@ pub struct FakeBuildRunner {
 #[allow(dead_code)]
 impl FakeBuildRunner {
     pub fn succeeding() -> Self {
-        Self { should_fail: false, output_lines: 0 }
+        Self::default()
     }
 
     pub fn failing() -> Self {
-        Self { should_fail: true, output_lines: 0 }
+        Self { should_fail: true, ..Default::default() }
     }
 
     pub fn printing(output_lines: usize) -> Self {
-        Self { should_fail: false, output_lines }
+        Self { output_lines, ..Default::default() }
+    }
+
+    pub fn succeeding_when_released(gate: Arc<Semaphore>) -> Self {
+        Self { gate: Some(gate), ..Default::default() }
     }
 }
 
@@ -38,6 +51,10 @@ impl BuildRunner for FakeBuildRunner {
         req: BuildRequest,
         progress_tx: mpsc::Sender<BuildProgress>,
     ) -> Result<BuildOutput, String> {
+        self.requested.lock().unwrap().push(req.target_os);
+        if let Some(gate) = &self.gate {
+            gate.acquire().await.map_err(|e| e.to_string())?.forget();
+        }
         let _ = progress_tx
             .send(BuildProgress {
                 progress: 50,
@@ -58,7 +75,8 @@ impl BuildRunner for FakeBuildRunner {
                 .await;
         }
 
-        if self.should_fail {
+        let target_fails = self.failing_targets.lock().unwrap().contains(&req.target_os);
+        if self.should_fail || target_fails {
             return Err("simulated linker error code 2".to_string());
         }
 
