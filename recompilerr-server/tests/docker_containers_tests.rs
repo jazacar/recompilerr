@@ -8,6 +8,11 @@ use recompilerr_server::engine::builder::docker_containers::{
     load_or_create_server_id, remove_leftover_containers,
 };
 use tempfile::TempDir;
+use tokio::sync::Mutex;
+
+/// One test at a time writes and runs its `docker`. A process started meanwhile by another test
+/// would inherit the open file, and running it would fail with "Text file busy".
+static FAKE_DOCKER: Mutex<()> = Mutex::const_new(());
 
 /// A `docker` that writes down how it is called. `ps` prints `containers`.
 fn fake_docker(tmp: &TempDir, containers: &str, exit_code: u8) -> PathBuf {
@@ -29,6 +34,7 @@ fn calls(tmp: &TempDir) -> String {
 
 #[tokio::test]
 async fn test_only_the_containers_of_this_server_are_removed() {
+    let _guard = FAKE_DOCKER.lock().await;
     let tmp = TempDir::new().unwrap();
     let docker = fake_docker(&tmp, "aaa\\nbbb\\n", 0);
     let removed = remove_leftover_containers(docker.to_str().unwrap(), "my-id").await;
@@ -41,6 +47,7 @@ async fn test_only_the_containers_of_this_server_are_removed() {
 
 #[tokio::test]
 async fn test_nothing_is_removed_without_containers_or_without_docker() {
+    let _guard = FAKE_DOCKER.lock().await;
     let tmp = TempDir::new().unwrap();
     let docker = fake_docker(&tmp, "", 0);
     assert_eq!(remove_leftover_containers(docker.to_str().unwrap(), "my-id").await, Ok(0));
