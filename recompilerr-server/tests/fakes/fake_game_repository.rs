@@ -30,6 +30,13 @@ pub struct FakeGameRepository {
     failing_updates: Mutex<u32>,
     /// When set, the next `update` waits for one permit before it does anything
     pub next_update_gate: Mutex<Option<Arc<Semaphore>>>,
+    /// When set, an `update` that takes a game to `recompiling` waits for one permit, and then
+    /// runs its change again
+    pub recompiling_gate: Mutex<Option<Arc<Semaphore>>>,
+    /// Updates that got to that gate
+    pub paused_saves: AtomicUsize,
+    /// Statuses stored by `update`, in order
+    pub saved_statuses: Mutex<Vec<GameStatus>>,
     jobs: Mutex<Vec<RecompJob>>,
 }
 
@@ -145,6 +152,16 @@ impl GameRepository for FakeGameRepository {
         if let Some(gate) = gate {
             gate.acquire().await.unwrap().forget();
         }
+        let gate = self.recompiling_gate.lock().unwrap().clone();
+        let stored = self.games.lock().unwrap().get(id).cloned();
+        if let (Some(gate), Some(mut game)) = (gate, stored) {
+            let before = game.status;
+            let is_saved = change(&mut game);
+            if is_saved && before != game.status && game.status == GameStatus::Recompiling {
+                self.paused_saves.fetch_add(1, Ordering::SeqCst);
+                gate.acquire().await.unwrap().forget();
+            }
+        }
         let mut games = self.games.lock().unwrap();
         let Some(stored) = games.get_mut(id) else {
             return Ok(None);
@@ -160,6 +177,7 @@ impl GameRepository for FakeGameRepository {
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .map(|_| format!("/api/v1/games/{}/cover", id));
+        self.saved_statuses.lock().unwrap().push(game.status);
         *stored = game.clone();
         Ok(Some(game))
     }

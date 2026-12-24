@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::util::crypto::load_or_create_jwt_secret;
 
@@ -7,6 +8,8 @@ pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
     Some(version) if !version.is_empty() => version,
     _ => env!("CARGO_PKG_VERSION"),
 };
+
+const DEFAULT_BUILD_STALL_WARNING_SECS: u64 = 15 * 60;
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -22,6 +25,8 @@ pub struct ServerConfig {
     pub simulate_pipeline: bool,
     pub demo_seed: bool,
     pub demo_password: Option<String>,
+    /// Time without build output before the game shows a warning. `None` disables it.
+    pub build_stall_warning: Option<Duration>,
 }
 
 impl ServerConfig {
@@ -78,6 +83,12 @@ impl ServerConfig {
             .ok()
             .filter(|s| !s.trim().is_empty());
 
+        let stall_secs = std::env::var("RECOMPILERR_BUILD_STALL_WARNING_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_BUILD_STALL_WARNING_SECS);
+        let build_stall_warning = (stall_secs > 0).then(|| Duration::from_secs(stall_secs));
+
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("failed to create data_dir {:?}: {}", data_dir, e))?;
 
@@ -97,6 +108,7 @@ impl ServerConfig {
             simulate_pipeline,
             demo_seed,
             demo_password,
+            build_stall_warning,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)
@@ -123,6 +135,7 @@ impl ServerConfig {
             simulate_pipeline,
             demo_seed: false,
             demo_password: None,
+            build_stall_warning: Some(Duration::from_secs(DEFAULT_BUILD_STALL_WARNING_SECS)),
         };
         cfg.ensure_dirs()?;
         Ok(cfg)

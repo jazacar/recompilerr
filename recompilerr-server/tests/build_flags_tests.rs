@@ -35,6 +35,7 @@ fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
         target_os,
         cpu_cores: 2,
         simulate: false,
+        cancel: Default::default(),
     }
 }
 

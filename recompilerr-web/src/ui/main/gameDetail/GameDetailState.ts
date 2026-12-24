@@ -14,4 +14,6 @@ export interface GameDetailState {
   exportingArtifactId: string | null;
   deleteConfirmOpen: boolean;
   isDeleting: boolean;
+  cancelBuildConfirmOpen: boolean;
+  isCancellingBuild: boolean;
 }

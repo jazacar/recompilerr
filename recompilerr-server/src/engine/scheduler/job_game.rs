@@ -5,6 +5,7 @@ use crate::data::model::job_log::JobLog;
 
 /// The game that a job works on: a copy with the changes of the job, which others can edit in the
 /// database meanwhile. Add log lines with `log`, so that they are stored without losing theirs.
+#[derive(Clone)]
 pub struct JobGame {
     game: Game,
     /// Lines that are in `game` but not in the database yet
@@ -50,6 +51,7 @@ impl JobGame {
         stored.progress_label = game.progress_label.clone();
         stored.phase_index = game.phase_index;
         stored.queue_position = game.queue_position;
+        stored.stalled_since = game.stalled_since.clone();
         stored.has_build = game.has_build;
         stored.latest_build_size_bytes = game.latest_build_size_bytes;
         stored.latest_build_at = game.latest_build_at.clone();

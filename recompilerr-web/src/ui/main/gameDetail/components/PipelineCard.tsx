@@ -25,6 +25,7 @@ export function PipelineCard({
   onToggleLogsErrorsOnly,
   onCopyLogs,
   onRecompile,
+  onCancelBuild,
 }: {
   game: Game;
   isAdmin: boolean;
@@ -35,8 +36,11 @@ export function PipelineCard({
   onToggleLogsErrorsOnly: () => void;
   onCopyLogs: () => void;
   onRecompile: () => void;
+  onCancelBuild: () => void;
 }) {
   const { t } = useI18n();
+  const canCancelBuild =
+    isAdmin && ['queued', 'preparing', 'recompiling'].includes(game.status);
 
   return (
     <section className="panel-card od-stack" style={{ '--od-gap': '16px' } as React.CSSProperties}>
@@ -77,6 +81,38 @@ export function PipelineCard({
 
       {game.status === 'recompiling' ? (
         <ProgressBar value={game.progress} thick ariaLabel={game.title} />
+      ) : null}
+
+      {game.status === 'recompiling' && game.stalled_since ? (
+        <div
+          className="info-banner"
+          role="status"
+          data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_STALL_NOTICE}
+        >
+          <span className="od-row">
+            <AppIcon name="alertCircle" size="18px" />
+            <span>
+              {t('main_game_detail_stall_notice', {
+                step: game.progress_label || t('main_game_detail_phase_3'),
+              })}
+            </span>
+          </span>
+        </div>
+      ) : null}
+
+      {canCancelBuild ? (
+        <div className="od-cluster">
+          <AppButton
+            variant="danger"
+            size="sm"
+            icon="x"
+            iconSize="14px"
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_CANCEL_BUILD}
+            onClick={onCancelBuild}
+          >
+            <span>{t('main_game_detail_cancel_build')}</span>
+          </AppButton>
+        </div>
       ) : null}
 
       {game.status === 'queued' ? (

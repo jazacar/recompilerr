@@ -667,6 +667,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             progress_label: spec.progress_label.map(String::from),
             phase_index: spec.phase_index,
             queue_position: spec.queue_position,
+            stalled_since: None,
             has_build,
             latest_build_size_bytes: latest_build_size,
             latest_build_at,

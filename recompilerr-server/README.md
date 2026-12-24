@@ -29,6 +29,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | `auto` (detects `/var/run/docker.sock`), `local`, or `docker` |
 | `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when Docker mode is active |
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
+| `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Default OpenCode CLI model for discovery, build orchestration, and diagnostics |
 | `RUST_LOG` | `recompilerr_server=info,tower_http=info` | Standard Rust `tracing` log filter |
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | Fast simulated discovery/build producing genuine portable `.zip` packages |

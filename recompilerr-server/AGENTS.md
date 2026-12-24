@@ -42,6 +42,7 @@ recompilerr-server/
 ├── migrations/
 │   ├── 001_initial.sql               # Initial SQLite schema (WAL + foreign keys, auto-migrated on startup)
 │   ├── 002_recomp_jobs.sql           # Pending build jobs, recovered on startup
+│   ├── 003_stalled_builds.sql        # Last output of a build that prints nothing
 │   ├── 004_recomp_job_targets.sql    # Platforms requested for each job
 │   └── 006_last_search.sql           # Date of the last project search of each game
 ├── src/
@@ -66,8 +67,10 @@ recompilerr-server/
 │   │   │   ├── opencode_provider.rs  # Real integration with OpenCode CLI v2, GitHub, awesome-switch-recomp and OpenCode Go quotas
 │   │   │   └── discovery_service.rs  # Discovery orchestration, database updates and SSE events
 │   │   ├── builder/
+│   │   │   ├── process_tree.rs       # Stops a build command with every process it started
 │   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner
 │   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
+│   │   │   ├── staged_files.rs       # Safe reading of the output folder of a build
 │   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
 │   │   ├── console/
 │   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
@@ -77,6 +80,8 @@ recompilerr-server/
 │   │   │   ├── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
 │   │   │   └── cover_store.rs        # Cover files: saves a new one and deletes the one it replaces
 │   │   └── scheduler/
+│   │       ├── build_cancellation.rs # Cancellation of queued and running builds
+│   │       ├── running_job.rs        # A job taken from the queue, with its cancellation
 │   │       ├── build_progress_writer.rs # Sends every progress update over SSE, about one database write per second
 │   │       ├── job_game.rs           # A job's copy of its game, saved without undoing the changes of others
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
@@ -116,6 +121,8 @@ recompilerr-server/
 - **Credentials:** builds run third-party code. Never pass the GitHub token or `RECOMPILERR_JWT_SECRET` to them (see `apply_build_env` and [`SECURITY.md`](../SECURITY.md)).
 - **Project build flags:** builds follow the project's own compiler, optimization level and LTO settings on every platform. Never force them from prompts, environment variables or fallback commands. The agent lowers the level only for a single file that fails or takes too long, and logs a `BUILD_FLAGS_CHANGED:` line with the reason.
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
+- **Stalled builds:** a build without output for `RECOMPILERR_BUILD_STALL_WARNING_SECS` (15 min by default) sets `stalled_since` in the game and logs a warning. It is never stopped automatically.
+- **Cancellation:** `POST /api/v1/games/:id/cancel` drops the job future (`run_build_job`) at any `await`. It cancels the running build and the request that waits for it. The game leaves its working status first, then the processes stop, and then the work folder is cleaned and unlocked. Work that must reach its end runs in its own task with `RunningJob::hold()`. Run every build command through `execute_logged_command`, so that `ProcessTree` can stop all its processes. This works only on Linux: elsewhere, only the main process is stopped.
 - **Docker containers:** each server labels its build containers with the ID in `<DATA_DIR>/server.id` and removes the ones left over at startup, before any build resumes (`docker_containers.rs`). Never remove containers by name or image: other servers can share the same Docker.
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
 - **Work folder (`<WORK_DIR>/<game>/`, see `work_cleaner.rs`):** `repo/` and `cache/` (`RECOMPILERR_CACHE_DIR`) survive a job; `tmp/` (`RECOMPILERR_TMP_DIR`), `rom/` (temporary ROM copies), `staged-*` and anything else are deleted when it ends, however it ends, and on startup if the server stopped halfway. Folders from older versions that hold a compiler cache stay in place. Known game formats are also deleted from `repo/` and the caches unless git tracks them. Use or clean this folder only while holding its lock (`WorkLocks`), and never delete in it with other code. Builds control everything in it: do not create files there after a build has run, follow its links or run git with its configuration. Folders in `<WORK_DIR>` without a game in the database are not touched.
@@ -125,6 +132,7 @@ recompilerr-server/
 - **`recompilerr-saves/` portable standard:**
   - The OpenCode prompt requires redirecting game saves/settings to `<exe_dir>/recompilerr-saves/` (by patching the source code or through a lightweight `.exe` launcher built with `mingw-w64`).
   - `portable_packager.rs` **always excludes any `recompilerr-saves/` file or folder** when creating the `.zip` (streaming `std::io::copy` + `.large_file(true)`), guaranteeing that extracting an update on top never overwrites the user's saves.
+  - Read the output folder of a build (`staged-*`) only through `staged_files.rs`. A link is packaged as the content it leads to, and one that leads outside the folder fails the build. Links to missing files, loops, pipes and other special files are left out with a line in the job log.
 
 ### 4.4 Automatic Cover Art (`src/engine/cover/`)
 - Cascading download without API keys: **official Nintendo Europe** (preferring vertical `500×809` packshots, then official `500×500` art) → **Wikipedia REST API**.

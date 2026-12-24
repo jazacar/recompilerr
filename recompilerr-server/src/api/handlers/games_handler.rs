@@ -468,6 +468,34 @@ async fn requested_targets(
     Ok(Some(targets))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/games/{id}/cancel",
+    tag = "Games",
+    params(("id" = String, Path, description = "Game ID")),
+    responses(
+        (status = 200, description = "Build cancelled; the builds that exist stay available", body = Game),
+        (status = 404, description = "Game not found"),
+        (status = 409, description = "The game has no queued or running build"),
+        (status = 503, description = "Still cancelling; retry after the seconds in Retry-After")
+    )
+)]
+pub async fn cancel_game_build(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<Game>, ApiError> {
+    let cancelled = state
+        .scheduler
+        .cancel_build(&id)
+        .await
+        .map_err(ApiError::from_engine_error)?
+        .ok_or_else(|| {
+            ApiError::Conflict("the game has no queued or running build".to_string())
+        })?;
+    Ok(Json(cancelled))
+}
+
 fn detect_image_extension(
     file_name: &str,
     content_type: Option<&str>,

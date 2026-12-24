@@ -57,6 +57,9 @@ impl GameRepositoryImpl {
             .and_then(|s| serde_json::from_str::<BuildStrategy>(s).ok());
         let logs = serde_json::from_str::<Vec<JobLog>>(&logs_json).unwrap_or_default();
 
+        let status = GameStatus::from_storage_value(&status_raw);
+        let stalled_since: Option<String> = row.get("stalled_since");
+
         Game {
             id,
             console_id: ConsoleId::from_storage_value(&console_raw).unwrap_or(ConsoleId::Switch),
@@ -68,11 +71,12 @@ impl GameRepositoryImpl {
             rom_path: row.get("rom_path"),
             rom_file_name: row.get("rom_file_name"),
             rom_size_bytes: rom_size_i64.max(0) as u64,
-            status: GameStatus::from_storage_value(&status_raw),
+            status,
             progress: progress_i64.clamp(0, 100) as u8,
             progress_label: row.get("progress_label"),
             phase_index: phase_i64.clamp(0, 5) as u8,
             queue_position: queue_pos_opt.map(|q| q.max(0) as u32),
+            stalled_since: stalled_since.filter(|_| status == GameStatus::Recompiling),
             has_build: has_build_i64 != 0,
             latest_build_size_bytes: latest_size_i64.max(0) as u64,
             latest_build_at: row.get("latest_build_at"),
@@ -122,8 +126,8 @@ impl GameRepositoryImpl {
                 rom_size_bytes, status, progress, progress_label, phase_index, queue_position,
                 has_build, latest_build_size_bytes, latest_build_at, os_ready_json, repo_json,
                 update_summary, error_diagnosis, improvements_json, strategy_json, logs_json,
-                last_search_at, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_search_at, created_at, updated_at, stalled_since
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 console_id = excluded.console_id,
                 title = excluded.title,
@@ -149,7 +153,8 @@ impl GameRepositoryImpl {
                 strategy_json = excluded.strategy_json,
                 logs_json = excluded.logs_json,
                 last_search_at = excluded.last_search_at,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                stalled_since = excluded.stalled_since",
         )
         .bind(&game.id)
         .bind(game.console_id.as_str())
@@ -178,6 +183,7 @@ impl GameRepositoryImpl {
         .bind(&game.last_search_at)
         .bind(&game.created_at)
         .bind(&game.updated_at)
+        .bind(&game.stalled_since)
         .execute(conn)
         .await?;
         Ok(())
@@ -356,7 +362,8 @@ impl GameRepository for GameRepositoryImpl {
 
         sqlx::query(
             "UPDATE games
-             SET progress = ?, progress_label = ?, phase_index = ?, logs_json = ?, updated_at = ?
+             SET progress = ?, progress_label = ?, phase_index = ?, logs_json = ?, updated_at = ?,
+                 stalled_since = ?
              WHERE id = ?",
         )
         .bind(game.progress as i64)
@@ -364,6 +371,7 @@ impl GameRepository for GameRepositoryImpl {
         .bind(game.phase_index as i64)
         .bind(&logs_json)
         .bind(&game.updated_at)
+        .bind(&game.stalled_since)
         .bind(id)
         .execute(&mut *tx)
         .await?;

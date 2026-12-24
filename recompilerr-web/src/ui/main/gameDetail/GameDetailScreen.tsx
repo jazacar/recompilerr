@@ -94,6 +94,7 @@ export function GameDetailScreen() {
             onToggleLogsErrorsOnly={vm.toggleLogsErrorsOnly}
             onCopyLogs={vm.copyLogs}
             onRecompile={() => void vm.triggerRecompile()}
+            onCancelBuild={vm.openCancelBuildConfirm}
           />
         </div>
 
@@ -125,6 +126,15 @@ export function GameDetailScreen() {
             loading={vm.state.isDeleting}
             onCancel={vm.closeDeleteConfirm}
             onConfirm={() => void vm.confirmDelete()}
+          />
+          <ConfirmDialog
+            open={vm.state.cancelBuildConfirmOpen}
+            title={t('main_game_detail_cancel_build_confirm_title', { title: game.title })}
+            message={t('main_game_detail_cancel_build_confirm_desc')}
+            confirmLabel={t('main_game_detail_cancel_build')}
+            loading={vm.state.isCancellingBuild}
+            onCancel={vm.closeCancelBuildConfirm}
+            onConfirm={() => void vm.confirmCancelBuild()}
           />
         </>
       ) : null}

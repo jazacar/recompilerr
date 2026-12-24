@@ -9,6 +9,8 @@ use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::game::Game;
@@ -18,7 +20,9 @@ use crate::engine::ai::opencode_provider::OpenCodeProvider;
 use crate::engine::builder::docker_containers::{
     container_label, load_or_create_server_id, remove_leftover_containers,
 };
+use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, list_staged_files};
 use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
+use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
 
 #[derive(Debug, Clone)]
@@ -39,7 +43,11 @@ pub struct BuildRequest {
     pub target_os: TargetOs,
     pub cpu_cores: u32,
     pub simulate: bool,
+    /// Stops the build with all its processes.
+    pub cancel: CancellationToken,
 }
+
+const BUILD_CANCELLED: &str = "build cancelled";
 
 #[derive(Debug, Clone)]
 pub struct BuildProgress {
@@ -142,11 +150,7 @@ async fn run_simulated_pipeline(
         .work_dir
         .join(&req.game_id)
         .join(format!("staged-{}", req.target_os.as_str()));
-    if staged_dir.exists() {
-        let _ = std::fs::remove_dir_all(&staged_dir);
-    }
-    std::fs::create_dir_all(&staged_dir)
-        .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+    create_staged_dir(&staged_dir)?;
 
     let mut logs = Vec::new();
     let steps = [
@@ -190,7 +194,10 @@ async fn run_simulated_pipeline(
     ];
 
     for (pct, phase, label, msg) in steps {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::select! {
+            _ = req.cancel.cancelled() => return Err(BUILD_CANCELLED.to_string()),
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
         let entry = JobLog::now("info", msg);
         logs.push(entry.clone());
         let _ = progress_tx
@@ -334,8 +341,10 @@ async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
     normalize_git_url(&actual) == normalize_git_url(expected_url)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_logged_command(
     mut cmd: Command,
+    cancel: &CancellationToken,
     progress_tx: &mpsc::Sender<BuildProgress>,
     logs: &mut Vec<JobLog>,
     progress_pct: u8,
@@ -348,8 +357,10 @@ async fn execute_logged_command(
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
+    if cancel.is_cancelled() {
+        return Err(BUILD_CANCELLED.to_string());
+    }
+    let (mut child, tree) = ProcessTree::spawn(&mut cmd)
         .map_err(|e| format!("failed to spawn build process: {}", e))?;
 
     let stdout_pipe = child.stdout.take();
@@ -419,19 +430,28 @@ async fn execute_logged_command(
         collected
     });
 
-    let status = match timeout_secs {
-        Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), child.wait()).await {
-            Ok(Ok(st)) => st,
-            Ok(Err(e)) => return Err(format!("failed waiting for build process: {}", e)),
-            Err(_) => {
-                let _ = child.kill().await;
-                return Err(format!("build process timed out after {}s", secs));
-            }
-        },
-        None => child
-            .wait()
-            .await
-            .map_err(|e| format!("failed waiting for build process: {}", e))?,
+    let timeout = async {
+        match timeout_secs {
+            Some(secs) => tokio::time::sleep(Duration::from_secs(secs)).await,
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        result = child.wait() => {
+            Ok(result.map_err(|e| format!("failed waiting for build process: {}", e))?)
+        }
+        _ = cancel.cancelled() => Err(BUILD_CANCELLED.to_string()),
+        _ = timeout => {
+            Err(format!("build process timed out after {}s", timeout_secs.unwrap_or_default()))
+        }
+    };
+    let status = match result {
+        Ok(status) => status,
+        Err(reason) => {
+            tree.stop().await;
+            let _ = child.kill().await;
+            return Err(reason);
+        }
     };
 
     let out_logs = out_task.await.unwrap_or_default();
@@ -493,7 +513,8 @@ fn work_folders_prompt(staged_dir: &Path) -> String {
         "\n\nWORKING FILES (mandatory):\n\
          - Put EVERYTHING extracted or decrypted from the ROM (NSP/NCA, exefs, romfs, assets) and any copy of the keys in `$RECOMPILERR_TMP_DIR` ({}). Never put it in the repository, `/tmp` or any other folder. It is deleted when the build ends.\n\
          - Put downloaded tools and reusable object files that live outside the repository in `$RECOMPILERR_CACHE_DIR` ({}). It is kept for the next build, so never put game data there.\n\
-         - Any other folder you create outside the repository is deleted.",
+         - Any other folder you create outside the repository is deleted.\n\
+         - Links in `$RECOMPILERR_OUT_DIR` must be relative and lead to files of that same folder. Copy any other file instead of linking it, or the build fails.",
         tmp.display(),
         cache.display()
     )
@@ -554,95 +575,69 @@ fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
     })
 }
 
-fn is_valid_elf64_x86_64(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if meta.len() < 4096 {
-        return false;
-    }
+fn is_valid_windows_exe(mut file: File) -> bool {
+    let mut magic = [0u8; 2];
+    file.metadata().is_ok_and(|meta| meta.len() >= 1024)
+        && file.read_exact(&mut magic).is_ok()
+        && &magic == b"MZ"
+}
+
+fn is_valid_elf64_x86_64(mut file: File) -> bool {
     let mut hdr = [0u8; 20];
-    let Ok(mut f) = File::open(path) else {
-        return false;
-    };
-    if f.read_exact(&mut hdr).is_err() {
+    if !file.metadata().is_ok_and(|meta| meta.len() >= 4096) || file.read_exact(&mut hdr).is_err() {
         return false;
     }
     // ELF magic (\x7fELF), EI_CLASS == 2 (64-bit), e_machine == 0x003E (x86_64, little-endian)
     &hdr[0..4] == b"\x7fELF" && hdr[4] == 2 && hdr[18] == 0x3e && hdr[19] == 0x00
 }
 
-fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> Result<usize, String> {
+pub fn verify_staged_portable_output(staged_dir: &Path, target_os: TargetOs) -> Result<usize, String> {
     if !staged_dir.exists() {
         return Err("Portable output directory ($RECOMPILERR_OUT_DIR) does not exist.".to_string());
     }
 
-    let mut file_count = 0usize;
+    let staged = list_staged_files(staged_dir)?;
+    let file_count = staged.files.len();
+    let with_skipped = |error: String| match describe_skipped(&staged.skipped) {
+        Some(note) => format!("{} {}", error, note),
+        None => error,
+    };
     let mut found_valid_windows_exe = false;
     let mut found_valid_linux_elf = false;
-    let mut stack = vec![staged_dir.to_path_buf()];
 
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.is_file() {
-                file_count += 1;
-                if target_os == TargetOs::Windows {
-                    let is_exe = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("exe"))
-                        .unwrap_or(false);
-                    if is_exe {
-                        if let Ok(meta) = std::fs::metadata(&p) {
-                            if meta.len() >= 1024 {
-                                let mut buf = [0u8; 2];
-                                if let Ok(mut f) = File::open(&p) {
-                                    if f.read_exact(&mut buf).is_ok() && &buf == b"MZ" {
-                                        found_valid_windows_exe = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if target_os.is_linux_based() {
-                    let is_shared_lib = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| n.ends_with(".so") || n.contains(".so."))
-                        .unwrap_or(false);
-                    if !is_shared_lib && is_valid_elf64_x86_64(&p) {
-                        found_valid_linux_elf = true;
-                    }
-                }
+    for file in &staged.files {
+        let name = file.name.rsplit('/').next().unwrap_or_default();
+        if target_os == TargetOs::Windows {
+            if name.to_ascii_lowercase().ends_with(".exe") && is_valid_windows_exe(file.open()?) {
+                found_valid_windows_exe = true;
+            }
+        } else if target_os.is_linux_based() {
+            let is_shared_lib = name.ends_with(".so") || name.contains(".so.");
+            if !is_shared_lib && is_valid_elf64_x86_64(file.open()?) {
+                found_valid_linux_elf = true;
             }
         }
     }
 
     if file_count == 0 {
-        return Err(
+        return Err(with_skipped(
             "The build finished without creating any files in the portable output folder ($RECOMPILERR_OUT_DIR)."
                 .to_string(),
-        );
+        ));
     }
 
     if target_os == TargetOs::Windows && !found_valid_windows_exe {
-        return Err(
+        return Err(with_skipped(
             "No valid Windows PE executable (.exe) was created in the portable output. The project may require a native Windows environment, or the dump may not match the supported version."
                 .to_string(),
-        );
+        ));
     }
 
     if target_os.is_linux_based() && !found_valid_linux_elf {
-        return Err(format!(
+        return Err(with_skipped(format!(
             "No valid x86_64 ELF binary for {} was created in the portable output. The project may be Windows-only, or a dependency may be missing.",
             target_os.display_name()
-        ));
+        )));
     }
 
     Ok(file_count)
@@ -823,11 +818,7 @@ impl BuildRunner for LocalSubprocessRunner {
         let job_dir = req.work_dir.join(&req.game_id);
         let repo_dir = job_dir.join("repo");
         let staged_dir = job_dir.join(format!("staged-{}", req.target_os.as_str()));
-        if staged_dir.exists() {
-            let _ = std::fs::remove_dir_all(&staged_dir);
-        }
-        std::fs::create_dir_all(&staged_dir)
-            .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+        create_staged_dir(&staged_dir)?;
 
         let mut logs = Vec::new();
         let init_log = JobLog::now(
@@ -877,6 +868,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 ]);
                 let fetched = execute_logged_command(
                     fetch_cmd,
+                    &req.cancel,
                     &progress_tx,
                     &mut logs,
                     27,
@@ -898,6 +890,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         reset_cmd,
+                        &req.cancel,
                         &progress_tx,
                         &mut logs,
                         29,
@@ -913,6 +906,9 @@ impl BuildRunner for LocalSubprocessRunner {
             } else {
                 false
             };
+            if req.cancel.is_cancelled() {
+                return Err(BUILD_CANCELLED.to_string()); // keep the incremental cache
+            }
 
             if !reused_repo {
                 let _ = progress_tx
@@ -943,6 +939,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 ]);
                 if execute_logged_command(
                     git_cmd,
+                    &req.cancel,
                     &progress_tx,
                     &mut logs,
                     28,
@@ -965,6 +962,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         plain_clone,
+                        &req.cancel,
                         &progress_tx,
                         &mut logs,
                         30,
@@ -1040,6 +1038,7 @@ impl BuildRunner for LocalSubprocessRunner {
 
                 match execute_logged_command(
                     cmd,
+                    &req.cancel,
                     &progress_tx,
                     &mut logs,
                     65,
@@ -1113,6 +1112,7 @@ impl BuildRunner for LocalSubprocessRunner {
 
             execute_logged_command(
                 cmd,
+                &req.cancel,
                 &progress_tx,
                 &mut logs,
                 70,
@@ -1188,11 +1188,7 @@ impl BuildRunner for DockerRunner {
         let job_dir = req.work_dir.join(&req.game_id);
         let staged_sub = format!("staged-{}", req.target_os.as_str());
         let staged_dir = job_dir.join(&staged_sub);
-        if staged_dir.exists() {
-            let _ = std::fs::remove_dir_all(&staged_dir);
-        }
-        std::fs::create_dir_all(&staged_dir)
-            .map_err(|e| format!("failed to create staged dir {:?}: {}", staged_dir, e))?;
+        create_staged_dir(&staged_dir)?;
 
         let build_command = req
             .strategy
@@ -1213,10 +1209,13 @@ impl BuildRunner for DockerRunner {
         )];
 
         let cores = req.cpu_cores.max(1);
+        let container = format!("recompilerr-build-{}", Uuid::new_v4().simple());
         let mut cmd = Command::new("docker");
         cmd.args([
             "run",
             "--rm",
+            "--name",
+            &container,
             "--label",
             &self.server_id.as_deref().map_or("recompilerr.server".to_string(), container_label),
             "--cpus",
@@ -1245,8 +1244,9 @@ impl BuildRunner for DockerRunner {
             &build_command,
         ]);
 
-        execute_logged_command(
+        let result = execute_logged_command(
             cmd,
+            &req.cancel,
             &progress_tx,
             &mut logs,
             65,
@@ -1254,7 +1254,15 @@ impl BuildRunner for DockerRunner {
             "Building in container...",
             configured_build_timeout(),
         )
-        .await?;
+        .await;
+        if result.is_err() {
+            // Stopping the docker client does not always stop its container
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &container])
+                .output()
+                .await;
+        }
+        result?;
 
         verify_staged_portable_output(&staged_dir, req.target_os)?;
 

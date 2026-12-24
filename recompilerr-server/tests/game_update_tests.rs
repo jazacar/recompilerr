@@ -182,6 +182,34 @@ async fn a_job_adds_its_lines_to_those_of_others() {
     }
 }
 
+#[tokio::test]
+async fn a_job_clears_the_warning_about_a_stalled_build() {
+    let tmp = TempDir::new().unwrap();
+    for repo in both_repositories(&tmp).await {
+        let stalled = repo
+            .update(GAME_ID, &mut |game| {
+                game.status = GameStatus::Recompiling;
+                game.stalled_since = Some("2026-01-01T00:00:00Z".to_string());
+                true
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let read = repo.find_by_id(GAME_ID).await.unwrap().unwrap();
+        assert_eq!(read.stalled_since, stalled.stalled_since);
+        let mut job = JobGame::new(stalled);
+        job.stalled_since = None;
+        repo.update(GAME_ID, &mut |stored| {
+            job.apply_to(stored);
+            true
+        })
+        .await
+        .unwrap();
+        let read = repo.find_by_id(GAME_ID).await.unwrap().unwrap();
+        assert_eq!((read.status, read.stalled_since), (GameStatus::Recompiling, None));
+    }
+}
+
 #[test]
 fn a_job_keeps_only_the_newest_lines() {
     let mut stored = sample_game(GAME_ID);

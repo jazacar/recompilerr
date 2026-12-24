@@ -17,6 +17,8 @@ export interface Game {
   progress_label?: string | null;
   queue_position?: number | null;
   phase_index: number;
+  /** Time of the last build output, while a running build stays silent for too long */
+  stalled_since?: string | null;
   updated_at: string;
   latest_build_at?: string | null;
   latest_build_size_bytes?: number;
