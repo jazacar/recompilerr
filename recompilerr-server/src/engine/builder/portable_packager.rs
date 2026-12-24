@@ -189,7 +189,7 @@ fn write_dir_recursive<'a>(
     zip: &mut ZipWriter<File>,
     root: &Path,
     current: &Path,
-    options: FileOptions<'a, ()>,
+    options: FileOptions<'a, 'a, ()>,
 ) -> Result<bool, String> {
     let mut wrote_any = false;
     let entries = std::fs::read_dir(current)
@@ -250,8 +250,8 @@ fn is_elf_or_script(path: &Path) -> bool {
 
 fn resolve_entry_permissions<'a>(
     path: &Path,
-    base: FileOptions<'a, ()>,
-) -> FileOptions<'a, ()> {
+    base: FileOptions<'a, 'a, ()>,
+) -> FileOptions<'a, 'a, ()> {
     #[cfg(unix)]
     {
         if let Ok(meta) = std::fs::metadata(path) {

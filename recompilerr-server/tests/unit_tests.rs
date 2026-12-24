@@ -1,9 +1,10 @@
 mod fakes;
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::Arc;
 
 use chrono::{Utc, Weekday};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::blackout_window::BlackoutWindow;
@@ -40,6 +41,7 @@ use recompilerr_server::engine::cover::cover_fetcher::{
 use recompilerr_server::engine::scheduler::recomp_scheduler::is_in_blackout_at;
 use recompilerr_server::util::crypto::{
     hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt, verify_jwt, verify_password,
+    JwtClaims,
 };
 use recompilerr_server::util::zip_crypto::{
     decrypt_zip_to_plain_streaming, encrypt_zip_aes256_streaming, inspect_zip_archive,
@@ -538,7 +540,7 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
     let zip_file = std::fs::File::open(&pkg.file_path).unwrap();
     let mut archive = zip::ZipArchive::new(zip_file).unwrap();
     let names: Vec<String> = (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .map(|i| archive.by_index(i).unwrap().name().unwrap().to_string())
         .collect();
     assert!(names.iter().any(|n| n == "game.exe"));
     assert!(!names.iter().any(|n| n.contains("recompilerr-saves")));
@@ -794,11 +796,310 @@ async fn test_multi_os_windows_linux_steamdeck_pipeline_and_per_os_retention() {
     let mut found_exec_launcher = false;
     for i in 0..deck_archive.len() {
         let entry = deck_archive.by_index(i).unwrap();
-        if entry.name().ends_with("-SteamDeck.sh") {
+        if entry.name().unwrap().ends_with("-SteamDeck.sh") {
             let mode = entry.unix_mode().unwrap_or(0);
             assert_ne!(mode & 0o111, 0, "Steam Deck launcher must be executable (+x)");
             found_exec_launcher = true;
         }
     }
     assert!(found_exec_launcher, "Expected -SteamDeck.sh launcher in portable zip");
+}
+
+const JWT_TEST_SECRET: &str = "super-secret-key";
+
+/// HS256 token issued by jsonwebtoken 9.3.1 (server <= 0.0.9) with `JWT_TEST_SECRET`, exp = 2100-01-01.
+const LEGACY_JWT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NjUzNDQwMCwicm9sZSI6IkFETUlOIiwic3ViIjoidS0xIiwidXNlcm5hbWUiOiJhZG1pbiJ9.4ozCMsyHaYEwBaoWtsoJPobP7tJcjaYi_5dsSeBr_hk";
+
+/// Small encrypted archives, each with `content` in `game/main.nso`, written by zip 2.6.1
+/// (server <= 0.0.9, AES-256) and by Info-ZIP (`zip -P`, ZipCrypto).
+#[derive(serde::Deserialize)]
+struct EncryptedZipFixtures {
+    password: String,
+    content: String,
+    aes256_zip_2_6_1_hex: String,
+    zipcrypto_info_zip_hex: String,
+}
+
+fn load_encrypted_zip_fixtures() -> EncryptedZipFixtures {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/encrypted_zips.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn random_password() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn jwt_test_claims(exp_offset_secs: i64) -> JwtClaims {
+    let now = Utc::now().timestamp();
+    JwtClaims {
+        sub: "u-1".to_string(),
+        username: "admin".to_string(),
+        role: UserRole::Admin,
+        iat: (now - 7200) as usize,
+        exp: (now + exp_offset_secs) as usize,
+    }
+}
+
+fn encode_test_jwt(alg: Algorithm, claims: &JwtClaims, secret: &str) -> String {
+    encode(
+        &Header::new(alg),
+        claims,
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .unwrap()
+}
+
+fn read_zip_entry(zip_path: &std::path::Path, name: &str, password: Option<&str>) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip_path).unwrap()).unwrap();
+    let mut out = Vec::new();
+    match password {
+        Some(pw) => archive
+            .by_name_decrypt(name, pw.as_bytes())
+            .unwrap()
+            .read_to_end(&mut out),
+        None => archive.by_name(name).unwrap().read_to_end(&mut out),
+    }
+    .unwrap();
+    out
+}
+
+#[test]
+fn test_jwt_accepts_valid_and_legacy_tokens() {
+    let token = encode_test_jwt(Algorithm::HS256, &jwt_test_claims(3600), JWT_TEST_SECRET);
+    assert_eq!(verify_jwt(&token, JWT_TEST_SECRET).unwrap().sub, "u-1");
+
+    // Sessions issued before the jsonwebtoken 10 upgrade must stay valid.
+    let legacy = verify_jwt(LEGACY_JWT, JWT_TEST_SECRET).unwrap();
+    assert_eq!(legacy.sub, "u-1");
+    assert_eq!(legacy.username, "admin");
+    assert_eq!(legacy.role, UserRole::Admin);
+    assert_eq!(legacy.exp, 4_102_444_800);
+}
+
+#[test]
+fn test_jwt_rejects_expired_wrong_signature_and_other_algorithms() {
+    let expired = encode_test_jwt(Algorithm::HS256, &jwt_test_claims(-3600), JWT_TEST_SECRET);
+    assert!(verify_jwt(&expired, JWT_TEST_SECRET)
+        .unwrap_err()
+        .contains("ExpiredSignature"));
+
+    let claims = jwt_test_claims(3600);
+    let foreign = encode_test_jwt(Algorithm::HS256, &claims, "another-secret");
+    assert!(verify_jwt(&foreign, JWT_TEST_SECRET)
+        .unwrap_err()
+        .contains("InvalidSignature"));
+
+    // Same secret, but only HS256 is accepted.
+    for alg in [Algorithm::HS384, Algorithm::HS512] {
+        let other_alg = encode_test_jwt(alg, &claims, JWT_TEST_SECRET);
+        assert!(verify_jwt(&other_alg, JWT_TEST_SECRET)
+            .unwrap_err()
+            .contains("InvalidAlgorithm"));
+    }
+
+    // Unsigned token: {"typ":"JWT","alg":"none"} with an otherwise valid payload.
+    let payload = LEGACY_JWT.split('.').nth(1).unwrap();
+    let unsigned = format!("eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.{}.", payload);
+    assert!(verify_jwt(&unsigned, JWT_TEST_SECRET).is_err());
+
+    // A token without `exp` must never be accepted.
+    let without_exp = encode(
+        &Header::default(),
+        &serde_json::json!({ "sub": "u-1", "username": "admin", "role": "ADMIN", "iat": 0 }),
+        &EncodingKey::from_secret(JWT_TEST_SECRET.as_bytes()),
+    )
+    .unwrap();
+    assert!(verify_jwt(&without_exp, JWT_TEST_SECRET).is_err());
+}
+
+#[test]
+fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
+    let tmp = TempDir::new().unwrap();
+    let password = random_password();
+    let new_password = random_password();
+    // Larger than any internal copy buffer so the streaming path is exercised.
+    let big: Vec<u8> = (0..300_000u32).flat_map(|n| n.to_le_bytes()).collect();
+    let plain = tmp.path().join("plain.zip");
+    {
+        let mut zw = ZipWriter::new(std::fs::File::create(&plain).unwrap());
+        let opts = SimpleFileOptions::default();
+        zw.add_directory("romfs/", opts).unwrap();
+        zw.start_file("romfs/data.bin", opts).unwrap();
+        zw.write_all(&big).unwrap();
+        zw.start_file("romfs/empty.bin", opts).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let encrypted = tmp.path().join("encrypted.zip");
+    encrypt_zip_aes256_streaming(&plain, &encrypted, None, &password).unwrap();
+    let bytes = std::fs::read(&encrypted).unwrap();
+    // Central directory entries carry the WinZip AES extra field: vendor "AE", strength 3 = AES-256.
+    assert!(bytes.windows(3).any(|w| w == b"AE\x03"));
+    assert_eq!(
+        read_zip_entry(&encrypted, "romfs/data.bin", Some(&password)),
+        big
+    );
+    {
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(&encrypted).unwrap()).unwrap();
+        let entry = archive
+            .by_name_decrypt("romfs/data.bin", password.as_bytes())
+            .unwrap();
+        assert!(entry.encrypted());
+        assert_eq!(entry.compression(), zip::CompressionMethod::Deflated);
+    }
+
+    let decrypted = tmp.path().join("decrypted.zip");
+    decrypt_zip_to_plain_streaming(&encrypted, &decrypted, &password).unwrap();
+    assert!(!is_zip_encrypted(&decrypted).unwrap());
+    assert_eq!(read_zip_entry(&decrypted, "romfs/data.bin", None), big);
+    assert_eq!(
+        inspect_zip_archive(&decrypted, None).unwrap().entry_names,
+        vec!["romfs/", "romfs/data.bin", "romfs/empty.bin"]
+    );
+
+    // Wrong password: decrypting and re-encrypting must both fail.
+    let out = tmp.path().join("must-not-be-valid.zip");
+    assert!(decrypt_zip_to_plain_streaming(&encrypted, &out, &new_password)
+        .unwrap_err()
+        .contains("Incorrect ZIP password"));
+    assert!(
+        encrypt_zip_aes256_streaming(&encrypted, &out, Some("WrongPass"), &new_password)
+            .unwrap_err()
+            .contains("Incorrect ZIP password")
+    );
+
+    // Re-encrypting with a new password must retire the old one.
+    let rotated = tmp.path().join("rotated.zip");
+    encrypt_zip_aes256_streaming(
+        &encrypted,
+        &rotated,
+        Some(&password),
+        &new_password,
+    )
+    .unwrap();
+    assert!(inspect_zip_archive(&rotated, Some(&password)).is_err());
+    assert_eq!(
+        read_zip_entry(&rotated, "romfs/data.bin", Some(&new_password)),
+        big
+    );
+}
+
+#[test]
+fn test_zip_reads_legacy_aes256_and_zipcrypto_archives() {
+    let fixtures = load_encrypted_zip_fixtures();
+    let tmp = TempDir::new().unwrap();
+    for (label, fixture) in [
+        ("aes256", &fixtures.aes256_zip_2_6_1_hex),
+        ("zipcrypto", &fixtures.zipcrypto_info_zip_hex),
+    ] {
+        let src = tmp.path().join(format!("{}.zip", label));
+        std::fs::write(&src, hex::decode(fixture).unwrap()).unwrap();
+
+        assert!(is_zip_encrypted(&src).unwrap(), "{}", label);
+        let missing = inspect_zip_archive(&src, None).unwrap_err();
+        assert!(missing.contains("password-protected"), "{}: {}", label, missing);
+        assert!(inspect_zip_archive(&src, Some("WrongPass")).is_err(), "{}", label);
+        let summary = inspect_zip_archive(&src, Some(&fixtures.password)).unwrap();
+        assert_eq!(summary.entry_names, vec!["game/main.nso"], "{}", label);
+
+        let dst = tmp.path().join(format!("{}-plain.zip", label));
+        decrypt_zip_to_plain_streaming(&src, &dst, &fixtures.password).unwrap();
+        assert_eq!(
+            read_zip_entry(&dst, "game/main.nso", None),
+            fixtures.content.as_bytes(),
+            "{}",
+            label
+        );
+    }
+}
+
+#[test]
+fn test_zip_rejects_tampered_aes256_data() {
+    let fixtures = load_encrypted_zip_fixtures();
+    let tmp = TempDir::new().unwrap();
+    let mut bytes = hex::decode(&fixtures.aes256_zip_2_6_1_hex).unwrap();
+    // Local header (30) + name (13) + extra (31) + salt (16) + password verifier (2) = first data byte.
+    bytes[92] ^= 0xff;
+    let src = tmp.path().join("tampered.zip");
+    std::fs::write(&src, bytes).unwrap();
+    assert!(
+        decrypt_zip_to_plain_streaming(&src, &tmp.path().join("out.zip"), &fixtures.password)
+            .is_err()
+    );
+}
+
+#[test]
+fn test_zip_accepts_entry_names_with_invalid_utf8() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("odd-name.zip");
+    {
+        let mut zw = ZipWriter::new(std::fs::File::create(&src).unwrap());
+        // The non-ASCII name sets the UTF-8 flag; its two bytes are corrupted below.
+        zw.start_file("a\u{e9}.bin", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"DATA").unwrap();
+        zw.finish().unwrap();
+    }
+    let mut bytes = std::fs::read(&src).unwrap();
+    for i in 0..bytes.len() - 1 {
+        if bytes[i..i + 2] == [0xc3, 0xa9] {
+            bytes[i + 1] = 0xff;
+        }
+    }
+    std::fs::write(&src, bytes).unwrap();
+
+    let summary = inspect_zip_archive(&src, None).unwrap();
+    assert_eq!(summary.entry_count, 1);
+    // Falls back to CP437, the original ZIP name encoding.
+    assert_eq!(summary.entry_names, vec!["a\u{251c}\u{a0}.bin"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_encrypted_portable_package_keeps_exec_bits_zip64_and_excludes_saves() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let password = random_password();
+    let staged = tmp.path().join("staged");
+    std::fs::create_dir_all(staged.join("recompilerr-saves")).unwrap();
+    std::fs::write(staged.join("recompilerr-saves/slot0.sav"), b"DO-NOT-PACK").unwrap();
+    std::fs::write(staged.join("run.sh"), b"#!/bin/sh\n").unwrap();
+    std::fs::write(staged.join("data.bin"), b"DATA").unwrap();
+    std::fs::set_permissions(
+        staged.join("data.bin"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+
+    let pkg = package_portable_zip(
+        "game",
+        "Game",
+        "0100152000022000",
+        "v1.0.0",
+        "abc1234",
+        TargetOs::Linux,
+        Some(&staged),
+        &tmp.path().join("builds"),
+        false,
+        Some(&password),
+    )
+    .unwrap();
+
+    // large_file(true): the first local header stores its sizes in the ZIP64 extra field.
+    let bytes = std::fs::read(&pkg.file_path).unwrap();
+    assert_eq!(&bytes[18..26], &[0xff; 8]);
+
+    let mut archive =
+        zip::ZipArchive::new(std::fs::File::open(&pkg.file_path).unwrap()).unwrap();
+    assert_eq!(archive.len(), 2);
+    for (name, mode) in [("run.sh", 0o755), ("data.bin", 0o644)] {
+        let entry = archive
+            .by_name_decrypt(name, password.as_bytes())
+            .unwrap();
+        assert!(entry.encrypted());
+        assert_eq!(entry.unix_mode().unwrap() & 0o777, mode, "{}", name);
+    }
+    assert!(inspect_zip_archive(&pkg.file_path, Some("WrongPass")).is_err());
 }

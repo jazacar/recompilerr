@@ -22,6 +22,8 @@ use crate::engine::builder::portable_packager::package_portable_zip;
 use crate::util::app_logger;
 use crate::util::crypto::hash_password;
 
+const MIN_DEMO_PASSWORD_LEN: usize = 6;
+
 fn locate_design_covers_dir() -> Option<PathBuf> {
     // Check env override and relative paths (both NFC and NFD Unicode forms)
     let candidates = [
@@ -71,6 +73,19 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
         return Ok(());
     }
 
+    // Demo accounts include an administrator, so their password must never be a published default.
+    let demo_password = state
+        .config
+        .demo_password
+        .as_deref()
+        .filter(|p| p.len() >= MIN_DEMO_PASSWORD_LEN)
+        .ok_or_else(|| {
+            format!(
+                "RECOMPILERR_DEMO_SEED requires RECOMPILERR_DEMO_PASSWORD (at least {} characters)",
+                MIN_DEMO_PASSWORD_LEN
+            )
+        })?;
+
     app_logger::info(
         "maybe_seed_demo_data",
         "seeding demo users, settings, console keys, and 10 Nintendo Switch games",
@@ -82,7 +97,6 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             "u-admin",
             "admin",
             "Carlos Méndez",
-            "Recompilerr2026!",
             UserRole::Admin,
             true,
             Some((now - Duration::hours(1)).to_rfc3339()),
@@ -91,7 +105,6 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             "u-elena",
             "elena",
             "Elena Ruiz",
-            "Elena2026!",
             UserRole::User,
             true,
             Some((now - Duration::hours(14)).to_rfc3339()),
@@ -100,7 +113,6 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             "u-marcos",
             "marcos",
             "Marcos Vega",
-            "Marcos2026!",
             UserRole::User,
             true,
             Some((now - Duration::days(3)).to_rfc3339()),
@@ -109,14 +121,13 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             "u-guest",
             "salon",
             "Living Room PC",
-            "Salon2026!",
             UserRole::User,
             false,
             Some((now - Duration::days(14)).to_rfc3339()),
         ),
     ];
 
-    for (id, username, display_name, password, role, active, last_login_at) in seed_users {
+    for (id, username, display_name, role, active, last_login_at) in seed_users {
         let user = User {
             id: id.to_string(),
             username: username.to_string(),
@@ -124,7 +135,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             initials: User::compute_initials(display_name, username),
             role,
             active,
-            password_hash: hash_password(password)?,
+            password_hash: hash_password(demo_password)?,
             last_login_at,
             created_at: (now - Duration::days(30)).to_rfc3339(),
         };

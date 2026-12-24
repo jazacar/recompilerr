@@ -28,13 +28,14 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Default OpenCode CLI model for discovery, build orchestration, and diagnostics |
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | Fast simulated discovery/build producing genuine portable `.zip` packages |
-| `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty |
+| `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
+| `RECOMPILERR_DEMO_PASSWORD` | — | Password for the seeded demo accounts, including `admin` (at least 6 characters) |
 
 ## Quick Start
 
 ```bash
 # Run locally with demo catalog & simulated pipeline
-RECOMPILERR_DEMO_SEED=true RECOMPILERR_SIMULATE_PIPELINE=true cargo run
+RECOMPILERR_DEMO_SEED=true RECOMPILERR_DEMO_PASSWORD='choose-a-password' RECOMPILERR_SIMULATE_PIPELINE=true cargo run
 
 # Run full unit + HTTP integration test suite
 cargo test

@@ -1,3 +1,8 @@
+[0.0.10]
+> Security: updated `zip` to 9.x, `jsonwebtoken` to 10.x (AWS-LC backend) and `sqlx` to 0.9, which also drops the unused `rsa` crate from `Cargo.lock`. Existing sessions, databases and encrypted `.zip` files keep working
+> Security: `RECOMPILERR_DEMO_SEED` no longer creates accounts with built-in passwords; it now requires `RECOMPILERR_DEMO_PASSWORD`
+> Added regression tests for AES-256 and ZipCrypto archives and for JWT validation
+
 [0.0.9]
 > Security: build processes, which run third-party code, no longer receive the GitHub token or inherit `GITHUB_TOKEN` or `RECOMPILERR_JWT_SECRET` from the server
 > Removed Tinfoil as a cover art source; Nintendo Europe and Wikipedia remain

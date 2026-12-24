@@ -17,6 +17,7 @@ pub struct ServerConfig {
     pub opencode_model: String,
     pub simulate_pipeline: bool,
     pub demo_seed: bool,
+    pub demo_password: Option<String>,
 }
 
 impl ServerConfig {
@@ -69,6 +70,9 @@ impl ServerConfig {
 
         let simulate_pipeline = parse_env_bool("RECOMPILERR_SIMULATE_PIPELINE", false);
         let demo_seed = parse_env_bool("RECOMPILERR_DEMO_SEED", false);
+        let demo_password = std::env::var("RECOMPILERR_DEMO_PASSWORD")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
 
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("failed to create data_dir {:?}: {}", data_dir, e))?;
@@ -88,6 +92,7 @@ impl ServerConfig {
             opencode_model,
             simulate_pipeline,
             demo_seed,
+            demo_password,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)
@@ -113,6 +118,7 @@ impl ServerConfig {
             opencode_model: "opencode/big-pickle".to_string(),
             simulate_pipeline,
             demo_seed: false,
+            demo_password: None,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)

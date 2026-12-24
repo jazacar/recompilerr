@@ -687,7 +687,17 @@ async fn test_chunked_upload_cover_recompile_redaction_download_and_delete() {
 #[tokio::test]
 async fn test_demo_seed_produces_all_statuses_and_valid_zip_downloads() {
     let tmp = TempDir::new().unwrap();
-    let cfg = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    let mut cfg = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+
+    // Without an explicit password the seed must fail and leave no accounts behind
+    let unset = AppState::from_config(cfg.clone()).await.unwrap();
+    let err = maybe_seed_demo_data(&unset).await.unwrap_err();
+    assert!(err.contains("RECOMPILERR_DEMO_PASSWORD"));
+    assert_eq!(unset.user_repo.count().await.unwrap(), 0);
+    drop(unset);
+
+    let demo_password = uuid::Uuid::new_v4().to_string();
+    cfg.demo_password = Some(demo_password.clone());
     let state = AppState::from_config(cfg).await.unwrap();
     maybe_seed_demo_data(&state).await.unwrap();
     let app = build_router(state);
@@ -698,7 +708,7 @@ async fn test_demo_seed_produces_all_statuses_and_valid_zip_downloads() {
         Method::POST,
         "/api/v1/auth/login",
         None,
-        Some(json!({ "username": "admin", "password": "Recompilerr2026!" })),
+        Some(json!({ "username": "admin", "password": demo_password })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -709,7 +719,7 @@ async fn test_demo_seed_produces_all_statuses_and_valid_zip_downloads() {
         Method::POST,
         "/api/v1/auth/login",
         None,
-        Some(json!({ "username": "elena", "password": "Elena2026!" })),
+        Some(json!({ "username": "elena", "password": demo_password })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
