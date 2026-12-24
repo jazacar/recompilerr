@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use recompilerr_server::data::model::build_progress_update::BuildProgressUpdate;
@@ -9,6 +9,7 @@ use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::repo_error::RepoError;
+use tokio::sync::Semaphore;
 
 #[derive(Default)]
 pub struct FakeGameRepository {
@@ -21,12 +22,20 @@ pub struct FakeGameRepository {
     pub busy_final_saves: AtomicUsize,
     /// Makes every `find_by_id` fail as with a locked database
     pub reads_busy: AtomicBool,
+    failing_upserts: Mutex<u32>,
+    /// When set, saving a game as `searching` waits for one permit
+    pub searching_gate: Mutex<Option<Arc<Semaphore>>>,
 }
 
 #[allow(dead_code)]
 impl FakeGameRepository {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The next `count` calls to `upsert` fail, like a locked database.
+    pub fn fail_next_upserts(&self, count: u32) {
+        *self.failing_upserts.lock().unwrap() = count;
     }
 }
 
@@ -99,6 +108,17 @@ impl GameRepository for FakeGameRepository {
                 .is_ok()
         {
             return Err(RepoError::Busy("database is locked".to_string()));
+        }
+        let gate = self.searching_gate.lock().unwrap().clone();
+        if let (Some(gate), GameStatus::Searching) = (gate, game.status) {
+            gate.acquire().await.unwrap().forget();
+        }
+        {
+            let mut failing = self.failing_upserts.lock().unwrap();
+            if *failing > 0 {
+                *failing -= 1;
+                return Err(RepoError::Database("database is locked".to_string()));
+            }
         }
         self.games
             .lock()

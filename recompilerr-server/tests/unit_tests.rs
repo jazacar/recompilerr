@@ -12,7 +12,7 @@ use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::console_id::ConsoleId;
-use recompilerr_server::data::model::game::Game;
+use recompilerr_server::data::model::game::{is_same_commit, Game};
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
@@ -1196,4 +1196,14 @@ fn test_base_title_id_mapping() {
     ] {
         assert_eq!(SwitchAdapter::base_title_id(id).as_deref(), base, "{}", id);
     }
+}
+
+#[test]
+fn same_commit_accepts_short_hashes() {
+    assert!(is_same_commit("abc1234", "abc1234"));
+    assert!(is_same_commit("abc1234", "abc1234def5678"));
+    assert!(is_same_commit("abc1234def5678", "abc1234"));
+    assert!(is_same_commit("abc1234", ""));
+    assert!(!is_same_commit("abc1234", "abc1235"));
+    assert!(!is_same_commit("abc", "abc1234"));
 }
