@@ -51,7 +51,7 @@ Levanta el servidor y la interfaz web (`recompilerr-web`) conectados entre sí:
 ```yaml
 services:
   recompilerr-server:
-    image: ghcr.io/jonsal3/recompilerr/server:latest
+    image: ghcr.io/jazacar/recompilerr/server:latest
     container_name: recompilerr-server
     restart: unless-stopped
     volumes:
@@ -70,7 +70,7 @@ services:
       - RECOMPILERR_WORK_DIR=/data/work
 
   recompilerr-web:
-    image: ghcr.io/jonsal3/recompilerr/web:latest
+    image: ghcr.io/jazacar/recompilerr/web:latest
     container_name: recompilerr-web
     restart: unless-stopped
     depends_on:
@@ -112,7 +112,7 @@ docker run -d \
 
 ### Publicación automática en GitHub Container Registry (GHCR)
 
-Cada vez que subas un tag `server-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Actions ejecuta `cargo clippy` + `cargo test` y publica automáticamente `ghcr.io/jonsal3/recompilerr/server:X.Y.Z` y `:latest` (`linux/amd64`):
+Cada vez que subas un tag `server-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Actions ejecuta `cargo clippy` + `cargo test` y publica automáticamente `ghcr.io/jazacar/recompilerr/server:X.Y.Z` y `:latest` (`linux/amd64`):
 
 ```bash
 git tag server-v0.0.9 && git push origin server-v0.0.9

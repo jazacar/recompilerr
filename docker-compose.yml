@@ -1,6 +1,6 @@
 services:
   recompilerr-server:
-    image: ghcr.io/jonsal3/recompilerr/server:latest
+    image: ghcr.io/jazacar/recompilerr/server:latest
     container_name: recompilerr-server
     restart: unless-stopped
     volumes:
@@ -19,7 +19,7 @@ services:
       - RECOMPILERR_WORK_DIR=/data/work
 
   recompilerr-web:
-    image: ghcr.io/jonsal3/recompilerr/web:latest
+    image: ghcr.io/jazacar/recompilerr/web:latest
     container_name: recompilerr-web
     restart: unless-stopped
     depends_on:

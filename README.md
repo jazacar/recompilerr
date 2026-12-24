@@ -1,9 +1,9 @@
 # Recompilerr
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Server CI](https://github.com/JonsaL3/recompilerr/actions/workflows/ci-server.yml/badge.svg)](https://github.com/JonsaL3/recompilerr/actions/workflows/ci-server.yml)
-[![Web CI](https://github.com/JonsaL3/recompilerr/actions/workflows/ci-web.yml/badge.svg)](https://github.com/JonsaL3/recompilerr/actions/workflows/ci-web.yml)
-[![Docker GHCR](https://img.shields.io/badge/GHCR-linux%2Famd64-2496ED?logo=docker&logoColor=white)](https://github.com/JonsaL3/recompilerr/pkgs/container/recompilerr%2Fserver)
+[![Server CI](https://github.com/jazacar/recompilerr/actions/workflows/ci-server.yml/badge.svg)](https://github.com/jazacar/recompilerr/actions/workflows/ci-server.yml)
+[![Web CI](https://github.com/jazacar/recompilerr/actions/workflows/ci-web.yml/badge.svg)](https://github.com/jazacar/recompilerr/actions/workflows/ci-web.yml)
+[![Docker GHCR](https://img.shields.io/badge/GHCR-linux%2Famd64-2496ED?logo=docker&logoColor=white)](https://github.com/orgs/jazacar/packages?repo_name=recompilerr)
 
 **Self-hosted open-source static game recompilation orchestrator** built with **Rust (Axum + SQLite)**, **React 19 + TypeScript**, and **OpenCode AI**.
 
@@ -55,7 +55,7 @@ recompilerr/
 ## Despliegue rápido con Docker Compose (GHCR)
 
 ```bash
-curl -O https://raw.githubusercontent.com/JonsaL3/recompilerr/main/docker-compose.yml
+curl -O https://raw.githubusercontent.com/jazacar/recompilerr/main/docker-compose.yml
 docker compose pull
 docker compose up -d
 ```
@@ -64,8 +64,8 @@ Abre `http://<ip-del-servidor>:3000` para completar el asistente inicial (cuenta
 
 ### Imágenes publicadas en GitHub Container Registry
 
-- Backend: `ghcr.io/jonsal3/recompilerr/server:latest`
-- Frontend: `ghcr.io/jonsal3/recompilerr/web:latest`
+- Backend: `ghcr.io/jazacar/recompilerr/server:latest`
+- Frontend: `ghcr.io/jazacar/recompilerr/web:latest`
 
 ---
 

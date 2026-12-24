@@ -35,7 +35,7 @@ La imagen sirve la SPA compilada mediante **Nginx** y ya incluye en `nginx.conf`
 ```yaml
 services:
   recompilerr-server:
-    image: ghcr.io/jonsal3/recompilerr/server:latest
+    image: ghcr.io/jazacar/recompilerr/server:latest
     container_name: recompilerr-server
     restart: unless-stopped
     volumes:
@@ -45,7 +45,7 @@ services:
       # - /mnt/ssd/builds:/data/builds
 
   recompilerr-web:
-    image: ghcr.io/jonsal3/recompilerr/web:latest
+    image: ghcr.io/jazacar/recompilerr/web:latest
     container_name: recompilerr-web
     restart: unless-stopped
     depends_on:
@@ -72,7 +72,7 @@ docker run -d --name recompilerr-web --restart unless-stopped -p 3000:80 recompi
 
 ### Publicación automática en GitHub Container Registry (GHCR)
 
-Cada vez que subas un tag `web-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Actions ejecuta `typecheck` + tests + build y publica automáticamente `ghcr.io/jonsal3/recompilerr/web:X.Y.Z` y `:latest` (`linux/amd64`):
+Cada vez que subas un tag `web-vX.Y.Z` (o `vX.Y.Z`) en el monorepo, GitHub Actions ejecuta `typecheck` + tests + build y publica automáticamente `ghcr.io/jazacar/recompilerr/web:X.Y.Z` y `:latest` (`linux/amd64`):
 
 ```bash
 git tag web-v0.0.7 && git push origin web-v0.0.7

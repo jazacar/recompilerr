@@ -14,5 +14,5 @@ Este repositorio contiene el ecosistema **Recompilerr** en formato monorepo mant
    - Frontend: `cd recompilerr-web && npm run typecheck && npm test && npm run build`
 4. **CI y GHCR**:
    - `.github/workflows/ci-server.yml` y `ci-web.yml` verifican cada paquete en pushes/PRs a `main` filtrando por carpeta.
-   - `.github/workflows/release-server.yml` publica `ghcr.io/jonsal3/recompilerr/server` en tags `server-v*.*.*`, `v*.*.*` o `workflow_dispatch`.
-   - `.github/workflows/release-web.yml` publica `ghcr.io/jonsal3/recompilerr/web` en tags `web-v*.*.*`, `v*.*.*` o `workflow_dispatch`.
+   - `.github/workflows/release-server.yml` publica `ghcr.io/jazacar/recompilerr/server` en tags `server-v*.*.*`, `v*.*.*` o `workflow_dispatch`.
+   - `.github/workflows/release-web.yml` publica `ghcr.io/jazacar/recompilerr/web` en tags `web-v*.*.*`, `v*.*.*` o `workflow_dispatch`.
