@@ -1,15 +1,23 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::repo::repo_error::RepoError;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
+use tokio::sync::Semaphore;
+
+/// A read that already has its settings, but does not return them until it is released.
+pub struct StalledRead {
+    pub started: Semaphore,
+    pub release: Semaphore,
+}
 
 pub struct FakeSettingsRepository {
     settings: Mutex<AppSettings>,
     aux: Mutex<HashMap<ConsoleId, (String, String)>>,
+    stalled_read: Mutex<Option<Arc<StalledRead>>>,
 }
 
 #[allow(dead_code)]
@@ -18,7 +26,18 @@ impl FakeSettingsRepository {
         Self {
             settings: Mutex::new(initial),
             aux: Mutex::new(HashMap::new()),
+            stalled_read: Mutex::new(None),
         }
+    }
+
+    /// Stalls only the next call to `get_settings`.
+    pub fn stall_next_read(&self) -> Arc<StalledRead> {
+        let read = Arc::new(StalledRead {
+            started: Semaphore::new(0),
+            release: Semaphore::new(0),
+        });
+        *self.stalled_read.lock().unwrap() = Some(Arc::clone(&read));
+        read
     }
 }
 
@@ -33,6 +52,11 @@ impl SettingsRepository for FakeSettingsRepository {
     async fn get_settings(&self) -> Result<AppSettings, RepoError> {
         let mut s = self.settings.lock().unwrap().clone();
         s.refresh_masked_tokens();
+        let stalled = self.stalled_read.lock().unwrap().take();
+        if let Some(read) = stalled {
+            read.started.add_permits(1);
+            read.release.acquire().await.unwrap().forget();
+        }
         Ok(s)
     }
 
