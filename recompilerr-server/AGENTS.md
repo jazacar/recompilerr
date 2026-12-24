@@ -153,6 +153,8 @@ recompilerr-server/
 ### 5.1 Dockerfile and Layer Cache
 - The final image (`debian:bookworm-slim`) includes C/C++ compilers (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), a **Rust toolchain + `x86_64-pc-windows-gnu` target**, archive utilities (`unzip`, `zip`, `p7zip-full`, `jq`, `git`) and **OpenCode CLI v2**.
 - **Cache rule:** in the runtime stage, keep `ARG APP_VERSION` and `LABEL` **after** the heavy layers (`apt-get`, `rustup`, `opencode install`) so version changes do not invalidate the toolchain cache.
+- **Dependency layer:** the builder stage first compiles the dependencies against an empty crate, so changes in `src/` or `migrations/` do not compile them again. Keep the `touch src/lib.rs src/main.rs` before the real build: without it Cargo can keep the empty crate. If you add a `build.rs`, a workspace member or another target, add it to both steps.
+- **Binary layer:** `COPY --link` of the binary must stay the last step that changes files in the runtime stage. A `RUN` or a plain `COPY` after it makes every build download the runtime layers.
 
 ### 5.2 Versioning
 - The version comes from the `server-vX.Y.Z` git tag and reaches the build through the `APP_VERSION` build argument. Never edit the placeholder in `Cargo.toml` or bump versions in a PR.
