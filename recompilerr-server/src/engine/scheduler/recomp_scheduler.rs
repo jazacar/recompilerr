@@ -12,6 +12,7 @@ use crate::config::{ServerConfig, APP_VERSION};
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
+use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -762,6 +763,11 @@ impl RecompScheduler {
             };
 
             if let Err(err) = self.artifact_repo.insert_and_mark_current(&artifact).await {
+                // No row points to the new file, so nothing else would ever remove it.
+                if let Ok(None) = self.artifact_repo.find_by_id(&artifact.id).await {
+                    self.delete_artifact_file(&artifact.file_path, &settings.cloud)
+                        .await;
+                }
                 for f in &temp_rom_cleanup {
                     let _ = std::fs::remove_file(f);
                 }
@@ -774,18 +780,8 @@ impl RecompScheduler {
                 .enforce_retention(&game.id, &settings.retention)
                 .await
             {
-                for old in pruned {
-                    if let Some((pid, fid)) = parse_cloud_uri(&old.file_path) {
-                        if let (Some(prov), Ok(creds)) = (
-                            self.cloud_registry.get(pid),
-                            CloudStorageRegistry::credentials_from_config(&settings.cloud),
-                        ) {
-                            let _ = prov.delete_file(&creds, &fid).await;
-                        }
-                    } else {
-                        let _ = std::fs::remove_file(&old.file_path);
-                    }
-                }
+                self.delete_pruned_files(&game.id, &pruned, &settings.cloud)
+                    .await;
             }
 
             game.os_ready.set_os(target_os, true);
@@ -849,6 +845,48 @@ impl RecompScheduler {
             "RecompScheduler::execute_build_job",
             &format!("build completed cleanly for game={}", game.id),
         );
+    }
+
+    /// Deletes the files of pruned builds, except those a remaining build still uses: older
+    /// versions gave every build of the same commit the same path.
+    async fn delete_pruned_files(
+        &self,
+        game_id: &str,
+        pruned: &[BuildArtifact],
+        cloud: &CloudConfig,
+    ) {
+        if pruned.is_empty() {
+            return;
+        }
+        let remaining = match self.artifact_repo.list_by_game(game_id).await {
+            Ok(list) => list,
+            Err(err) => {
+                // Leaving a file behind is better than deleting one that is still in use.
+                app_logger::warn(
+                    "RecompScheduler::delete_pruned_files",
+                    &format!("keeping pruned files of {}: {}", game_id, err),
+                );
+                return;
+            }
+        };
+        for old in pruned {
+            if !remaining.iter().any(|kept| kept.file_path == old.file_path) {
+                self.delete_artifact_file(&old.file_path, cloud).await;
+            }
+        }
+    }
+
+    async fn delete_artifact_file(&self, file_path: &str, cloud: &CloudConfig) {
+        if let Some((pid, fid)) = parse_cloud_uri(file_path) {
+            if let (Some(prov), Ok(creds)) = (
+                self.cloud_registry.get(pid),
+                CloudStorageRegistry::credentials_from_config(cloud),
+            ) {
+                let _ = prov.delete_file(&creds, &fid).await;
+            }
+        } else {
+            let _ = std::fs::remove_file(file_path);
+        }
     }
 
     async fn mark_job_failed(&self, game: &mut Game, err_msg: String) {
