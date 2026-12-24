@@ -76,23 +76,17 @@ pub fn sign_jwt(user: &User, secret: &str, remember: bool) -> Result<String, Str
         iat: now.timestamp() as usize,
         exp: (now + ttl).timestamp() as usize,
     };
-    encode(
-        &Header::default(),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|e| format!("jwt signing failed: {}", e))
+    EncodingKey::from_secret(secret.as_bytes())
+        .and_then(|key| encode(&Header::default(), &claims, &key))
+        .map_err(|e| format!("jwt signing failed: {}", e))
 }
 
 pub fn verify_jwt(token: &str, secret: &str) -> Result<JwtClaims, String> {
     let validation = Validation::default();
-    decode::<JwtClaims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map(|data| data.claims)
-    .map_err(|e| format!("invalid token: {}", e))
+    DecodingKey::from_secret(secret.as_bytes())
+        .and_then(|key| decode::<JwtClaims>(token, &key, &validation))
+        .map(|data| data.claims)
+        .map_err(|e| format!("invalid token: {}", e))
 }
 
 pub fn mask_secret(raw: Option<&str>) -> Option<String> {
