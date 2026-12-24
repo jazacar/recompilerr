@@ -33,6 +33,7 @@ export class FakeSettingsRepository implements SettingsRepository {
       quiet_active: false,
       quiet_resume_time: '23:00',
       runner_mode: 'local',
+      target_os: { windows: true, linux: false, steamdeck: false, macos: false },
       storage: {
         total_bytes: 512 * 1024 ** 3,
         roms_bytes: 120 * 1024 ** 3,

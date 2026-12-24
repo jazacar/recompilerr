@@ -1,4 +1,5 @@
 import type { Game } from '../../../../data/model/Game';
+import type { TargetOsConfig } from '../../../../data/model/TargetOsConfig';
 import type { TargetOsId } from '../../../../data/model/TargetOsId';
 import { useI18n } from '../../../../i18n/useI18n';
 import { ConsoleVisualMap } from '../../../../util/ConsoleVisualMap';
@@ -15,10 +16,14 @@ export function GameDetailHero({
   isAdmin,
   cloudConnected,
   isExportingCloud,
+  isRequestingBuild,
+  enabledOs,
   onBack,
   onDownload,
   onExportCloud,
   onRecompile,
+  onCompileTarget,
+  onCompileMissing,
   onSearch,
   onEdit,
   onDelete,
@@ -27,10 +32,14 @@ export function GameDetailHero({
   isAdmin: boolean;
   cloudConnected: boolean;
   isExportingCloud: boolean;
+  isRequestingBuild: boolean;
+  enabledOs?: TargetOsConfig;
   onBack: () => void;
   onDownload: (targetOs: TargetOsId) => void;
   onExportCloud: (targetOs: TargetOsId) => void;
   onRecompile: () => void;
+  onCompileTarget: (targetOs: TargetOsId) => void;
+  onCompileMissing: () => void;
   onSearch: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -143,9 +152,13 @@ export function GameDetailHero({
               isAdmin={isAdmin}
               cloudConnected={cloudConnected}
               isExportingCloud={isExportingCloud}
+              isRequestingBuild={isRequestingBuild}
+              enabledOs={enabledOs}
               onDownload={onDownload}
               onExportCloud={onExportCloud}
               onRecompile={onRecompile}
+              onCompileTarget={onCompileTarget}
+              onCompileMissing={onCompileMissing}
             />
           </div>
         </div>

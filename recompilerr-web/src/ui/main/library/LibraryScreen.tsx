@@ -117,7 +117,7 @@ export function LibraryScreen() {
               onDownload={vm.downloadGame}
               onExportCloud={(g) => void vm.exportGameToCloud(g)}
               onSearch={(g) => void vm.searchGame(g)}
-              onRecompile={(g) => void vm.recompileGame(g)}
+              onRecompile={(g, force) => void vm.recompileGame(g, force)}
               onDelete={vm.requestDeleteGame}
             />
           ))}
@@ -136,7 +136,7 @@ export function LibraryScreen() {
               onDownload={vm.downloadGame}
               onExportCloud={(g) => void vm.exportGameToCloud(g)}
               onSearch={(g) => void vm.searchGame(g)}
-              onRecompile={(g) => void vm.recompileGame(g)}
+              onRecompile={(g, force) => void vm.recompileGame(g, force)}
               onDelete={vm.requestDeleteGame}
             />
           ))}

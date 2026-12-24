@@ -3,6 +3,7 @@ import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
 import type { ConsoleInfo } from '../model/ConsoleInfo';
 import type { Game } from '../model/Game';
 import type { GameQueryParams } from '../model/GameQueryParams';
+import type { RecompileRequest } from '../model/RecompileRequest';
 import type { ServerEvent } from '../model/ServerEvent';
 import type { UpdateGameRequest } from '../model/UpdateGameRequest';
 import type { UploadSession } from '../model/UploadSession';
@@ -18,7 +19,7 @@ export interface GameRepository {
   fetchOnlineCover(id: string): Promise<Game>;
   deleteGame(id: string): Promise<void>;
   searchGame(id: string): Promise<Game>;
-  recompileGame(id: string): Promise<Game>;
+  recompileGame(id: string, request?: RecompileRequest): Promise<Game>;
   getDownloadUrl(gameId: string, os?: string, artifactId?: string): string;
   createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession>;
   uploadChunk(

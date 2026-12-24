@@ -3,6 +3,7 @@ import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomR
 import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
 import type { Game } from '../../src/data/model/Game';
 import type { GameQueryParams } from '../../src/data/model/GameQueryParams';
+import type { RecompileRequest } from '../../src/data/model/RecompileRequest';
 import type { ServerEvent } from '../../src/data/model/ServerEvent';
 import type { UpdateGameRequest } from '../../src/data/model/UpdateGameRequest';
 import type { UploadSession } from '../../src/data/model/UploadSession';
@@ -15,6 +16,7 @@ export class FakeGameRepository implements GameRepository {
   games: Game[];
   exportedCloudCalls: { gameId: string; os: string; artifactId?: string }[] = [];
   importedCloudRequests: CloudImportRomRequest[] = [];
+  recompileCalls: ({ id: string } & RecompileRequest)[] = [];
   uploadRequests: UploadSessionInitRequest[] = [];
   private listeners = new Set<(event: ServerEvent) => void>();
   private uploads = new Map<string, UploadSession>();
@@ -115,7 +117,8 @@ export class FakeGameRepository implements GameRepository {
     return { ...this.games[idx] };
   }
 
-  async recompileGame(id: string): Promise<Game> {
+  async recompileGame(id: string, request: RecompileRequest = {}): Promise<Game> {
+    this.recompileCalls.push({ id, ...request });
     const idx = this.games.findIndex((g) => g.id === id);
     if (idx < 0) throw new ApiError(404, 'Game not found');
     this.games[idx] = {
