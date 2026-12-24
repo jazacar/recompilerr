@@ -486,17 +486,6 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
         .env("RECOMPILERR_TARGET_OS", req.target_os.as_str())
         .env("RECOMPILERR_OUT_DIR", staged_dir);
 
-    match req.target_os {
-        TargetOs::Linux => {
-            cmd.env("RECOMPILERR_TARGET_ARCH", "x86-64");
-        }
-        TargetOs::Steamdeck => {
-            cmd.env("RECOMPILERR_TARGET_ARCH", "znver2")
-                .env("RECOMPILERR_STEAMDECK_OPT", "1");
-        }
-        _ => {}
-    }
-
     if let Some(rom) = &req.rom_path {
         cmd.env("RECOMPILERR_ROM_PATH", rom);
         cmd.env("RECOMPILERR_ROM_ZIP", rom);

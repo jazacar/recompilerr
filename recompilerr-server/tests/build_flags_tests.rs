@@ -13,6 +13,10 @@ use tokio::process::Command;
 const TARGETS: [TargetOs; 4] =
     [TargetOs::Windows, TargetOs::Linux, TargetOs::Steamdeck, TargetOs::Macos];
 
+const NATIVE_CPU_FLAGS: &str =
+    "f the project uses `-march=native` or `target-cpu=native`, replace only that flag";
+const OPTIONAL_ZEN2_FLAGS: &str = "You may add `-march=znver2 -mtune=znver2` (Rust: `-C target-cpu=znver2`) to the project's flags, but only if that does not conflict";
+
 fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
     BuildRequest {
         game_id: "sample-game".to_string(),
@@ -50,9 +54,22 @@ fn test_prompts_follow_the_flags_of_the_project() {
         assert!(prompt.contains("no LTO unless the project uses it"), "{:?}", target);
         assert!(prompt.contains("ONLY for a single file that fails to compile or takes too long"));
         assert!(prompt.contains("BUILD_FLAGS_CHANGED:") && prompt.contains("<reason>"));
-        for forced in ["-O3", "-O2", "-flto", "enable LTO", "-fomit-frame-pointer", "{flags_rule}"] {
+        for forced in ["enable LTO", "-fomit-frame-pointer", "{flags_rule}"] {
             assert!(!prompt.contains(forced), "{:?} contains {}", target, forced);
         }
+
+        // CPU flags may only appear in these conditional sentences
+        let conditional: &[&str] = match target {
+            TargetOs::Linux => &[NATIVE_CPU_FLAGS],
+            TargetOs::Steamdeck => &[OPTIONAL_ZEN2_FLAGS, NATIVE_CPU_FLAGS],
+            _ => &[],
+        };
+        let mut rest = prompt;
+        for sentence in conditional {
+            assert!(rest.contains(sentence), "{:?} lacks: {}", target, sentence);
+            rest = rest.replacen(sentence, "", 1);
+        }
+        assert_no_forced_flags(&format!("{:?} prompt", target), &rest);
     }
 
     let deck = build_opencode_target_prompt(
@@ -62,7 +79,6 @@ fn test_prompts_follow_the_flags_of_the_project() {
         tmp.path(),
     );
     assert!(deck.contains("Otherwise use its normal Linux build"));
-    assert!(deck.contains("only if that does not conflict with what the project recommends"));
 }
 
 #[test]
