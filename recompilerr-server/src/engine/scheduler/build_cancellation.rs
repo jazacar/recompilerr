@@ -3,8 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
-
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -167,29 +165,28 @@ impl RecompScheduler {
         let in_use = owners.contains_key(game_id)
             || self.queue.lock().await.iter().any(|j| j.game_id == game_id);
 
-        if let Some(mut game) = self.game_repo.find_by_id(game_id).await? {
-            game.builds = self.artifact_repo.list_by_game(game_id).await?;
-            let mut changed = include_current_builds(&mut game);
-            if game.status.is_working() && !in_use {
-                game.settle_status(enabled);
-                if game.status == GameStatus::Ready {
-                    game.update_summary = None;
+        let builds = self.artifact_repo.list_by_game(game_id).await?;
+        let settled = self
+            .game_repo
+            .update(game_id, &mut |game| {
+                game.builds = builds.clone();
+                let mut changed = include_current_builds(game);
+                if game.status.is_working() && !in_use {
+                    game.settle_status(enabled);
+                    if game.status == GameStatus::Ready {
+                        game.update_summary = None;
+                    }
+                    changed = true;
                 }
-                changed = true;
-            }
-            if let Some(note) = note {
-                game.logs.push(JobLog::now("warn", note));
-                changed = true;
-            }
-            let current = if changed {
-                game.updated_at = Utc::now().to_rfc3339();
-                self.game_repo.update_build_state(&game).await?
-            } else {
-                Some(game)
-            };
-            if let Some(game) = current {
-                let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game)));
-            }
+                if let Some(note) = note {
+                    JobLog::append_capped(&mut game.logs, [JobLog::now("warn", note)]);
+                    changed = true;
+                }
+                changed
+            })
+            .await?;
+        if let Some(game) = settled {
+            let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game)));
         }
         // Only now: a restart would queue again a working game, even without its job
         if !in_use {

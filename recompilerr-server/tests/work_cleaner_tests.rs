@@ -31,6 +31,7 @@ use recompilerr_server::engine::builder::work_cleaner::{
 use recompilerr_server::engine::cloud::cloud_storage_provider::CloudStorageProvider;
 use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
+use recompilerr_server::engine::scheduler::job_game::JobGame;
 use recompilerr_server::engine::scheduler::work_locks::WorkLocks;
 use recompilerr_server::util::disk_space::{check_space, free_disk_bytes, parse_df, SpaceCheck};
 use tempfile::TempDir;
@@ -737,14 +738,19 @@ async fn test_saving_a_build_never_creates_a_game_or_undoes_an_edit() {
     in_build.has_build = true;
     in_build.latest_build_size_bytes = 7;
     in_build.os_ready.windows = true;
-    let saved = repo.update_build_state(&in_build).await.unwrap().unwrap();
+    let build = JobGame::new(in_build);
+    let mut save = |stored: &mut Game| {
+        build.apply_to(stored);
+        true
+    };
+    let saved = repo.update(GAME, &mut save).await.unwrap().unwrap();
     assert_eq!(saved.title, "New title");
     assert_eq!(saved.status, GameStatus::Ready);
     assert_eq!((saved.progress, saved.latest_build_size_bytes), (100, 7));
     assert!(saved.has_build && saved.os_ready.windows);
 
     repo.delete(GAME).await.unwrap();
-    assert!(repo.update_build_state(&in_build).await.unwrap().is_none());
+    assert!(repo.update(GAME, &mut save).await.unwrap().is_none());
     assert!(repo.find_by_id(GAME).await.unwrap().is_none());
 }
 

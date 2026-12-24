@@ -4,7 +4,6 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -18,6 +17,7 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
 use crate::util::app_logger;
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -125,36 +125,34 @@ pub async fn update_game(
     Path(id): Path<String>,
     Json(req): Json<UpdateGameRequest>,
 ) -> Result<Json<Game>, ApiError> {
-    let mut game = state
-        .game_repo
-        .find_by_id(&id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+    let title = req.title.as_deref().map(str::trim);
+    if title == Some("") {
+        return Err(ApiError::BadRequest("title cannot be empty".to_string()));
+    }
+    let clear_cover = req.clear_cover == Some(true);
 
     let mut title_changed = false;
-    if let Some(title) = req.title {
-        let trimmed = title.trim();
-        if trimmed.is_empty() {
-            return Err(ApiError::BadRequest("title cannot be empty".to_string()));
-        }
-        title_changed = trimmed != game.title;
-        game.title = trimmed.to_string();
-        game.initials = Game::compute_initials(trimmed);
-    }
-
-    if req.clear_cover == Some(true) {
-        if let Some(path) = game.cover_path.take() {
-            let _ = std::fs::remove_file(path);
-        }
-        game.cover_url = None;
-    }
-
-    game.updated_at = Utc::now().to_rfc3339();
-    let updated = state.game_repo.upsert(&game).await?;
+    let mut removed_cover = None;
+    let updated = state
+        .game_repo
+        .update(&id, &mut |game| {
+            if let Some(title) = title {
+                title_changed = title != game.title;
+                game.title = title.to_string();
+                game.initials = Game::compute_initials(title);
+            }
+            if clear_cover {
+                removed_cover = game.cover_path.take();
+            }
+            true
+        })
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+    remove_cover_file(removed_cover.as_deref());
     let _ = state
         .sse_tx
         .send(SseEvent::GameUpdated(Box::new(updated.clone())));
-    if title_changed && updated.cover_path.is_none() && req.clear_cover != Some(true) {
+    if title_changed && updated.cover_path.is_none() && !clear_cover {
         state
             .cover_fetcher
             .spawn_fetch_if_missing(updated.id.clone());
@@ -175,7 +173,8 @@ pub async fn upload_cover(
     Path(id): Path<String>,
     mut multipart: Multipart,
 ) -> Result<Json<Game>, ApiError> {
-    let mut game = state
+    // Not used later: the game can change while the image arrives
+    state
         .game_repo
         .find_by_id(&id)
         .await?
@@ -214,24 +213,22 @@ pub async fn upload_cover(
     let ext = detect_image_extension(&fname, content_type.as_deref(), &data)
         .ok_or_else(|| ApiError::BadRequest("unsupported image format (use jpg, png, or webp)".to_string()))?;
 
-    if let Some(old_path) = &game.cover_path {
-        let _ = std::fs::remove_file(old_path);
-    }
-
-    let covers_dir = state.config.covers_dir();
-    std::fs::create_dir_all(&covers_dir)
-        .map_err(|e| ApiError::Internal(format!("failed to create covers dir: {}", e)))?;
-
-    let cover_path = covers_dir.join(format!("{}.{}", game.id, ext));
-    std::fs::write(&cover_path, &data)
-        .map_err(|e| ApiError::Internal(format!("failed to write cover image: {}", e)))?;
-
-    let ts = Utc::now().timestamp();
-    game.cover_path = Some(cover_path.to_string_lossy().to_string());
-    game.cover_url = Some(format!("/api/v1/games/{}/cover?v={}", game.id, ts));
-    game.updated_at = Utc::now().to_rfc3339();
-
-    let updated = state.game_repo.upsert(&game).await?;
+    let result = save_cover(
+        state.game_repo.as_ref(),
+        &state.config.covers_dir(),
+        &id,
+        ext,
+        &data,
+        true,
+    )
+    .await
+    .map_err(ApiError::from_engine_error)?;
+    let updated = match result {
+        CoverSave::Saved(game) | CoverSave::Kept(game) => game,
+        CoverSave::NoGame => {
+            return Err(ApiError::NotFound(format!("game '{}' not found", id)));
+        }
+    };
     let _ = state
         .sse_tx
         .send(SseEvent::GameUpdated(Box::new(updated.clone())));
@@ -356,16 +353,14 @@ pub async fn delete_game(
             let _ = std::fs::remove_file(rom);
         }
     }
-    if let Some(cover) = &game.cover_path {
-        let _ = std::fs::remove_file(cover);
-    }
-
     let game_builds_dir = state.config.builds_dir.join(&id);
     if game_builds_dir.exists() {
         let _ = std::fs::remove_dir_all(game_builds_dir);
     }
 
-    state.game_repo.delete(&id).await?;
+    // The cover may have changed since the game was read
+    let deleted = state.game_repo.delete(&id).await?;
+    remove_cover_file(deleted.and_then(|g| g.cover_path).as_deref());
     state.scheduler.remove_work_folder(id.clone()).await;
     let _ = state.sse_tx.send(SseEvent::GameDeleted { id: id.clone() });
     state.scheduler.broadcast_server_status().await;

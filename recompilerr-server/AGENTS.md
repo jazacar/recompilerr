@@ -77,11 +77,13 @@ recompilerr-server/
 │   │   │   ├── console_registry.rs   # Extensible console registry
 │   │   │   └── switch_adapter.rs     # Nintendo Switch implementation (TitleID, .zip, prod.keys)
 │   │   ├── cover/
-│   │   │   └── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
+│   │   │   ├── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
+│   │   │   └── cover_store.rs        # Cover files: saves a new one and deletes the one it replaces
 │   │   └── scheduler/
 │   │       ├── build_cancellation.rs # Cancellation of queued and running builds
 │   │       ├── running_job.rs        # A job taken from the queue, with its cancellation
 │   │       ├── build_progress_writer.rs # Sends every progress update over SSE, about one database write per second
+│   │       ├── job_game.rs           # A job's copy of its game, saved without undoing the changes of others
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
 │   └── util/
 │       ├── app_logger.rs             # Structured logging with tracing

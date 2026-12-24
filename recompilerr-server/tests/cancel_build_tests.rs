@@ -531,6 +531,44 @@ async fn test_a_save_in_flight_cannot_undo_the_cancellation() {
 }
 
 #[tokio::test]
+async fn test_an_edit_during_a_cancelled_save_is_kept() {
+    let lab = start_fake_lab();
+    let (game_repo, scheduler) = (&lab.game_repo, &lab.state.scheduler);
+    game_repo.upsert(&sample_game("game")).await.unwrap();
+    let gate = Arc::new(Semaphore::new(0));
+    *game_repo.recompiling_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let sched = Arc::clone(scheduler);
+    let job = tokio::spawn(async move { sched.execute_build_job("game".to_string()).await });
+    wait_for("the save of the job", || async {
+        game_repo.paused_saves.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    let sched = Arc::clone(scheduler);
+    let cancelling = tokio::spawn(async move { sched.cancel_build("game").await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut edit = |game: &mut Game| {
+        game.title = "New title".to_string();
+        game.logs.push(JobLog::now("info", "line of the edit"));
+        true
+    };
+    game_repo.update("game", &mut edit).await.unwrap();
+    gate.add_permits(1);
+    let cancelled = cancelling.await.unwrap().unwrap().unwrap();
+    job.await.unwrap();
+
+    let stored = game_repo.find_by_id("game").await.unwrap().unwrap();
+    for game in [cancelled, stored] {
+        assert_eq!(game.status, GameStatus::Uncompiled);
+        assert_eq!(game.title, "New title");
+        for line in ["line of the edit", "Allocated", "Build cancelled by an administrator."] {
+            assert!(has_line(&game, line), "{line}");
+        }
+    }
+    assert_eq!(game_repo.paused_saves.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn test_cancelling_between_the_search_and_its_build() {
     let lab = start_fake_lab();
     let (game_repo, scheduler) = (&lab.game_repo, &lab.state.scheduler);
