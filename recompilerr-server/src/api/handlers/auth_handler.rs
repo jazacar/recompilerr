@@ -13,7 +13,7 @@ use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
-use crate::util::crypto::{hash_password, sign_jwt, verify_password};
+use crate::util::crypto::{decoy_password_hash, hash_password, sign_jwt, verify_password};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HealthResponse {
@@ -185,21 +185,25 @@ pub async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
-    let mut user = state
+    let found = state
         .user_repo
         .find_by_username(req.username.trim())
-        .await?
+        .await?;
+
+    // Always verify one hash and check the password before anything else about the account, so
+    // the response does not reveal whether a username exists.
+    let password_hash = match &found {
+        Some(user) => user.password_hash.as_str(),
+        None => decoy_password_hash(),
+    };
+    let password_ok = verify_password(&req.password, password_hash);
+    let mut user = found
+        .filter(|_| password_ok)
         .ok_or_else(|| ApiError::Unauthorized("invalid username or password".to_string()))?;
 
     if !user.active {
         return Err(ApiError::Unauthorized(
             "this user account is disabled".to_string(),
-        ));
-    }
-
-    if !verify_password(&req.password, &user.password_hash) {
-        return Err(ApiError::Unauthorized(
-            "invalid username or password".to_string(),
         ));
     }
 
