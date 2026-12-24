@@ -12,6 +12,7 @@ use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use crate::data::model::server_status::ServerStatus;
+use crate::data::model::user_role::UserRole;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::di::app_state::AppState;
@@ -54,9 +55,10 @@ pub struct TestOpenCodeRequest {
 )]
 pub async fn get_server_status(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AuthUser(user): AuthUser,
 ) -> Json<ServerStatus> {
-    Json(state.scheduler.server_status().await)
+    let status = state.scheduler.server_status().await;
+    Json(if user.role == UserRole::Admin { status } else { status.redact_for_user() })
 }
 
 #[utoipa::path(

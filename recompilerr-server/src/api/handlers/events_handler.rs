@@ -8,6 +8,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 use crate::api::auth_middleware::AuthUser;
+use crate::data::model::server_status::ServerStatus;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
@@ -25,7 +26,10 @@ pub async fn sse_events(
     let rx = state.sse_tx.subscribe();
     let is_admin = user.role == UserRole::Admin;
 
-    let initial_status = state.scheduler.server_status().await;
+    let visible = move |status: ServerStatus| {
+        if is_admin { status } else { status.redact_for_user() }
+    };
+    let initial_status = visible(state.scheduler.server_status().await);
     let initial_event = serde_json::to_string(&initial_status)
         .ok()
         .map(|data| Ok(Event::default().event("server_status").data(data)));
@@ -51,7 +55,7 @@ pub async fn sse_events(
             SseEvent::GameDeleted { id } => {
                 serde_json::to_string(&serde_json::json!({ "id": id })).ok()
             }
-            SseEvent::ServerStatus(status) => serde_json::to_string(&*status).ok(),
+            SseEvent::ServerStatus(status) => serde_json::to_string(&visible(*status)).ok(),
         };
 
         json_payload.map(|data| Ok(Event::default().event(event_name).data(data)))

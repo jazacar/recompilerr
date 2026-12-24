@@ -187,6 +187,8 @@ impl RecompScheduler {
             quiet_active,
             quiet_resume_time,
             runner_mode: self.build_runner.mode_name().to_string(),
+            builds_isolated: Some(self.build_runner.isolates_builds()),
+            worker_online: self.build_runner.worker_online(),
             target_os: settings.target_os,
             storage: compute_storage_stats(&self.config),
         }
@@ -602,7 +604,8 @@ impl RecompScheduler {
 
     async fn try_dispatch_next(self: &Arc<Self>) {
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
-        let max_concurrency = settings.concurrency.max(1) as usize;
+        let max_concurrency = (settings.concurrency.max(1) as usize)
+            .min(self.build_runner.max_parallel_builds().unwrap_or(usize::MAX));
         let (quiet_active, _) = is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
 
         loop {
@@ -740,6 +743,7 @@ impl RecompScheduler {
         };
         self.prepare_and_run(game_id, &job).await;
         job.settled.cancel();
+        self.build_runner.finish_job(game_id).await;
         // If this fails, the next startup or job tries again
         let _ = self
             .with_work_folder(game_id, work_cleaner::clean_game)
@@ -786,6 +790,7 @@ impl RecompScheduler {
             let _ = self
                 .with_work_folder(&game_id, work_cleaner::remove_game)
                 .await;
+            self.build_runner.remove_game(&game_id).await;
             return;
         }
         let sched = Arc::clone(self);
@@ -796,6 +801,7 @@ impl RecompScheduler {
                 let _ = sched
                     .with_work_folder(&game_id, work_cleaner::remove_game)
                     .await;
+                sched.build_runner.remove_game(&game_id).await;
             }
         });
     }
@@ -837,6 +843,12 @@ impl RecompScheduler {
             return;
         };
         let mut game = JobGame::new(game);
+
+        // First of all, because the game is still shown as queued
+        if let Err(err) = self.build_runner.wait_until_ready().await {
+            self.mark_job_failed(&mut game, err).await;
+            return;
+        }
 
         // Ensure discovery/strategy exists before building
         if game.repo.is_none() || game.strategy.is_none() {
