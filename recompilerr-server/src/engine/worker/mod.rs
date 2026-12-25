@@ -7,6 +7,7 @@
 
 pub mod build_job;
 pub mod egress_proxy;
+pub mod gateway_usage;
 pub mod message_io;
 pub mod model_gateway;
 pub mod public_address;

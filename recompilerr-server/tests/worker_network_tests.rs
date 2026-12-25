@@ -141,7 +141,7 @@ struct GatewayLab {
     socket: PathBuf,
     /// Path and headers of what reached the model service
     seen: Arc<Mutex<Vec<(String, String)>>>,
-    _gateway: ModelGateway,
+    gateway: ModelGateway,
 }
 
 impl GatewayLab {
@@ -169,7 +169,7 @@ impl GatewayLab {
         let models = ["opencode/big-pickle", "opencode-go/claude", "opencode-go/gemini-1"];
         let models = models.map(String::from).to_vec();
         let gateway = ModelGateway::start(&socket, group, &url, TOKEN, models).unwrap();
-        Self { _tmp: tmp, socket, seen, _gateway: gateway }
+        Self { _tmp: tmp, socket, seen, gateway }
     }
 
     async fn post(&self, path: &str, headers: &str, body: &str) -> String {
@@ -192,7 +192,8 @@ impl GatewayLab {
 #[tokio::test]
 async fn the_gateway_adds_the_token_for_each_api() {
     let lab = GatewayLab::new().await;
-    let placeholder = "Authorization: Bearer fake\r\nx-api-key: fake\r\nCookie: c=1\r\n";
+    let placeholder = "Authorization: Bearer fake\r\nx-api-key: fake\r\nCookie: c=1\r\nX-Other: fake\r\n\
+        x-opencode-session: ses_1\r\nx-opencode-project: p1\r\nx-session-affinity: ses_1\r\n";
     for (path, model, expected, header) in [
         ("/zen/chat/completions", "big-pickle", "/openai/v1/chat/completions", "\"Bearer real-token\""),
         ("/zen/responses?a=1", "big-pickle", "/openai/v1/responses", "\"Bearer real-token\""),
@@ -210,6 +211,10 @@ async fn the_gateway_adds_the_token_for_each_api() {
         let (uri, headers) = lab.seen.lock().unwrap().pop().unwrap();
         assert_eq!(uri, expected);
         assert!(headers.contains(header), "{headers}");
+        // The real service rejects requests without them
+        for expected in ["\"x-opencode-session\": \"ses_1\"", "\"x-opencode-project\"", "\"x-session-affinity\""] {
+            assert!(headers.contains(expected), "{headers}");
+        }
         assert!(!headers.contains("fake") && !headers.contains("cookie"), "{headers}");
     }
 }
@@ -240,6 +245,9 @@ async fn the_gateway_only_accepts_the_models_of_the_job() {
     );
     assert!(lab.send(&too_long).await.starts_with("HTTP/1.1 413"));
     assert!(lab.seen.lock().unwrap().is_empty());
+    let usage = lab.gateway.usage();
+    assert_eq!((usage.answered, usage.failed, usage.refused, usage.reasons.len()), (0, 0, 12, 5));
+    assert_eq!(usage.reasons[0], "403 /zen/chat/completions: This model is not the one of the build.");
 }
 
 #[tokio::test]
@@ -250,6 +258,7 @@ async fn the_gateway_does_not_follow_redirects() {
     assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
     assert!(!answer.contains(TOKEN) && !answer.contains("127.0.0.1"));
     assert_eq!(lab.seen.lock().unwrap().len(), 1);
+    assert_eq!(lab.gateway.usage().failed, 1);
 }
 
 #[test]

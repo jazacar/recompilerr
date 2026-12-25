@@ -96,6 +96,7 @@ recompilerr-server/
 │   │   │   ├── worker_session.rs     # Connection of the server with one container run
 │   │   │   ├── worker_layout.rs      # Folders of /worker, their owners and permissions
 │   │   │   ├── model_gateway.rs      # Adds the OpenCode token to the requests of a build
+│   │   │   ├── gateway_usage.rs      # Count of those requests, logged when the job ends
 │   │   │   ├── supervisor.rs         # `build-worker` command: PID 1 of the worker container
 │   │   │   ├── build_job.rs          # `build-job` command: a build, as a child of the supervisor
 │   │   │   ├── egress_proxy.rs       # `egress-proxy` command: only way out to the internet
