@@ -515,6 +515,20 @@ async fn execute_logged_command(
 }
 
 pub fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Command {
+    let ionice = (cfg!(target_os = "linux") && Path::new("/usr/bin/ionice").exists())
+        .then_some(Path::new("/usr/bin/ionice"));
+    let taskset = (cfg!(target_os = "linux") && Path::new("/usr/bin/taskset").exists())
+        .then_some(Path::new("/usr/bin/taskset"));
+    wrap_cpu_limited_command_with(cores, program, args, ionice, taskset)
+}
+
+pub fn wrap_cpu_limited_command_with(
+    cores: u32,
+    program: &str,
+    args: &[String],
+    ionice_bin: Option<&Path>,
+    taskset_bin: Option<&Path>,
+) -> Command {
     if !cfg!(unix) {
         let mut c = Command::new(program);
         c.args(args);
@@ -523,15 +537,14 @@ pub fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> C
 
     let mut c = Command::new("nice");
     c.args(["-n", "10"]);
-    if cfg!(target_os = "linux") {
-        if Path::new("/usr/bin/ionice").exists() {
-            // Idle I/O class, so that the server's own disk access goes first; -t runs the build
-            // anyway where the priority cannot be set
-            c.args(["ionice", "-t", "-c", "3"]);
-        }
-        if Path::new("/usr/bin/taskset").exists() {
-            c.args(["taskset", "-c", &format!("0-{}", cores.max(1) - 1)]);
-        }
+    if let Some(ionice) = ionice_bin {
+        // Idle I/O class, so that the server's own disk access goes first; -t runs the build
+        // anyway where the priority cannot be set
+        c.arg(ionice).args(["-t", "-c", "3"]);
+    }
+    if let Some(taskset) = taskset_bin {
+        c.arg(taskset)
+            .args(["-c", &format!("0-{}", cores.max(1) - 1)]);
     }
     c.arg(program).args(args);
     c
