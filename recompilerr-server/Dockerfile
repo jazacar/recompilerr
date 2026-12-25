@@ -79,6 +79,9 @@ WORKDIR /app
 
 RUN mkdir -p /data/roms /data/builds /data/work/.opencode /data/covers /data/keys /data/logs
 
+# Socket of the egress proxy (user 10002). New volumes copy the owner of this folder
+RUN install -d -o 10002 -g 10002 -m 755 /run/recompilerr-egress
+
 # Keep this as the last step that changes files: with --link, the layers above are reused without downloading them
 COPY --link --from=builder /app/target/release/recompilerr-server /usr/local/bin/recompilerr-server
 

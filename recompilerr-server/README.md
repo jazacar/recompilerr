@@ -11,7 +11,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 - `src/data/model/` — All-in-one JSON + OpenAPI models (one struct/enum per file, `snake_case`).
 - `src/data/local/` — SQLite pool with WAL mode, foreign keys, and embedded auto-migrations (`migrations/001_initial.sql`).
 - `src/data/repo/` — Separate repository traits and SQLx implementations for zero-mock testing with in-memory fakes.
-- `src/engine/` — Pluggable `ConsoleAdapter` (`SwitchAdapter`), `AiProvider` (`OpenCodeProvider`), `BuildRunner` (`DockerRunner` with automatic `LocalSubprocessRunner` fallback), `PortablePackager`, and `RecompScheduler` (blackout windows + background build queue + weekly discovery loop).
+- `src/engine/` — Pluggable `ConsoleAdapter` (`SwitchAdapter`), `AiProvider` (`OpenCodeProvider`), `BuildRunner` (`WorkerRunner`, which isolates builds in a separate container, `DockerRunner` and `LocalSubprocessRunner`), `PortablePackager`, and `RecompScheduler` (blackout windows + background build queue + weekly discovery loop).
 - `src/api/` — Versioned `/api/v1/*` Axum REST & SSE routes, JWT RBAC middleware, and OpenAPI 3.1 spec at `/api/v1/openapi.json`.
 - `src/di/app_state.rs` — Single dependency injection container.
 
@@ -26,7 +26,9 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_BUILDS_DIR` | `<DATA_DIR>/builds` | Compiled portable `.zip` artifacts |
 | `RECOMPILERR_WORK_DIR` | `<DATA_DIR>/work` | Staging, build cache, and chunked upload temp files |
 | `RECOMPILERR_JWT_SECRET` | Auto-generated | Persisted to `<DATA_DIR>/jwt.secret` when unset |
-| `RECOMPILERR_BUILD_RUNNER` | `auto` | `auto` (detects `/var/run/docker.sock`), `local`, or `docker` |
+| `RECOMPILERR_BUILD_RUNNER` | `auto` | `auto` (worker if `RECOMPILERR_WORKER_DIR` is set, else detects `/var/run/docker.sock`), `worker`, `local`, or `docker` |
+| `RECOMPILERR_WORKER_DIR` | — (`/worker` in `docker-compose.yml`) | Folder shared with the build worker. The worker runs one build at a time, whatever the concurrency in Settings |
+| `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | The server stops a build when the disk of `/worker` has less free space than this (`0` = never) |
 | `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when Docker mode is active |
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
@@ -50,6 +52,9 @@ RECOMPILERR_DEMO_SEED=true RECOMPILERR_DEMO_PASSWORD='choose-a-password' RECOMPI
 
 # Run full unit + HTTP integration test suite
 cargo test
+
+# Attack the real docker-compose.yml with harmless projects (needs Docker; CI runs it too)
+docker build -t recompilerr-server:isolation . && python3 tests/isolation/run.py recompilerr-server:isolation
 ```
 
 ## Docker (End-user guide)
@@ -58,40 +63,9 @@ The image is **self-contained**: it includes the Rust binary, SQLite, **OpenCode
 
 ### Option 1 — Full deployment with Docker Compose (recommended)
 
-Starts the server and the web interface (`recompilerr-web`) connected to each other:
+Starts the server and the web interface (`recompilerr-web`) connected to each other.
 
-```yaml
-services:
-  recompilerr-server:
-    image: ghcr.io/jazacar/recompilerr/server:latest
-    container_name: recompilerr-server
-    restart: unless-stopped
-    volumes:
-      - ./data:/data
-      # Optional: separate input (raw ROMs) and output (compiled builds) folders
-      # - /mnt/hdd/roms:/data/roms
-      # - /mnt/ssd/builds:/data/builds
-      # - /mnt/nvme/work:/data/work
-      #
-      # Optional (advanced isolation): run each build in an ephemeral container
-      # - /var/run/docker.sock:/var/run/docker.sock
-    environment:
-      - RECOMPILERR_DATA_DIR=/data
-      - RECOMPILERR_ROMS_DIR=/data/roms
-      - RECOMPILERR_BUILDS_DIR=/data/builds
-      - RECOMPILERR_WORK_DIR=/data/work
-      # Optional: add your own reverse proxy, so that its users do not share one login limit
-      # - RECOMPILERR_TRUSTED_PROXIES=recompilerr-web,192.168.1.5
-
-  recompilerr-web:
-    image: ghcr.io/jazacar/recompilerr/web:latest
-    container_name: recompilerr-web
-    restart: unless-stopped
-    depends_on:
-      - recompilerr-server
-    ports:
-      - "3000:80" # Web interface at http://<server-ip>:3000
-```
+Use the [`docker-compose.yml`](../docker-compose.yml) of the repository. It also starts the build worker, which keeps the code of the projects away from the data of the server, and its proxy.
 
 Start it:
 ```bash
@@ -122,8 +96,8 @@ docker run -d \
   ghcr.io/jazacar/recompilerr/server:latest
 ```
 
-> **What happens if `/var/run/docker.sock` is not mounted?**  
-> The server automatically switches to local mode (`LocalSubprocessRunner`). It builds in subprocesses with a separate temporary folder each, inside the container itself, and still honors the CPU core limit configured in Settings. This is not a security sandbox: see [`SECURITY.md`](../SECURITY.md).
+> **Builds are not isolated in this option.**  
+> They run in subprocesses inside the container of the server (`LocalSubprocessRunner`), and can read everything in `/data`. Use it only with projects that you trust, or use Option 1: see [`SECURITY.md`](../SECURITY.md).
 
 ### Automatic publishing to GitHub Container Registry (GHCR)
 

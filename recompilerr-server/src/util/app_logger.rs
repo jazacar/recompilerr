@@ -9,6 +9,14 @@ pub struct AppLoggerGuard {
     _guard: WorkerGuard,
 }
 
+/// For the containers without a data folder.
+pub fn init_console_logger() {
+    let _ = tracing_subscriber::registry()
+        .with(EnvFilter::new("recompilerr_server=info"))
+        .with(fmt::layer().with_target(false).compact())
+        .try_init();
+}
+
 pub fn init_logger(logs_dir: &Path) -> Result<AppLoggerGuard, String> {
     std::fs::create_dir_all(logs_dir)
         .map_err(|e| format!("failed to create logs directory {:?}: {}", logs_dir, e))?;

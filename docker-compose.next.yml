@@ -8,6 +8,15 @@
 # private network, set RECOMPILERR_NEXT_BIND to that interface's IP. Never expose it to the internet.
 name: recompilerr-next
 
+# Builds run third-party code, so these containers have no privileges and a read-only system
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    disable: true
+
 services:
   recompilerr-server:
     image: ghcr.io/jazacar/recompilerr/server:${RECOMPILERR_SERVER_TAG:-${RECOMPILERR_TAG:-next}}
@@ -15,6 +24,9 @@ services:
     restart: unless-stopped
     volumes:
       - ./data-next:/data
+      - ./worker-next:/worker
+    environment:
+      - RECOMPILERR_WORKER_DIR=/worker
 
   recompilerr-web:
     image: ghcr.io/jazacar/recompilerr/web:${RECOMPILERR_WEB_TAG:-${RECOMPILERR_TAG:-next}}
@@ -24,3 +36,48 @@ services:
       - recompilerr-server
     ports:
       - "${RECOMPILERR_NEXT_BIND:-127.0.0.1}:${RECOMPILERR_NEXT_PORT:-3001}:80"
+
+  # Runs each build away from the data of the server, without any network (see SECURITY.md). It
+  # restarts after every job. Its user and entrypoint must not change.
+  recompilerr-build-worker:
+    <<: *hardened
+    image: ghcr.io/jazacar/recompilerr/server:${RECOMPILERR_SERVER_TAG:-${RECOMPILERR_TAG:-next}}
+    pull_policy: always
+    depends_on:
+      - recompilerr-server
+      - recompilerr-build-proxy
+    entrypoint: ["/usr/local/bin/recompilerr-server", "build-worker"]
+    user: "10001:10001"
+    network_mode: none
+    stop_signal: SIGKILL
+    mem_limit: ${RECOMPILERR_WORKER_MEMORY:-12g}
+    pids_limit: 4096
+    tmpfs:
+      - /tmp:exec,mode=1777,size=${RECOMPILERR_WORKER_TMP:-2g}
+    volumes:
+      - ./worker-next:/worker
+      - egress:/run/recompilerr-egress:ro
+
+  # The only way out to the internet for the builds. It refuses private addresses.
+  recompilerr-build-proxy:
+    <<: *hardened
+    image: ghcr.io/jazacar/recompilerr/server:${RECOMPILERR_SERVER_TAG:-${RECOMPILERR_TAG:-next}}
+    pull_policy: always
+    command: ["egress-proxy"]
+    environment:
+      - RECOMPILERR_EGRESS_EXTRA_PORTS=${RECOMPILERR_EGRESS_EXTRA_PORTS:-}
+    user: "10002:10002"
+    mem_limit: 256m
+    pids_limit: 256
+    networks:
+      - egress
+    volumes:
+      - egress:/run/recompilerr-egress
+
+networks:
+  # Separate from the network of the server
+  egress:
+
+volumes:
+  # Only holds the socket of the proxy
+  egress:

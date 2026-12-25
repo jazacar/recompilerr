@@ -47,7 +47,7 @@ recompilerr-server/
 │   ├── 005_build_activity.sql        # Start and last output of a running build
 │   └── 006_last_search.sql           # Date of the last project search of each game
 ├── src/
-│   ├── main.rs                       # Entrypoint: logging, ServerConfig, AppState, Axum server
+│   ├── main.rs                       # Entrypoint: server, or the commands build-worker, build-job and egress-proxy
 │   ├── lib.rs                        # Re-exports for integration and unit tests
 │   ├── config.rs                     # ServerConfig from environment variables + subdirectory creation
 │   ├── seed.rs                       # Optional seed (RECOMPILERR_DEMO_SEED=true, disabled by default)
@@ -81,7 +81,7 @@ recompilerr-server/
 │   │   │   └── discovery_service.rs  # Discovery orchestration, database updates and SSE events
 │   │   ├── builder/
 │   │   │   ├── process_tree.rs       # Stops a build command with every process it started
-│   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner
+│   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner + choice of the runner
 │   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
 │   │   │   ├── staged_files.rs       # Safe reading of the output folder of a build
 │   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
@@ -92,6 +92,17 @@ recompilerr-server/
 │   │   ├── cover/
 │   │   │   ├── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
 │   │   │   └── cover_store.rs        # Cover files: saves a new one and deletes the one it replaces
+│   │   ├── worker/                   # Isolated builds (Linux)
+│   │   │   ├── worker_runner.rs      # Server side: one container run per job, checks all that it says
+│   │   │   ├── worker_session.rs     # Connection of the server with one container run
+│   │   │   ├── worker_layout.rs      # Folders of /worker, their owners and permissions
+│   │   │   ├── model_gateway.rs      # Adds the OpenCode token to the requests of a build
+│   │   │   ├── gateway_usage.rs      # Count of those requests, logged when the job ends
+│   │   │   ├── supervisor.rs         # `build-worker` command: PID 1 of the worker container
+│   │   │   ├── build_job.rs          # `build-job` command: a build, as a child of the supervisor
+│   │   │   ├── egress_proxy.rs       # `egress-proxy` command: only way out to the internet
+│   │   │   ├── public_address.rs     # Which addresses the proxy accepts
+│   │   │   └── ...                   # Messages, sockets and timings
 │   │   ├── storage/
 │   │   │   ├── storage_scope.rs      # Storage of a game (local, or a cloud provider) and the active one
 │   │   │   ├── active_games.rs       # The games of the active storage: lists, counts and lookups by ID
@@ -113,6 +124,7 @@ recompilerr-server/
 │       └── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
+    ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── storage_mode_tests.rs         # Isolation and change of the storage mode, over HTTP with a fake cloud
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
@@ -144,7 +156,14 @@ recompilerr-server/
   - `GET /api/v1/settings/opencode-usage` queries in parallel the OpenCode Go API (`https://opencode.ai/inference/go/v1/usage`, falling back to `/zen/go/v1/usage`) for the 5h/weekly/monthly windows, and `opencode stats --standalone --all --cost --json` for the server's local usage.
 
 ### 4.3 Build Engine and Packaging (`src/engine/builder/`)
-- **Adaptive runner:** `create_build_runner("auto")` uses `DockerRunner` if `/var/run/docker.sock` exists, and automatically falls back to `LocalSubprocessRunner` (with `nice` + `ionice` for low priority and `taskset` to honor `cpu_assigned`) when it does not.
+- **Choice of the runner:** `create_build_runner("auto")` uses `WorkerRunner` if `RECOMPILERR_WORKER_DIR` is set, else `DockerRunner` if `/var/run/docker.sock` exists, else `LocalSubprocessRunner` (with `nice` + `ionice` for low priority and `taskset` to honor `cpu_assigned`). With a worker, never fall back to a runner without isolation: the job waits in the queue or fails.
+- **Isolated builds (`src/engine/worker/`, see [`SECURITY.md`](../SECURITY.md)):** the code of a build is hostile, and so is everything that the worker container sends or writes.
+  - The container runs one job and ends. Its supervisor must be PID 1, so that a build cannot stop it: do not start it through `tini`.
+  - The server listens and the worker connects. The server opens the folder of a game only when the previous container is dead, which it knows from a lock that the kernel releases.
+  - Only root writes outside the folder of the game. Anything else that the user of the worker can write must be empty in each run.
+  - Limit the size of all that comes from the worker, redact it, and read files only through `staged_files.rs` after the build is dead.
+  - Never send a secret to the worker. `ModelGateway` adds the OpenCode token in the server.
+  - Run `tests/isolation/run.py` after changing this folder, the Dockerfile or `docker-compose.yml`, and add a check to `hostile/probe.py` for each new way out that you close.
 - **Credentials:** builds run third-party code. Never pass the GitHub token or `RECOMPILERR_JWT_SECRET` to them (see `apply_build_env` and [`SECURITY.md`](../SECURITY.md)).
 - **Project build flags:** builds follow the project's own compiler, optimization level and LTO settings on every platform. Never force them from prompts, environment variables or fallback commands. The agent lowers the level only for a single file that fails or takes too long, and logs a `BUILD_FLAGS_CHANGED:` line with the reason.
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
@@ -187,7 +206,7 @@ recompilerr-server/
 ### 5.1 Dockerfile and Layer Cache
 - The final image (`debian:bookworm-slim`) includes C/C++ compilers (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), a **Rust toolchain + `x86_64-pc-windows-gnu` target**, archive utilities (`unzip`, `zip`, `p7zip-full`, `jq`, `git`) and **OpenCode CLI v2**.
 - **Cache rule:** in the runtime stage, keep `ARG APP_VERSION` and `LABEL` **after** the heavy layers (`apt-get`, `rustup`, `opencode install`) so version changes do not invalidate the toolchain cache.
-- **Init process:** `tini` is PID 1 and starts the server. It collects the build processes that lose their parent, which would otherwise stay as zombies. Keep it in the `ENTRYPOINT`.
+- **Init process:** `tini` is PID 1 and starts the server (not in the build worker, see 4.3). It collects the build processes that lose their parent, which would otherwise stay as zombies. Keep it in the `ENTRYPOINT`.
 - **Dependency layer:** the builder stage first compiles the dependencies against an empty crate, so changes in `src/` or `migrations/` do not compile them again. Keep the `touch src/lib.rs src/main.rs` before the real build: without it Cargo can keep the empty crate. If you add a `build.rs`, a workspace member or another target, add it to both steps.
 - **Binary layer:** `COPY --link` of the binary must stay the last step that changes files in the runtime stage. A `RUN` or a plain `COPY` after it makes every build download the runtime layers.
 

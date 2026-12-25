@@ -424,6 +424,8 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(srv_status["version"], APP_VERSION);
     assert!(srv_status["storage"]["total_bytes"].as_u64().unwrap() > 0);
+    // Builds of this server run in its own process
+    assert_eq!(srv_status["builds_isolated"], false);
 
     // 6. Consoles list + Switch keys JSON verify
     let (st, consoles) = send_json(
@@ -930,4 +932,21 @@ async fn test_demo_seed_produces_all_statuses_and_valid_zip_downloads() {
         .expect("SSE frame error");
     let frame_text = String::from_utf8_lossy(first_frame.data_ref().unwrap());
     assert!(frame_text.contains("event: server_status"));
+    // Only administrators can see whether builds are isolated, here and in the API
+    assert!(!frame_text.contains("builds_isolated") && !frame_text.contains("worker_online"));
+    let path = "/api/v1/server/status";
+    let (st, status) = send_json(&app, Method::GET, path, Some(&elena_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(status.get("builds_isolated").is_none() && status.get("worker_online").is_none());
+    let admin_sse = Request::builder()
+        .uri(format!("/api/v1/events?token={}", admin_token))
+        .body(Body::empty())
+        .unwrap();
+    let mut body = app.clone().oneshot(admin_sse).await.unwrap().into_body();
+    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(frame.data_ref().unwrap()).contains("\"builds_isolated\":false"));
 }

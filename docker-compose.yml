@@ -1,3 +1,12 @@
+# Builds run third-party code, so these containers have no privileges and a read-only system
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    disable: true
+
 services:
   recompilerr-server:
     image: ghcr.io/jazacar/recompilerr/server:latest
@@ -10,13 +19,14 @@ services:
       # - /mnt/ssd/builds:/data/builds
       # - /mnt/nvme/work:/data/work
       #
-      # Optional (advanced isolation): run each build in an ephemeral container
-      # - /var/run/docker.sock:/var/run/docker.sock
+      # Shared with the build worker, which must have the same line. Needs a local Linux disk
+      - ./worker:/worker
     environment:
       - RECOMPILERR_DATA_DIR=/data
       - RECOMPILERR_ROMS_DIR=/data/roms
       - RECOMPILERR_BUILDS_DIR=/data/builds
       - RECOMPILERR_WORK_DIR=/data/work
+      - RECOMPILERR_WORKER_DIR=/worker
       # Optional: add your own reverse proxy, so that its users do not share one login limit
       # - RECOMPILERR_TRUSTED_PROXIES=recompilerr-web,192.168.1.5
 
@@ -28,3 +38,48 @@ services:
       - recompilerr-server
     ports:
       - "3000:80" # Web interface at http://<server-ip>:3000
+
+  # Runs each build away from the data of the server, without any network (see SECURITY.md). It
+  # restarts after every job. Its user and entrypoint must not change.
+  recompilerr-build-worker:
+    <<: *hardened
+    image: ghcr.io/jazacar/recompilerr/server:latest
+    container_name: recompilerr-build-worker
+    depends_on:
+      - recompilerr-server
+      - recompilerr-build-proxy
+    entrypoint: ["/usr/local/bin/recompilerr-server", "build-worker"]
+    user: "10001:10001"
+    network_mode: none
+    stop_signal: SIGKILL
+    mem_limit: ${RECOMPILERR_WORKER_MEMORY:-12g}
+    pids_limit: 4096
+    tmpfs:
+      - /tmp:exec,mode=1777,size=${RECOMPILERR_WORKER_TMP:-2g}
+    volumes:
+      - ./worker:/worker
+      - egress:/run/recompilerr-egress:ro
+
+  # The only way out to the internet for the builds. It refuses private addresses.
+  recompilerr-build-proxy:
+    <<: *hardened
+    image: ghcr.io/jazacar/recompilerr/server:latest
+    container_name: recompilerr-build-proxy
+    command: ["egress-proxy"]
+    environment:
+      - RECOMPILERR_EGRESS_EXTRA_PORTS=${RECOMPILERR_EGRESS_EXTRA_PORTS:-}
+    user: "10002:10002"
+    mem_limit: 256m
+    pids_limit: 256
+    networks:
+      - egress
+    volumes:
+      - egress:/run/recompilerr-egress
+
+networks:
+  # Separate from the network of the server
+  egress:
+
+volumes:
+  # Only holds the socket of the proxy
+  egress:

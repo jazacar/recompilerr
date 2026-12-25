@@ -25,6 +25,8 @@ pub struct ServerConfig {
     pub work_dir: PathBuf,
     pub jwt_secret: String,
     pub build_runner: String,
+    /// Folder shared with the build worker. Set only if there is one.
+    pub worker_dir: Option<PathBuf>,
     pub opencode_model: String,
     pub simulate_pipeline: bool,
     pub demo_seed: bool,
@@ -76,8 +78,13 @@ impl ServerConfig {
         let build_runner = std::env::var("RECOMPILERR_BUILD_RUNNER")
             .ok()
             .map(|s| s.trim().to_lowercase())
-            .filter(|s| matches!(s.as_str(), "auto" | "local" | "docker"))
+            .filter(|s| matches!(s.as_str(), "auto" | "local" | "docker" | "worker"))
             .unwrap_or_else(|| "auto".to_string());
+
+        let worker_dir = std::env::var("RECOMPILERR_WORKER_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
 
         let opencode_model = std::env::var("RECOMPILERR_OPENCODE_MODEL")
             .ok()
@@ -116,6 +123,7 @@ impl ServerConfig {
             work_dir,
             jwt_secret,
             build_runner,
+            worker_dir,
             opencode_model,
             simulate_pipeline,
             demo_seed,
@@ -145,6 +153,7 @@ impl ServerConfig {
             work_dir,
             jwt_secret,
             build_runner: "local".to_string(),
+            worker_dir: None,
             opencode_model: "opencode/big-pickle".to_string(),
             simulate_pipeline,
             demo_seed: false,
