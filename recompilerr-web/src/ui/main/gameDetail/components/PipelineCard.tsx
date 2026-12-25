@@ -187,6 +187,7 @@ export function PipelineCard({
 
       {isAdmin ? (
         <TerminalLogsConsole
+          gameId={game.id}
           logs={game.logs ?? []}
           expanded={logsExpanded}
           errorsOnly={logsErrorsOnly}

@@ -69,6 +69,15 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     }
   }, [errorMessage, gameId, gameRepository, startRequest]);
 
+  // Reset console toggles when navigating to a different game
+  useEffect(() => {
+    setState((prev) =>
+      prev.logsExpanded && !prev.logsErrorsOnly
+        ? prev
+        : { ...prev, logsExpanded: true, logsErrorsOnly: false },
+    );
+  }, [gameId]);
+
   // The game is not available while the server works with another storage
   useEffect(() => {
     void loadGame();

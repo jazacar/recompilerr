@@ -281,6 +281,7 @@
   "main_game_detail_partial_failure_title": "La última compilación no terminó en todas las plataformas",
   "main_game_detail_logs_toggle": "Consola técnica de compilación",
   "main_game_detail_logs_errors_only": "Solo errores",
+  "main_game_detail_logs_go_to_latest": "Ir al final",
   "main_game_detail_copy_logs": "Copiar logs",
   "main_game_detail_logs_empty": "Sin líneas registradas.",
   "main_game_detail_logs_errors_empty": "Sin líneas de error registradas.",
