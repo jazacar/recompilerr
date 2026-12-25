@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Game } from '../../../../data/model/Game';
 import type { TargetOsConfig } from '../../../../data/model/TargetOsConfig';
 import type { TargetOsId } from '../../../../data/model/TargetOsId';
 import { useI18n } from '../../../../i18n/useI18n';
+import { ClientOsHelper } from '../../../../util/ClientOsHelper';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
@@ -16,13 +17,6 @@ const COMPILE_LABEL_KEYS = {
   linux: 'main_game_detail_compile_linux',
   steamdeck: 'main_game_detail_compile_steamdeck',
 } as const;
-
-function pickDefaultReadyOs(game: Game): (typeof BUILDABLE_OS)[number] {
-  if (game.os_ready?.windows) return 'windows';
-  if (game.os_ready?.linux) return 'linux';
-  if (game.os_ready?.steamdeck) return 'steamdeck';
-  return 'windows';
-}
 
 export function GameDownloadBox({
   game,
@@ -57,7 +51,7 @@ export function GameDownloadBox({
 }) {
   const { t, lang } = useI18n();
   const [uncontrolledOs, setUncontrolledOs] = useState<(typeof BUILDABLE_OS)[number]>(() =>
-    pickDefaultReadyOs(game),
+    ClientOsHelper.resolvePreferredOs(game, undefined, BUILDABLE_OS),
   );
   const resolvedControlled =
     controlledOs && BUILDABLE_OS.includes(controlledOs as (typeof BUILDABLE_OS)[number])
@@ -76,13 +70,23 @@ export function GameDownloadBox({
   const isSelectable = isMissing || Boolean(game.os_ready?.[selectedOs]);
   const isWorking = ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status);
 
+  const prevGameIdRef = useRef(game.id);
+  const prevHasBuildRef = useRef(game.has_build);
+
   useEffect(() => {
-    if (game.has_build && !isSelectable) {
-      const fallback = pickDefaultReadyOs(game);
-      setUncontrolledOs(fallback);
-      onSelectOs?.(fallback);
+    const gameChanged = prevGameIdRef.current !== game.id;
+    const becameReady = !prevHasBuildRef.current && game.has_build;
+    prevGameIdRef.current = game.id;
+    prevHasBuildRef.current = game.has_build;
+
+    if (gameChanged || becameReady || (game.has_build && !isSelectable)) {
+      const preferred = ClientOsHelper.resolvePreferredOs(game, undefined, BUILDABLE_OS);
+      setUncontrolledOs(preferred);
+      if (controlledOs === undefined || (game.has_build && !isSelectable)) {
+        onSelectOs?.(preferred);
+      }
     }
-  }, [game, isSelectable, onSelectOs]);
+  }, [controlledOs, game, isSelectable, onSelectOs]);
 
   const activeAssignment = game.platform_repos?.find((p) => p.target_os === selectedOs);
   const creditRepo = activeAssignment?.repo ?? game.repo ?? null;
@@ -90,10 +94,7 @@ export function GameDownloadBox({
     activeAssignment?.upstream?.author?.login ??
     (creditRepo?.name.includes('/') ? creditRepo.name.split('/')[0] : null);
 
-  const matchingBuild =
-    game.builds?.find((b) => b.target_os === selectedOs && b.is_current) ??
-    game.builds?.find((b) => b.target_os === selectedOs) ??
-    game.builds?.[0];
+  const matchingBuild = ClientOsHelper.findBuildForOs(game, selectedOs) ?? game.builds?.[0];
 
   const sizeBytes = matchingBuild?.size_bytes || game.latest_build_size_bytes || 0;
   const sizeLabel = sizeBytes > 0 ? FormatHelper.formatBytes(sizeBytes) : '—';
