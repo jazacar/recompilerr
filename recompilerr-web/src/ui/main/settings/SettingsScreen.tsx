@@ -11,6 +11,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { MainRoute } from '../route/MainRoute';
 import { AccountSettingsTab } from './components/AccountSettingsTab';
 import { AiSettingsTab } from './components/AiSettingsTab';
+import { ApiAccessSettingsTab } from './components/ApiAccessSettingsTab';
 import { ConsolesSettingsTab } from './components/ConsolesSettingsTab';
 import { NewUserModal } from './components/NewUserModal';
 import { PerformanceSettingsTab } from './components/PerformanceSettingsTab';
@@ -21,7 +22,7 @@ import { UsersSettingsTab } from './components/UsersSettingsTab';
 import { useSettingsViewModel } from './useSettingsViewModel';
 
 const TAG = 'SettingsScreen';
-const VALID_TABS: SettingsTabId[] = ['account', 'ai', 'storage', 'perf', 'consoles', 'users'];
+const VALID_TABS: SettingsTabId[] = ['account', 'ai', 'api', 'storage', 'perf', 'consoles', 'users'];
 
 export function SettingsScreen() {
   const { tab } = useParams<{ tab?: string }>();
@@ -134,6 +135,28 @@ export function SettingsScreen() {
                   'main_settings_ai_toast_saved',
                 )
               }
+            />
+          ) : activeTab === 'api' ? (
+            <ApiAccessSettingsTab
+              settings={settings}
+              currentUsername={user.username}
+              tokens={vm.state.apiTokens}
+              isSavingPolicy={vm.isPending('api-auth-policy')}
+              isCreatingToken={vm.isCreatingApiToken}
+              isRevokingToken={vm.isRevokingApiToken}
+              createModalOpen={vm.state.createApiTokenModalOpen}
+              createdToken={vm.state.createdApiToken}
+              onSetAuthRequired={(required) =>
+                vm.saveSettings(
+                  'api-auth-policy',
+                  { api_auth_required: required },
+                  'main_settings_api_policy_toast_saved',
+                )
+              }
+              onOpenCreateModal={vm.openCreateApiTokenModal}
+              onCloseCreateModal={vm.closeCreateApiTokenModal}
+              onCreateToken={vm.createApiToken}
+              onRevokeToken={vm.revokeApiToken}
             />
           ) : activeTab === 'storage' ? (
             <StorageSettingsTab

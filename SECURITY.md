@@ -10,6 +10,11 @@ Only the latest release tags (`server-v*` and `web-v*`) on the `main` branch rec
 - **Login Limit**: Failed logins are limited by client address, and by address and username, with delays that double up to 15 minutes. The counters are in memory, so a restart clears them. They slow down password guessing from a few addresses, not a distributed attack. Behind a reverse proxy, set [`RECOMPILERR_TRUSTED_PROXIES`](README.md#login-limit-and-client-addresses).
 - **Cloud Storage Encryption**: All `.zip` archives uploaded to or stored on cloud providers use streaming **WinZip AES-256** encryption protected by the administrator's global ZIP password.
 - **Secrets Storage**: API tokens (OpenCode, GitHub) and OAuth2 secrets/refresh tokens are persisted outside the serialized public settings blob and are always masked in API responses and OpenAPI schemas.
+- **Admin API Tokens & Built-in MCP Server (`/api/v1/mcp`)**:
+  - Admin API tokens use 256 bits of cryptographic randomness (`rcp_` prefix), are revealed once on creation, and are stored in SQLite **only as SHA-256 hashes** bound to the creating `ADMIN` user.
+  - Disabling, demoting to `USER`, or deleting an administrator immediately revokes and invalidates all API tokens bound to that account.
+  - `/api/v1/mcp` reuses the exact same `AdminUser` authentication layer and never exposes raw secrets, tokens, or password hashes.
+  - **Optional Unauthenticated Access (`api_auth_required = false`)**: Authentication is required by default (`true`). Disabling `api_auth_required` executes tokenless REST and MCP requests with full administrator privileges on behalf of the admin who toggled it off, while explicit invalid tokens still return `401` and explicit `USER` JWTs remain restricted to `USER`. Only disable this on an isolated private LAN or mesh VPN; set `RECOMPILERR_FORCE_AUTH=true` to hard-lock authentication on in shared or untrusted environments.
 - **Deployment Recommendation**: Recompilerr is designed to run on a private LAN or mesh VPN (such as Nebula, Tailscale, or WireGuard) behind a reverse proxy when accessed remotely.
 
 ## Builds Run Third-Party Code

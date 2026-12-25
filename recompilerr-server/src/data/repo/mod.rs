@@ -1,7 +1,10 @@
+pub mod api_token_repository;
+pub mod api_token_repository_impl;
 pub mod artifact_repository;
 pub mod artifact_repository_impl;
 pub mod game_repository;
 pub mod game_repository_impl;
+pub mod in_memory_api_token_repository;
 pub mod repo_error;
 pub mod settings_repository;
 pub mod settings_repository_impl;

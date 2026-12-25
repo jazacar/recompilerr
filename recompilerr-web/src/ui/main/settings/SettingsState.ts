@@ -1,7 +1,9 @@
+import type { ApiToken } from '../../../data/model/ApiToken';
 import type { AppSettings } from '../../../data/model/AppSettings';
 import type { CloudStatusResponse } from '../../../data/model/CloudStatusResponse';
 import type { CloudTestResponse } from '../../../data/model/CloudTestResponse';
 import type { ConsoleInfo } from '../../../data/model/ConsoleInfo';
+import type { CreateApiTokenResponse } from '../../../data/model/CreateApiTokenResponse';
 import type { OpenCodeUsageResponse } from '../../../data/model/OpenCodeUsageResponse';
 import type { ServerStatus } from '../../../data/model/ServerStatus';
 import type { TestOpenCodeResult } from '../../../data/model/TestOpenCodeResult';
@@ -16,6 +18,9 @@ export interface SettingsState {
   serverStatus: ServerStatus | null;
   consoles: ConsoleInfo[];
   users: User[];
+  apiTokens: ApiToken[];
+  createApiTokenModalOpen: boolean;
+  createdApiToken: CreateApiTokenResponse | null;
   isChangingPassword: boolean;
   aiTestLoading: boolean;
   aiTestResult: TestOpenCodeResult | null;

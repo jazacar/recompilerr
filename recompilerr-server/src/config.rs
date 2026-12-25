@@ -36,6 +36,8 @@ pub struct ServerConfig {
     pub login_limits: LoginLimits,
     /// Proxies that tell the address of their clients in `X-Real-IP`
     pub trusted_proxies: Vec<TrustedProxy>,
+    /// Hard-locks `api_auth_required = true` when `RECOMPILERR_FORCE_AUTH=true`.
+    pub force_auth: bool,
 }
 
 impl ServerConfig {
@@ -93,6 +95,7 @@ impl ServerConfig {
 
         let simulate_pipeline = parse_env_bool("RECOMPILERR_SIMULATE_PIPELINE", false);
         let demo_seed = parse_env_bool("RECOMPILERR_DEMO_SEED", false);
+        let force_auth = parse_env_bool("RECOMPILERR_FORCE_AUTH", false);
         let demo_password = std::env::var("RECOMPILERR_DEMO_PASSWORD")
             .ok()
             .filter(|s| !s.trim().is_empty());
@@ -131,6 +134,7 @@ impl ServerConfig {
             build_stall_warning,
             login_limits: login_limits_from_env(),
             trusted_proxies,
+            force_auth,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)
@@ -161,6 +165,7 @@ impl ServerConfig {
             build_stall_warning: Some(Duration::from_secs(DEFAULT_BUILD_STALL_WARNING_SECS)),
             login_limits: LoginLimits::default(),
             trusted_proxies: Vec::new(),
+            force_auth: false,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)

@@ -83,6 +83,8 @@ impl SettingsRepositoryImpl {
             quiet_rules: updated.quiet_rules.clone(),
             target_os: updated.target_os.clone(),
             cloud: updated.cloud.clone(),
+            api_auth_required: updated.api_auth_required,
+            api_unauthenticated_admin_user_id: updated.api_unauthenticated_admin_user_id.clone(),
         };
         let json = serde_json::to_string(&persisted)
             .map_err(|e| RepoError::Database(format!("serialize settings: {}", e)))?;
@@ -123,6 +125,10 @@ fn default_opencode_model() -> String {
     DEFAULT_OPENCODE_MODEL.to_string()
 }
 
+fn default_api_auth_required() -> bool {
+    true
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PersistedSettings {
     opencode_connected: bool,
@@ -138,6 +144,10 @@ struct PersistedSettings {
     target_os: TargetOsFlags,
     #[serde(default)]
     cloud: CloudConfig,
+    #[serde(default = "default_api_auth_required")]
+    api_auth_required: bool,
+    #[serde(default)]
+    api_unauthenticated_admin_user_id: Option<String>,
 }
 
 #[async_trait]
@@ -165,6 +175,10 @@ impl SettingsRepository for SettingsRepositoryImpl {
                     quiet_rules: p.quiet_rules,
                     target_os: p.target_os,
                     cloud: p.cloud,
+                    api_auth_required: p.api_auth_required,
+                    api_unauthenticated_admin_user_id: p.api_unauthenticated_admin_user_id,
+                    api_unauthenticated_admin_username: None,
+                    api_auth_forced_by_env: false,
                     opencode_token_raw: None,
                     github_token_raw: None,
                 },

@@ -169,6 +169,23 @@ pub async fn update_user(
     }
 
     let updated = state.user_repo.update(&target).await?;
+    if !updated.active || updated.role != UserRole::Admin {
+        let now = Utc::now().to_rfc3339();
+        let _ = state.api_token_repo.revoke_by_user(&updated.id, &now).await;
+        let target_id = updated.id.clone();
+        let _ = state
+            .settings_repo
+            .update_settings(&mut |settings| {
+                if settings.api_unauthenticated_admin_user_id.as_deref() == Some(target_id.as_str())
+                {
+                    settings.api_auth_required = true;
+                    settings.api_unauthenticated_admin_user_id = None;
+                    return true;
+                }
+                false
+            })
+            .await;
+    }
     Ok(Json(updated))
 }
 
@@ -194,5 +211,19 @@ pub async fn delete_user(
     if !deleted {
         return Err(ApiError::new(ErrorCode::UserNotFound, format!("user {} not found", id)));
     }
+    let now = Utc::now().to_rfc3339();
+    let _ = state.api_token_repo.revoke_by_user(&id, &now).await;
+    let target_id = id.clone();
+    let _ = state
+        .settings_repo
+        .update_settings(&mut |settings| {
+            if settings.api_unauthenticated_admin_user_id.as_deref() == Some(target_id.as_str()) {
+                settings.api_auth_required = true;
+                settings.api_unauthenticated_admin_user_id = None;
+                return true;
+            }
+            false
+        })
+        .await;
     Ok(Json(DeletedResponse { deleted: true }))
 }

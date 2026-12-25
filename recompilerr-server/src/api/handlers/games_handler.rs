@@ -110,33 +110,27 @@ pub async fn get_game(
     Ok(Json(out))
 }
 
-#[utoipa::path(
-    patch,
-    path = "/api/v1/games/{id}",
-    tag = "Games",
-    params(("id" = String, Path, description = "Game ID")),
-    request_body = UpdateGameRequest,
-    responses((status = 200, description = "Updated game", body = Game))
-)]
-pub async fn update_game(
-    State(state): State<AppState>,
-    AdminUser(_admin): AdminUser,
-    Path(id): Path<String>,
-    Json(req): Json<UpdateGameRequest>,
-) -> Result<Json<Game>, ApiError> {
-    let title = req.title.as_deref().map(str::trim);
+pub async fn perform_update_game(
+    state: &AppState,
+    id: &str,
+    title: Option<&str>,
+    clear_cover: bool,
+) -> Result<Game, ApiError> {
+    let title = title.map(str::trim);
     if title == Some("") {
-        return Err(ApiError::new(ErrorCode::GameTitleEmpty, "title cannot be empty"));
+        return Err(ApiError::new(
+            ErrorCode::GameTitleEmpty,
+            "title cannot be empty",
+        ));
     }
-    let clear_cover = req.clear_cover == Some(true);
     let entry = state.storage_gate.enter().await;
-    state.active_games.require(&id).await?;
+    state.active_games.require(id).await?;
 
     let mut title_changed = false;
     let mut removed_cover = None;
     let updated = state
         .game_repo
-        .update(&id, &mut |game| {
+        .update(id, &mut |game| {
             if let Some(title) = title {
                 title_changed = title != game.title;
                 game.title = title.to_string();
@@ -159,6 +153,30 @@ pub async fn update_game(
             .cover_fetcher
             .spawn_fetch_if_missing(updated.id.clone());
     }
+    Ok(updated)
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/games/{id}",
+    tag = "Games",
+    params(("id" = String, Path, description = "Game ID")),
+    request_body = UpdateGameRequest,
+    responses((status = 200, description = "Updated game", body = Game))
+)]
+pub async fn update_game(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateGameRequest>,
+) -> Result<Json<Game>, ApiError> {
+    let updated = perform_update_game(
+        &state,
+        &id,
+        req.title.as_deref(),
+        req.clear_cover == Some(true),
+    )
+    .await?;
     Ok(Json(updated))
 }
 
@@ -312,26 +330,15 @@ pub async fn get_cover(
     Ok(resp)
 }
 
-#[utoipa::path(
-    delete,
-    path = "/api/v1/games/{id}",
-    tag = "Games",
-    params(("id" = String, Path, description = "Game ID")),
-    responses((status = 200, description = "Game deleted", body = GameDeletedResponse))
-)]
-pub async fn delete_game(
-    State(state): State<AppState>,
-    AdminUser(_admin): AdminUser,
-    Path(id): Path<String>,
-) -> Result<Json<GameDeletedResponse>, ApiError> {
+pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, ApiError> {
     // Also keeps the provider connected until its files are deleted
     let _work = state.storage_gate.enter().await.start_work();
-    let game = state.active_games.require(&id).await?;
+    let game = state.active_games.require(id).await?;
 
     let settings = state.settings_repo.get_settings().await?;
     let cloud_creds = CloudStorageRegistry::credentials_from_config(&settings.cloud).ok();
 
-    let artifacts = state.artifact_repo.delete_by_game(&id).await?;
+    let artifacts = state.artifact_repo.delete_by_game(id).await?;
     for art in artifacts {
         if let Some((pid, fid)) = parse_cloud_uri(&art.file_path) {
             if let (Some(prov), Some(creds)) = (state.cloud_registry.get(pid), cloud_creds.as_ref())
@@ -353,21 +360,37 @@ pub async fn delete_game(
             let _ = std::fs::remove_file(rom);
         }
     }
-    let game_builds_dir = state.config.builds_dir.join(&id);
+    let game_builds_dir = state.config.builds_dir.join(id);
     if game_builds_dir.exists() {
         let _ = std::fs::remove_dir_all(game_builds_dir);
     }
 
     // The cover may have changed since the game was read
-    let deleted = state.game_repo.delete(&id).await?;
+    let deleted = state.game_repo.delete(id).await?;
     remove_cover_file(deleted.and_then(|g| g.cover_path).as_deref());
     // A job that is still running removes what it writes later
-    state.config.build_logs().delete_game(&id);
-    state.scheduler.remove_work_folder(id.clone()).await;
-    let _ = state.sse_tx.send(SseEvent::GameDeleted(Box::new(game)));
+    state.config.build_logs().delete_game(id);
+    state.scheduler.remove_work_folder(id.to_string()).await;
+    let _ = state.sse_tx.send(SseEvent::GameDeleted(Box::new(game.clone())));
     state.scheduler.broadcast_server_status().await;
 
-    app_logger::info("games_handler::delete_game", &format!("deleted game id={}", id));
+    app_logger::info("games_handler::perform_delete_game", &format!("deleted game id={}", id));
+    Ok(game)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/games/{id}",
+    tag = "Games",
+    params(("id" = String, Path, description = "Game ID")),
+    responses((status = 200, description = "Game deleted", body = GameDeletedResponse))
+)]
+pub async fn delete_game(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<GameDeletedResponse>, ApiError> {
+    perform_delete_game(&state, &id).await?;
     Ok(Json(GameDeletedResponse { deleted: true }))
 }
 

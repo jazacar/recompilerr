@@ -10,10 +10,13 @@ use crate::config::ServerConfig;
 use crate::data::local::database::init_database;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::upload_session::UploadSession;
+use crate::data::repo::api_token_repository::ApiTokenRepository;
+use crate::data::repo::api_token_repository_impl::ApiTokenRepositoryImpl;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::game_repository_impl::GameRepositoryImpl;
+use crate::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use crate::data::repo::upstream_metadata_repository::UpstreamMetadataRepository;
@@ -42,6 +45,7 @@ use crate::util::system_clock::SystemClock;
 pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub user_repo: Arc<dyn UserRepository>,
+    pub api_token_repo: Arc<dyn ApiTokenRepository>,
     /// Every game, also those of the inactive storage modes. See `active_games`.
     pub game_repo: Arc<dyn GameRepository>,
     pub active_games: Arc<ActiveGames>,
@@ -70,6 +74,8 @@ impl AppState {
         let pool = init_database(&config.db_path()).await?;
 
         let user_repo: Arc<dyn UserRepository> = Arc::new(UserRepositoryImpl::new(pool.clone()));
+        let api_token_repo: Arc<dyn ApiTokenRepository> =
+            Arc::new(ApiTokenRepositoryImpl::new(pool.clone()));
         let game_repo: Arc<dyn GameRepository> = Arc::new(GameRepositoryImpl::new(pool.clone()));
         let artifact_repo: Arc<dyn ArtifactRepository> =
             Arc::new(ArtifactRepositoryImpl::new(pool.clone()));
@@ -94,6 +100,7 @@ impl AppState {
         let state = Self::from_parts_full(
             Arc::new(config),
             user_repo,
+            api_token_repo,
             game_repo,
             artifact_repo,
             settings_repo,
@@ -103,6 +110,15 @@ impl AppState {
             ai_provider,
             build_runner,
         );
+
+        if let Ok(settings) = state.settings_repo.get_settings().await {
+            if !settings.api_auth_required && !state.config.force_auth {
+                crate::util::app_logger::warn(
+                    "AppState::from_config",
+                    "UNAUTHENTICATED API/MCP ACCESS IS ENABLED (api_auth_required=false). Anyone who can reach this server can execute admin actions.",
+                );
+            }
+        }
 
         // All of this runs before anything can start a job or an upload. Old containers go first,
         // because they write to the folders that are cleaned next and that resumed builds use.
@@ -160,6 +176,7 @@ impl AppState {
         Self::from_parts_full(
             config,
             user_repo,
+            Arc::new(InMemoryApiTokenRepository::new()),
             game_repo,
             artifact_repo,
             settings_repo,
@@ -175,6 +192,7 @@ impl AppState {
     pub fn from_parts_full(
         config: Arc<ServerConfig>,
         user_repo: Arc<dyn UserRepository>,
+        api_token_repo: Arc<dyn ApiTokenRepository>,
         game_repo: Arc<dyn GameRepository>,
         artifact_repo: Arc<dyn ArtifactRepository>,
         settings_repo: Arc<dyn SettingsRepository>,
@@ -243,6 +261,7 @@ impl AppState {
         Self {
             config,
             user_repo,
+            api_token_repo,
             game_repo,
             active_games,
             artifact_repo,
