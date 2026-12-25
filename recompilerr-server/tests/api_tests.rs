@@ -58,7 +58,10 @@ fn create_sample_switch_zip_bytes(entry_path: &str) -> Vec<u8> {
 #[tokio::test]
 async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     let tmp = TempDir::new().unwrap();
-    let cfg = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    let mut cfg = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    // This test sends many wrong passwords; login_throttle_tests.rs covers the limit.
+    cfg.login_limits.max_failures = 0;
+    cfg.login_limits.max_failures_per_address = 0;
     let state = AppState::from_config(cfg).await.unwrap();
     let app = build_router(state);
 

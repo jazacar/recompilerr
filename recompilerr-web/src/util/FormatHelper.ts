@@ -37,6 +37,16 @@ export const FormatHelper = {
     return `~${hrs}h ${mins % 60}m`;
   },
 
+  /** Waiting time in words, rounded up so that it is never too short: "5 seconds", "2 minutes". */
+  formatWait(seconds: number, lang: LanguageCode = 'en'): string {
+    const inMinutes = seconds >= 60;
+    return new Intl.NumberFormat(lang === 'es' ? 'es-ES' : 'en-US', {
+      style: 'unit',
+      unit: inMinutes ? 'minute' : 'second',
+      unitDisplay: 'long',
+    }).format(Math.ceil(inMinutes ? seconds / 60 : seconds));
+  },
+
   computeInitials(name?: string | null): string {
     const clean = (name || '').trim();
     if (!clean) return 'RC';

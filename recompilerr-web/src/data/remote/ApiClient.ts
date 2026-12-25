@@ -173,7 +173,14 @@ export class ApiClient {
           // Ignore
         }
       }
-      throw new ApiError(response.status, message, code);
+      // Only the form in seconds, which is the one that the server sends
+      const retryAfter = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
+      throw new ApiError(
+        response.status,
+        message,
+        code,
+        Number.isNaN(retryAfter) ? undefined : retryAfter,
+      );
     }
 
     if (response.status === 204 || !isJson) {

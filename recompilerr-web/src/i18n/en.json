@@ -92,6 +92,8 @@
   "auth_login_password_error": "Enter your password.",
   "auth_login_keep_signed_in": "Keep me signed in",
   "auth_login_error_invalid": "Invalid credentials or disabled account.",
+  "auth_login_error_throttled": "Too many failed attempts. Try again in {{wait}}.",
+  "auth_login_error_throttled_no_wait": "Too many failed attempts. Try again later.",
   "auth_login_toast_welcome": "Signed in as {{name}}",
   "main_shell_primary_nav_aria": "Primary navigation",
   "main_shell_mobile_nav_aria": "Mobile navigation",
