@@ -280,6 +280,7 @@ async fn test_scheduler_pipeline_with_fakes_success_and_failure() {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        platform_repos: vec![],
         last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
@@ -354,6 +355,8 @@ async fn test_scheduler_pipeline_with_fakes_success_and_failure() {
         sha256: "abc".to_string(),
         is_current: false,
         created_at: "2025-01-01T00:00:00Z".to_string(),
+        repo_name: None,
+        repo_url: None,
     };
     artifact_repo.insert_raw(&extra).await.unwrap();
     let pruned = artifact_repo
@@ -398,6 +401,7 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        platform_repos: vec![],
         last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
@@ -668,6 +672,7 @@ async fn test_aes256_zip_crypto_and_cloud_primary_storage_pipeline() {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        platform_repos: vec![],
         last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
@@ -766,6 +771,7 @@ async fn test_multi_os_windows_linux_steamdeck_pipeline_and_per_os_retention() {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        platform_repos: vec![],
         last_search_at: None,
         update_summary: None,
         error_diagnosis: None,

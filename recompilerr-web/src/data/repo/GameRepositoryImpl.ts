@@ -98,6 +98,14 @@ export class GameRepositoryImpl implements GameRepository {
     });
   }
 
+  async refreshGameProjects(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `refreshGameProjects - id=${id}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/projects/refresh`,
+      { method: 'POST' },
+    );
+  }
+
   async recompileGame(id: string, request: RecompileRequest = {}): Promise<Game> {
     AppLogger.debug(TAG, `recompileGame - id=${id}`);
     return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}/recompile`, {

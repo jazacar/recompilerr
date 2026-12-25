@@ -2,7 +2,7 @@
 //! Works without any vendor CLI binary installed by speaking directly to official developer
 //! REST APIs (Anthropic Messages, OpenAI Chat Completions, OpenRouter, OpenCode Zen, Gemini).
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -24,6 +24,21 @@ struct ToolCall {
     args: Value,
 }
 
+struct ToolResultEntry {
+    tool_call_id: String,
+    name: String,
+    output: String,
+}
+
+enum AgentMessage {
+    UserText(String),
+    Assistant {
+        text: String,
+        tool_calls: Vec<ToolCall>,
+    },
+    ToolResults(Vec<ToolResultEntry>),
+}
+
 pub async fn run_api_build_agent(
     req: &BuildRequest,
     work_cwd: &Path,
@@ -31,6 +46,27 @@ pub async fn run_api_build_agent(
     system_prompt: &str,
     progress_tx: &mpsc::Sender<BuildProgress>,
     logs: &mut Vec<JobLog>,
+) -> Result<(), String> {
+    run_api_build_agent_with_base_url(
+        req,
+        work_cwd,
+        staged_dir,
+        system_prompt,
+        progress_tx,
+        logs,
+        None,
+    )
+    .await
+}
+
+pub async fn run_api_build_agent_with_base_url(
+    req: &BuildRequest,
+    work_cwd: &Path,
+    staged_dir: &Path,
+    system_prompt: &str,
+    progress_tx: &mpsc::Sender<BuildProgress>,
+    logs: &mut Vec<JobLog>,
+    base_url_override: Option<&str>,
 ) -> Result<(), String> {
     let api_key = req
         .opencode_token
@@ -70,10 +106,7 @@ pub async fn run_api_build_agent(
         })
         .await;
 
-    let mut messages: Vec<Value> = vec![json!({
-        "role": "user",
-        "content": system_prompt
-    })];
+    let mut history: Vec<AgentMessage> = vec![AgentMessage::UserText(system_prompt.to_string())];
 
     for turn in 1..=MAX_AGENT_TURNS {
         if req.cancel.is_cancelled() {
@@ -82,18 +115,39 @@ pub async fn run_api_build_agent(
 
         let (assistant_text, tool_calls) = match req.ai_provider {
             AiProviderId::Claude => {
-                call_anthropic_turn(&http, api_key, &req.opencode_model, &messages).await?
+                call_anthropic_turn(
+                    &http,
+                    base_url_override.unwrap_or("https://api.anthropic.com/v1"),
+                    api_key,
+                    &req.opencode_model,
+                    &history,
+                )
+                .await?
             }
             AiProviderId::Antigravity => {
-                call_gemini_turn(&http, api_key, &req.opencode_model, &messages).await?
+                call_gemini_turn(
+                    &http,
+                    base_url_override.unwrap_or("https://generativelanguage.googleapis.com/v1beta"),
+                    api_key,
+                    &req.opencode_model,
+                    &history,
+                )
+                .await?
             }
             AiProviderId::Openai | AiProviderId::Openrouter | AiProviderId::Opencode => {
+                let default_base = match req.ai_provider {
+                    AiProviderId::Openai => "https://api.openai.com/v1",
+                    AiProviderId::Openrouter => "https://openrouter.ai/api/v1",
+                    AiProviderId::Opencode => "https://opencode.ai/zen/v1",
+                    _ => unreachable!(),
+                };
                 call_openai_compat_turn(
                     &http,
                     req.ai_provider,
+                    base_url_override.unwrap_or(default_base),
                     api_key,
                     &req.opencode_model,
-                    &messages,
+                    &history,
                 )
                 .await?
             }
@@ -132,26 +186,165 @@ pub async fn run_api_build_agent(
             return Ok(());
         }
 
-        let mut results_summary = String::new();
-        for call in tool_calls {
-            let output = execute_scoped_tool(&call, work_cwd, staged_dir, req).await;
+        let mut results = Vec::with_capacity(tool_calls.len());
+        for call in &tool_calls {
+            let output = execute_scoped_tool(call, work_cwd, staged_dir, req).await;
             let short = output.chars().take(400).collect::<String>();
             let log_entry = JobLog::now("info", format!("[Tool:{}] {}", call.name, short));
             req.full_log.write("info", &log_entry.msg).await;
             logs.push(log_entry);
-            results_summary.push_str(&format!(
-                "\n[Tool Result id={} name={}]\n{}\n",
-                call.id,
-                call.name,
-                output.chars().take(MAX_TOOL_OUTPUT_CHARS).collect::<String>()
-            ));
+            results.push(ToolResultEntry {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: output.chars().take(MAX_TOOL_OUTPUT_CHARS).collect(),
+            });
         }
 
-        messages.push(json!({ "role": "assistant", "content": assistant_text }));
-        messages.push(json!({ "role": "user", "content": results_summary }));
+        history.push(AgentMessage::Assistant {
+            text: assistant_text,
+            tool_calls,
+        });
+        history.push(AgentMessage::ToolResults(results));
     }
 
     Ok(())
+}
+
+fn serialize_messages_openai(history: &[AgentMessage]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for msg in history {
+        match msg {
+            AgentMessage::UserText(text) => {
+                out.push(json!({ "role": "user", "content": text }));
+            }
+            AgentMessage::Assistant { text, tool_calls } => {
+                let content = if text.trim().is_empty() {
+                    Value::Null
+                } else {
+                    json!(text)
+                };
+                if tool_calls.is_empty() {
+                    out.push(json!({ "role": "assistant", "content": content }));
+                } else {
+                    let calls: Vec<Value> = tool_calls
+                        .iter()
+                        .map(|c| {
+                            let arguments = serde_json::to_string(&c.args)
+                                .unwrap_or_else(|_| "{}".to_string());
+                            json!({
+                                "id": c.id,
+                                "type": "function",
+                                "function": {
+                                    "name": c.name,
+                                    "arguments": arguments
+                                }
+                            })
+                        })
+                        .collect();
+                    out.push(json!({
+                        "role": "assistant",
+                        "content": content,
+                        "tool_calls": calls
+                    }));
+                }
+            }
+            AgentMessage::ToolResults(entries) => {
+                for entry in entries {
+                    out.push(json!({
+                        "role": "tool",
+                        "tool_call_id": entry.tool_call_id,
+                        "content": entry.output
+                    }));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn serialize_messages_anthropic(history: &[AgentMessage]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for msg in history {
+        match msg {
+            AgentMessage::UserText(text) => {
+                out.push(json!({ "role": "user", "content": text }));
+            }
+            AgentMessage::Assistant { text, tool_calls } => {
+                let mut blocks = Vec::new();
+                if !text.trim().is_empty() {
+                    blocks.push(json!({ "type": "text", "text": text }));
+                }
+                for call in tool_calls {
+                    blocks.push(json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": call.args
+                    }));
+                }
+                if !blocks.is_empty() {
+                    out.push(json!({ "role": "assistant", "content": blocks }));
+                }
+            }
+            AgentMessage::ToolResults(entries) => {
+                let blocks: Vec<Value> = entries
+                    .iter()
+                    .map(|e| {
+                        json!({
+                            "type": "tool_result",
+                            "tool_use_id": e.tool_call_id,
+                            "content": e.output
+                        })
+                    })
+                    .collect();
+                out.push(json!({ "role": "user", "content": blocks }));
+            }
+        }
+    }
+    out
+}
+
+fn serialize_contents_gemini(history: &[AgentMessage]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for msg in history {
+        match msg {
+            AgentMessage::UserText(text) => {
+                out.push(json!({ "role": "user", "parts": [{ "text": text }] }));
+            }
+            AgentMessage::Assistant { text, tool_calls } => {
+                let mut parts = Vec::new();
+                if !text.trim().is_empty() {
+                    parts.push(json!({ "text": text }));
+                }
+                for call in tool_calls {
+                    parts.push(json!({
+                        "functionCall": {
+                            "name": call.name,
+                            "args": call.args
+                        }
+                    }));
+                }
+                if !parts.is_empty() {
+                    out.push(json!({ "role": "model", "parts": parts }));
+                }
+            }
+            AgentMessage::ToolResults(entries) => {
+                let parts: Vec<Value> = entries
+                    .iter()
+                    .map(|e| {
+                        json!({
+                            "functionResponse": {
+                                "name": e.name,
+                                "response": { "output": e.output }
+                            }
+                        })
+                    })
+                    .collect();
+                out.push(json!({ "role": "user", "parts": parts }));
+            }
+        }
+    }
+    out
 }
 
 fn tool_definitions_openai() -> Value {
@@ -213,19 +406,15 @@ fn tool_definitions_openai() -> Value {
 async fn call_openai_compat_turn(
     http: &Client,
     provider: AiProviderId,
+    base_url: &str,
     api_key: &str,
     model: &str,
-    messages: &[Value],
+    history: &[AgentMessage],
 ) -> Result<(String, Vec<ToolCall>), String> {
-    let base = match provider {
-        AiProviderId::Openai => "https://api.openai.com/v1",
-        AiProviderId::Openrouter => "https://openrouter.ai/api/v1",
-        AiProviderId::Opencode => "https://opencode.ai/zen/v1",
-        _ => return Err("unsupported OpenAI-compatible provider".to_string()),
-    };
+    let base = base_url.trim_end_matches('/');
     let body = json!({
         "model": model,
-        "messages": messages,
+        "messages": serialize_messages_openai(history),
         "tools": tool_definitions_openai(),
         "tool_choice": "auto"
     });
@@ -245,7 +434,12 @@ async fn call_openai_compat_turn(
     let status = resp.status();
     let raw = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(format!("{} API HTTP {}: {}", provider.display_name(), status.as_u16(), raw));
+        return Err(format!(
+            "{} API HTTP {}: {}",
+            provider.display_name(),
+            status.as_u16(),
+            raw
+        ));
     }
     let val: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid JSON: {}", e))?;
     let msg = val
@@ -264,7 +458,10 @@ async fn call_openai_compat_turn(
                 .filter_map(|item| {
                     let id = item.get("id")?.as_str()?.to_string();
                     let name = item.pointer("/function/name")?.as_str()?.to_string();
-                    let args_str = item.pointer("/function/arguments")?.as_str().unwrap_or("{}");
+                    let args_str = item
+                        .pointer("/function/arguments")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("{}");
                     let args = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
                     Some(ToolCall { id, name, args })
                 })
@@ -276,10 +473,12 @@ async fn call_openai_compat_turn(
 
 async fn call_anthropic_turn(
     http: &Client,
+    base_url: &str,
     api_key: &str,
     model: &str,
-    messages: &[Value],
+    history: &[AgentMessage],
 ) -> Result<(String, Vec<ToolCall>), String> {
+    let base = base_url.trim_end_matches('/');
     let tools = json!([
         {
             "name": "list_dir",
@@ -306,10 +505,10 @@ async fn call_anthropic_turn(
         "model": model,
         "max_tokens": 4096,
         "tools": tools,
-        "messages": messages
+        "messages": serialize_messages_anthropic(history)
     });
     let resp = http
-        .post("https://api.anthropic.com/v1/messages")
+        .post(format!("{}/messages", base))
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
         .json(&body)
@@ -354,25 +553,15 @@ async fn call_anthropic_turn(
 
 async fn call_gemini_turn(
     http: &Client,
+    base_url: &str,
     api_key: &str,
     model: &str,
-    messages: &[Value],
+    history: &[AgentMessage],
 ) -> Result<(String, Vec<ToolCall>), String> {
+    let base = base_url.trim_end_matches('/');
     let clean_model = model.trim_start_matches("models/");
-    let contents: Vec<Value> = messages
-        .iter()
-        .map(|m| {
-            let role = if m.get("role").and_then(|r| r.as_str()) == Some("assistant") {
-                "model"
-            } else {
-                "user"
-            };
-            let text = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
-            json!({ "role": role, "parts": [{ "text": text }] })
-        })
-        .collect();
     let body = json!({
-        "contents": contents,
+        "contents": serialize_contents_gemini(history),
         "tools": [{
             "functionDeclarations": [
                 { "name": "list_dir", "description": "List workspace directory", "parameters": { "type": "OBJECT", "properties": { "path": { "type": "STRING" } }, "required": ["path"] } },
@@ -383,10 +572,7 @@ async fn call_gemini_turn(
         }]
     });
     let resp = http
-        .post(format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-            clean_model
-        ))
+        .post(format!("{}/models/{}:generateContent", base, clean_model))
         .header("x-goog-api-key", api_key)
         .json(&body)
         .send()
@@ -400,7 +586,10 @@ async fn call_gemini_turn(
     let val: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid JSON: {}", e))?;
     let mut text = String::new();
     let mut calls = Vec::new();
-    if let Some(parts) = val.pointer("/candidates/0/content/parts").and_then(|p| p.as_array()) {
+    if let Some(parts) = val
+        .pointer("/candidates/0/content/parts")
+        .and_then(|p| p.as_array())
+    {
         for (idx, part) in parts.iter().enumerate() {
             if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
                 text.push_str(t);
@@ -420,17 +609,89 @@ async fn call_gemini_turn(
     Ok((text, calls))
 }
 
-fn resolve_scoped_path(raw: &str, work_cwd: &Path, staged_dir: &Path) -> Result<PathBuf, String> {
+fn is_within_roots(path: &Path, canon_work: &Path, canon_out: &Path) -> bool {
+    path.starts_with(canon_work) || path.starts_with(canon_out)
+}
+
+/// Resolves a tool-supplied path strictly within the canonicalized `work_cwd` or `staged_dir`.
+/// Prevents both `..` path traversal and symlink escapes (including dangling symlinks on writes
+/// and symlinks pointing outside the workspace on reads or intermediate path segments).
+pub fn resolve_scoped_path(
+    raw: &str,
+    work_cwd: &Path,
+    staged_dir: &Path,
+    for_write: bool,
+) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err("path cannot be empty".to_string());
+    }
+
+    let canon_work = std::fs::canonicalize(work_cwd)
+        .map_err(|e| format!("cannot canonicalize workspace root: {}", e))?;
+    let canon_out = std::fs::canonicalize(staged_dir)
+        .map_err(|e| format!("cannot canonicalize output root: {}", e))?;
+
     let candidate = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else {
-        work_cwd.join(raw)
+        canon_work.join(raw)
     };
-    let abs_work = std::path::absolute(work_cwd).unwrap_or_else(|_| work_cwd.to_path_buf());
-    let abs_out = std::path::absolute(staged_dir).unwrap_or_else(|_| staged_dir.to_path_buf());
-    let abs_cand = std::path::absolute(&candidate).unwrap_or(candidate);
-    if abs_cand.starts_with(&abs_work) || abs_cand.starts_with(&abs_out) {
-        Ok(abs_cand)
+
+    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+        if for_write && meta.file_type().is_symlink() {
+            return Err("refusing to write through a symlink".to_string());
+        }
+        let canon_target = std::fs::canonicalize(&candidate)
+            .map_err(|_| "path escapes build workspace or is a dangling symlink".to_string())?;
+        if is_within_roots(&canon_target, &canon_work, &canon_out) {
+            return Ok(canon_target);
+        }
+        return Err("path escapes build workspace and output directory".to_string());
+    }
+
+    // Target does not exist yet: walk up to the nearest existing ancestor, ensure no `..`
+    // appears in the non-existent tail, and verify the canonicalized ancestor stays within roots.
+    let mut existing = candidate.as_path();
+    let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
+    while std::fs::symlink_metadata(existing).is_err() {
+        let Some(name) = existing.file_name() else {
+            return Err("path escapes build workspace and output directory".to_string());
+        };
+        let Some(parent) = existing.parent() else {
+            return Err("path escapes build workspace and output directory".to_string());
+        };
+        if name == ".." {
+            return Err("path escapes build workspace and output directory".to_string());
+        }
+        if name != "." {
+            tail_parts.push(name.to_os_string());
+        }
+        existing = parent;
+    }
+
+    let existing_meta = std::fs::symlink_metadata(existing)
+        .map_err(|_| "path escapes build workspace and output directory".to_string())?;
+    if for_write && existing_meta.file_type().is_symlink() {
+        return Err("refusing to write through a symlinked directory".to_string());
+    }
+
+    let canon_ancestor = std::fs::canonicalize(existing)
+        .map_err(|_| "path escapes build workspace and output directory".to_string())?;
+    if !is_within_roots(&canon_ancestor, &canon_work, &canon_out) {
+        return Err("path escapes build workspace and output directory".to_string());
+    }
+
+    let mut resolved = canon_ancestor;
+    for part in tail_parts.into_iter().rev() {
+        let comp = Path::new(&part);
+        if comp.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err("path escapes build workspace and output directory".to_string());
+        }
+        resolved.push(part);
+    }
+
+    if is_within_roots(&resolved, &canon_work, &canon_out) {
+        Ok(resolved)
     } else {
         Err("path escapes build workspace and output directory".to_string())
     }
@@ -445,7 +706,7 @@ async fn execute_scoped_tool(
     match call.name.as_str() {
         "list_dir" => {
             let p = call.args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            match resolve_scoped_path(p, work_cwd, staged_dir) {
+            match resolve_scoped_path(p, work_cwd, staged_dir, false) {
                 Ok(dir) => match std::fs::read_dir(&dir) {
                     Ok(rd) => rd
                         .filter_map(|e| e.ok())
@@ -460,7 +721,7 @@ async fn execute_scoped_tool(
         }
         "read_file" => {
             let p = call.args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            match resolve_scoped_path(p, work_cwd, staged_dir) {
+            match resolve_scoped_path(p, work_cwd, staged_dir, false) {
                 Ok(path) => match std::fs::read_to_string(&path) {
                     Ok(content) => content.chars().take(MAX_TOOL_OUTPUT_CHARS).collect(),
                     Err(e) => format!("error: {}", e),
@@ -471,10 +732,12 @@ async fn execute_scoped_tool(
         "write_file" => {
             let p = call.args.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let content = call.args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            match resolve_scoped_path(p, work_cwd, staged_dir) {
+            match resolve_scoped_path(p, work_cwd, staged_dir, true) {
                 Ok(path) => {
                     if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            return format!("error: {}", e);
+                        }
                     }
                     match std::fs::write(&path, content) {
                         Ok(()) => format!("wrote {} bytes to {}", content.len(), path.display()),

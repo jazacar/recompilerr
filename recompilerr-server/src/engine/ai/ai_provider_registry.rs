@@ -23,13 +23,44 @@ const OPENAI_API_BASE_URL: &str = "https://api.openai.com/v1";
 const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
+#[derive(Debug, Clone)]
+pub struct AiApiBaseUrls {
+    pub opencode_zen: String,
+    pub anthropic: String,
+    pub openai: String,
+    pub gemini: String,
+    pub openrouter: String,
+}
+
+impl Default for AiApiBaseUrls {
+    fn default() -> Self {
+        Self {
+            opencode_zen: OPENCODE_ZEN_BASE_URL.to_string(),
+            anthropic: ANTHROPIC_API_BASE_URL.to_string(),
+            openai: OPENAI_API_BASE_URL.to_string(),
+            gemini: GEMINI_API_BASE_URL.to_string(),
+            openrouter: OPENROUTER_API_BASE_URL.to_string(),
+        }
+    }
+}
+
 pub struct AiProviderRegistry {
     http: Client,
     opencode: OpenCodeProvider,
+    base_urls: AiApiBaseUrls,
 }
 
 impl AiProviderRegistry {
     pub fn new(opencode_home: PathBuf, default_model: String, simulate_mode: bool) -> Self {
+        Self::with_base_urls(opencode_home, default_model, simulate_mode, AiApiBaseUrls::default())
+    }
+
+    pub fn with_base_urls(
+        opencode_home: PathBuf,
+        default_model: String,
+        simulate_mode: bool,
+        base_urls: AiApiBaseUrls,
+    ) -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(45))
             .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
@@ -38,6 +69,7 @@ impl AiProviderRegistry {
         Self {
             http,
             opencode: OpenCodeProvider::with_config(opencode_home, default_model, simulate_mode),
+            base_urls,
         }
     }
 
@@ -143,7 +175,7 @@ impl AiProviderRegistry {
             (AiProviderId::Opencode, AiTransportMode::Api) => {
                 if let Some(models) = self
                     .fetch_openai_compat_models(
-                        &format!("{}/models", OPENCODE_ZEN_BASE_URL),
+                        &format!("{}/models", self.base_urls.opencode_zen.trim_end_matches('/')),
                         cfg.api_key.as_deref(),
                         None,
                     )
@@ -153,11 +185,11 @@ impl AiProviderRegistry {
                 }
                 (Self::curated_models(AiProviderId::Opencode), "fallback".to_string())
             }
-            (AiProviderId::Claude, _) => {
+            (AiProviderId::Claude, AiTransportMode::Api) => {
                 if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
                     if let Ok(resp) = self
                         .http
-                        .get(format!("{}/models", ANTHROPIC_API_BASE_URL))
+                        .get(format!("{}/models", self.base_urls.anthropic.trim_end_matches('/')))
                         .header("x-api-key", key.trim())
                         .header("anthropic-version", "2023-06-01")
                         .send()
@@ -184,10 +216,10 @@ impl AiProviderRegistry {
                 }
                 (Self::curated_models(AiProviderId::Claude), "fallback".to_string())
             }
-            (AiProviderId::Openai, _) => {
+            (AiProviderId::Openai, AiTransportMode::Api) => {
                 if let Some(models) = self
                     .fetch_openai_compat_models(
-                        &format!("{}/models", OPENAI_API_BASE_URL),
+                        &format!("{}/models", self.base_urls.openai.trim_end_matches('/')),
                         cfg.api_key.as_deref(),
                         Some(|id: &str| {
                             let low = id.to_ascii_lowercase();
@@ -208,11 +240,11 @@ impl AiProviderRegistry {
                 }
                 (Self::curated_models(AiProviderId::Openai), "fallback".to_string())
             }
-            (AiProviderId::Antigravity, _) => {
+            (AiProviderId::Antigravity, AiTransportMode::Api) => {
                 if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
                     if let Ok(resp) = self
                         .http
-                        .get(format!("{}/models", GEMINI_API_BASE_URL))
+                        .get(format!("{}/models", self.base_urls.gemini.trim_end_matches('/')))
                         .header("x-goog-api-key", key.trim())
                         .send()
                         .await
@@ -240,10 +272,10 @@ impl AiProviderRegistry {
                 }
                 (Self::curated_models(AiProviderId::Antigravity), "fallback".to_string())
             }
-            (AiProviderId::Openrouter, _) => {
+            (AiProviderId::Openrouter, AiTransportMode::Api) => {
                 if let Some(models) = self
                     .fetch_openai_compat_models(
-                        &format!("{}/models", OPENROUTER_API_BASE_URL),
+                        &format!("{}/models", self.base_urls.openrouter.trim_end_matches('/')),
                         cfg.api_key.as_deref(),
                         None,
                     )
@@ -252,6 +284,9 @@ impl AiProviderRegistry {
                     return (models.into_iter().take(60).collect(), "api".to_string());
                 }
                 (Self::curated_models(AiProviderId::Openrouter), "fallback".to_string())
+            }
+            (provider, AiTransportMode::Cli) => {
+                (Self::curated_models(provider), "curated".to_string())
             }
         }
     }
@@ -335,7 +370,7 @@ impl AiProviderRegistry {
                 };
                 match self
                     .http
-                    .get(format!("{}/key", OPENROUTER_API_BASE_URL))
+                    .get(format!("{}/key", self.base_urls.openrouter.trim_end_matches('/')))
                     .bearer_auth(key)
                     .send()
                     .await
@@ -582,7 +617,7 @@ impl AiProviderRegistry {
                 });
                 let resp = self
                     .http
-                    .post(format!("{}/messages", ANTHROPIC_API_BASE_URL))
+                    .post(format!("{}/messages", self.base_urls.anthropic.trim_end_matches('/')))
                     .timeout(timeout)
                     .header("x-api-key", key)
                     .header("anthropic-version", "2023-06-01")
@@ -615,7 +650,11 @@ impl AiProviderRegistry {
             }
             AiProviderId::Antigravity => {
                 let model = cfg.model.trim_start_matches("models/");
-                let url = format!("{}/models/{}:generateContent", GEMINI_API_BASE_URL, model);
+                let url = format!(
+                    "{}/models/{}:generateContent",
+                    self.base_urls.gemini.trim_end_matches('/'),
+                    model
+                );
                 let body = json!({
                     "contents": [{ "parts": [{ "text": prompt }] }]
                 });
@@ -654,9 +693,9 @@ impl AiProviderRegistry {
             }
             AiProviderId::Openai | AiProviderId::Openrouter | AiProviderId::Opencode => {
                 let base = match cfg.provider {
-                    AiProviderId::Openai => OPENAI_API_BASE_URL,
-                    AiProviderId::Openrouter => OPENROUTER_API_BASE_URL,
-                    AiProviderId::Opencode => OPENCODE_ZEN_BASE_URL,
+                    AiProviderId::Openai => self.base_urls.openai.trim_end_matches('/'),
+                    AiProviderId::Openrouter => self.base_urls.openrouter.trim_end_matches('/'),
+                    AiProviderId::Opencode => self.base_urls.opencode_zen.trim_end_matches('/'),
                     _ => unreachable!(),
                 };
                 let body = json!({

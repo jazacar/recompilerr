@@ -10,6 +10,7 @@ use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
+use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::recomp_job::RecompJob;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
@@ -41,6 +42,9 @@ impl GameRepositoryImpl {
         let latest_size_i64: i64 = row.get("latest_build_size_bytes");
         let os_ready_json: String = row.get("os_ready_json");
         let repo_json: Option<String> = row.get("repo_json");
+        let platform_repos_json: String = row
+            .try_get("platform_repos_json")
+            .unwrap_or_else(|_| "[]".to_string());
         let improvements_json: String = row.get("improvements_json");
         let strategy_json: Option<String> = row.get("strategy_json");
         let logs_json: String = row.get("logs_json");
@@ -50,6 +54,9 @@ impl GameRepositoryImpl {
         let repo = repo_json
             .as_deref()
             .and_then(|s| serde_json::from_str::<GameRepoInfo>(s).ok());
+        let platform_repos =
+            serde_json::from_str::<Vec<PlatformRepoAssignment>>(&platform_repos_json)
+                .unwrap_or_default();
         let improvements =
             serde_json::from_str::<Vec<String>>(&improvements_json).unwrap_or_default();
         let strategy = strategy_json
@@ -87,6 +94,7 @@ impl GameRepositoryImpl {
             latest_build_at: row.get("latest_build_at"),
             os_ready,
             repo,
+            platform_repos,
             last_search_at: row.get("last_search_at"),
             update_summary: row.get("update_summary"),
             error_diagnosis: row.get("error_diagnosis"),
@@ -122,6 +130,8 @@ impl GameRepositoryImpl {
             ),
             None => None,
         };
+        let platform_repos_json = serde_json::to_string(&game.platform_repos)
+            .map_err(|e| RepoError::Database(e.to_string()))?;
         let improvements_json = serde_json::to_string(&game.improvements)
             .map_err(|e| RepoError::Database(e.to_string()))?;
         let strategy_json = match &game.strategy {
@@ -138,9 +148,9 @@ impl GameRepositoryImpl {
                 id, console_id, title, initials, title_id, cover_path, rom_path, rom_file_name,
                 rom_size_bytes, status, progress, progress_label, phase_index, queue_position,
                 has_build, latest_build_size_bytes, latest_build_at, os_ready_json, repo_json,
-                update_summary, error_diagnosis, improvements_json, strategy_json, logs_json,
+                platform_repos_json, update_summary, error_diagnosis, improvements_json, strategy_json, logs_json,
                 last_search_at, created_at, updated_at, stalled_since, build_activity_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 console_id = excluded.console_id,
                 title = excluded.title,
@@ -160,6 +170,7 @@ impl GameRepositoryImpl {
                 latest_build_at = excluded.latest_build_at,
                 os_ready_json = excluded.os_ready_json,
                 repo_json = excluded.repo_json,
+                platform_repos_json = excluded.platform_repos_json,
                 update_summary = excluded.update_summary,
                 error_diagnosis = excluded.error_diagnosis,
                 improvements_json = excluded.improvements_json,
@@ -189,6 +200,7 @@ impl GameRepositoryImpl {
         .bind(&game.latest_build_at)
         .bind(&os_ready_json)
         .bind(&repo_json)
+        .bind(&platform_repos_json)
         .bind(&game.update_summary)
         .bind(&game.error_diagnosis)
         .bind(&improvements_json)
@@ -209,7 +221,7 @@ impl GameRepositoryImpl {
         game_id: &str,
     ) -> Result<Vec<BuildArtifact>, RepoError> {
         let rows = sqlx::query(
-            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at
+            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, repo_name, repo_url
              FROM build_artifacts
              WHERE game_id = ?
              ORDER BY is_current DESC, created_at DESC",

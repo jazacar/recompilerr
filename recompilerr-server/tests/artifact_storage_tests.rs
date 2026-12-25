@@ -173,6 +173,7 @@ fn sample_game() -> Game {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        platform_repos: vec![],
         last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
@@ -198,6 +199,8 @@ fn old_artifact(id: &str, path: &Path, is_current: bool, created_at: &str) -> Bu
         sha256: "irrelevant".to_string(),
         is_current,
         created_at: created_at.to_string(),
+        repo_name: None,
+        repo_url: None,
     }
 }
 

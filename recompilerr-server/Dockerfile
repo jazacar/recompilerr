@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:bookworm AS builder
+FROM rust:1.100.1-bookworm AS builder
 WORKDIR /app
 
 # Dependencies only, built against an empty crate: this layer is reused until Cargo.toml or Cargo.lock change
@@ -23,7 +23,7 @@ FROM debian:bookworm-slim AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Core native Linux, Steam Deck (Zen 2) & Windows x64 cross-compilation toolchains + runtime libs
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
     build-essential \
     clang \
     lld \
@@ -59,15 +59,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tini \
     && rm -rf /var/lib/apt/lists/*
 
-# Rust toolchain + Windows GNU cross-compilation target (for Rust-based Switch recompilers)
+# Rust toolchain + Windows GNU cross-compilation target (for Rust-based Switch recompilers).
+# Pinned explicitly so toolchain updates are visible in Git and reproducible across cache evictions.
+ARG RUST_VERSION=1.101.0
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH="/usr/local/cargo/bin:/usr/local/bin:${PATH}"
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --no-modify-path --profile minimal \
+    | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
     && rustup target add x86_64-pc-windows-gnu \
-    && rustc --version && cargo --version
+    && installed_rustc="$(rustc --version)" \
+    && echo "Installed Rust toolchain: ${installed_rustc} / $(cargo --version)" \
+    && case "${installed_rustc}" in \
+        "rustc ${RUST_VERSION} "*) ;; \
+        *) echo "Rust version mismatch: expected ${RUST_VERSION}, got ${installed_rustc}" >&2; exit 1 ;; \
+       esac
 
 # Official OpenCode CLI v2 (for AI discovery, recipe analysis & assisted compilation)
 RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path \

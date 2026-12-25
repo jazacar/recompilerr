@@ -98,6 +98,7 @@ fn run_build(
         opencode_home,
         opencode_token: model_port.map(|_| PLACEHOLDER_TOKEN.to_string()),
         opencode_model: build.opencode_model,
+        // WorkerRunner validates that only OpenCode (CLI) jobs are dispatched through ModelGateway.
         ai_provider: AiProviderId::Opencode,
         ai_transport: AiTransportMode::Cli,
         target_os: build.target_os,

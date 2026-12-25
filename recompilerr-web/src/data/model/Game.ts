@@ -5,6 +5,7 @@ import type { GameOsReady } from './GameOsReady';
 import type { GameRepo } from './GameRepo';
 import type { GameStatus } from './GameStatus';
 import type { GameStrategy } from './GameStrategy';
+import type { PlatformRepoAssignment } from './PlatformRepoAssignment';
 
 export interface Game {
   id: string;
@@ -30,6 +31,7 @@ export interface Game {
   has_build: boolean;
   os_ready: GameOsReady;
   repo?: GameRepo | null;
+  platform_repos?: PlatformRepoAssignment[];
   update_summary?: string | null;
   error_diagnosis?: string | null;
   improvements?: string[];

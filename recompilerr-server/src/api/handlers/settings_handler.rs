@@ -639,9 +639,15 @@ pub async fn test_ai_connection(
     let result = state.ai_registry.test_connection(&cfg).await;
 
     if result.ok && req.persist.unwrap_or(false) {
-        let _ = state
+        state
             .settings_repo
             .update_settings(&mut |s| {
+                let prev_provider = s.ai.provider;
+                let prev_model = s.ai.model.trim().to_string();
+                if !prev_model.is_empty() {
+                    s.ai.provider_models
+                        .insert(prev_provider.as_str().to_string(), prev_model);
+                }
                 s.ai.provider = provider;
                 s.ai.transport = transport;
                 s.ai.model = cfg.model.clone();
@@ -660,7 +666,7 @@ pub async fn test_ai_connection(
                 }
                 true
             })
-            .await;
+            .await?;
     }
 
     Ok(Json(result))

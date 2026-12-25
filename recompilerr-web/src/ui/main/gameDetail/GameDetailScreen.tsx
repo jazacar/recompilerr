@@ -1,5 +1,6 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
@@ -15,6 +16,7 @@ import { GameDetailHero } from './components/GameDetailHero';
 import { GameDetailSkeleton } from './components/GameDetailSkeleton';
 import { OpenCodeIntelligenceCard } from './components/OpenCodeIntelligenceCard';
 import { PipelineCard } from './components/PipelineCard';
+import { UpstreamProjectShowcase } from './components/UpstreamProjectShowcase';
 import { useGameDetailViewModel } from './useGameDetailViewModel';
 
 const TAG = 'GameDetailScreen';
@@ -33,6 +35,27 @@ export function GameDetailScreen() {
   }, [navigate]);
 
   const vm = useGameDetailViewModel(id, handleBackToLibrary);
+  const [selectedOs, setSelectedOs] = useState<TargetOsId>('windows');
+
+  useEffect(() => {
+    const g = vm.state.game;
+    if (!g) return;
+    if (g.os_ready?.windows) {
+      setSelectedOs('windows');
+    } else if (g.os_ready?.linux) {
+      setSelectedOs('linux');
+    } else if (g.os_ready?.steamdeck) {
+      setSelectedOs('steamdeck');
+    } else if (g.platform_repos && g.platform_repos.length > 0) {
+      setSelectedOs(g.platform_repos[0].target_os);
+    }
+  }, [vm.state.game?.id]);
+
+  const scrollToShowcase = useCallback(() => {
+    document
+      .getElementById('upstream-project-showcase')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
 
   if (vm.state.isLoading) {
     return <GameDetailSkeleton isAdmin={isAdmin} />;
@@ -64,6 +87,9 @@ export function GameDetailScreen() {
         isExportingCloud={vm.isExportingLatest}
         buildAction={vm.buildAction}
         enabledOs={sessionState.serverStatus?.target_os}
+        selectedOs={selectedOs}
+        onSelectOs={setSelectedOs}
+        onScrollToShowcase={scrollToShowcase}
         onBack={handleBackToLibrary}
         onDownload={(targetOs) => vm.downloadBuild(undefined, targetOs)}
         onExportCloud={(targetOs) => void vm.exportToCloud(undefined, targetOs)}
@@ -75,11 +101,21 @@ export function GameDetailScreen() {
         onDelete={vm.openDeleteConfirm}
       />
 
+      <UpstreamProjectShowcase
+        game={game}
+        isAdmin={isAdmin}
+        isRefreshing={vm.isRefreshingProjects}
+        selectedOs={selectedOs}
+        onSelectOs={setSelectedOs}
+        onRefreshProjects={() => void vm.refreshProjects()}
+      />
+
       <div className="detail-sections">
         <div className="od-stack" style={{ '--od-gap': '24px' } as React.CSSProperties}>
           <OpenCodeIntelligenceCard
             game={game}
             isAdmin={isAdmin}
+            selectedOs={selectedOs}
             buildAction={vm.buildAction}
             onRecompile={() => void vm.triggerRecompile()}
           />

@@ -21,6 +21,7 @@ Recompilerr supports **OpenCode**, **Claude (Anthropic)**, **OpenAI**, **Antigra
 
 - **Direct API mode (`api`)** requires an official pay-as-you-go developer API key from the provider's developer console (Anthropic Console `sk-ant-api*`, OpenAI Platform `sk-...`, Google AI Studio `GEMINI_API_KEY`, OpenRouter `sk-or-v1-...`, or OpenCode Zen/Go) and works without any vendor CLI binary installed. Recompilerr proactively rejects known consumer OAuth token formats (`sk-ant-oat*`).
 - **CLI mode (`cli`)** only invokes official, unmodified vendor CLI binaries (`opencode`, `claude`, `codex`, `agy`) in headless mode with isolated state directories. Recompilerr never reads, decrypts, or scrapes vendor CLI credential stores.
+- **Isolated build worker scope**: `WorkerRunner`'s `ModelGateway` currently proxies only **OpenCode (CLI)** so provider API keys never enter untrusted build containers. Non-OpenCode providers and Direct API mode are supported for repository discovery, build failure diagnostics, and non-worker build runners (`local`/`docker`); `WorkerRunner` explicitly rejects non-OpenCode/Direct-API build jobs instead of silently forwarding keys to `opencode.ai`.
 - **Shared multi-user servers**: Do not share or pool a personal consumer subscription across multiple Recompilerr users. Use dedicated, revocable pay-as-you-go API keys with provider-side spend limits.
 
 ## Builds Run Third-Party Code

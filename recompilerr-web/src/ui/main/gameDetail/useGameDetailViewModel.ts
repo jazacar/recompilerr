@@ -129,6 +129,19 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     }
   }, [errorMessage, gameRepository, showToast, state.game, t]);
 
+  const refreshProjects = useCallback(async () => {
+    if (!state.game) return;
+    AppLogger.debug(TAG, `refreshProjects - gameId=${state.game.id}`);
+    try {
+      const updated = await gameRepository.refreshGameProjects(state.game.id);
+      setState((prev) => ({ ...prev, game: updated }));
+      showToast(t('main_game_detail_toast_upstream_refreshed'), 'success');
+    } catch (err) {
+      AppLogger.error(TAG, 'refreshProjects - failed', err);
+      showToast(errorMessage(err), 'error');
+    }
+  }, [errorMessage, gameRepository, showToast, state.game, t]);
+
   const triggerRecompile = useCallback(
     async (request: Omit<RecompileRequest, 'force'> = {}) => {
       if (!state.game) return;
@@ -308,11 +321,13 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     isExportingArtifact: (artifactId: string) =>
       pendingAction(`export:${artifactId}`) !== undefined,
     isOpeningFullLog: pendingAction('full-log') !== undefined,
+    isRefreshingProjects: pendingAction('upstream-refresh') !== undefined,
     reload: loadGame,
     downloadBuild,
     exportToCloud: (artifactId?: string, targetOs?: TargetOsId) =>
       run(`export:${artifactId ?? 'latest'}`, 'export', () => exportToCloud(artifactId, targetOs)),
     triggerSearch: () => run('build', 'search' satisfies GameBuildAction, triggerSearch),
+    refreshProjects: () => run('upstream-refresh', 'refresh', refreshProjects),
     triggerRecompile: (request: Omit<RecompileRequest, 'force'> = {}) => {
       const action: GameBuildAction = request.targets
         ? 'target'

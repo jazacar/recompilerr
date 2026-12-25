@@ -1,8 +1,12 @@
 name: Server Release (GHCR)
 
 # develop -> :next | server-vX.Y.Z-rc.N -> :X.Y.Z-rc.N | server-vX.Y.Z -> :X.Y.Z and :latest
+# Weekly schedule rebuilds the runtime stage on develop to refresh Debian security packages and cache.
 # There is no manual trigger on purpose: it would allow publishing from an unreviewed branch.
 on:
+  schedule:
+    # Mondays at 04:00 UTC (runs on the default branch: develop)
+    - cron: '0 4 * * 1'
   push:
     branches: [develop]
     paths:
@@ -62,6 +66,8 @@ jobs:
   publish-docker:
     name: Build & Push GHCR (Server)
     needs: verify
+    # Scheduled refreshes must only ever publish :next from develop.
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -102,9 +108,20 @@ jobs:
           file: ./recompilerr-server/Dockerfile
           platforms: linux/amd64
           push: true
+          pull: ${{ github.event_name == 'schedule' }}
+          no-cache-filters: ${{ github.event_name == 'schedule' && 'runtime' || '' }}
           build-args: |
             APP_VERSION=${{ steps.ver.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=server
           cache-to: type=gha,mode=max,scope=server
+
+      - name: Scan published image for HIGH/CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/server:${{ github.ref == 'refs/heads/develop' && 'next' || steps.ver.outputs.version }}
+          format: table
+          exit-code: '0'
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
