@@ -535,10 +535,10 @@ fn apply_discovery(
             .repo
             .clone()
             .or_else(|| discovery.candidates.first().map(|c| c.repo.clone()));
-        game.strategy = discovery
-            .strategy
-            .clone()
-            .or_else(|| discovery.candidates.first().and_then(|c| c.strategy.clone()));
+        // Keep `strategy` unset so a subsequent manual retry re-checks discovery instead of
+        // wasting a full build attempt on a known-infeasible candidate (an admin can still opt in
+        // explicitly via `selected_candidate_url` in `PATCH /api/v1/games/{id}`).
+        game.strategy = None;
         if !game.has_build {
             game.platform_repos.clear();
         }

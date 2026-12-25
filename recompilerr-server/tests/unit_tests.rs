@@ -1383,6 +1383,11 @@ fn test_assess_candidate_feasibility_catches_container_blockers_and_respects_neg
     );
     assert!(!wv2_ok);
     assert!(wv2_reason.unwrap().contains("WebView2"));
+    let (not_win_only_ok, _) = assess_readme_feasibility(
+        "This port is not Windows-only, it builds and runs on Linux with CMake.",
+        "Cross-platform PC port",
+    );
+    assert!(not_win_only_ok);
 }
 
 #[test]

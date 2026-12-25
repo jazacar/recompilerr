@@ -406,6 +406,7 @@ async fn discovery_with_no_viable_candidates_records_reason_and_link_without_bui
     assert!(runner.attempted().is_empty());
     assert_eq!(game.candidates.len(), 1);
     assert!(!game.candidates[0].feasible);
+    assert!(game.strategy.is_none());
     assert_eq!(
         game.repo.as_ref().map(|r| r.name.as_str()),
         Some("winonly/game-recomp")
@@ -416,6 +417,16 @@ async fn discovery_with_no_viable_candidates_records_reason_and_link_without_bui
         diagnosis.contains("https://github.com/winonly/game-recomp/releases"),
         "{diagnosis}"
     );
+
+    // 1b. Manually retrying a build on that same game MUST re-check discovery and STILL not waste a build!
+    state
+        .scheduler
+        .execute_build_job("g-auto".to_string())
+        .await;
+    assert!(runner.attempted().is_empty());
+    let retried = game_repo.find_by_id("g-auto").await.unwrap().unwrap();
+    assert_eq!(retried.status, GameStatus::Failed);
+    assert!(retried.strategy.is_none());
     assert!(
         game.logs
             .iter()
