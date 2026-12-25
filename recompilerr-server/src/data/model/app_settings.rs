@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::ai_config::AiConfig;
+use super::ai_provider_id::AiProviderId;
 use super::blackout_window::BlackoutWindow;
 use super::cloud_config::CloudConfig;
 use super::target_os_flags::TargetOsFlags;
@@ -28,6 +30,8 @@ pub struct AppSettings {
     pub quiet_enabled: bool,
     pub quiet_rules: Vec<BlackoutWindow>,
     pub target_os: TargetOsFlags,
+    #[serde(default)]
+    pub ai: AiConfig,
     #[serde(default)]
     pub cloud: CloudConfig,
     /// When true (default), every REST and MCP request requires a valid JWT or API token.
@@ -71,6 +75,7 @@ impl Default for AppSettings {
             quiet_enabled: false,
             quiet_rules: Vec::new(),
             target_os: TargetOsFlags::default(),
+            ai: AiConfig::default(),
             cloud: CloudConfig::default(),
             api_auth_required: true,
             api_unauthenticated_admin_user_id: None,
@@ -84,6 +89,37 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn refresh_masked_tokens(&mut self) {
+        // Keep legacy `opencode_*` fields synchronized with `ai` when OpenCode is active.
+        if let Some(tok) = self
+            .opencode_token_raw
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.ai
+                .provider_keys_raw
+                .insert(AiProviderId::Opencode, tok.to_string());
+        } else {
+            self.ai.provider_keys_raw.remove(&AiProviderId::Opencode);
+        }
+
+        if self.ai.provider == AiProviderId::Opencode {
+            self.ai.api_key_raw = self.opencode_token_raw.clone();
+            if !self.opencode_model.trim().is_empty() && self.ai.model.trim().is_empty() {
+                self.ai.model = self.opencode_model.clone();
+            }
+        }
+
+        self.ai.refresh_masked_keys();
+
+        if self.ai.provider == AiProviderId::Opencode {
+            self.opencode_token_raw = self.ai.api_key_raw.clone();
+            if !self.ai.model.trim().is_empty() {
+                self.opencode_model = self.ai.model.clone();
+            }
+            self.opencode_connected = self.ai.connected;
+        }
+
         self.opencode_token_set = self
             .opencode_token_raw
             .as_deref()

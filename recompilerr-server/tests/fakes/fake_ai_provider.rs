@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use recompilerr_server::data::model::ai_provider_id::AiProviderId;
+use recompilerr_server::data::model::ai_transport_mode::AiTransportMode;
 use recompilerr_server::data::model::build_strategy::BuildStrategy;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_repo_info::GameRepoInfo;
@@ -120,6 +122,8 @@ impl AiProvider for FakeAiProvider {
                 "Missing token".to_string()
             },
             cli_detected: true,
+            provider: AiProviderId::Opencode,
+            transport: AiTransportMode::Cli,
         }
     }
 

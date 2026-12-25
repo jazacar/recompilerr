@@ -3,6 +3,9 @@ use chrono::Utc;
 use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex;
 
+use crate::data::model::ai_config::AiConfig;
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::app_settings::{AppSettings, DEFAULT_OPENCODE_MODEL};
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::cloud_config::CloudConfig;
@@ -82,6 +85,7 @@ impl SettingsRepositoryImpl {
             quiet_enabled: updated.quiet_enabled,
             quiet_rules: updated.quiet_rules.clone(),
             target_os: updated.target_os.clone(),
+            ai: Some(updated.ai.clone()),
             cloud: updated.cloud.clone(),
             api_auth_required: updated.api_auth_required,
             api_unauthenticated_admin_user_id: updated.api_unauthenticated_admin_user_id.clone(),
@@ -93,6 +97,17 @@ impl SettingsRepositoryImpl {
         match &updated.opencode_token_raw {
             Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_OPENCODE_TOKEN, tok).await?,
             _ => self.delete_raw(KEY_OPENCODE_TOKEN).await?,
+        }
+        for pid in AiProviderId::ALL {
+            if pid == AiProviderId::Opencode {
+                continue;
+            }
+            match updated.ai.provider_keys_raw.get(&pid) {
+                Some(tok) if !tok.trim().is_empty() => {
+                    self.set_raw(pid.secret_storage_key(), tok).await?
+                }
+                _ => self.delete_raw(pid.secret_storage_key()).await?,
+            }
         }
         match &updated.github_token_raw {
             Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_GITHUB_TOKEN, tok).await?,
@@ -143,6 +158,8 @@ struct PersistedSettings {
     quiet_rules: Vec<BlackoutWindow>,
     target_os: TargetOsFlags,
     #[serde(default)]
+    ai: Option<AiConfig>,
+    #[serde(default)]
     cloud: CloudConfig,
     #[serde(default = "default_api_auth_required")]
     api_auth_required: bool,
@@ -155,39 +172,63 @@ impl SettingsRepository for SettingsRepositoryImpl {
     async fn get_settings(&self) -> Result<AppSettings, RepoError> {
         let mut settings = match self.get_raw(KEY_APP_SETTINGS).await? {
             Some(json) => match serde_json::from_str::<PersistedSettings>(&json) {
-                Ok(p) => AppSettings {
-                    opencode_connected: p.opencode_connected,
-                    opencode_model: if p.opencode_model.trim().is_empty() {
+                Ok(p) => {
+                    let opencode_model = if p.opencode_model.trim().is_empty() {
                         DEFAULT_OPENCODE_MODEL.to_string()
                     } else {
                         p.opencode_model
-                    },
-                    opencode_token_masked: None,
-                    opencode_token_set: false,
-                    github_token_masked: None,
-                    github_token_set: false,
-                    cpu_assigned: p.cpu_assigned,
-                    concurrency: p.concurrency,
-                    check_frequency: p.check_frequency,
-                    auto_recompile: p.auto_recompile,
-                    retention: p.retention,
-                    quiet_enabled: p.quiet_enabled,
-                    quiet_rules: p.quiet_rules,
-                    target_os: p.target_os,
-                    cloud: p.cloud,
-                    api_auth_required: p.api_auth_required,
-                    api_unauthenticated_admin_user_id: p.api_unauthenticated_admin_user_id,
-                    api_unauthenticated_admin_username: None,
-                    api_auth_forced_by_env: false,
-                    opencode_token_raw: None,
-                    github_token_raw: None,
-                },
+                    };
+                    let ai = p.ai.unwrap_or_else(|| AiConfig {
+                        provider: AiProviderId::Opencode,
+                        transport: AiTransportMode::Cli,
+                        model: opencode_model.clone(),
+                        connected: p.opencode_connected,
+                        ..AiConfig::default()
+                    });
+                    AppSettings {
+                        opencode_connected: p.opencode_connected,
+                        opencode_model,
+                        opencode_token_masked: None,
+                        opencode_token_set: false,
+                        github_token_masked: None,
+                        github_token_set: false,
+                        cpu_assigned: p.cpu_assigned,
+                        concurrency: p.concurrency,
+                        check_frequency: p.check_frequency,
+                        auto_recompile: p.auto_recompile,
+                        retention: p.retention,
+                        quiet_enabled: p.quiet_enabled,
+                        quiet_rules: p.quiet_rules,
+                        target_os: p.target_os,
+                        ai,
+                        cloud: p.cloud,
+                        api_auth_required: p.api_auth_required,
+                        api_unauthenticated_admin_user_id: p.api_unauthenticated_admin_user_id,
+                        api_unauthenticated_admin_username: None,
+                        api_auth_forced_by_env: false,
+                        opencode_token_raw: None,
+                        github_token_raw: None,
+                    }
+                }
                 Err(_) => AppSettings::default(),
             },
             None => AppSettings::default(),
         };
 
         settings.opencode_token_raw = self.get_raw(KEY_OPENCODE_TOKEN).await?;
+        for pid in AiProviderId::ALL {
+            if pid == AiProviderId::Opencode {
+                if let Some(ref tok) = settings.opencode_token_raw {
+                    if !tok.trim().is_empty() {
+                        settings.ai.provider_keys_raw.insert(pid, tok.clone());
+                    }
+                }
+            } else if let Some(tok) = self.get_raw(pid.secret_storage_key()).await? {
+                if !tok.trim().is_empty() {
+                    settings.ai.provider_keys_raw.insert(pid, tok);
+                }
+            }
+        }
         settings.github_token_raw = self.get_raw(KEY_GITHUB_TOKEN).await?;
         settings.cloud.client_secret_raw = self.get_raw(KEY_CLOUD_CLIENT_SECRET).await?;
         settings.cloud.refresh_token_raw = self.get_raw(KEY_CLOUD_REFRESH_TOKEN).await?;

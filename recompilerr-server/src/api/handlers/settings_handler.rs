@@ -1,10 +1,15 @@
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use serde::Deserialize;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::data::model::ai_models_response::AiModelsResponse;
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_provider_info::AiProviderInfo;
+use crate::data::model::ai_transport_mode::AiTransportMode;
+use crate::data::model::ai_usage_response::AiUsageResponse;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::check_frequency::CheckFrequency;
@@ -18,12 +23,17 @@ use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_provider::AiConnectionTest;
+use crate::engine::ai::ai_runtime_config::{validate_api_key_safety, AiRuntimeConfig};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateSettingsRequest {
     pub opencode_token: Option<String>,
     pub opencode_model: Option<String>,
+    pub ai_provider: Option<AiProviderId>,
+    pub ai_transport: Option<AiTransportMode>,
+    pub ai_model: Option<String>,
+    pub ai_api_key: Option<String>,
     pub github_token: Option<String>,
     pub cpu_assigned: Option<u32>,
     pub concurrency: Option<u32>,
@@ -48,6 +58,22 @@ pub struct UpdateSettingsRequest {
 pub struct TestOpenCodeRequest {
     pub token: Option<String>,
     pub model: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default, IntoParams)]
+pub struct AiScopeQuery {
+    pub provider: Option<String>,
+    pub transport: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default, ToSchema)]
+pub struct TestAiRequest {
+    pub provider: Option<AiProviderId>,
+    pub transport: Option<AiTransportMode>,
+    pub api_key: Option<String>,
+    pub model: Option<String>,
+    /// When true (default false), persists verified credentials and provider/model selection.
+    pub persist: Option<bool>,
 }
 
 #[utoipa::path(
@@ -166,14 +192,68 @@ fn apply_update(
         .map(|n| n.get() as u32)
         .unwrap_or(4);
 
+    if let Some(provider) = req.ai_provider {
+        if provider != settings.ai.provider {
+            if !settings.ai.model.trim().is_empty() {
+                settings
+                    .ai
+                    .provider_models
+                    .insert(settings.ai.provider.as_str().to_string(), settings.ai.model.clone());
+            }
+            settings.ai.provider = provider;
+            settings.ai.model = settings
+                .ai
+                .provider_models
+                .get(provider.as_str())
+                .cloned()
+                .unwrap_or_else(|| provider.default_model().to_string());
+            settings.ai.api_key_raw = settings.ai.provider_keys_raw.get(&provider).cloned();
+            settings.ai.connected = settings.ai.api_key_raw.is_some();
+        }
+    }
+
+    if let Some(transport) = req.ai_transport {
+        settings.ai.transport = transport;
+    }
+
     if let Some(tok) = req.opencode_token {
         let trimmed = tok.trim().to_string();
+        validate_api_key_safety(AiProviderId::Opencode, settings.ai.transport, Some(&trimmed))?;
         if trimmed.is_empty() {
             settings.opencode_token_raw = None;
+            settings.ai.set_key_for(AiProviderId::Opencode, None);
+            if settings.ai.provider == AiProviderId::Opencode {
+                settings.ai.connected = false;
+            }
             settings.opencode_connected = false;
         } else {
-            settings.opencode_token_raw = Some(trimmed);
+            settings.opencode_token_raw = Some(trimmed.clone());
+            settings.ai.set_key_for(AiProviderId::Opencode, Some(trimmed));
+            if settings.ai.provider == AiProviderId::Opencode {
+                settings.ai.connected = true;
+            }
             settings.opencode_connected = true;
+        }
+    }
+
+    if let Some(key) = req.ai_api_key {
+        let trimmed = key.trim().to_string();
+        validate_api_key_safety(settings.ai.provider, settings.ai.transport, Some(&trimmed))?;
+        let active_provider = settings.ai.provider;
+        if trimmed.is_empty() {
+            settings.ai.set_key_for(active_provider, None);
+            if active_provider == AiProviderId::Opencode {
+                settings.opencode_token_raw = None;
+                settings.opencode_connected = false;
+            }
+            settings.ai.connected = false;
+        } else {
+            settings.ai.set_key_for(active_provider, Some(trimmed.clone()));
+            if active_provider == AiProviderId::Opencode {
+                settings.opencode_token_raw = Some(trimmed);
+                settings.opencode_connected = true;
+            }
+            settings.ai.connected = true;
         }
     }
 
@@ -188,7 +268,35 @@ fn apply_update(
                 "opencode_model must be a valid provider/model identifier without spaces",
             ));
         }
-        settings.opencode_model = trimmed;
+        settings.opencode_model = trimmed.clone();
+        settings
+            .ai
+            .provider_models
+            .insert(AiProviderId::Opencode.as_str().to_string(), trimmed.clone());
+        if settings.ai.provider == AiProviderId::Opencode {
+            settings.ai.model = trimmed;
+        }
+    }
+
+    if let Some(model) = req.ai_model {
+        let trimmed = model.trim().to_string();
+        if trimmed.is_empty()
+            || trimmed.len() > 120
+            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(ApiError::new(
+                ErrorCode::OpencodeModelInvalid,
+                "ai_model must be a valid model identifier without spaces",
+            ));
+        }
+        settings.ai.model = trimmed.clone();
+        settings
+            .ai
+            .provider_models
+            .insert(settings.ai.provider.as_str().to_string(), trimmed.clone());
+        if settings.ai.provider == AiProviderId::Opencode {
+            settings.opencode_model = trimmed;
+        }
     }
 
     if let Some(tok) = req.github_token {
@@ -454,14 +562,184 @@ pub async fn test_opencode(
             .update_settings(&mut |settings| {
                 if provided_token.is_some() {
                     settings.opencode_token_raw = provided_token.clone();
+                    settings.ai.set_key_for(AiProviderId::Opencode, provided_token.clone());
                 }
                 if let Some(model) = &provided_model {
                     settings.opencode_model = model.clone();
+                    if settings.ai.provider == AiProviderId::Opencode {
+                        settings.ai.model = model.clone();
+                    }
                 }
                 settings.opencode_connected = true;
+                if settings.ai.provider == AiProviderId::Opencode {
+                    settings.ai.connected = true;
+                }
                 true
             })
             .await;
+    }
+
+    Ok(Json(result))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/settings/ai/providers",
+    tag = "Settings",
+    responses((status = 200, description = "Supported AI providers, transport modes, and live CLI binary detection", body = [AiProviderInfo]))
+)]
+pub async fn list_ai_providers(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<Vec<AiProviderInfo>>, ApiError> {
+    let providers = state.ai_registry.list_providers_info().await;
+    Ok(Json(providers))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/settings/ai/models",
+    tag = "Settings",
+    params(AiScopeQuery),
+    responses((status = 200, description = "Available AI models for the selected provider and transport", body = AiModelsResponse))
+)]
+pub async fn list_ai_models(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Query(query): Query<AiScopeQuery>,
+) -> Result<Json<AiModelsResponse>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    let mut cfg = AiRuntimeConfig::from_settings(&settings, &state.config);
+    if let Some(p) = query.provider.as_deref().and_then(AiProviderId::from_storage_value) {
+        cfg.provider = p;
+        cfg.api_key = settings.ai.key_for(p).map(String::from);
+        cfg.model = settings
+            .ai
+            .provider_models
+            .get(p.as_str())
+            .cloned()
+            .unwrap_or_else(|| p.default_model().to_string());
+    }
+    if let Some(t) = query.transport.as_deref().and_then(AiTransportMode::from_storage_value) {
+        cfg.transport = t;
+    }
+
+    let (mut models, source) = state.ai_registry.list_models(&cfg).await;
+    if !models.iter().any(|m| m == &cfg.model) {
+        models.insert(0, cfg.model.clone());
+    }
+
+    Ok(Json(AiModelsResponse {
+        provider: cfg.provider,
+        transport: cfg.transport,
+        models,
+        current_model: cfg.model,
+        source,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/settings/ai/usage",
+    tag = "Settings",
+    params(AiScopeQuery),
+    responses((status = 200, description = "AI provider quota or spend summary", body = AiUsageResponse))
+)]
+pub async fn get_ai_usage(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Query(query): Query<AiScopeQuery>,
+) -> Result<Json<AiUsageResponse>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    let mut cfg = AiRuntimeConfig::from_settings(&settings, &state.config);
+    if let Some(p) = query.provider.as_deref().and_then(AiProviderId::from_storage_value) {
+        cfg.provider = p;
+        cfg.api_key = settings.ai.key_for(p).map(String::from);
+    }
+    if let Some(t) = query.transport.as_deref().and_then(AiTransportMode::from_storage_value) {
+        cfg.transport = t;
+    }
+
+    let usage = state.ai_registry.get_usage(&cfg).await;
+    Ok(Json(usage))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/settings/ai/test",
+    tag = "Settings",
+    request_body = TestAiRequest,
+    responses(
+        (status = 200, description = "AI provider connectivity test result", body = AiConnectionTest),
+        (status = 400, description = "Prohibited consumer OAuth token format")
+    )
+)]
+pub async fn test_ai_connection(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(req): Json<TestAiRequest>,
+) -> Result<Json<AiConnectionTest>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    let mut cfg = AiRuntimeConfig::from_settings(&settings, &state.config);
+
+    let provider = req.provider.unwrap_or(cfg.provider);
+    let transport = req.transport.unwrap_or(cfg.transport);
+    let provided_key = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let provided_model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    validate_api_key_safety(provider, transport, provided_key.as_deref())?;
+
+    cfg.provider = provider;
+    cfg.transport = transport;
+    cfg.api_key = provided_key
+        .clone()
+        .or_else(|| settings.ai.key_for(provider).map(String::from));
+    cfg.model = provided_model
+        .clone()
+        .or_else(|| settings.ai.provider_models.get(provider.as_str()).cloned())
+        .unwrap_or_else(|| provider.default_model().to_string());
+
+    let result = state.ai_registry.test_connection(&cfg).await;
+
+    if result.ok && req.persist.unwrap_or(false) {
+        state
+            .settings_repo
+            .update_settings(&mut |s| {
+                let prev_provider = s.ai.provider;
+                let prev_model = s.ai.model.trim().to_string();
+                if !prev_model.is_empty() {
+                    s.ai.provider_models
+                        .insert(prev_provider.as_str().to_string(), prev_model);
+                }
+                s.ai.provider = provider;
+                s.ai.transport = transport;
+                s.ai.model = cfg.model.clone();
+                s.ai.provider_models
+                    .insert(provider.as_str().to_string(), cfg.model.clone());
+                if provided_key.is_some() {
+                    s.ai.set_key_for(provider, provided_key.clone());
+                    if provider == AiProviderId::Opencode {
+                        s.opencode_token_raw = provided_key.clone();
+                    }
+                }
+                s.ai.connected = true;
+                if provider == AiProviderId::Opencode {
+                    s.opencode_model = cfg.model.clone();
+                    s.opencode_connected = true;
+                }
+                true
+            })
+            .await?;
     }
 
     Ok(Json(result))

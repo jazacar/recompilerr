@@ -1,5 +1,7 @@
 /** Part of Settings that waits for the server on its own, without blocking the others. */
 export type SettingsTarget =
+  | 'ai-provider'
+  | 'ai-transport'
   | 'opencode-token'
   | 'opencode-model'
   | 'github-token'

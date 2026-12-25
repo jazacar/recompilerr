@@ -161,6 +161,8 @@ fn test_console_aware_discovery_and_build_prompt_for_switch2() {
         opencode_home: tmp.path().join("opencode"),
         opencode_token: None,
         opencode_model: "opencode/big-pickle".to_string(),
+        ai_provider: Default::default(),
+        ai_transport: Default::default(),
         target_os: TargetOs::Windows,
         cpu_cores: 2,
         simulate: false,

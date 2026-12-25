@@ -155,6 +155,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
         opencode_model: state.config.opencode_model.clone(),
         opencode_token_masked: None,
         opencode_token_set: true,
+        ai: Default::default(),
         github_token_masked: None,
         github_token_set: true,
         cpu_assigned: 4.min(cpu_total).max(1),

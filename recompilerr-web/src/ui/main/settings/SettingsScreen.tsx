@@ -96,6 +96,7 @@ export function SettingsScreen() {
           ) : activeTab === 'ai' ? (
             <AiSettingsTab
               settings={settings}
+              aiProviders={vm.state.aiProviders}
               opencodeModels={vm.state.opencodeModels}
               opencodeModelsSource={vm.state.opencodeModelsSource}
               opencodeModelsLoading={vm.state.opencodeModelsLoading}
@@ -108,23 +109,56 @@ export function SettingsScreen() {
               isSavingGithubToken={vm.isPending('github-token')}
               aiTestLoading={vm.state.aiTestLoading}
               aiTestResult={vm.state.aiTestResult}
-              onSaveOpenCodeToken={(token) =>
-                vm.saveSettings(
-                  'opencode-token',
-                  { opencode_token: token },
+              onSelectProvider={(provider) => {
+                const provInfo = vm.state.aiProviders.find((p) => p.id === provider);
+                void vm.saveSettings(
+                  'ai-provider',
+                  {
+                    ai_provider: provider,
+                    ai_transport: provInfo?.default_transport,
+                  },
+                  'main_settings_ai_toast_saved',
+                );
+              }}
+              onSelectTransport={(transport) =>
+                void vm.saveSettings(
+                  'ai-transport',
+                  { ai_transport: transport },
                   'main_settings_ai_toast_saved',
                 )
               }
-              onSelectOpenCodeModel={(model) =>
-                vm.adjustSettings({ opencode_model: model }, 'main_settings_ai_model_toast_saved')
-              }
-              onSaveCustomModel={(model) =>
-                vm.saveSettings(
+              onSaveOpenCodeToken={(token) => {
+                const activeProvider = settings.ai?.provider ?? 'opencode';
+                return vm.saveSettings(
+                  'opencode-token',
+                  activeProvider === 'opencode'
+                    ? { opencode_token: token, ai_api_key: token }
+                    : { ai_api_key: token },
+                  'main_settings_ai_toast_saved',
+                );
+              }}
+              onSelectOpenCodeModel={(model) => {
+                const activeProvider = settings.ai?.provider ?? 'opencode';
+                if (activeProvider === 'opencode') {
+                  vm.adjustSettings({ opencode_model: model }, 'main_settings_ai_model_toast_saved');
+                } else {
+                  void vm.saveSettings(
+                    'opencode-model',
+                    { ai_model: model },
+                    'main_settings_ai_model_toast_saved',
+                  );
+                }
+              }}
+              onSaveCustomModel={(model) => {
+                const activeProvider = settings.ai?.provider ?? 'opencode';
+                return vm.saveSettings(
                   'opencode-model',
-                  { opencode_model: model },
+                  activeProvider === 'opencode'
+                    ? { opencode_model: model, ai_model: model }
+                    : { ai_model: model },
                   'main_settings_ai_model_toast_saved',
-                )
-              }
+                );
+              }}
               onRefreshModels={() => void vm.refreshOpenCodeModels()}
               onRefreshUsage={() => void vm.refreshOpenCodeUsage()}
               onTestOpenCode={(token, model) => void vm.testOpenCode(token, model)}

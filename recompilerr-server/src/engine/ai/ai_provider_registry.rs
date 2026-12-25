@@ -1,0 +1,858 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use reqwest::Client;
+use serde_json::{json, Value};
+use tokio::process::Command;
+
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_provider_info::AiProviderInfo;
+use crate::data::model::ai_transport_mode::AiTransportMode;
+use crate::data::model::ai_usage_response::AiUsageResponse;
+use crate::engine::ai::ai_provider::AiConnectionTest;
+use crate::engine::ai::ai_runtime_config::{validate_api_key_safety, AiRuntimeConfig};
+use crate::engine::ai::opencode_provider::{
+    curated_fallback_models as opencode_curated_models, OpenCodeProvider,
+};
+use crate::util::app_logger;
+
+const OPENCODE_ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
+const ANTHROPIC_API_BASE_URL: &str = "https://api.anthropic.com/v1";
+const OPENAI_API_BASE_URL: &str = "https://api.openai.com/v1";
+const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+#[derive(Debug, Clone)]
+pub struct AiApiBaseUrls {
+    pub opencode_zen: String,
+    pub anthropic: String,
+    pub openai: String,
+    pub gemini: String,
+    pub openrouter: String,
+}
+
+impl Default for AiApiBaseUrls {
+    fn default() -> Self {
+        Self {
+            opencode_zen: OPENCODE_ZEN_BASE_URL.to_string(),
+            anthropic: ANTHROPIC_API_BASE_URL.to_string(),
+            openai: OPENAI_API_BASE_URL.to_string(),
+            gemini: GEMINI_API_BASE_URL.to_string(),
+            openrouter: OPENROUTER_API_BASE_URL.to_string(),
+        }
+    }
+}
+
+pub struct AiProviderRegistry {
+    http: Client,
+    opencode: OpenCodeProvider,
+    base_urls: AiApiBaseUrls,
+}
+
+impl AiProviderRegistry {
+    pub fn new(opencode_home: PathBuf, default_model: String, simulate_mode: bool) -> Self {
+        Self::with_base_urls(opencode_home, default_model, simulate_mode, AiApiBaseUrls::default())
+    }
+
+    pub fn with_base_urls(
+        opencode_home: PathBuf,
+        default_model: String,
+        simulate_mode: bool,
+        base_urls: AiApiBaseUrls,
+    ) -> Self {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(45))
+            .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            http,
+            opencode: OpenCodeProvider::with_config(opencode_home, default_model, simulate_mode),
+            base_urls,
+        }
+    }
+
+    pub async fn detect_binary(binary: &str) -> bool {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            Command::new(binary).arg("--version").output(),
+        )
+        .await
+        {
+            Ok(Ok(out)) => out.status.success(),
+            _ => false,
+        }
+    }
+
+    pub async fn list_providers_info(&self) -> Vec<AiProviderInfo> {
+        let (has_opencode, has_claude, has_codex, has_agy) = tokio::join!(
+            Self::detect_binary("opencode"),
+            Self::detect_binary("claude"),
+            Self::detect_binary("codex"),
+            Self::detect_binary("agy"),
+        );
+
+        AiProviderId::ALL
+            .into_iter()
+            .map(|id| {
+                let cli_detected = match id {
+                    AiProviderId::Opencode => has_opencode,
+                    AiProviderId::Claude => has_claude,
+                    AiProviderId::Openai => has_codex,
+                    AiProviderId::Antigravity => has_agy,
+                    AiProviderId::Openrouter => has_opencode || has_codex,
+                };
+                AiProviderInfo {
+                    id,
+                    name: id.display_name().to_string(),
+                    supported_transports: vec![AiTransportMode::Cli, AiTransportMode::Api],
+                    default_transport: id.default_transport(),
+                    default_model: id.default_model().to_string(),
+                    cli_binary: id.cli_binary().map(String::from),
+                    cli_detected,
+                    requires_api_key_in_api_mode: true,
+                    supports_usage_quota: id.supports_usage_quota(),
+                    has_subscription_tos_warning: id.has_subscription_tos_warning(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn curated_models(provider: AiProviderId) -> Vec<String> {
+        match provider {
+            AiProviderId::Opencode => opencode_curated_models(),
+            AiProviderId::Claude => vec![
+                "claude-sonnet-4-5",
+                "claude-opus-4-1",
+                "claude-haiku-4-5",
+                "claude-3-7-sonnet-latest",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            AiProviderId::Openai => vec![
+                "gpt-5.2-codex",
+                "gpt-5",
+                "gpt-5-mini",
+                "o4-mini",
+                "gpt-4.1",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            AiProviderId::Antigravity => vec![
+                "gemini-2.5-pro",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            AiProviderId::Openrouter => vec![
+                "anthropic/claude-sonnet-4.5",
+                "openai/gpt-5",
+                "google/gemini-2.5-pro",
+                "deepseek/deepseek-r1",
+                "qwen/qwen3-coder",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        }
+    }
+
+    pub async fn list_models(&self, cfg: &AiRuntimeConfig) -> (Vec<String>, String) {
+        if cfg.simulate_mode {
+            return (Self::curated_models(cfg.provider), "simulated".to_string());
+        }
+
+        match (cfg.provider, cfg.transport) {
+            (AiProviderId::Opencode, AiTransportMode::Cli) => {
+                use crate::engine::ai::ai_provider::AiProvider;
+                self.opencode.list_models(cfg.api_key.as_deref()).await
+            }
+            (AiProviderId::Opencode, AiTransportMode::Api) => {
+                if let Some(models) = self
+                    .fetch_openai_compat_models(
+                        &format!("{}/models", self.base_urls.opencode_zen.trim_end_matches('/')),
+                        cfg.api_key.as_deref(),
+                        None,
+                    )
+                    .await
+                {
+                    return (models, "api".to_string());
+                }
+                (Self::curated_models(AiProviderId::Opencode), "fallback".to_string())
+            }
+            (AiProviderId::Claude, AiTransportMode::Api) => {
+                if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                    if let Ok(resp) = self
+                        .http
+                        .get(format!("{}/models", self.base_urls.anthropic.trim_end_matches('/')))
+                        .header("x-api-key", key.trim())
+                        .header("anthropic-version", "2023-06-01")
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(val) = resp.json::<Value>().await {
+                                let models: Vec<String> = val
+                                    .get("data")
+                                    .and_then(|d| d.as_array())
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+                                            .map(String::from)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if !models.is_empty() {
+                                    return (models, "api".to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                (Self::curated_models(AiProviderId::Claude), "fallback".to_string())
+            }
+            (AiProviderId::Openai, AiTransportMode::Api) => {
+                if let Some(models) = self
+                    .fetch_openai_compat_models(
+                        &format!("{}/models", self.base_urls.openai.trim_end_matches('/')),
+                        cfg.api_key.as_deref(),
+                        Some(|id: &str| {
+                            let low = id.to_ascii_lowercase();
+                            (low.starts_with("gpt-")
+                                || low.starts_with("o1")
+                                || low.starts_with("o3")
+                                || low.starts_with("o4")
+                                || low.contains("codex"))
+                                && !low.contains("realtime")
+                                && !low.contains("audio")
+                                && !low.contains("transcribe")
+                                && !low.contains("tts")
+                        }),
+                    )
+                    .await
+                {
+                    return (models, "api".to_string());
+                }
+                (Self::curated_models(AiProviderId::Openai), "fallback".to_string())
+            }
+            (AiProviderId::Antigravity, AiTransportMode::Api) => {
+                if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                    if let Ok(resp) = self
+                        .http
+                        .get(format!("{}/models", self.base_urls.gemini.trim_end_matches('/')))
+                        .header("x-goog-api-key", key.trim())
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(val) = resp.json::<Value>().await {
+                                let models: Vec<String> = val
+                                    .get("models")
+                                    .and_then(|d| d.as_array())
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|m| m.get("name").and_then(|v| v.as_str()))
+                                            .map(|n| n.trim_start_matches("models/").to_string())
+                                            .filter(|n| n.starts_with("gemini-"))
+                                            .take(30)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if !models.is_empty() {
+                                    return (models, "api".to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                (Self::curated_models(AiProviderId::Antigravity), "fallback".to_string())
+            }
+            (AiProviderId::Openrouter, AiTransportMode::Api) => {
+                if let Some(models) = self
+                    .fetch_openai_compat_models(
+                        &format!("{}/models", self.base_urls.openrouter.trim_end_matches('/')),
+                        cfg.api_key.as_deref(),
+                        None,
+                    )
+                    .await
+                {
+                    return (models.into_iter().take(60).collect(), "api".to_string());
+                }
+                (Self::curated_models(AiProviderId::Openrouter), "fallback".to_string())
+            }
+            (provider, AiTransportMode::Cli) => {
+                (Self::curated_models(provider), "curated".to_string())
+            }
+        }
+    }
+
+    async fn fetch_openai_compat_models(
+        &self,
+        url: &str,
+        api_key: Option<&str>,
+        filter: Option<fn(&str) -> bool>,
+    ) -> Option<Vec<String>> {
+        let mut req = self.http.get(url);
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            req = req.bearer_auth(key);
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val = resp.json::<Value>().await.ok()?;
+        let mut models: Vec<String> = val
+            .get("data")
+            .and_then(|d| d.as_array())?
+            .iter()
+            .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+            .filter(|id| filter.is_none_or(|f| f(id)))
+            .map(String::from)
+            .collect();
+        models.sort();
+        if models.is_empty() {
+            None
+        } else {
+            Some(models)
+        }
+    }
+
+    pub async fn get_usage(&self, cfg: &AiRuntimeConfig) -> AiUsageResponse {
+        let fetched_at = Utc::now().to_rfc3339();
+        match cfg.provider {
+            AiProviderId::Opencode => {
+                use crate::engine::ai::ai_provider::AiProvider;
+                let oc = self.opencode.get_usage(cfg.api_key.as_deref()).await;
+                AiUsageResponse::from_opencode(oc, cfg.transport)
+            }
+            AiProviderId::Openrouter => {
+                if cfg.simulate_mode {
+                    return AiUsageResponse {
+                        provider: AiProviderId::Openrouter,
+                        transport: cfg.transport,
+                        quota_available: true,
+                        quota_source: "simulated".to_string(),
+                        quota_message: None,
+                        rolling_5h: None,
+                        weekly: None,
+                        monthly: None,
+                        key_usage_usd: Some(2.45),
+                        key_limit_usd: Some(20.0),
+                        key_remaining_usd: Some(17.55),
+                        local_stats: None,
+                        fetched_at,
+                    };
+                }
+                let Some(key) = cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) else {
+                    return AiUsageResponse {
+                        provider: AiProviderId::Openrouter,
+                        transport: cfg.transport,
+                        quota_available: false,
+                        quota_source: "unavailable".to_string(),
+                        quota_message: Some(
+                            "Configure an OpenRouter API key (sk-or-v1-...) to inspect key spend and remaining credit limit."
+                                .to_string(),
+                        ),
+                        rolling_5h: None,
+                        weekly: None,
+                        monthly: None,
+                        key_usage_usd: None,
+                        key_limit_usd: None,
+                        key_remaining_usd: None,
+                        local_stats: None,
+                        fetched_at,
+                    };
+                };
+                match self
+                    .http
+                    .get(format!("{}/key", self.base_urls.openrouter.trim_end_matches('/')))
+                    .bearer_auth(key)
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(val) = resp.json::<Value>().await {
+                            let data = val.get("data").unwrap_or(&val);
+                            let usage = data.get("usage").and_then(|v| v.as_f64());
+                            let limit = data.get("limit").and_then(|v| v.as_f64());
+                            let remaining = data
+                                .get("limit_remaining")
+                                .and_then(|v| v.as_f64())
+                                .or_else(|| match (limit, usage) {
+                                    (Some(l), Some(u)) => Some((l - u).max(0.0)),
+                                    _ => None,
+                                });
+                            return AiUsageResponse {
+                                provider: AiProviderId::Openrouter,
+                                transport: cfg.transport,
+                                quota_available: true,
+                                quota_source: "openrouter-key".to_string(),
+                                quota_message: None,
+                                rolling_5h: None,
+                                weekly: None,
+                                monthly: None,
+                                key_usage_usd: usage,
+                                key_limit_usd: limit,
+                                key_remaining_usd: remaining,
+                                local_stats: None,
+                                fetched_at,
+                            };
+                        }
+                        AiUsageResponse {
+                            provider: AiProviderId::Openrouter,
+                            transport: cfg.transport,
+                            quota_available: false,
+                            quota_source: "unavailable".to_string(),
+                            quota_message: Some("Unexpected response from OpenRouter /api/v1/key.".to_string()),
+                            rolling_5h: None,
+                            weekly: None,
+                            monthly: None,
+                            key_usage_usd: None,
+                            key_limit_usd: None,
+                            key_remaining_usd: None,
+                            local_stats: None,
+                            fetched_at,
+                        }
+                    }
+                    Ok(resp) => AiUsageResponse {
+                        provider: AiProviderId::Openrouter,
+                        transport: cfg.transport,
+                        quota_available: false,
+                        quota_source: "unavailable".to_string(),
+                        quota_message: Some(format!(
+                            "OpenRouter key API returned HTTP {}.",
+                            resp.status().as_u16()
+                        )),
+                        rolling_5h: None,
+                        weekly: None,
+                        monthly: None,
+                        key_usage_usd: None,
+                        key_limit_usd: None,
+                        key_remaining_usd: None,
+                        local_stats: None,
+                        fetched_at,
+                    },
+                    Err(err) => AiUsageResponse {
+                        provider: AiProviderId::Openrouter,
+                        transport: cfg.transport,
+                        quota_available: false,
+                        quota_source: "unavailable".to_string(),
+                        quota_message: Some(format!("Network error querying OpenRouter: {}", err)),
+                        rolling_5h: None,
+                        weekly: None,
+                        monthly: None,
+                        key_usage_usd: None,
+                        key_limit_usd: None,
+                        key_remaining_usd: None,
+                        local_stats: None,
+                        fetched_at,
+                    },
+                }
+            }
+            other => AiUsageResponse {
+                provider: other,
+                transport: cfg.transport,
+                quota_available: false,
+                quota_source: "unavailable".to_string(),
+                quota_message: Some(format!(
+                    "{} does not expose a key-scoped remote quota endpoint. Monitor usage and spend limits directly in the provider developer console.",
+                    other.display_name()
+                )),
+                rolling_5h: None,
+                weekly: None,
+                monthly: None,
+                key_usage_usd: None,
+                key_limit_usd: None,
+                key_remaining_usd: None,
+                local_stats: None,
+                fetched_at,
+            },
+        }
+    }
+
+    pub async fn test_connection(&self, cfg: &AiRuntimeConfig) -> AiConnectionTest {
+        let start = Instant::now();
+        let cli_detected = match cfg.provider.cli_binary() {
+            Some(bin) => Self::detect_binary(bin).await,
+            None => false,
+        };
+
+        if let Err(coded) = validate_api_key_safety(cfg.provider, cfg.transport, cfg.api_key.as_deref()) {
+            return AiConnectionTest {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: coded.message,
+                cli_detected,
+                provider: cfg.provider,
+                transport: cfg.transport,
+            };
+        }
+
+        if cfg.transport == AiTransportMode::Api {
+            let key = cfg.api_key.as_deref().map(str::trim).unwrap_or("");
+            if key.is_empty() {
+                return AiConnectionTest {
+                    ok: false,
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    message: format!(
+                        "Direct API mode for {} requires an official pay-as-you-go API key.",
+                        cfg.provider.display_name()
+                    ),
+                    cli_detected,
+                    provider: cfg.provider,
+                    transport: cfg.transport,
+                };
+            }
+        }
+
+        if cfg.simulate_mode {
+            return AiConnectionTest {
+                ok: true,
+                latency_ms: start.elapsed().as_millis().max(12) as u64,
+                message: format!(
+                    "{} ({} mode) verified with model {} (simulate mode).",
+                    cfg.provider.display_name(),
+                    cfg.transport.as_str(),
+                    cfg.model
+                ),
+                cli_detected,
+                provider: cfg.provider,
+                transport: cfg.transport,
+            };
+        }
+
+        if cfg.transport == AiTransportMode::Cli && !cli_detected {
+            return AiConnectionTest {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: format!(
+                    "The official `{}` CLI binary is not installed on the server. Install or mount it, or switch to Direct API mode.",
+                    cfg.provider.cli_binary().unwrap_or("cli")
+                ),
+                cli_detected: false,
+                provider: cfg.provider,
+                transport: cfg.transport,
+            };
+        }
+
+        match self
+            .run_text_completion(cfg, "Reply with ONLY valid JSON: {\"ok\": true}", 45)
+            .await
+        {
+            Ok(_) => AiConnectionTest {
+                ok: true,
+                latency_ms: start.elapsed().as_millis().max(15) as u64,
+                message: format!(
+                    "{} ({} mode) connected and working (model {}).",
+                    cfg.provider.display_name(),
+                    cfg.transport.as_str(),
+                    cfg.model
+                ),
+                cli_detected,
+                provider: cfg.provider,
+                transport: cfg.transport,
+            },
+            Err(err) => AiConnectionTest {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: format!(
+                    "{} ({} mode) rejected model {}: {}",
+                    cfg.provider.display_name(),
+                    cfg.transport.as_str(),
+                    cfg.model,
+                    err
+                ),
+                cli_detected,
+                provider: cfg.provider,
+                transport: cfg.transport,
+            },
+        }
+    }
+
+    pub async fn run_text_completion(
+        &self,
+        cfg: &AiRuntimeConfig,
+        prompt: &str,
+        timeout_secs: u64,
+    ) -> Result<String, String> {
+        validate_api_key_safety(cfg.provider, cfg.transport, cfg.api_key.as_deref())
+            .map_err(|e| e.message)?;
+
+        match cfg.transport {
+            AiTransportMode::Api => self.run_api_text(cfg, prompt, timeout_secs).await,
+            AiTransportMode::Cli => self.run_cli_text(cfg, prompt, timeout_secs).await,
+        }
+    }
+
+    async fn run_api_text(
+        &self,
+        cfg: &AiRuntimeConfig,
+        prompt: &str,
+        timeout_secs: u64,
+    ) -> Result<String, String> {
+        let key = cfg
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "{} Direct API mode requires an API key",
+                    cfg.provider.display_name()
+                )
+            })?;
+
+        let timeout = Duration::from_secs(timeout_secs);
+        match cfg.provider {
+            AiProviderId::Claude => {
+                let body = json!({
+                    "model": cfg.model,
+                    "max_tokens": 1024,
+                    "messages": [{ "role": "user", "content": prompt }]
+                });
+                let resp = self
+                    .http
+                    .post(format!("{}/messages", self.base_urls.anthropic.trim_end_matches('/')))
+                    .timeout(timeout)
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Anthropic API request failed: {}", e))?;
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    return Err(format!("Anthropic API HTTP {}: {}", status.as_u16(), text));
+                }
+                let val: Value =
+                    serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
+                let out = val
+                    .get("content")
+                    .and_then(|c| c.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                if out.trim().is_empty() {
+                    Err("Anthropic API returned empty content".to_string())
+                } else {
+                    Ok(out)
+                }
+            }
+            AiProviderId::Antigravity => {
+                let model = cfg.model.trim_start_matches("models/");
+                let url = format!(
+                    "{}/models/{}:generateContent",
+                    self.base_urls.gemini.trim_end_matches('/'),
+                    model
+                );
+                let body = json!({
+                    "contents": [{ "parts": [{ "text": prompt }] }]
+                });
+                let resp = self
+                    .http
+                    .post(url)
+                    .timeout(timeout)
+                    .header("x-goog-api-key", key)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Gemini API request failed: {}", e))?;
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    return Err(format!("Gemini API HTTP {}: {}", status.as_u16(), text));
+                }
+                let val: Value =
+                    serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
+                let out = val
+                    .pointer("/candidates/0/content/parts")
+                    .and_then(|p| p.as_array())
+                    .map(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                if out.trim().is_empty() {
+                    Err("Gemini API returned empty content".to_string())
+                } else {
+                    Ok(out)
+                }
+            }
+            AiProviderId::Openai | AiProviderId::Openrouter | AiProviderId::Opencode => {
+                let base = match cfg.provider {
+                    AiProviderId::Openai => self.base_urls.openai.trim_end_matches('/'),
+                    AiProviderId::Openrouter => self.base_urls.openrouter.trim_end_matches('/'),
+                    AiProviderId::Opencode => self.base_urls.opencode_zen.trim_end_matches('/'),
+                    _ => unreachable!(),
+                };
+                let body = json!({
+                    "model": cfg.model,
+                    "messages": [{ "role": "user", "content": prompt }],
+                    "temperature": 0.1
+                });
+                let mut req = self
+                    .http
+                    .post(format!("{}/chat/completions", base))
+                    .timeout(timeout)
+                    .bearer_auth(key)
+                    .json(&body);
+                if cfg.provider == AiProviderId::Openrouter {
+                    req = req
+                        .header("HTTP-Referer", "https://github.com/jazacar/recompilerr")
+                        .header("X-Title", "Recompilerr");
+                }
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| format!("{} API request failed: {}", cfg.provider.display_name(), e))?;
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    return Err(format!(
+                        "{} API HTTP {}: {}",
+                        cfg.provider.display_name(),
+                        status.as_u16(),
+                        text
+                    ));
+                }
+                let val: Value =
+                    serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
+                let out = val
+                    .pointer("/choices/0/message/content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if out.is_empty() {
+                    Err(format!(
+                        "{} API returned empty content",
+                        cfg.provider.display_name()
+                    ))
+                } else {
+                    Ok(out)
+                }
+            }
+        }
+    }
+
+    async fn run_cli_text(
+        &self,
+        cfg: &AiRuntimeConfig,
+        prompt: &str,
+        timeout_secs: u64,
+    ) -> Result<String, String> {
+        let bin = cfg
+            .provider
+            .cli_binary()
+            .ok_or_else(|| format!("{} does not have a CLI binary", cfg.provider.display_name()))?;
+        if !Self::detect_binary(bin).await {
+            return Err(format!("`{}` CLI binary not found in PATH", bin));
+        }
+
+        let mut cmd = Command::new(bin);
+        cmd.kill_on_drop(true);
+        apply_isolated_cli_env(&mut cmd, cfg.provider, &cfg.agent_home_dir, cfg.api_key.as_deref());
+
+        match cfg.provider {
+            AiProviderId::Opencode | AiProviderId::Openrouter => {
+                cmd.args(["run", "--standalone", "--auto", "--model", &cfg.model, prompt]);
+            }
+            AiProviderId::Claude => {
+                cmd.args(["-p", prompt, "--model", &cfg.model]);
+                if cfg.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+                    cmd.arg("--bare");
+                }
+            }
+            AiProviderId::Openai => {
+                cmd.args(["exec", "--model", &cfg.model, prompt]);
+            }
+            AiProviderId::Antigravity => {
+                cmd.args(["-p", prompt, "--model", &cfg.model]);
+            }
+        }
+
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
+            Ok(Ok(out)) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if stdout.is_empty() {
+                    Err(format!("`{}` returned empty output", bin))
+                } else {
+                    Ok(stdout)
+                }
+            }
+            Ok(Ok(out)) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let detail = if !stderr.is_empty() { stderr } else { stdout };
+                app_logger::warn("AiProviderRegistry::run_cli_text", &format!("{} failed: {}", bin, detail));
+                Err(detail)
+            }
+            Ok(Err(e)) => Err(format!("failed to spawn `{}`: {}", bin, e)),
+            Err(_) => Err(format!("`{}` timed out after {}s", bin, timeout_secs)),
+        }
+    }
+}
+
+/// Applies isolated XDG directories and provider-specific API key environment variables
+/// without ever reading or scraping vendor CLI credential stores.
+pub fn apply_isolated_cli_env(
+    cmd: &mut Command,
+    provider: AiProviderId,
+    agent_home: &Path,
+    api_key: Option<&str>,
+) {
+    let data = agent_home.join("data");
+    let config = agent_home.join("config");
+    let cache = agent_home.join("cache");
+    let state = agent_home.join("state");
+    let _ = std::fs::create_dir_all(&data);
+    let _ = std::fs::create_dir_all(&config);
+    let _ = std::fs::create_dir_all(&cache);
+    let _ = std::fs::create_dir_all(&state);
+
+    // Only override XDG dirs when an API key is supplied or for OpenCode (so pre-authenticated
+    // official personal sessions for `claude`/`codex`/`agy` keep working when no API key is set).
+    let has_key = api_key.map(str::trim).filter(|k| !k.is_empty());
+    if provider == AiProviderId::Opencode || provider == AiProviderId::Openrouter || has_key.is_some()
+    {
+        cmd.env("XDG_DATA_HOME", data)
+            .env("XDG_CONFIG_HOME", config)
+            .env("XDG_CACHE_HOME", cache)
+            .env("XDG_STATE_HOME", state);
+    }
+
+    if let Some(key) = has_key {
+        match provider {
+            AiProviderId::Opencode => {
+                cmd.env("OPENCODE_API_KEY", key)
+                    .env("OPENCODE_GO_API_KEY", key);
+            }
+            AiProviderId::Claude => {
+                cmd.env("ANTHROPIC_API_KEY", key);
+            }
+            AiProviderId::Openai => {
+                cmd.env("OPENAI_API_KEY", key);
+            }
+            AiProviderId::Antigravity => {
+                cmd.env("GEMINI_API_KEY", key);
+            }
+            AiProviderId::Openrouter => {
+                cmd.env("OPENROUTER_API_KEY", key)
+                    .env("OPENCODE_API_KEY", key);
+            }
+        }
+    }
+}

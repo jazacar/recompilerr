@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AiProviderId } from '../../../data/model/AiProviderId';
+import type { AiTransportMode } from '../../../data/model/AiTransportMode';
 import type { ApiToken } from '../../../data/model/ApiToken';
 import type { AppSettings } from '../../../data/model/AppSettings';
 import type { CreateApiTokenRequest } from '../../../data/model/CreateApiTokenRequest';
@@ -43,6 +45,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
     createApiTokenModalOpen: false,
     createdApiToken: null,
     isChangingPassword: false,
+    aiProviders: [],
     aiTestLoading: false,
     aiTestResult: null,
     opencodeModels: [],
@@ -71,14 +74,16 @@ export function useSettingsViewModel(isAdmin: boolean) {
     const isCurrent = startRequest('settings');
     setState((prev) => ({ ...prev, isLoading: true, loadError: null }));
     try {
-      const [settings, serverStatus, consoles, users, cloudStatus, apiTokens] = await Promise.all([
-        settingsRepository.getSettings(),
-        settingsRepository.getServerStatus(),
-        gameRepository.listConsoles(),
-        userRepository.listUsers(),
-        settingsRepository.getCloudStatus().catch(() => null),
-        apiTokenRepository.listApiTokens().catch(() => [] as ApiToken[]),
-      ]);
+      const [settings, serverStatus, consoles, users, cloudStatus, aiProviders, apiTokens] =
+        await Promise.all([
+          settingsRepository.getSettings(),
+          settingsRepository.getServerStatus(),
+          gameRepository.listConsoles(),
+          userRepository.listUsers(),
+          settingsRepository.getCloudStatus().catch(() => null),
+          settingsRepository.listAiProviders().catch(() => []),
+          apiTokenRepository.listApiTokens().catch(() => [] as ApiToken[]),
+        ]);
       if (!isCurrent()) return;
       setState((prev) => ({
         ...prev,
@@ -88,6 +93,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
         consoles,
         users,
         cloudStatus,
+        aiProviders,
         apiTokens,
       }));
     } catch (err) {
@@ -108,14 +114,31 @@ export function useSettingsViewModel(isAdmin: boolean) {
     userRepository,
   ]);
 
-  // Both ask OpenCode, which takes seconds. Nothing else in Settings waits for them.
+  const activeProviderRef = useRef<AiProviderId>('opencode');
+  const activeTransportRef = useRef<AiTransportMode>('cli');
+  activeProviderRef.current = state.settings?.ai?.provider ?? 'opencode';
+  activeTransportRef.current = state.settings?.ai?.transport ?? 'cli';
+
+  // Both ask the AI provider, which takes seconds. Nothing else in Settings waits for them.
   const loadOpenCodeModels = useCallback(
-    async (notifyError: boolean) => {
-      AppLogger.debug(TAG, 'loadOpenCodeModels - querying available models');
+    async (
+      notifyError: boolean,
+      providerOverride?: AiProviderId,
+      transportOverride?: AiTransportMode,
+    ) => {
+      const provider = providerOverride ?? activeProviderRef.current;
+      const transport = transportOverride ?? activeTransportRef.current;
+      AppLogger.debug(
+        TAG,
+        `loadOpenCodeModels - querying models provider=${provider} transport=${transport}`,
+      );
       const isCurrent = startRequest('opencode-models');
       setState((prev) => ({ ...prev, opencodeModelsLoading: true, opencodeModelsFailed: false }));
       try {
-        const modelsRes = await settingsRepository.listOpenCodeModels();
+        const modelsRes =
+          provider === 'opencode' && transport === 'cli'
+            ? await settingsRepository.listOpenCodeModels()
+            : await settingsRepository.listAiModels(provider, transport);
         if (!isCurrent()) return;
         setState((prev) => ({
           ...prev,
@@ -135,12 +158,24 @@ export function useSettingsViewModel(isAdmin: boolean) {
   );
 
   const loadOpenCodeUsage = useCallback(
-    async (notifyError: boolean) => {
-      AppLogger.debug(TAG, 'loadOpenCodeUsage - loading OpenCode quota & local stats');
+    async (
+      notifyError: boolean,
+      providerOverride?: AiProviderId,
+      transportOverride?: AiTransportMode,
+    ) => {
+      const provider = providerOverride ?? activeProviderRef.current;
+      const transport = transportOverride ?? activeTransportRef.current;
+      AppLogger.debug(
+        TAG,
+        `loadOpenCodeUsage - loading usage provider=${provider} transport=${transport}`,
+      );
       const isCurrent = startRequest('opencode-usage');
       setState((prev) => ({ ...prev, opencodeUsageLoading: true, opencodeUsageFailed: false }));
       try {
-        const usageRes = await settingsRepository.getOpenCodeUsage();
+        const usageRes =
+          provider === 'opencode' && transport === 'cli'
+            ? await settingsRepository.getOpenCodeUsage()
+            : await settingsRepository.getAiUsage(provider, transport);
         if (!isCurrent()) return;
         setState((prev) => ({ ...prev, opencodeUsage: usageRes, opencodeUsageLoading: false }));
       } catch (err) {
@@ -238,13 +273,19 @@ export function useSettingsViewModel(isAdmin: boolean) {
     async (patch: UpdateSettingsRequest, toastKey?: string): Promise<boolean> => {
       AppLogger.debug(TAG, 'saveSettingsPatch - updating settings');
       try {
-        await writeSettings(() => settingsRepository.updateSettings(patch));
+        const updated = await writeSettings(() => settingsRepository.updateSettings(patch));
         void reloadStatus();
-        if (patch.opencode_token !== undefined) {
-          // The usage on screen is the one of the previous token
-          setState((prev) => ({ ...prev, opencodeUsage: null }));
-          void loadOpenCodeModels(false);
-          void loadOpenCodeUsage(false);
+        const nextProvider = updated.ai?.provider ?? activeProviderRef.current;
+        const nextTransport = updated.ai?.transport ?? activeTransportRef.current;
+        if (
+          patch.opencode_token !== undefined ||
+          patch.ai_api_key !== undefined ||
+          patch.ai_provider !== undefined ||
+          patch.ai_transport !== undefined
+        ) {
+          setState((prev) => ({ ...prev, opencodeUsage: null, aiTestResult: null }));
+          void loadOpenCodeModels(false, nextProvider, nextTransport);
+          void loadOpenCodeUsage(false, nextProvider, nextTransport);
         }
         if (toastKey) {
           showToast(t(toastKey), 'success');
@@ -296,30 +337,44 @@ export function useSettingsViewModel(isAdmin: boolean) {
 
   const testOpenCode = useCallback(
     async (token?: string, model?: string) => {
-      AppLogger.debug(TAG, 'testOpenCode - testing connection');
+      const provider = activeProviderRef.current;
+      const transport = activeTransportRef.current;
+      AppLogger.debug(TAG, `testOpenCode - testing provider=${provider} transport=${transport}`);
       setState((prev) => ({ ...prev, aiTestLoading: true }));
       try {
-        const result = await settingsRepository.testOpenCode(token, model);
+        const result =
+          provider === 'opencode' && transport === 'cli'
+            ? await settingsRepository.testOpenCode(token, model)
+            : await settingsRepository.testAiConnection({
+                provider,
+                transport,
+                api_key: token,
+                model,
+                persist: true,
+              });
         setState((prev) => ({ ...prev, aiTestLoading: false, aiTestResult: result }));
         void reloadSettings();
-        void loadOpenCodeUsage(false);
+        void loadOpenCodeUsage(false, provider, transport);
         showToast(
           result.ok ? t('main_settings_ai_test_ok', { ms: result.latency_ms }) : result.message,
           result.ok ? 'success' : 'error',
         );
       } catch (err) {
         AppLogger.error(TAG, 'testOpenCode - failed', err);
+        const msg = errorMessage(err, 'main_settings_ai_test_fail');
         setState((prev) => ({
           ...prev,
           aiTestLoading: false,
           aiTestResult: {
             ok: false,
             latency_ms: 0,
-            message: errorMessage(err, 'main_settings_ai_test_fail'),
+            message: msg,
             cli_detected: false,
+            provider,
+            transport,
           },
         }));
-        showToast(t('main_settings_ai_test_fail'), 'error');
+        showToast(msg, 'error');
       }
     },
     [errorMessage, loadOpenCodeUsage, reloadSettings, settingsRepository, showToast, t],

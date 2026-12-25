@@ -86,6 +86,8 @@ impl AiProvider for DivergentAiProvider {
             latency_ms: 1,
             message: "ok".to_string(),
             cli_detected: true,
+            provider: Default::default(),
+            transport: Default::default(),
         }
     }
 

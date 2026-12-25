@@ -13,6 +13,8 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::job_log::JobLog;
 use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_runner::{
@@ -571,6 +573,13 @@ impl BuildRunner for WorkerRunner {
     ) -> Result<BuildOutput, String> {
         if req.simulate {
             return run_simulated_pipeline("WorkerRunner", &req, &progress_tx).await;
+        }
+        if req.ai_provider != AiProviderId::Opencode || req.ai_transport != AiTransportMode::Cli {
+            return Err(format!(
+                "Isolated build worker mode currently proxies only OpenCode (CLI) through ModelGateway; configured provider is {} ({}). Switch AI settings to OpenCode (CLI) for isolated worker builds, or use a non-worker build runner for other providers.",
+                req.ai_provider.display_name(),
+                req.ai_transport.as_str()
+            ));
         }
         let mut active = self.active.lock().await;
         let is_usable = active

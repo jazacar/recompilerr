@@ -81,6 +81,8 @@ impl Lab {
             opencode_home: self.tmp.path().join("opencode"),
             opencode_token: None,
             opencode_model: "opencode/big-pickle".to_string(),
+            ai_provider: Default::default(),
+            ai_transport: Default::default(),
             target_os: TargetOs::Linux,
             cpu_cores: 1,
             simulate: false,

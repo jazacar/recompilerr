@@ -1,3 +1,9 @@
+import type { AiConfig } from '../../src/data/model/AiConfig';
+import type { AiModelsResponse } from '../../src/data/model/AiModelsResponse';
+import type { AiProviderId } from '../../src/data/model/AiProviderId';
+import type { AiProviderInfo } from '../../src/data/model/AiProviderInfo';
+import type { AiTransportMode } from '../../src/data/model/AiTransportMode';
+import type { AiUsageResponse } from '../../src/data/model/AiUsageResponse';
 import type { AppSettings } from '../../src/data/model/AppSettings';
 import type { CloudConfig } from '../../src/data/model/CloudConfig';
 import type { CloudFileEntry } from '../../src/data/model/CloudFileEntry';
@@ -9,14 +15,29 @@ import type { OpenCodeModelsResponse } from '../../src/data/model/OpenCodeModels
 import type { OpenCodeUsageResponse } from '../../src/data/model/OpenCodeUsageResponse';
 import type { ServerStatus } from '../../src/data/model/ServerStatus';
 import type { StorageBackendMode } from '../../src/data/model/StorageBackendMode';
+import type { TestAiRequest } from '../../src/data/model/TestAiRequest';
 import type { TestOpenCodeResult } from '../../src/data/model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../../src/data/model/UpdateSettingsRequest';
-import type { ApiError } from '../../src/data/remote/ApiError';
+import { ApiError } from '../../src/data/remote/ApiError';
 import type { SettingsRepository } from '../../src/data/repo/SettingsRepository';
+
+const DEFAULT_PROVIDER_MODELS: Record<AiProviderId, string[]> = {
+  opencode: [
+    'opencode/big-pickle',
+    'opencode/deepseek-v4.1-flash-free',
+    'opencode-go/deepseek-v4.1-flash',
+    'opencode-go/deepseek-v4-pro',
+  ],
+  claude: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5'],
+  openai: ['gpt-5.2-codex', 'gpt-5', 'o4-mini'],
+  antigravity: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+  openrouter: ['anthropic/claude-sonnet-4.5', 'openai/gpt-5', 'google/gemini-2.5-pro'],
+};
 
 export class FakeSettingsRepository implements SettingsRepository {
   serverStatus: ServerStatus;
-  settings: AppSettings & { cloud: CloudConfig };
+  settings: AppSettings & { cloud: CloudConfig; ai: AiConfig };
+  aiProviders: AiProviderInfo[];
   cloudFiles: CloudFileEntry[];
   /** Error of the server when it rejects a change of storage mode. */
   switchError: ApiError | null = null;
@@ -68,8 +89,92 @@ export class FakeSettingsRepository implements SettingsRepository {
       builds_folder_name: 'Recompilerr/builds',
       exports_folder_name: 'Recompilerr/downloads',
     };
+    const defaultAi: AiConfig = {
+      provider: 'opencode',
+      transport: 'cli',
+      model: options?.settings?.opencode_model ?? 'opencode/big-pickle',
+      connected: options?.settings?.opencode_connected ?? true,
+      api_key_masked: options?.settings?.opencode_token_masked ?? 'oc_live_****90',
+      api_key_set: options?.settings?.opencode_token_set ?? true,
+      provider_keys_set: {
+        opencode: options?.settings?.opencode_token_set ?? true,
+        claude: false,
+        openai: false,
+        antigravity: false,
+        openrouter: false,
+      },
+      provider_models: {
+        opencode: options?.settings?.opencode_model ?? 'opencode/big-pickle',
+      },
+    };
+    this.aiProviders = [
+      {
+        id: 'opencode',
+        name: 'OpenCode',
+        supported_transports: ['cli', 'api'],
+        default_transport: 'cli',
+        default_model: 'opencode/big-pickle',
+        cli_binary: 'opencode',
+        cli_detected: true,
+        requires_api_key_in_api_mode: true,
+        supports_usage_quota: true,
+        has_subscription_tos_warning: false,
+      },
+      {
+        id: 'claude',
+        name: 'Claude (Anthropic)',
+        supported_transports: ['cli', 'api'],
+        default_transport: 'api',
+        default_model: 'claude-sonnet-4-5',
+        cli_binary: 'claude',
+        cli_detected: false,
+        requires_api_key_in_api_mode: true,
+        supports_usage_quota: false,
+        has_subscription_tos_warning: true,
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI (Codex / API)',
+        supported_transports: ['cli', 'api'],
+        default_transport: 'api',
+        default_model: 'gpt-5.2-codex',
+        cli_binary: 'codex',
+        cli_detected: false,
+        requires_api_key_in_api_mode: true,
+        supports_usage_quota: false,
+        has_subscription_tos_warning: true,
+      },
+      {
+        id: 'antigravity',
+        name: 'Antigravity (Google / Gemini)',
+        supported_transports: ['cli', 'api'],
+        default_transport: 'api',
+        default_model: 'gemini-2.5-pro',
+        cli_binary: 'agy',
+        cli_detected: false,
+        requires_api_key_in_api_mode: true,
+        supports_usage_quota: false,
+        has_subscription_tos_warning: true,
+      },
+      {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        supported_transports: ['cli', 'api'],
+        default_transport: 'api',
+        default_model: 'anthropic/claude-sonnet-4.5',
+        cli_binary: 'opencode',
+        cli_detected: true,
+        requires_api_key_in_api_mode: true,
+        supports_usage_quota: true,
+        has_subscription_tos_warning: false,
+      },
+    ];
     this.settings = options?.settings
-      ? { ...options.settings, cloud: options.settings.cloud ?? defaultCloud }
+      ? {
+          ...options.settings,
+          ai: options.settings.ai ?? defaultAi,
+          cloud: options.settings.cloud ?? defaultCloud,
+        }
       : {
           opencode_connected: true,
           opencode_model: 'opencode/big-pickle',
@@ -87,6 +192,7 @@ export class FakeSettingsRepository implements SettingsRepository {
             { id: 'r1', start: '09:00', end: '23:00', days: ['L', 'M', 'X', 'J', 'V'] },
           ],
           target_os: { windows: true, linux: false, steamdeck: false, macos: false },
+          ai: defaultAi,
           cloud: defaultCloud,
           api_auth_required: true,
           api_unauthenticated_admin_user_id: null,
@@ -145,6 +251,11 @@ export class FakeSettingsRepository implements SettingsRepository {
       ...this.settings,
       quiet_rules: this.settings.quiet_rules.map((r) => ({ ...r, days: [...r.days] })),
       target_os: { ...this.settings.target_os },
+      ai: {
+        ...this.settings.ai,
+        provider_keys_set: { ...(this.settings.ai.provider_keys_set ?? {}) },
+        provider_models: { ...(this.settings.ai.provider_models ?? {}) },
+      },
       cloud: { ...this.settings.cloud },
     };
   }
@@ -179,9 +290,49 @@ export class FakeSettingsRepository implements SettingsRepository {
       nextCloud.exports_folder_name = req.cloud_exports_folder_name;
     }
 
+    const nextAi: AiConfig = {
+      ...this.settings.ai,
+      provider_keys_set: { ...(this.settings.ai.provider_keys_set ?? {}) },
+      provider_models: { ...(this.settings.ai.provider_models ?? {}) },
+    };
+    if (req.ai_api_key?.trim().toLowerCase().startsWith('sk-ant-oat')) {
+      throw new ApiError(
+        400,
+        'Anthropic consumer OAuth tokens (sk-ant-oat*) are prohibited in API mode.',
+        'ai_consumer_oauth_token_prohibited',
+      );
+    }
+    if (req.ai_provider !== undefined && req.ai_provider !== nextAi.provider) {
+      nextAi.provider = req.ai_provider;
+      nextAi.model =
+        nextAi.provider_models?.[req.ai_provider] ?? DEFAULT_PROVIDER_MODELS[req.ai_provider][0];
+      nextAi.api_key_set = Boolean(nextAi.provider_keys_set?.[req.ai_provider]);
+      nextAi.api_key_masked = nextAi.api_key_set ? 'sk_****99' : null;
+      nextAi.connected = nextAi.api_key_set;
+    }
+    if (req.ai_transport !== undefined) {
+      nextAi.transport = req.ai_transport;
+    }
+    if (req.ai_model !== undefined) {
+      nextAi.model = req.ai_model;
+      if (nextAi.provider_models) nextAi.provider_models[nextAi.provider] = req.ai_model;
+    }
+    if (req.ai_api_key !== undefined) {
+      const hasKey = req.ai_api_key.trim().length > 0;
+      nextAi.api_key_set = hasKey;
+      nextAi.api_key_masked = hasKey ? 'key_****88' : null;
+      nextAi.connected = hasKey;
+      if (nextAi.provider_keys_set) nextAi.provider_keys_set[nextAi.provider] = hasKey;
+    }
+    if (req.opencode_model !== undefined && nextAi.provider === 'opencode') {
+      nextAi.model = req.opencode_model;
+    }
+
     this.settings = {
       ...this.settings,
-      opencode_model: req.opencode_model ?? this.settings.opencode_model,
+      opencode_model:
+        req.opencode_model ??
+        (nextAi.provider === 'opencode' ? nextAi.model : this.settings.opencode_model),
       cpu_assigned: req.cpu_assigned ?? this.settings.cpu_assigned,
       concurrency: req.concurrency ?? this.settings.concurrency,
       check_frequency: req.check_frequency ?? this.settings.check_frequency,
@@ -190,6 +341,7 @@ export class FakeSettingsRepository implements SettingsRepository {
       quiet_enabled: req.quiet_enabled ?? this.settings.quiet_enabled,
       quiet_rules: req.quiet_rules ?? this.settings.quiet_rules,
       target_os: req.target_os ?? this.settings.target_os,
+      ai: nextAi,
       cloud: nextCloud,
       api_auth_required: req.api_auth_required ?? this.settings.api_auth_required,
       api_unauthenticated_admin_user_id:
@@ -274,6 +426,89 @@ export class FakeSettingsRepository implements SettingsRepository {
       latency_ms: 42,
       message: ok ? 'Connected' : 'Invalid token',
       cli_detected: ok,
+      provider: 'opencode',
+      transport: 'cli',
+    };
+  }
+
+  async listAiProviders(): Promise<AiProviderInfo[]> {
+    return this.aiProviders.map((p) => ({ ...p }));
+  }
+
+  async listAiModels(
+    provider: AiProviderId,
+    transport: AiTransportMode,
+  ): Promise<AiModelsResponse> {
+    const models = DEFAULT_PROVIDER_MODELS[provider] ?? ['opencode/big-pickle'];
+    return {
+      provider,
+      transport,
+      models: [...models],
+      current_model: this.settings.ai.provider_models?.[provider] ?? models[0],
+      source: transport === 'api' ? 'api' : 'cli',
+    };
+  }
+
+  async getAiUsage(
+    provider: AiProviderId,
+    transport: AiTransportMode,
+  ): Promise<AiUsageResponse> {
+    if (provider === 'opencode') {
+      const oc = await this.getOpenCodeUsage();
+      return {
+        ...oc,
+        provider: 'opencode',
+        transport,
+        key_usage_usd: null,
+        key_limit_usd: null,
+        key_remaining_usd: null,
+      };
+    }
+    if (provider === 'openrouter') {
+      return {
+        provider: 'openrouter',
+        transport,
+        quota_available: true,
+        quota_source: 'openrouter-key',
+        quota_message: null,
+        key_usage_usd: 3.15,
+        key_limit_usd: 25.0,
+        key_remaining_usd: 21.85,
+        fetched_at: new Date().toISOString(),
+      };
+    }
+    return {
+      provider,
+      transport,
+      quota_available: false,
+      quota_source: 'unavailable',
+      quota_message: 'Remote usage quotas are not exposed by this provider API.',
+      fetched_at: new Date().toISOString(),
+    };
+  }
+
+  async testAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult> {
+    if (req.api_key?.trim().toLowerCase().startsWith('sk-ant-oat')) {
+      throw new ApiError(
+        400,
+        'Anthropic consumer OAuth tokens (sk-ant-oat*) are prohibited in API mode.',
+        'ai_consumer_oauth_token_prohibited',
+      );
+    }
+    const provider = req.provider ?? this.settings.ai.provider;
+    const transport = req.transport ?? this.settings.ai.transport;
+    const keySet = Boolean(
+      req.api_key?.trim() || this.settings.ai.provider_keys_set?.[provider],
+    );
+    const providerInfo = this.aiProviders.find((p) => p.id === provider);
+    const ok = transport === 'api' ? keySet : Boolean(providerInfo?.cli_detected);
+    return {
+      ok,
+      latency_ms: 38,
+      message: ok ? `${provider} (${transport}) connected` : 'Connection check failed',
+      cli_detected: Boolean(providerInfo?.cli_detected),
+      provider,
+      transport,
     };
   }
 

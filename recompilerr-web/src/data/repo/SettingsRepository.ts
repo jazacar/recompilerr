@@ -1,3 +1,8 @@
+import type { AiModelsResponse } from '../model/AiModelsResponse';
+import type { AiProviderId } from '../model/AiProviderId';
+import type { AiProviderInfo } from '../model/AiProviderInfo';
+import type { AiTransportMode } from '../model/AiTransportMode';
+import type { AiUsageResponse } from '../model/AiUsageResponse';
 import type { AppSettings } from '../model/AppSettings';
 import type { CloudFileEntry } from '../model/CloudFileEntry';
 import type { CloudOAuthStartResponse } from '../model/CloudOAuthStartResponse';
@@ -7,6 +12,7 @@ import type { CloudTestResponse } from '../model/CloudTestResponse';
 import type { OpenCodeModelsResponse } from '../model/OpenCodeModelsResponse';
 import type { OpenCodeUsageResponse } from '../model/OpenCodeUsageResponse';
 import type { ServerStatus } from '../model/ServerStatus';
+import type { TestAiRequest } from '../model/TestAiRequest';
 import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
 import type { RequestOptions } from '../remote/RequestOptions';
@@ -18,6 +24,10 @@ export interface SettingsRepository {
   listOpenCodeModels(): Promise<OpenCodeModelsResponse>;
   getOpenCodeUsage(): Promise<OpenCodeUsageResponse>;
   testOpenCode(token?: string, model?: string): Promise<TestOpenCodeResult>;
+  listAiProviders(): Promise<AiProviderInfo[]>;
+  listAiModels(provider: AiProviderId, transport: AiTransportMode): Promise<AiModelsResponse>;
+  getAiUsage(provider: AiProviderId, transport: AiTransportMode): Promise<AiUsageResponse>;
+  testAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult>;
   getCloudStatus(options?: RequestOptions): Promise<CloudStatusResponse>;
   startCloudOAuth(params: {
     provider_id?: CloudProviderId;
