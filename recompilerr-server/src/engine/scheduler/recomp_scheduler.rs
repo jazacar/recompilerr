@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,12 +47,17 @@ use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
+use crate::util::cpu_count::CpuCountProvider;
 use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
 use crate::util::file_storage::compute_storage_stats;
+use crate::util::system_cpu_count::SystemCpuCount;
 use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
 
 /// A build interrupted this many times by a restart is not retried: it may be what stops the server.
 pub const MAX_JOB_INTERRUPTIONS: u32 = 3;
+
+/// Interval between periodic checks of available host/container CPU cores.
+pub const CPU_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub(super) struct QueuedJob {
@@ -89,6 +94,8 @@ pub struct RecompScheduler {
     ai_provider: Arc<dyn AiProvider>,
     pub(super) discovery_service: Arc<DiscoveryService>,
     build_runner: Arc<dyn BuildRunner>,
+    cpu_count: Arc<dyn CpuCountProvider>,
+    last_cpu_total: AtomicU32,
     pub(super) sse_tx: broadcast::Sender<SseEvent>,
     pub(super) queue: Mutex<VecDeque<QueuedJob>>,
     active_jobs: AtomicUsize,
@@ -116,6 +123,38 @@ impl RecompScheduler {
         build_runner: Arc<dyn BuildRunner>,
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
+        Self::new_with_cpu_count(
+            config,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            active_games,
+            storage_gate,
+            cloud_registry,
+            ai_provider,
+            discovery_service,
+            build_runner,
+            Arc::new(SystemCpuCount),
+            sse_tx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_cpu_count(
+        config: Arc<ServerConfig>,
+        game_repo: Arc<dyn GameRepository>,
+        artifact_repo: Arc<dyn ArtifactRepository>,
+        settings_repo: Arc<dyn SettingsRepository>,
+        active_games: Arc<ActiveGames>,
+        storage_gate: Arc<StorageGate>,
+        cloud_registry: Arc<CloudStorageRegistry>,
+        ai_provider: Arc<dyn AiProvider>,
+        discovery_service: Arc<DiscoveryService>,
+        build_runner: Arc<dyn BuildRunner>,
+        cpu_count: Arc<dyn CpuCountProvider>,
+        sse_tx: broadcast::Sender<SseEvent>,
+    ) -> Self {
+        let initial_cpu_total = cpu_count.available_cpus().max(1);
         Self {
             config,
             game_repo,
@@ -127,6 +166,8 @@ impl RecompScheduler {
             ai_provider,
             discovery_service,
             build_runner,
+            cpu_count,
+            last_cpu_total: AtomicU32::new(initial_cpu_total),
             sse_tx,
             queue: Mutex::new(VecDeque::new()),
             active_jobs: AtomicUsize::new(0),
@@ -147,6 +188,69 @@ impl RecompScheduler {
         tokio::spawn(async move {
             periodic_sched.periodic_check_loop().await;
         });
+
+        let cpu_sched = Arc::clone(self);
+        tokio::spawn(async move {
+            cpu_sched.periodic_cpu_refresh_loop().await;
+        });
+    }
+
+    /// Current available CPU cores reported by the configured provider (always at least 1).
+    pub fn available_cpus(&self) -> u32 {
+        self.cpu_count.available_cpus().max(1)
+    }
+
+    /// Re-evaluates available CPU cores, clamps persisted `cpu_assigned` if it exceeds the
+    /// current core count (or is 0), and broadcasts an updated `ServerStatus` if `cpu_total`
+    /// changed or `cpu_assigned` was clamped.
+    pub async fn reconcile_cpu_cores(&self) -> Result<AppSettings, RepoError> {
+        let cpu_total = self.available_cpus();
+        let current = self.settings_repo.get_settings().await?;
+
+        let mut clamped_from: Option<u32> = None;
+        let settings = if current.cpu_assigned < 1 || current.cpu_assigned > cpu_total {
+            self.settings_repo
+                .update_settings(&mut |settings| {
+                    let clamped = settings.cpu_assigned.clamp(1, cpu_total);
+                    if clamped != settings.cpu_assigned {
+                        clamped_from = Some(settings.cpu_assigned);
+                        settings.cpu_assigned = clamped;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .await?
+        } else {
+            current
+        };
+
+        let prev_total = self.last_cpu_total.swap(cpu_total, Ordering::SeqCst);
+        let total_changed = prev_total != cpu_total;
+
+        if let Some(previous) = clamped_from {
+            app_logger::info(
+                "RecompScheduler::reconcile_cpu_cores",
+                &format!(
+                    "clamped cpu_assigned from {} to {} (available cores: {})",
+                    previous, settings.cpu_assigned, cpu_total
+                ),
+            );
+        } else if total_changed {
+            app_logger::info(
+                "RecompScheduler::reconcile_cpu_cores",
+                &format!(
+                    "available CPU cores changed from {} to {}",
+                    prev_total, cpu_total
+                ),
+            );
+        }
+
+        if total_changed || clamped_from.is_some() {
+            self.broadcast_server_status().await;
+        }
+
+        Ok(settings)
     }
 
     pub fn notify_settings_changed(&self) {
@@ -175,9 +279,7 @@ impl RecompScheduler {
 
     async fn status_with(&self, settings: &AppSettings) -> ServerStatus {
         let scope = StorageScope::active(&settings.cloud);
-        let cpu_total = std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(4);
+        let cpu_total = self.available_cpus();
         let active = self.active_jobs_count();
         let runtime_queue = self.queue_len().await;
         let queued_in_db = self
@@ -202,7 +304,7 @@ impl RecompScheduler {
         ServerStatus {
             version: APP_VERSION.to_string(),
             mode,
-            cpu_assigned: settings.cpu_assigned.min(cpu_total).max(1),
+            cpu_assigned: settings.cpu_assigned.clamp(1, cpu_total),
             cpu_total,
             concurrency: settings.concurrency.max(1),
             queue_count,
@@ -224,6 +326,7 @@ impl RecompScheduler {
         let _sending = self.sending_status.lock().await;
         match self.server_status().await {
             Ok(status) => {
+                self.last_cpu_total.store(status.cpu_total, Ordering::SeqCst);
                 let _ = self.sse_tx.send(SseEvent::ServerStatus(Box::new(status)));
             }
             Err(err) => app_logger::warn(
@@ -237,6 +340,7 @@ impl RecompScheduler {
     pub async fn broadcast_status_with(&self, settings: &AppSettings) {
         let _sending = self.sending_status.lock().await;
         let status = self.status_with(settings).await;
+        self.last_cpu_total.store(status.cpu_total, Ordering::SeqCst);
         let _ = self.sse_tx.send(SseEvent::ServerStatus(Box::new(status)));
     }
 
@@ -964,10 +1068,8 @@ impl RecompScheduler {
         } else if target_oses.is_empty() {
             target_oses.push(TargetOs::Windows);
         }
-        let cpu_total = std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(4);
-        let cpu_cores = settings.cpu_assigned.min(cpu_total).max(1);
+        let cpu_total = self.available_cpus();
+        let cpu_cores = settings.cpu_assigned.clamp(1, cpu_total);
 
         // Prepare ROM for compilation: download temporarily if stored in Cloud, and decrypt
         // temporarily if password-protected so build tools / OpenCode can inspect it seamlessly.
@@ -1697,6 +1799,18 @@ impl RecompScheduler {
                     );
                     return;
                 }
+            }
+        }
+    }
+
+    async fn periodic_cpu_refresh_loop(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(CPU_REFRESH_INTERVAL).await;
+            if let Err(err) = self.reconcile_cpu_cores().await {
+                app_logger::warn(
+                    "RecompScheduler::periodic_cpu_refresh_loop",
+                    &format!("CPU core refresh failed: {}", err),
+                );
             }
         }
     }

@@ -7,6 +7,7 @@ use super::blackout_window::BlackoutWindow;
 use super::cloud_config::CloudConfig;
 use super::target_os_flags::TargetOsFlags;
 use crate::util::crypto::mask_secret;
+use crate::util::system_cpu_count::detect_available_cpus;
 
 pub const DEFAULT_OPENCODE_MODEL: &str = "opencode/big-pickle";
 
@@ -56,9 +57,7 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let total_cpus = std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(4);
+        let total_cpus = detect_available_cpus();
         let default_cpus = (total_cpus / 2).max(1);
         Self {
             opencode_connected: false,

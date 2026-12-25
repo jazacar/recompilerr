@@ -16,8 +16,11 @@ export function ServerStatusPill({
   const { t } = useI18n();
   const storage = useStorageMode();
   const mode = serverStatus?.mode ?? 'idle';
-  const cpuAssigned = serverStatus?.cpu_assigned ?? 0;
   const cpuTotal = serverStatus?.cpu_total ?? 0;
+  const cpuAssigned =
+    serverStatus && cpuTotal > 0
+      ? Math.max(1, Math.min(serverStatus.cpu_assigned, cpuTotal))
+      : 0;
   const concurrency = serverStatus?.concurrency ?? 1;
   const queueCount = serverStatus?.queue_count ?? 0;
   const resumeTime = serverStatus?.quiet_resume_time || '23:00';

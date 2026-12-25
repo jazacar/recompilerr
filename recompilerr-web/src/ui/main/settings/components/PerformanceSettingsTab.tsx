@@ -17,6 +17,7 @@ export function PerformanceSettingsTab({
 }) {
   const { t } = useI18n();
   const cpuTotal = Math.max(1, serverStatus?.cpu_total ?? Math.max(settings.cpu_assigned, 8));
+  const cpuAssigned = Math.max(1, Math.min(settings.cpu_assigned, cpuTotal));
   const presetCandidates = [2, 4, 6, 8, 12, 16].filter((n) => n <= cpuTotal);
   const presets = presetCandidates.length > 0 ? presetCandidates : [cpuTotal];
 
@@ -28,7 +29,7 @@ export function PerformanceSettingsTab({
             <h2 className="t-h2">{t('main_settings_perf_cpu_title')}</h2>
             <span className="t-caption">
               {t('main_settings_perf_cpu_desc', {
-                assigned: settings.cpu_assigned,
+                assigned: cpuAssigned,
                 total: cpuTotal,
               })}
             </span>
@@ -46,7 +47,7 @@ export function PerformanceSettingsTab({
           min={1}
           max={cpuTotal}
           step={1}
-          value={settings.cpu_assigned}
+          value={cpuAssigned}
           aria-label={t('main_settings_perf_cpu_slider_aria')}
           data-testid={RecompilerrTestTags.MAIN_SETTINGS_CPU_SLIDER}
           style={{ width: '100%', accentColor: 'var(--brand-primary)' }}
@@ -61,7 +62,7 @@ export function PerformanceSettingsTab({
               key={cores}
               type="button"
               className="filter-chip"
-              aria-pressed={settings.cpu_assigned === cores}
+              aria-pressed={cpuAssigned === cores}
               onClick={() => onAdjust({ cpu_assigned: cores })}
             >
               <span className="t-mono od-nowrap">{`${cores} ${t('common_cores_label')}`}</span>

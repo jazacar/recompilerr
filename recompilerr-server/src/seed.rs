@@ -147,9 +147,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
     }
 
     // Seed default settings
-    let cpu_total = std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(8);
+    let cpu_total = state.scheduler.available_cpus();
     let mut settings = AppSettings {
         opencode_connected: true,
         opencode_model: state.config.opencode_model.clone(),

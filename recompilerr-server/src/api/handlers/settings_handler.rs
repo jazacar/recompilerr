@@ -133,7 +133,7 @@ pub async fn get_settings(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
 ) -> Result<Json<AppSettings>, ApiError> {
-    let mut settings = state.settings_repo.get_settings().await?;
+    let mut settings = state.scheduler.reconcile_cpu_cores().await?;
     if settings.opencode_model.trim().is_empty() {
         settings.opencode_model = state.config.opencode_model.clone();
     }
@@ -160,6 +160,7 @@ pub async fn update_settings(
     let force_auth = state.config.force_auth;
     let admin_id = admin.id.clone();
     let admin_username = admin.username.clone();
+    let cpu_total = state.scheduler.available_cpus();
     let mut saved = state
         .storage_switch
         .update_settings(|settings| {
@@ -170,6 +171,7 @@ pub async fn update_settings(
                 force_auth,
                 &admin_id,
                 &admin_username,
+                cpu_total,
             )
         })
         .await?;
@@ -187,10 +189,9 @@ fn apply_update(
     force_auth: bool,
     admin_id: &str,
     admin_username: &str,
+    cpu_total: u32,
 ) -> Result<(), ApiError> {
-    let cpu_total = std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(4);
+    let cpu_total = cpu_total.max(1);
 
     if let Some(provider) = req.ai_provider {
         if provider != settings.ai.provider {
@@ -309,8 +310,9 @@ fn apply_update(
     }
 
     if let Some(cpus) = req.cpu_assigned {
-        settings.cpu_assigned = cpus.clamp(1, cpu_total);
+        settings.cpu_assigned = cpus;
     }
+    settings.cpu_assigned = settings.cpu_assigned.clamp(1, cpu_total);
     if let Some(conc) = req.concurrency {
         settings.concurrency = conc.clamp(1, 4);
     }
