@@ -4,6 +4,8 @@ use thiserror::Error;
 pub enum RepoError {
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("not found: {0}")]
+    GameNotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
     /// The database could not be locked in time. The same operation can succeed later.

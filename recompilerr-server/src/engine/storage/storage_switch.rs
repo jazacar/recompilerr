@@ -4,6 +4,8 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::data::model::app_settings::AppSettings;
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::upload_session::UploadSession;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
@@ -41,8 +43,8 @@ impl StorageSwitch {
     }
 
     /// Applies `change` and tells the clients. Saves nothing if it fails, or if it would change the
-    /// storage mode while there is work in progress (`RepoError::Conflict`).
-    pub async fn update_settings<E: From<RepoError> + Send>(
+    /// storage mode while there is work in progress.
+    pub async fn update_settings<E: From<RepoError> + From<CodedError> + Send>(
         &self,
         change: impl FnOnce(&mut AppSettings) -> Result<(), E> + Send,
     ) -> Result<AppSettings, E> {
@@ -65,7 +67,7 @@ impl StorageSwitch {
                 }
                 switched = StorageScope::active(&settings.cloud) != before;
                 if let Some(reason) = busy.as_ref().filter(|_| switched) {
-                    rejected = Some(RepoError::Conflict(reason.clone()).into());
+                    rejected = Some(reason.clone().into());
                 }
                 rejected.is_none()
             })
@@ -102,27 +104,35 @@ impl StorageSwitch {
     }
 
     /// Why the storage mode cannot change now. Needs the gate closed.
-    async fn work_in_progress(&self) -> Option<String> {
+    async fn work_in_progress(&self) -> Option<CodedError> {
         let jobs = self.scheduler.pending_jobs().await;
         if jobs > 0 {
-            return Some(format!(
-                "The storage mode cannot change while builds are queued or running ({}). \
-                 Wait for them to end, or cancel them.",
-                jobs
-            ));
+            return Some(
+                CodedError::new(
+                    ErrorCode::StorageBusyBuilds,
+                    format!(
+                        "The storage mode cannot change while builds are queued or running ({}). \
+                         Wait for them to end, or cancel them.",
+                        jobs
+                    ),
+                )
+                .with("count", jobs),
+            );
         }
         let uploads = self.upload_sessions.read().await;
         if uploads.values().any(UploadSession::is_in_progress) {
-            return Some(
+            return Some(CodedError::new(
+                ErrorCode::StorageBusyUpload,
                 "The storage mode cannot change while a ROM is being uploaded. \
-                 Wait for the upload to end, or cancel it."
-                    .to_string(),
-            );
+                 Wait for the upload to end, or cancel it.",
+            ));
         }
         self.gate.has_work().then(|| {
-            "The storage mode cannot change during a project search, an import, an export or a \
-             change to a game. Try again when it ends."
-                .to_string()
+            CodedError::new(
+                ErrorCode::StorageBusyWork,
+                "The storage mode cannot change during a project search, an import, an export or a \
+                 change to a game. Try again when it ends.",
+            )
         })
     }
 }

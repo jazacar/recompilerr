@@ -3,6 +3,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 
 use crate::api::error::ApiError;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
@@ -49,20 +50,21 @@ impl FromRequestParts<AppState> for AuthUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let token = extract_token(parts)
-            .ok_or_else(|| ApiError::Unauthorized("missing authentication token".to_string()))?;
+            .ok_or_else(|| ApiError::new(ErrorCode::SessionMissing, "missing authentication token"))?;
 
         let claims = verify_jwt(&token, &state.config.jwt_secret)
-            .map_err(|_| ApiError::Unauthorized("invalid or expired token".to_string()))?;
+            .map_err(|_| ApiError::new(ErrorCode::SessionInvalid, "invalid or expired token"))?;
 
         let user = state
             .user_repo
             .find_by_id(&claims.sub)
             .await?
-            .ok_or_else(|| ApiError::Unauthorized("user account not found".to_string()))?;
+            .ok_or_else(|| ApiError::new(ErrorCode::SessionInvalid, "user account not found"))?;
 
         if !user.active {
-            return Err(ApiError::Unauthorized(
-                "user account is disabled".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::AccountDisabled,
+                "user account is disabled",
             ));
         }
 
@@ -79,8 +81,9 @@ impl FromRequestParts<AppState> for AdminUser {
     ) -> Result<Self, Self::Rejection> {
         let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
         if user.role != UserRole::Admin {
-            return Err(ApiError::Forbidden(
-                "administrator privileges required".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::AdminRequired,
+                "administrator privileges required",
             ));
         }
         Ok(AdminUser(user))

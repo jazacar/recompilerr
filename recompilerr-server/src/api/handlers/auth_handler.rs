@@ -14,6 +14,7 @@ use crate::api::auth_middleware::AuthUser;
 use crate::api::client::client_address::ClientAddress;
 use crate::api::error::{ApiError, ErrorBody};
 use crate::config::APP_VERSION;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
@@ -22,6 +23,7 @@ use crate::util::crypto::{sign_jwt, validate_new_password};
 
 /// How long a login waits for its `last_login_at` write, which goes on in the background after that.
 const LAST_LOGIN_WAIT: Duration = Duration::from_secs(1);
+pub(super) const MIN_USERNAME_LEN: usize = 3;
 const MAX_LOGGED_USERNAME_CHARS: usize = 64;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -113,18 +115,21 @@ pub async fn setup(
 ) -> Result<(StatusCode, Json<AuthResponse>), ApiError> {
     let existing = state.user_repo.count().await?;
     if existing > 0 {
-        return Err(ApiError::Conflict(
-            "server has already been initialized".to_string(),
+        return Err(ApiError::new(
+            ErrorCode::SetupAlreadyDone,
+            "server has already been initialized",
         ));
     }
 
     let username = req.username.trim().to_string();
-    if username.len() < 3 {
-        return Err(ApiError::BadRequest(
-            "username must be at least 3 characters".to_string(),
-        ));
+    if username.len() < MIN_USERNAME_LEN {
+        return Err(ApiError::new(
+            ErrorCode::UsernameTooShort,
+            format!("username must be at least {} characters", MIN_USERNAME_LEN),
+        )
+        .with("min", MIN_USERNAME_LEN));
     }
-    validate_new_password(&req.password).map_err(ApiError::BadRequest)?;
+    validate_new_password(&req.password)?;
 
     let display_name = req
         .display_name
@@ -139,7 +144,7 @@ pub async fn setup(
         .password_worker
         .hash(req.password)
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::internal)?;
 
     let user = User {
         id: format!("u-{}", Uuid::new_v4().simple()),
@@ -172,7 +177,7 @@ pub async fn setup(
     }
 
     let token = sign_jwt(&created, &state.config.jwt_secret, true)
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::internal)?;
 
     app_logger::info(
         "auth_handler::setup",
@@ -210,7 +215,7 @@ pub async fn login(
         if rejection.first {
             log_refused_login(&username, address, &format!("throttled for {}s", retry_after_secs));
         }
-        ApiError::TooManyLoginAttempts { retry_after_secs }
+        ApiError::too_many_login_attempts(retry_after_secs)
     })?;
 
     let found = match state.user_repo.find_by_username(&username).await {
@@ -228,16 +233,20 @@ pub async fn login(
         .password_worker
         .verify(req.password, password_hash)
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::internal)?;
     let Some(mut user) = found.filter(|_| password_ok) else {
         log_refused_login(&username, address, "invalid username or password");
-        return Err(ApiError::Unauthorized("invalid username or password".to_string()));
+        return Err(ApiError::new(
+            ErrorCode::InvalidCredentials,
+            "invalid username or password",
+        ));
     };
 
     if !user.active {
         log_refused_login(&username, address, "disabled account");
-        return Err(ApiError::Unauthorized(
-            "this user account is disabled".to_string(),
+        return Err(ApiError::new(
+            ErrorCode::AccountDisabled,
+            "this user account is disabled",
         ));
     }
     state.login_throttle.succeed(attempt);
@@ -268,7 +277,7 @@ pub async fn login(
     user.last_login_at = Some(now);
 
     let token = sign_jwt(&user, &state.config.jwt_secret, req.remember.unwrap_or(false))
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::internal)?;
 
     app_logger::info(
         "auth_handler::login",
@@ -319,19 +328,20 @@ pub async fn change_password(
         .password_worker
         .verify(req.current_password, Some(user.password_hash.clone()))
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::internal)?;
     if !password_ok {
-        return Err(ApiError::Unauthorized(
-            "current password is incorrect".to_string(),
+        return Err(ApiError::new(
+            ErrorCode::CurrentPasswordIncorrect,
+            "current password is incorrect",
         ));
     }
-    validate_new_password(&req.new_password).map_err(ApiError::BadRequest)?;
+    validate_new_password(&req.new_password)?;
 
     user.password_hash = state
         .password_worker
         .hash(req.new_password)
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::internal)?;
     state.user_repo.update(&user).await?;
 
     app_logger::info(

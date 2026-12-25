@@ -9,6 +9,7 @@ use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
+use crate::data::model::error_code::ErrorCode;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
 
@@ -48,18 +49,19 @@ pub async fn upload_console_keys(
     req: Request,
 ) -> Result<Json<ConsoleInfo>, ApiError> {
     let console_id = ConsoleId::from_storage_value(&id)
-        .ok_or_else(|| ApiError::NotFound(format!("unknown console '{}'", id)))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::ConsoleNotFound, format!("unknown console '{}'", id)))?;
 
     let adapter = state
         .console_registry
         .get(console_id)
-        .ok_or_else(|| ApiError::NotFound(format!("console '{}' not registered", id)))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::ConsoleNotFound, format!("console '{}' not registered", id)))?;
 
     if !adapter.enabled() {
-        return Err(ApiError::BadRequest(format!(
-            "{} is not enabled yet",
-            adapter.name()
-        )));
+        return Err(ApiError::new(
+            ErrorCode::ConsoleNotEnabled,
+            format!("{} is not enabled yet", adapter.name()),
+        )
+        .with("console", adapter.name()));
     }
 
     let content_type = req
@@ -72,13 +74,13 @@ pub async fn upload_console_keys(
     let summary = if content_type.starts_with("multipart/form-data") {
         let mut multipart = Multipart::from_request(req, &state)
             .await
-            .map_err(|e| ApiError::BadRequest(format!("invalid multipart payload: {}", e)))?;
+            .map_err(|e| ApiError::invalid_request(format!("invalid multipart payload: {}", e)))?;
 
         let mut uploaded_file: Option<(String, Vec<u8>)> = None;
         while let Some(field) = multipart
             .next_field()
             .await
-            .map_err(|e| ApiError::BadRequest(format!("multipart field error: {}", e)))?
+            .map_err(|e| ApiError::from_multipart("multipart field error", e))?
         {
             let file_name = field
                 .file_name()
@@ -88,7 +90,7 @@ pub async fn upload_console_keys(
             let data = field
                 .bytes()
                 .await
-                .map_err(|e| ApiError::BadRequest(format!("failed reading upload bytes: {}", e)))?;
+                .map_err(|e| ApiError::from_multipart("failed reading upload bytes", e))?;
             if !data.is_empty() {
                 uploaded_file = Some((file_name, data.to_vec()));
                 break;
@@ -96,15 +98,14 @@ pub async fn upload_console_keys(
         }
 
         let (file_name, data) = uploaded_file
-            .ok_or_else(|| ApiError::BadRequest("no .keys file provided in upload".to_string()))?;
+            .ok_or_else(|| ApiError::new(ErrorCode::KeysFileMissing, "no .keys file provided in upload"))?;
 
         let validated = adapter
-            .validate_aux_key_file(&file_name, &data)
-            .map_err(ApiError::BadRequest)?;
+            .validate_aux_key_file(&file_name, &data)?;
 
         let console_keys_dir = state.config.keys_dir().join(console_id.as_str());
         std::fs::create_dir_all(&console_keys_dir)
-            .map_err(|e| ApiError::Internal(format!("failed to create keys dir: {}", e)))?;
+            .map_err(|e| ApiError::internal(format!("failed to create keys dir: {}", e)))?;
 
         let safe_name = std::path::Path::new(&file_name)
             .file_name()
@@ -112,19 +113,20 @@ pub async fn upload_console_keys(
             .unwrap_or("prod.keys");
         let target_path = console_keys_dir.join(safe_name);
         std::fs::write(&target_path, &data)
-            .map_err(|e| ApiError::Internal(format!("failed to save key file: {}", e)))?;
+            .map_err(|e| ApiError::internal(format!("failed to save key file: {}", e)))?;
 
         validated
     } else {
         let body = Bytes::from_request(req, &state)
             .await
-            .map_err(|e| ApiError::BadRequest(format!("invalid body: {}", e)))?;
+            .map_err(|e| ApiError::invalid_request(format!("invalid body: {}", e)))?;
         let parsed: VerifyKeysJsonRequest = serde_json::from_slice(&body)
-            .map_err(|e| ApiError::BadRequest(format!("invalid json payload: {}", e)))?;
+            .map_err(|e| ApiError::invalid_request(format!("invalid json payload: {}", e)))?;
         let fname = parsed.file_name.trim();
         if !fname.to_ascii_lowercase().ends_with(".keys") {
-            return Err(ApiError::BadRequest(
-                "file_name must be a .keys file".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::KeysFileInvalid,
+                "file_name must be a .keys file",
             ));
         }
         format!("{} (verified)", fname)
@@ -148,7 +150,7 @@ pub async fn upload_console_keys(
             state.settings_repo.as_ref(),
         )
         .await?
-        .ok_or_else(|| ApiError::Internal("console info unavailable".to_string()))?;
+        .ok_or_else(|| ApiError::internal("console info unavailable"))?;
 
     Ok(Json(info))
 }

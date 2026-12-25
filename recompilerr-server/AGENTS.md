@@ -71,7 +71,8 @@ recompilerr-server/
 │   │   │   ├── login_limits.rs       # Limits and delays (RECOMPILERR_LOGIN_*)
 │   │   │   ├── login_attempt.rs      # Admitted login, counted as a failure until it succeeds
 │   │   │   └── login_rejection.rs    # Refused login and its wait
-│   │   ├── error.rs                  # ApiError -> uniform JSON { code, error }
+│   │   ├── error.rs                  # ApiError -> uniform JSON { error, code, params }, and the status of each code
+│   │   ├── error_responses.rs        # Adds that answer to every operation of the OpenAPI schema
 │   │   └── handlers/                 # Thin handlers per resource (auth, users, consoles, games, upload, downloads, settings, events)
 │   ├── engine/
 │   │   ├── ai/
@@ -112,6 +113,7 @@ recompilerr-server/
 │       └── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
+    ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── storage_mode_tests.rs         # Isolation and change of the storage mode, over HTTP with a fake cloud
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
     └── api_tests.rs                  # End-to-end HTTP tests against the Axum Router + temporary SQLite
@@ -127,6 +129,7 @@ recompilerr-server/
   - `AdminUser`: user management, global settings, OpenCode/models/quotas, ROM uploads, console keys, game editing/deletion, search and recompilation.
   - `AuthUser`: catalog reads, server status, portable build downloads and SSE.
   - **Mandatory redaction for `USER`:** never expose `strategy`, technical `logs`, tokens, server folders or the cloud account to regular users (use `Game::redact_for_user()` and `ServerStatus::redact_for_user()`).
+- **Errors (`data/model/error_code.rs`):** clients translate errors by their `code`, so each case that a user can tell apart has its own `ErrorCode`. The category is the HTTP status, and `status_of` in `error.rs` gives each code a single one. Never rename or reuse a code. Keep `error` in English, for clients that do not know the code. Values of the message go in `params` with `with(...)`, and their names in the documentation of `ErrorCode`, which the OpenAPI schema shows: never a secret, a token, a path of the server or an internal error. Code outside `src/api/` returns a `CodedError` when its error has a specific code. An `internal_error` is written to the log, because clients can hide its text.
 - **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
 - **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
 - **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.

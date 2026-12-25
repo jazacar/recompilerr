@@ -10,6 +10,8 @@ use utoipa::IntoParams;
 
 use crate::api::auth_middleware::AuthUser;
 use crate::api::error::ApiError;
+use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::target_os::TargetOs;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
@@ -53,10 +55,11 @@ pub async fn download_build(
             .artifact_repo
             .find_by_id(art_id)
             .await?
-            .ok_or_else(|| ApiError::NotFound(format!("artifact '{}' not found", art_id)))?;
+            .ok_or_else(|| ApiError::new(ErrorCode::BuildNotFound, format!("artifact '{}' not found", art_id)))?;
         if found.game_id != id {
-            return Err(ApiError::NotFound(
-                "artifact does not belong to requested game".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::BuildNotFound,
+                "artifact does not belong to requested game",
             ));
         }
         found
@@ -71,11 +74,14 @@ pub async fn download_build(
             .find_current_for_game_os(&id, target_os)
             .await?
             .ok_or_else(|| {
-                ApiError::NotFound(format!(
-                    "no compiled {} build available for game '{}'",
-                    target_os.as_str(),
-                    id
-                ))
+                ApiError::new(
+                    ErrorCode::BuildNotFound,
+                    format!(
+                        "no compiled {} build available for game '{}'",
+                        target_os.as_str(),
+                        id
+                    ),
+                )
             })?
     };
 
@@ -91,14 +97,13 @@ pub async fn download_build(
         let provider = state
             .cloud_registry
             .get(provider_id)
-            .ok_or_else(|| ApiError::Internal("cloud provider is not available".to_string()))?;
-        let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
-            .map_err(ApiError::BadRequest)?;
+            .ok_or_else(cloud_provider_unavailable)?;
+        let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
 
         let cloud_stream = provider
             .open_download_stream(&creds, &file_id)
             .await
-            .map_err(ApiError::BadRequest)?;
+            .map_err(ApiError::cloud_provider)?;
 
         app_logger::info(
             "downloads_handler::download_build",
@@ -120,20 +125,20 @@ pub async fn download_build(
         }
         return builder
             .body(Body::from_stream(cloud_stream.stream))
-            .map_err(|e| ApiError::Internal(format!("failed to build cloud stream response: {}", e)));
+            .map_err(|e| ApiError::internal(format!("failed to build cloud stream response: {}", e)));
     }
 
     let file = File::open(&artifact.file_path).await.map_err(|_| {
-        ApiError::NotFound(format!(
-            "artifact file '{}' missing from storage",
-            artifact.file_name
-        ))
+        ApiError::new(
+            ErrorCode::BuildFileMissing,
+            format!("artifact file '{}' missing from storage", artifact.file_name),
+        )
     })?;
 
     let metadata = file
         .metadata()
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to read artifact metadata: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("failed to read artifact metadata: {}", e)))?;
 
     let stream = ReaderStream::new(file);
     let body = Body::from_stream(stream);
@@ -155,5 +160,5 @@ pub async fn download_build(
         .header(CONTENT_LENGTH, metadata.len().to_string())
         .header(CONTENT_DISPOSITION, disposition)
         .body(body)
-        .map_err(|e| ApiError::Internal(format!("failed to build stream response: {}", e)))
+        .map_err(|e| ApiError::internal(format!("failed to build stream response: {}", e)))
 }

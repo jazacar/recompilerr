@@ -9,6 +9,8 @@ use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation}
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 
@@ -25,12 +27,13 @@ const MIN_PASSWORD_CHARS: usize = 8;
 
 /// Rule for passwords being set or changed. Never apply it at login: older accounts may have
 /// shorter passwords.
-pub fn validate_new_password(password: &str) -> Result<(), String> {
+pub fn validate_new_password(password: &str) -> Result<(), CodedError> {
     if password.chars().count() < MIN_PASSWORD_CHARS {
-        return Err(format!(
-            "password must be at least {} characters",
-            MIN_PASSWORD_CHARS
-        ));
+        return Err(CodedError::new(
+            ErrorCode::PasswordTooShort,
+            format!("password must be at least {} characters", MIN_PASSWORD_CHARS),
+        )
+        .with("min", MIN_PASSWORD_CHARS));
     }
     Ok(())
 }

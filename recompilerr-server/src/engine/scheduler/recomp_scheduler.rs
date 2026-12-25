@@ -991,7 +991,7 @@ impl RecompScheduler {
                     {
                         Ok(c) => c,
                         Err(e) => {
-                            self.mark_job_failed(&mut game, e).await;
+                            self.mark_job_failed(&mut game, e.message).await;
                             return;
                         }
                     };
@@ -1324,7 +1324,7 @@ impl RecompScheduler {
                             for f in &temp_rom_cleanup {
                                 let _ = std::fs::remove_file(f);
                             }
-                            self.mark_job_failed(&mut game, err).await;
+                            self.mark_job_failed(&mut game, err.message).await;
                             return;
                         }
                     };
