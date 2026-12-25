@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -37,22 +38,19 @@ impl RecompScheduler {
     /// search is about to queue (`preparing`). Returns `None` if it has none. The game is already
     /// out of its working status when this returns; the processes of the build can need some seconds
     /// more, and keep the build slot until then.
-    pub async fn cancel_build(self: &Arc<Self>, game_id: &str) -> Result<Option<Game>, String> {
+    pub async fn cancel_build(self: &Arc<Self>, game_id: &str) -> Result<Option<Game>, CodedError> {
         let sched = Arc::clone(self);
         let id = game_id.to_string();
         // In its own task, so that it reaches its end even if the client goes away
         let cancelling = tokio::spawn(async move {
             let _work = sched.storage_gate.enter().await.start_work();
-            let game = sched.active_games.require(&id).await;
-            game.map_err(|e| e.to_string())?;
+            sched.active_games.require(&id).await?;
             sched.cancel_all(&id).await
         });
         let has_cancelled = tokio::time::timeout(CANCEL_WAIT, cancelling)
             .await
-            .map_err(|_| {
-                RepoError::Busy("the build is still being cancelled".to_string()).to_string()
-            })?
-            .map_err(|e| e.to_string())??;
+            .map_err(|_| RepoError::Busy("the build is still being cancelled".to_string()))?
+            .map_err(|e| CodedError::internal(e.to_string()))??;
         if !has_cancelled {
             return Ok(None);
         }
@@ -65,7 +63,7 @@ impl RecompScheduler {
         self.stored_game(game_id).await.map(Some)
     }
 
-    async fn cancel_all(&self, game_id: &str) -> Result<bool, String> {
+    async fn cancel_all(&self, game_id: &str) -> Result<bool, CodedError> {
         let enabled = self.enabled_platforms().await;
         let mut owners = self.discovery_service.lock_owners().await;
         let game = self.stored_game(game_id).await?;
@@ -105,12 +103,11 @@ impl RecompScheduler {
         Ok(true)
     }
 
-    async fn stored_game(&self, game_id: &str) -> Result<Game, String> {
+    async fn stored_game(&self, game_id: &str) -> Result<Game, CodedError> {
         self.game_repo
             .find_by_id(game_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("game {} not found", game_id))
+            .await?
+            .ok_or_else(|| RepoError::GameNotFound(format!("game {} not found", game_id)).into())
     }
 
     pub(super) async fn finish_cancelled_job(&self, job: &RunningJob) {

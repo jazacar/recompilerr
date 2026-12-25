@@ -3,6 +3,7 @@ use std::path::Path;
 use chrono::Utc;
 use uuid::Uuid;
 
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::game::Game;
 use crate::data::repo::game_repository::GameRepository;
 
@@ -23,14 +24,14 @@ pub async fn save_cover(
     ext: &str,
     bytes: &[u8],
     overwrite_existing: bool,
-) -> Result<CoverSave, String> {
+) -> Result<CoverSave, CodedError> {
     std::fs::create_dir_all(covers_dir)
-        .map_err(|e| format!("failed to create covers dir: {}", e))?;
+        .map_err(|e| CodedError::internal(format!("failed to create covers dir: {}", e)))?;
     // A name of its own, so that the file of the current cover stays intact until it is replaced
     let path = covers_dir.join(format!("{}-{}.{}", game_id, Uuid::new_v4().simple(), ext));
     if let Err(e) = std::fs::write(&path, bytes) {
         remove_cover_file(path.to_str());
-        return Err(format!("failed to write cover image: {}", e));
+        return Err(CodedError::internal(format!("failed to write cover image: {}", e)));
     }
 
     let new_path = path.to_string_lossy().to_string();
@@ -49,7 +50,7 @@ pub async fn save_cover(
     if !saved || !matches!(result, Ok(Some(_))) {
         remove_cover_file(Some(&new_path));
     }
-    let Some(mut game) = result.map_err(|e| e.to_string())? else {
+    let Some(mut game) = result? else {
         return Ok(CoverSave::NoGame);
     };
     if !saved {

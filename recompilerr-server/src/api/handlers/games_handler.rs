@@ -226,8 +226,7 @@ pub async fn upload_cover(
         &data,
         true,
     )
-    .await
-    .map_err(ApiError::from_engine_error)?;
+    .await?;
     let updated = match result {
         CoverSave::Saved(game) | CoverSave::Kept(game) => game,
         CoverSave::NoGame => {
@@ -262,7 +261,7 @@ pub async fn fetch_online_cover(
             ErrorCode::CoverNotFoundOnline,
             "No online cover art was found for this title.",
         )),
-        Err(err) => Err(ApiError::from_engine_error(err)),
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -387,8 +386,7 @@ pub async fn search_game_projects(
     let updated = state
         .scheduler
         .trigger_discovery(id, false)
-        .await
-        .map_err(ApiError::from_engine_error)?;
+        .await?;
     Ok(Json(updated))
 }
 
@@ -423,8 +421,7 @@ pub async fn recompile_game(
     let updated = match targets {
         Some(targets) => state.scheduler.enqueue_targets(id, force, targets).await,
         None => state.scheduler.enqueue_recompile(id, force).await,
-    }
-    .map_err(ApiError::from_engine_error)?;
+    }?;
 
     Ok(Json(updated))
 }
@@ -490,8 +487,7 @@ pub async fn cancel_game_build(
     let cancelled = state
         .scheduler
         .cancel_build(&id)
-        .await
-        .map_err(ApiError::from_engine_error)?
+        .await?
         .ok_or_else(|| {
             ApiError::new(ErrorCode::NoActiveBuild, "the game has no queued or running build")
         })?;

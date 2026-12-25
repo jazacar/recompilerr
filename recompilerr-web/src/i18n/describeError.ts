@@ -30,7 +30,9 @@ export function describeError(
   // `detail` is for the errors of other services, which nobody can translate
   const params: Record<string, string | number> = { ...err.params, detail: err.message };
   if (err.code === 'too_many_login_attempts') {
-    if (err.retryAfterSeconds) params.wait = FormatHelper.formatWait(err.retryAfterSeconds, lang);
+    // A proxy can remove the header
+    const seconds = err.retryAfterSeconds ?? Number(err.params.retry_after_secs);
+    if (seconds > 0) params.wait = FormatHelper.formatWait(seconds, lang);
     else key += '_no_wait';
   }
   const placeholders = [...t(key).matchAll(/\{\{(\w+)\}\}/g)].map(([, name]) => name);

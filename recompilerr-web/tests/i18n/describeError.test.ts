@@ -49,6 +49,15 @@ describe('describeError', () => {
     }
   });
 
+  it.each([
+    [30, { retry_after_secs: 60 }, 'en 30 segundos'],
+    [undefined, { retry_after_secs: 45 }, 'en 45 segundos'],
+    [undefined, {}, 'más tarde'],
+  ])('tells how long the login limit lasts (header %s, values %o)', (header, params, message) => {
+    const err = new ApiError(429, 'raw', 'too_many_login_attempts', header, params);
+    expect(describeError(err, i18n('es'))).toContain(message);
+  });
+
   it('shows what the cloud provider answered', () => {
     const err = new ApiError(400, 'HTTP 403: quota exceeded', 'cloud_provider_error');
     expect(describeError(err, i18n('es'))).toContain('HTTP 403: quota exceeded');

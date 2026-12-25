@@ -18,10 +18,6 @@ pub struct ZipInspectSummary {
     pub entry_names: Vec<String>,
 }
 
-fn internal(message: String) -> CodedError {
-    CodedError::new(ErrorCode::InternalError, message)
-}
-
 fn invalid_zip(message: String) -> CodedError {
     CodedError::new(ErrorCode::ZipInvalid, message)
 }
@@ -45,7 +41,7 @@ pub fn inspect_zip_archive(
     password: Option<&str>,
 ) -> Result<ZipInspectSummary, CodedError> {
     let file = File::open(zip_path)
-        .map_err(|e| internal(format!("unable to open zip archive {:?}: {}", zip_path, e)))?;
+        .map_err(|e| CodedError::internal(format!("unable to open zip archive {:?}: {}", zip_path, e)))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| invalid_zip(format!("invalid .zip archive: {}", e)))?;
 
@@ -110,7 +106,7 @@ pub fn inspect_zip_archive(
 /// Checks whether a `.zip` archive contains any password-protected entries.
 pub fn is_zip_encrypted(zip_path: &Path) -> Result<bool, CodedError> {
     let file = File::open(zip_path)
-        .map_err(|e| internal(format!("unable to open zip archive {:?}: {}", zip_path, e)))?;
+        .map_err(|e| CodedError::internal(format!("unable to open zip archive {:?}: {}", zip_path, e)))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| invalid_zip(format!("invalid .zip archive: {}", e)))?;
 
@@ -147,25 +143,25 @@ pub fn encrypt_zip_aes256_streaming(
     if is_zip_encrypted(src_zip)? && inspect_zip_archive(src_zip, Some(dst_pw)).is_ok() {
         if src_zip != dst_zip {
             if let Some(parent) = dst_zip.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| internal(e.to_string()))?;
+                std::fs::create_dir_all(parent).map_err(|e| CodedError::internal(e.to_string()))?;
             }
             std::fs::copy(src_zip, dst_zip)
-                .map_err(|e| internal(format!("failed copying encrypted zip: {}", e)))?;
+                .map_err(|e| CodedError::internal(format!("failed copying encrypted zip: {}", e)))?;
         }
         return Ok(());
     }
 
     if let Some(parent) = dst_zip.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| internal(e.to_string()))?;
+        std::fs::create_dir_all(parent).map_err(|e| CodedError::internal(e.to_string()))?;
     }
 
     let in_file = File::open(src_zip)
-        .map_err(|e| internal(format!("unable to open source zip {:?}: {}", src_zip, e)))?;
+        .map_err(|e| CodedError::internal(format!("unable to open source zip {:?}: {}", src_zip, e)))?;
     let mut in_archive =
         ZipArchive::new(in_file).map_err(|e| invalid_zip(format!("invalid source zip: {}", e)))?;
 
     let out_file = File::create(dst_zip)
-        .map_err(|e| internal(format!("unable to create encrypted zip {:?}: {}", dst_zip, e)))?;
+        .map_err(|e| CodedError::internal(format!("unable to create encrypted zip {:?}: {}", dst_zip, e)))?;
     let mut out_zip = ZipWriter::new(out_file);
 
     let enc_opts = SimpleFileOptions::default()
@@ -203,17 +199,17 @@ pub fn encrypt_zip_aes256_streaming(
         if entry.is_dir() {
             out_zip
                 .add_directory(&name, enc_opts)
-                .map_err(|e| internal(format!("zip add_directory error: {}", e)))?;
+                .map_err(|e| CodedError::internal(format!("zip add_directory error: {}", e)))?;
         } else {
             out_zip
                 .start_file(&name, enc_opts)
-                .map_err(|e| internal(format!("zip start_file error: {}", e)))?;
+                .map_err(|e| CodedError::internal(format!("zip start_file error: {}", e)))?;
             std::io::copy(&mut entry, &mut out_zip)
                 .map_err(|e| {
                     let message = format!("zip stream encrypt copy error: {}", e);
                     // Without a system error, what is wrong is the data of the entry
                     if e.raw_os_error().is_some() {
-                        internal(message)
+                        CodedError::internal(message)
                     } else {
                         invalid_zip(message)
                     }
@@ -223,7 +219,7 @@ pub fn encrypt_zip_aes256_streaming(
 
     out_zip
         .finish()
-        .map_err(|e| internal(format!("failed finalizing AES-256 zip: {}", e)))?;
+        .map_err(|e| CodedError::internal(format!("failed finalizing AES-256 zip: {}", e)))?;
     Ok(())
 }
 

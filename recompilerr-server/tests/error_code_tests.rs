@@ -18,9 +18,11 @@ use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
+use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
+use recompilerr_server::data::repo::repo_error::RepoError;
 use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use recompilerr_server::data::repo::user_repository_impl::UserRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
@@ -360,14 +362,29 @@ async fn test_internal_errors_have_a_general_code_and_no_values() {
 }
 
 #[tokio::test]
+async fn test_engine_services_say_that_the_game_does_not_exist() {
+    let server = Server::new().await;
+    for action in ["search", "recompile", "cancel", "cover/fetch"] {
+        let path = format!("/api/v1/games/none/{action}");
+        let reply = server.send(Method::POST, &path, json!({})).await;
+        server.check(reply, 404, "game_not_found", Value::Null);
+    }
+}
+
+#[tokio::test]
 async fn test_errors_of_the_engine_services() {
-    for (text, status, code) in [
-        ("database busy: locked", 503, "database_busy"),
-        ("not found: game 'x' not found", 404, "game_not_found"),
-        ("database error: disk", 500, "internal_error"),
+    let text = "record not found".to_string();
+    for (error, status, code, retry_after) in [
+        (RepoError::Busy(text.clone()).into(), 503, "database_busy", Some("5")),
+        (RepoError::GameNotFound(text.clone()).into(), 404, "game_not_found", None),
+        (RepoError::Database(text.clone()).into(), 500, "internal_error", None),
+        // The text does not decide the code
+        (CodedError::internal(text), 500, "internal_error", None),
     ] {
-        let response = ApiError::from_engine_error(text.to_string()).into_response();
+        let response = ApiError::from(error).into_response();
         assert_eq!(response.status().as_u16(), status);
+        let header = response.headers().get("retry-after").map(|v| v.to_str().unwrap());
+        assert_eq!(header, retry_after, "{code}");
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["code"], code);

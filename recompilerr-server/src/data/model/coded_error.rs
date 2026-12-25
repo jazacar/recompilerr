@@ -24,6 +24,11 @@ impl CodedError {
         }
     }
 
+    /// An error without a cause that the user can fix. The API writes its text to the log.
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InternalError, message)
+    }
+
     /// Adds a value for the translated message. Never a secret, a token or a path of the server.
     pub fn with(mut self, name: &str, value: impl Into<ErrorParam>) -> Self {
         self.params.insert(name.to_string(), value.into());

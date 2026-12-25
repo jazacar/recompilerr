@@ -68,14 +68,6 @@ impl ApiError {
         Self { error, retry_after_secs: Some(retry_after_secs) }
     }
 
-    pub fn database_busy() -> Self {
-        let message = "the server is busy, please try again in a few seconds";
-        Self {
-            error: CodedError::new(ErrorCode::DatabaseBusy, message),
-            retry_after_secs: Some(DATABASE_BUSY_RETRY_SECS),
-        }
-    }
-
     pub fn from_multipart(context: &str, err: MultipartError) -> Self {
         let code = if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ErrorCode::RequestTooLarge
@@ -83,18 +75,6 @@ impl ApiError {
             ErrorCode::InvalidRequest
         };
         Self::new(code, format!("{}: {}", context, err))
-    }
-
-    /// Maps the plain-text errors of the engine services, which embed a `RepoError` message. Only
-    /// for operations on a game: it is what they do not find.
-    pub fn from_engine_error(err: String) -> Self {
-        if err.starts_with("database busy") {
-            RepoError::Busy(err).into()
-        } else if err.contains("not found") {
-            Self::new(ErrorCode::GameNotFound, err)
-        } else {
-            Self::internal(err)
-        }
     }
 }
 
@@ -196,21 +176,13 @@ impl IntoResponse for ApiError {
 
 impl From<CodedError> for ApiError {
     fn from(error: CodedError) -> Self {
-        Self { error, retry_after_secs: None }
+        let is_busy = error.code == ErrorCode::DatabaseBusy;
+        Self { error, retry_after_secs: is_busy.then_some(DATABASE_BUSY_RETRY_SECS) }
     }
 }
 
 impl From<RepoError> for ApiError {
     fn from(err: RepoError) -> Self {
-        match err {
-            RepoError::GameNotFound(m) => Self::new(ErrorCode::GameNotFound, m),
-            RepoError::NotFound(m) => Self::new(ErrorCode::NotFound, m),
-            RepoError::Conflict(m) => Self::new(ErrorCode::AlreadyExists, m),
-            RepoError::Busy(m) => {
-                app_logger::warn("ApiError::from", &m);
-                Self::database_busy()
-            }
-            RepoError::Database(m) => Self::internal(m),
-        }
+        CodedError::from(err).into()
     }
 }
