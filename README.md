@@ -271,6 +271,8 @@ services:
       - RECOMPILERR_BUILDS_DIR=/data/builds
       - RECOMPILERR_WORK_DIR=/data/work
       - RECOMPILERR_WORKER_DIR=/worker
+      # Optional: add your own reverse proxy, so that its users do not share one login limit
+      # - RECOMPILERR_TRUSTED_PROXIES=recompilerr-web,192.168.1.5
 
   recompilerr-web:
     image: ghcr.io/jazacar/recompilerr/web:latest
@@ -401,6 +403,12 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional hard timeout per build in seconds (`0` disables timeout, recommended for long C++/Rust builds) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Initial default OpenCode CLI model (can be changed live in Settings) |
+| `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [Login Limit and Client Addresses](#login-limit-and-client-addresses) |
+| `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
+| `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |
+| `RECOMPILERR_LOGIN_BASE_DELAY_SECS` | `5` | First delay. It doubles with every further failure |
+| `RECOMPILERR_LOGIN_MAX_DELAY_SECS` | `900` | Longest delay |
+| `RECOMPILERR_LOGIN_RESET_SECS` | `3600` | Failures are forgotten after this time without attempts, counted from the end of the delay |
 | `RUST_LOG` | `recompilerr_server=info,tower_http=info` | Standard Rust `tracing` log filter (e.g. `recompilerr_server=debug`) |
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | **Dev/testing only:** runs fast simulated discovery and builds producing synthetic `.zip` archives |
 | `RECOMPILERR_DEMO_SEED` | `false` | **Dev/testing only:** seeds sample accounts and catalog when the database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
@@ -414,9 +422,22 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_WORKER_TMP` | `2g` | Size of `/tmp` in the build worker. It counts as memory. Builds have a temporary folder on disk too |
 | `RECOMPILERR_EGRESS_EXTRA_PORTS` | — | More ports that builds can reach on the internet, separated by commas. Only 80 and 443 by default |
 
+### Login Limit and Client Addresses
+
+After too many failed logins, the server answers `429 Too Many Requests` with a `Retry-After` header. It counts failures by client address (a whole /64 for IPv6), and by address and username. A username is never blocked for every address, so nobody can lock its owner out.
+
+The server needs the real address of each client for this. It only believes the `X-Real-IP` header of the proxies in `RECOMPILERR_TRUSTED_PROXIES`, and uses the address of the connection for everyone else:
+
+- **Default `docker-compose.yml`:** nothing to configure. The Docker image trusts the host name `recompilerr-web`, and the server looks up its current address in the Docker network. If you rename that service, set the new name.
+- **External reverse proxy in front of `recompilerr-web`:** keep `recompilerr-web` and add the address of your proxy, for example `RECOMPILERR_TRUSTED_PROXIES=recompilerr-web,192.168.1.5`. Otherwise, all its users share one limit, and the server logs a warning with the address to add. For a proxy on the Docker host, that is usually the gateway of the Docker network. The proxy must add the client to `X-Forwarded-For`, as in the examples below.
+- **Your own proxy connected directly to port 8080:** set its address, and make it overwrite `X-Real-IP` with the client address.
+- **Server without `recompilerr-web`:** set `RECOMPILERR_TRUSTED_PROXIES=` (empty), so that no other machine can use that name.
+
+Never list a network that has clients in it: they could write any address in the header and avoid the limit. Some Docker setups (Docker Desktop, rootless mode, IPv6 clients of an IPv4-only network) replace the client address before it reaches the containers, and then those clients share one limit.
+
 ### Reverse Proxy & Networking Requirements
 
-The official `recompilerr-web` container ships with an optimized [`nginx.conf`](recompilerr-web/nginx.conf) that proxies `/api/` to `recompilerr-server:8080`. If you place an **external reverse proxy** (Nginx, Caddy, Traefik, NPM, Pangolin, etc.) in front of Recompilerr, make sure it satisfies two requirements:
+The official `recompilerr-web` container ships with an optimized [`nginx.conf`](recompilerr-web/nginx.conf) that proxies `/api/` to `recompilerr-server:8080`. If you place an **external reverse proxy** (Nginx, Caddy, Traefik, NPM, Pangolin, etc.) in front of Recompilerr, add it to [`RECOMPILERR_TRUSTED_PROXIES`](#login-limit-and-client-addresses) and make sure it satisfies two requirements:
 
 1. **Unbuffered SSE streaming (`/api/v1/events`):** Disable proxy buffering and caching (`proxy_buffering off; proxy_cache off;`) and raise read/send timeouts (e.g. `3600s`) so live build progress and terminal logs stream smoothly without timing out.
 2. **Chunked multi-GB uploads (`PATCH /api/v1/uploads/:id`):** Allow request bodies of **at least 64 MB** (`128 MB` recommended, matching `client_max_body_size 128m;`).
@@ -486,6 +507,7 @@ recompilerr.example.internal {
 Additional security design highlights:
 
 - **Authentication & RBAC:** Argon2id password hashing, signed HS256 JWT tokens, and strict `ADMIN` / `USER` role enforcement with automatic response redaction.
+- **Login Limit:** Failed logins are limited by address and by address + username, with increasing delays ([details](#login-limit-and-client-addresses)).
 - **Mandatory Cloud Encryption:** All `.zip` archives transferred to or stored on Google Drive use streaming **WinZip AES-256** encryption protected by the administrator's global ZIP password.
 - **Secret Handling:** API keys and OAuth2 refresh tokens are masked in all API responses and OpenAPI schemas; GitHub tokens and `RECOMPILERR_JWT_SECRET` are never passed as environment variables to build subprocesses.
 

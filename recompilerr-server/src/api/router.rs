@@ -1,4 +1,5 @@
 use axum::extract::DefaultBodyLimit;
+use axum::http::header::RETRY_AFTER;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
@@ -191,7 +192,9 @@ pub fn build_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        // Not readable by a web app on another origin unless it is listed
+        .expose_headers([RETRY_AFTER]);
 
     Router::new()
         // System & OpenAPI

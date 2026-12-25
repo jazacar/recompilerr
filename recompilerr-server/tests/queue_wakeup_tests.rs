@@ -16,6 +16,7 @@ use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::di::app_state::AppState;
+use recompilerr_server::engine::builder::build_runner::BuildRunner;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
@@ -34,6 +35,7 @@ struct Lab {
     settings: Arc<FakeSettingsRepository>,
     /// Each build waits for one permit.
     builds: Arc<Semaphore>,
+    runner: Arc<FakeBuildRunner>,
     _tmp: TempDir,
 }
 
@@ -47,6 +49,9 @@ impl Lab {
         }
         let settings = Arc::new(FakeSettingsRepository::new(always_quiet()));
         let builds = Arc::new(Semaphore::new(0));
+        let runner = Arc::new(FakeBuildRunner::succeeding_when_released(Arc::clone(
+            &builds,
+        )));
         let state = AppState::from_parts(
             Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
             Arc::new(FakeUserRepository::new()),
@@ -55,14 +60,13 @@ impl Lab {
             Arc::clone(&settings) as Arc<dyn SettingsRepository>,
             Arc::new(ConsoleRegistry::new_default()),
             Arc::new(FakeAiProvider::found()),
-            Arc::new(FakeBuildRunner::succeeding_when_released(Arc::clone(
-                &builds,
-            ))),
+            Arc::clone(&runner) as Arc<dyn BuildRunner>,
         );
         Self {
             state,
             settings,
             builds,
+            runner,
             _tmp: tmp,
         }
     }
@@ -85,6 +89,9 @@ impl Lab {
 
     async fn assert_starts_without_the_timer(&self, worker: &StalledRead) {
         assert_eq!(self.state.scheduler.queue_len().await, 1);
+        // The log of a build is written in a blocking task, and the paused clock does not advance
+        // while one is running: a build that never ends would hang the test
+        self.builds.add_permits(100);
         let released_at = Instant::now();
         worker.release.add_permits(1);
         while self.state.scheduler.queue_len().await > 0 {
@@ -151,11 +158,14 @@ async fn a_job_that_ends_during_a_queue_check_lets_the_next_one_start_without_th
     scheduler.start_background_loops();
     lab.enqueue("running", true).await;
     lab.enqueue("next", false).await;
-    while scheduler.active_jobs_count() == 0 {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    // The clock cannot be used while the build waits for its permit, because its log is open
+    while lab.runner.requested.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
     }
-    // The clock advances only once the build waits for its permit and the worker is idle
-    tokio::time::sleep(Duration::from_millis(1)).await;
+    // Every other task runs once per yield: more than enough for the worker to become idle
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     let worker = lab.settings.stall_next_read();
     scheduler.notify_settings_changed();
     wait_for(&worker.started).await;

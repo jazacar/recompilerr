@@ -12,7 +12,7 @@ use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
-use crate::util::crypto::{hash_password, validate_new_password};
+use crate::util::crypto::validate_new_password;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateUserRequest {
@@ -91,7 +91,7 @@ pub async fn create_user(
         initials: User::compute_initials(&display_name, &username),
         role: req.role,
         active: true,
-        password_hash: hash_password(&req.password).map_err(ApiError::Internal)?,
+        password_hash: state.password_worker.hash(req.password).await.map_err(ApiError::Internal)?,
         last_login_at: None,
         created_at: Utc::now().to_rfc3339(),
     };
@@ -154,7 +154,11 @@ pub async fn update_user(
     }
     if let Some(password) = req.password {
         validate_new_password(&password).map_err(ApiError::BadRequest)?;
-        target.password_hash = hash_password(&password).map_err(ApiError::Internal)?;
+        target.password_hash = state
+            .password_worker
+            .hash(password)
+            .await
+            .map_err(ApiError::Internal)?;
     }
 
     let updated = state.user_repo.update(&target).await?;

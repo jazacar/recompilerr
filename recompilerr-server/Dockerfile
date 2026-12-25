@@ -99,6 +99,7 @@ ENV RECOMPILERR_HOST=0.0.0.0 \
     RECOMPILERR_BUILDS_DIR=/data/builds \
     RECOMPILERR_WORK_DIR=/data/work \
     RECOMPILERR_BUILD_RUNNER=auto \
+    RECOMPILERR_TRUSTED_PROXIES=recompilerr-web \
     RECOMPILERR_OPENCODE_MODEL=opencode/big-pickle \
     XDG_DATA_HOME=/data/work/.opencode/data \
     XDG_CONFIG_HOME=/data/work/.opencode/config \

@@ -13,7 +13,8 @@ use tokio::net::{TcpStream, UnixListener};
 use tokio::sync::Semaphore;
 use tokio::time::{timeout, Instant};
 
-use crate::engine::worker::host_resolver::{HostResolver, SystemResolver};
+use crate::api::client::host_resolver::HostResolver;
+use crate::api::client::system_host_resolver::SystemHostResolver;
 use crate::engine::worker::public_address::is_public_address;
 use crate::util::app_logger;
 
@@ -22,6 +23,7 @@ const MAX_CONNECTIONS: usize = 256;
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const RESOLVE_ATTEMPTS: usize = 3;
 /// A git server can take minutes to prepare a big repository
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -64,7 +66,18 @@ impl EgressProxy {
         let mut ports = vec![80, 443];
         let extra = std::env::var("RECOMPILERR_EGRESS_EXTRA_PORTS").unwrap_or_default();
         ports.extend(extra.split(',').filter_map(|port| port.trim().parse::<u16>().ok()));
-        Self::new(ports, Arc::new(SystemResolver), is_public_address, IDLE_TIMEOUT)
+        Self::new(ports, Arc::new(SystemHostResolver), is_public_address, IDLE_TIMEOUT)
+    }
+
+    /// The resolver gives up soon, and a lost packet must not make a long build fail.
+    async fn resolve(&self, host: &str) -> Vec<IpAddr> {
+        for _ in 0..RESOLVE_ATTEMPTS {
+            let addresses = self.resolver.resolve(host).await;
+            if !addresses.is_empty() {
+                return addresses;
+            }
+        }
+        Vec::new()
     }
 
     pub async fn serve(self: Arc<Self>, listener: UnixListener) {
@@ -131,11 +144,7 @@ impl EgressProxy {
         }
         let addresses = match host.parse::<IpAddr>() {
             Ok(address) => vec![address],
-            Err(_) => timeout(CONNECT_TIMEOUT, self.resolver.resolve(host))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default(),
+            Err(_) => self.resolve(host).await,
         };
         if addresses.is_empty() {
             return Err(refusal("502 Bad Gateway", format!("{:?} was not found", host)));

@@ -12,9 +12,9 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Router;
+use recompilerr_server::api::client::host_resolver::HostResolver;
 use recompilerr_server::engine::worker::build_job::opencode_config;
 use recompilerr_server::engine::worker::egress_proxy::EgressProxy;
-use recompilerr_server::engine::worker::host_resolver::HostResolver;
 use recompilerr_server::engine::worker::message_io::{read_message, MAX_MESSAGE_BYTES};
 use recompilerr_server::engine::worker::model_gateway::ModelGateway;
 use recompilerr_server::engine::worker::public_address::is_public_address;
@@ -46,9 +46,9 @@ struct FakeResolver(HashMap<&'static str, Vec<&'static str>>);
 
 #[async_trait]
 impl HostResolver for FakeResolver {
-    async fn resolve(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
+    async fn resolve(&self, host: &str) -> Vec<IpAddr> {
         let found = self.0.get(host).cloned().unwrap_or_default();
-        Ok(found.iter().map(|address| address.parse().unwrap()).collect())
+        found.iter().map(|address| address.parse().unwrap()).collect()
     }
 }
 

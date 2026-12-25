@@ -21,6 +21,7 @@ jobs:
   changes:
     name: Detect changes (Web)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       relevant: ${{ steps.diff.outputs.relevant }}
     steps:
@@ -46,6 +47,7 @@ jobs:
     if: needs.changes.outputs.relevant == 'true'
     name: Typecheck, Tests & Build (Web)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: recompilerr-web
@@ -78,6 +80,7 @@ jobs:
     needs: [changes, verify]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Evaluate results
         shell: bash

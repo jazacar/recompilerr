@@ -7,6 +7,7 @@ Only the latest release tags (`server-v*` and `web-v*`) on the `main` branch rec
 ## Security Design Highlights
 
 - **Passwords & Auth**: Argon2id password hashing, signed JWT authentication, RBAC (`ADMIN` / `USER`).
+- **Login Limit**: Failed logins are limited by client address, and by address and username, with delays that double up to 15 minutes. The counters are in memory, so a restart clears them. They slow down password guessing from a few addresses, not a distributed attack. Behind a reverse proxy, set [`RECOMPILERR_TRUSTED_PROXIES`](README.md#login-limit-and-client-addresses).
 - **Cloud Storage Encryption**: All `.zip` archives uploaded to or stored on cloud providers use streaming **WinZip AES-256** encryption protected by the administrator's global ZIP password.
 - **Secrets Storage**: API tokens (OpenCode, GitHub) and OAuth2 secrets/refresh tokens are persisted outside the serialized public settings blob and are always masked in API responses and OpenAPI schemas.
 - **Deployment Recommendation**: Recompilerr is designed to run on a private LAN or mesh VPN (such as Nebula, Tailscale, or WireGuard) behind a reverse proxy when accessed remotely.

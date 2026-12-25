@@ -33,6 +33,12 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Default OpenCode CLI model for discovery, build orchestration, and diagnostics |
+| `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
+| `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
+| `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |
+| `RECOMPILERR_LOGIN_BASE_DELAY_SECS` | `5` | First delay. It doubles with every further failure |
+| `RECOMPILERR_LOGIN_MAX_DELAY_SECS` | `900` | Longest delay |
+| `RECOMPILERR_LOGIN_RESET_SECS` | `3600` | Failures are forgotten after this time without attempts, counted from the end of the delay |
 | `RUST_LOG` | `recompilerr_server=info,tower_http=info` | Standard Rust `tracing` log filter |
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | Fast simulated discovery/build producing genuine portable `.zip` packages |
 | `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
@@ -95,7 +101,7 @@ docker run -d \
 
 ### Automatic publishing to GitHub Container Registry (GHCR)
 
-GitHub Actions runs `cargo clippy` + `cargo test` and publishes `ghcr.io/jazacar/recompilerr/server` (`linux/amd64`):
+GitHub Actions runs `cargo clippy` + the tests (with `cargo nextest`) and publishes `ghcr.io/jazacar/recompilerr/server` (`linux/amd64`):
 
 | Trigger | Image tags |
 |---|---|

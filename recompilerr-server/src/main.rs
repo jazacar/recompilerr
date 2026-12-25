@@ -74,6 +74,14 @@ async fn run_server() {
         ),
     );
 
+    app_logger::info(
+        "main",
+        &format!(
+            "login limits={:?} trusted_proxies={:?}",
+            config.login_limits, config.trusted_proxies
+        ),
+    );
+
     let bind_addr = format!("{}:{}", config.host, config.port);
 
     let state = match AppState::from_config(config).await {
@@ -102,7 +110,7 @@ async fn run_server() {
         &format!("listening on http://{} (OpenAPI: http://{}/api/v1/openapi.json)", local_addr, local_addr),
     );
 
-    if let Err(err) = axum::serve(listener, app)
+    if let Err(err) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await
     {

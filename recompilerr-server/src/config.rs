@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::api::client::trusted_proxy::TrustedProxy;
+use crate::api::login::login_limits::LoginLimits;
 use crate::engine::builder::build_log_store::BuildLogStore;
 use crate::util::crypto::load_or_create_jwt_secret;
 
@@ -11,6 +13,7 @@ pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
 };
 
 const DEFAULT_BUILD_STALL_WARNING_SECS: u64 = 15 * 60;
+const MAX_LOGIN_DELAY_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -30,6 +33,9 @@ pub struct ServerConfig {
     pub demo_password: Option<String>,
     /// Time without build output before the game shows a warning. `None` disables it.
     pub build_stall_warning: Option<Duration>,
+    pub login_limits: LoginLimits,
+    /// Proxies that tell the address of their clients in `X-Real-IP`
+    pub trusted_proxies: Vec<TrustedProxy>,
 }
 
 impl ServerConfig {
@@ -97,6 +103,11 @@ impl ServerConfig {
             .unwrap_or(DEFAULT_BUILD_STALL_WARNING_SECS);
         let build_stall_warning = (stall_secs > 0).then(|| Duration::from_secs(stall_secs));
 
+        // A mistake here would weaken the login limit without notice, so the server does not start
+        let trusted_proxies =
+            TrustedProxy::parse_list(&std::env::var("RECOMPILERR_TRUSTED_PROXIES").unwrap_or_default())
+                .map_err(|e| format!("RECOMPILERR_TRUSTED_PROXIES: {}", e))?;
+
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("failed to create data_dir {:?}: {}", data_dir, e))?;
 
@@ -118,6 +129,8 @@ impl ServerConfig {
             demo_seed,
             demo_password,
             build_stall_warning,
+            login_limits: login_limits_from_env(),
+            trusted_proxies,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)
@@ -146,6 +159,8 @@ impl ServerConfig {
             demo_seed: false,
             demo_password: None,
             build_stall_warning: Some(Duration::from_secs(DEFAULT_BUILD_STALL_WARNING_SECS)),
+            login_limits: LoginLimits::default(),
+            trusted_proxies: Vec::new(),
         };
         cfg.ensure_dirs()?;
         Ok(cfg)
@@ -197,6 +212,28 @@ impl ServerConfig {
     pub fn opencode_home_dir(&self) -> PathBuf {
         self.work_dir.join(".opencode")
     }
+}
+
+fn login_limits_from_env() -> LoginLimits {
+    let defaults = LoginLimits::default();
+    let secs = |key: &str, default: Duration| {
+        let value = parse_env_number(key).unwrap_or(default.as_secs());
+        Duration::from_secs(value.clamp(1, MAX_LOGIN_DELAY_SECS))
+    };
+    LoginLimits {
+        max_failures: parse_env_number("RECOMPILERR_LOGIN_MAX_FAILURES")
+            .unwrap_or(defaults.max_failures),
+        max_failures_per_address: parse_env_number("RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS")
+            .unwrap_or(defaults.max_failures_per_address),
+        base_delay: secs("RECOMPILERR_LOGIN_BASE_DELAY_SECS", defaults.base_delay),
+        max_delay: secs("RECOMPILERR_LOGIN_MAX_DELAY_SECS", defaults.max_delay),
+        reset_after: secs("RECOMPILERR_LOGIN_RESET_SECS", defaults.reset_after),
+        max_addresses: defaults.max_addresses,
+    }
+}
+
+fn parse_env_number<T: std::str::FromStr>(key: &str) -> Option<T> {
+    std::env::var(key).ok()?.trim().parse().ok()
 }
 
 fn parse_env_bool(key: &str, default: bool) -> bool {

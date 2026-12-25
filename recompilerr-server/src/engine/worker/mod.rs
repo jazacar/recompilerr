@@ -7,7 +7,6 @@
 
 pub mod build_job;
 pub mod egress_proxy;
-pub mod host_resolver;
 pub mod message_io;
 pub mod model_gateway;
 pub mod public_address;

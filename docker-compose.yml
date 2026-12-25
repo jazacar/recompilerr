@@ -27,6 +27,8 @@ services:
       - RECOMPILERR_BUILDS_DIR=/data/builds
       - RECOMPILERR_WORK_DIR=/data/work
       - RECOMPILERR_WORKER_DIR=/worker
+      # Optional: add your own reverse proxy, so that its users do not share one login limit
+      # - RECOMPILERR_TRUSTED_PROXIES=recompilerr-web,192.168.1.5
 
   recompilerr-web:
     image: ghcr.io/jazacar/recompilerr/web:latest
