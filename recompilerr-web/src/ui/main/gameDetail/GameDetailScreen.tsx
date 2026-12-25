@@ -122,6 +122,7 @@ export function GameDetailScreen() {
           <PipelineCard
             game={game}
             isAdmin={isAdmin}
+            buildMetrics={vm.state.buildMetrics}
             buildAction={vm.buildAction}
             isOpeningFullLog={vm.isOpeningFullLog}
             quietResumeTime={sessionState.serverStatus?.quiet_resume_time}

@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
+use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::job_log::JobLog;
 use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_runner::{
@@ -240,6 +241,7 @@ impl WorkerRunner {
         };
         tokio::pin!(timeout);
         let mut disk_check = tokio::time::interval(self.inner.timings.disk_check);
+        let mut last_metrics_at: Option<Instant> = None;
 
         let stop_reason = loop {
             tokio::select! {
@@ -264,6 +266,26 @@ impl WorkerRunner {
                         logs.extend(step.log.clone());
                         logs.drain(..logs.len().saturating_sub(100));
                         let _ = progress_tx.send(step).await;
+                    }
+                    Some(WorkerMessage::Metrics { cpu_milli_cores }) => {
+                        // Untrusted worker telemetry: rate-limit and clamp to the assigned budget.
+                        // Never forward to `progress_tx` (no SQLite writes, no stall-timer reset).
+                        let now = Instant::now();
+                        let allowed = last_metrics_at.is_none_or(|prev| {
+                            now.saturating_duration_since(prev)
+                                >= self.inner.timings.min_metrics_interval
+                        });
+                        if allowed {
+                            last_metrics_at = Some(now);
+                            if let Some(tx) = &req.metrics_tx {
+                                let metrics = BuildMetrics::from_milli_cores(
+                                    &req.game_id,
+                                    cpu_milli_cores,
+                                    req.cpu_cores,
+                                );
+                                let _ = tx.try_send(metrics);
+                            }
+                        }
                     }
                     Some(WorkerMessage::Ended { error: None }) => return Ok(logs),
                     Some(WorkerMessage::Ended { error: Some(error) }) => {

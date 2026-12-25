@@ -280,6 +280,8 @@
   "main_game_detail_full_log_empty": "This game has no full build log yet.",
   "main_game_detail_build_elapsed": "Running for {{time}}",
   "main_game_detail_build_last_activity": "Last output {{time}} ago",
+  "main_game_detail_build_cpu": "CPU: {{percent}}% ({{used}} / {{assigned}} cores)",
+  "main_game_detail_build_cpu_single": "CPU: {{percent}}% ({{used}} / {{assigned}} core)",
   "main_game_detail_stall_notice": "The build has printed nothing for a long time. Current step: {{step}}. Long compilations can be silent, so the build goes on.",
   "main_game_detail_cancel_build": "Cancel build",
   "main_game_detail_cancel_build_confirm_title": "Cancel the build of {{title}}?",

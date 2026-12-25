@@ -26,7 +26,7 @@ function openDownload(url: string) {
 
 export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const { gameRepository } = useAppContainer();
-  const { subscribeEvents } = useSession();
+  const { isAdmin, subscribeEvents } = useSession();
   const { scope: storageScope } = useStorageMode();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -37,6 +37,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const [state, setState] = useState<GameDetailState>({
     isLoading: true,
     game: null,
+    buildMetrics: null,
     errorMessage: null,
     logsExpanded: true,
     logsErrorsOnly: false,
@@ -52,11 +53,19 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const loadGame = useCallback(async () => {
     AppLogger.debug(TAG, `loadGame - fetching gameId=${gameId}`);
     const isCurrent = startRequest('game');
-    setState((prev) => ({ ...prev, isLoading: true, errorMessage: null }));
+    setState((prev) => ({ ...prev, isLoading: true, buildMetrics: null, errorMessage: null }));
     try {
       const game = await gameRepository.getGame(gameId);
       if (!isCurrent()) return;
-      setState((prev) => ({ ...prev, isLoading: false, game }));
+      setState((prev) => ({
+        ...prev,
+        isLoading: false,
+        game,
+        buildMetrics:
+          isAdmin && game.status === 'recompiling' && prev.buildMetrics?.game_id === game.id
+            ? prev.buildMetrics
+            : null,
+      }));
     } catch (err) {
       if (!isCurrent()) return;
       AppLogger.error(TAG, `loadGame - failed gameId=${gameId}`, err);
@@ -64,10 +73,11 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
         ...prev,
         isLoading: false,
         game: null,
+        buildMetrics: null,
         errorMessage: errorMessage(err),
       }));
     }
-  }, [errorMessage, gameId, gameRepository, startRequest]);
+  }, [errorMessage, gameId, gameRepository, isAdmin, startRequest]);
 
   // The game is not available while the server works with another storage
   useEffect(() => {
@@ -77,12 +87,23 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   useEffect(() => {
     return subscribeEvents((event) => {
       if (event.type === 'game_updated' && event.payload.id === gameId) {
-        setState((prev) => ({ ...prev, game: event.payload }));
+        setState((prev) => ({
+          ...prev,
+          game: event.payload,
+          buildMetrics: event.payload.status === 'recompiling' ? prev.buildMetrics : null,
+        }));
       } else if (event.type === 'game_deleted' && event.payload.id === gameId) {
         onDeleted();
+      } else if (event.type === 'build_metrics' && isAdmin && event.payload.game_id === gameId) {
+        setState((prev) => {
+          if (prev.game && prev.game.status !== 'recompiling') {
+            return prev.buildMetrics ? { ...prev, buildMetrics: null } : prev;
+          }
+          return { ...prev, buildMetrics: event.payload };
+        });
       }
     });
-  }, [gameId, onDeleted, subscribeEvents]);
+  }, [gameId, isAdmin, onDeleted, subscribeEvents]);
 
   const downloadBuild = useCallback(
     (artifactId?: string, targetOs: TargetOsId = 'windows') => {
@@ -178,7 +199,11 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     setState((prev) => ({ ...prev, isCancellingBuild: true }));
     try {
       const updated = await gameRepository.cancelBuild(state.game.id);
-      setState((prev) => ({ ...prev, game: updated }));
+      setState((prev) => ({
+        ...prev,
+        game: updated,
+        buildMetrics: updated.status === 'recompiling' ? prev.buildMetrics : null,
+      }));
       showToast(t('main_game_detail_toast_build_cancelled', { title: updated.title }), 'warning');
     } catch (err) {
       AppLogger.error(TAG, 'confirmCancelBuild - failed', err);

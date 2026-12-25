@@ -312,5 +312,6 @@ fn request(dir: &Path) -> BuildRequest {
         simulate: false,
         cancel: CancellationToken::new(),
         full_log: Default::default(),
+        metrics_tx: None,
     }
 }

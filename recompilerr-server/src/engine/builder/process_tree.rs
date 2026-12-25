@@ -68,7 +68,7 @@ impl ProcessTree {
 
     /// Live processes of the tree: marked ones, the process group, and their descendants.
     #[cfg(target_os = "linux")]
-    fn pids(&self) -> Vec<u32> {
+    pub(crate) fn pids(&self) -> Vec<u32> {
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return Vec::new();
         };
@@ -98,7 +98,7 @@ impl ProcessTree {
 
     /// Without `/proc`, the caller only kills the main process.
     #[cfg(not(target_os = "linux"))]
-    fn pids(&self) -> Vec<u32> {
+    pub(crate) fn pids(&self) -> Vec<u32> {
         let _ = &self.marker;
         Vec::new()
     }

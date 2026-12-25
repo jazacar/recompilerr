@@ -280,6 +280,8 @@
   "main_game_detail_full_log_empty": "Este juego todavía no tiene un log completo.",
   "main_game_detail_build_elapsed": "En marcha desde hace {{time}}",
   "main_game_detail_build_last_activity": "Última salida hace {{time}}",
+  "main_game_detail_build_cpu": "CPU: {{percent}}% ({{used}} / {{assigned}} núcleos)",
+  "main_game_detail_build_cpu_single": "CPU: {{percent}}% ({{used}} / {{assigned}} núcleo)",
   "main_game_detail_stall_notice": "La compilación lleva mucho tiempo sin mostrar salida. Paso actual: {{step}}. Las compilaciones largas pueden no mostrar nada, así que continúa.",
   "main_game_detail_cancel_build": "Cancelar compilación",
   "main_game_detail_cancel_build_confirm_title": "¿Cancelar la compilación de {{title}}?",

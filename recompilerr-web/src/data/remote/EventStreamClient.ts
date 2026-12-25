@@ -1,4 +1,5 @@
 import { AppLogger } from '../../util/AppLogger';
+import type { BuildMetrics } from '../model/BuildMetrics';
 import type { Game } from '../model/Game';
 import type { ServerEvent } from '../model/ServerEvent';
 import type { ServerStatus } from '../model/ServerStatus';
@@ -67,6 +68,15 @@ export class EventStreamClient {
         this.emit({ type: 'server_status', payload });
       } catch (err) {
         AppLogger.warn(TAG, `server_status - invalid JSON payload: ${String(err)}`);
+      }
+    });
+
+    source.addEventListener('build_metrics', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent<string>).data) as BuildMetrics;
+        this.emit({ type: 'build_metrics', payload });
+      } catch (err) {
+        AppLogger.warn(TAG, `build_metrics - invalid JSON payload: ${String(err)}`);
       }
     });
 
