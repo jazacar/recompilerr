@@ -155,7 +155,8 @@ export class GameRepositoryImpl implements GameRepository {
     AppLogger.debug(TAG, `completeUpload - id=${uploadId}`);
     return this.apiClient.requestJson<Game>(
       `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
-      { method: 'POST' },
+      // The upload widget shows this step
+      { method: 'POST', background: true },
     );
   }
 

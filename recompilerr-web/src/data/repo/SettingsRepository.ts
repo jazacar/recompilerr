@@ -9,15 +9,16 @@ import type { OpenCodeUsageResponse } from '../model/OpenCodeUsageResponse';
 import type { ServerStatus } from '../model/ServerStatus';
 import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
+import type { RequestOptions } from '../remote/RequestOptions';
 
 export interface SettingsRepository {
   getServerStatus(): Promise<ServerStatus>;
-  getSettings(): Promise<AppSettings>;
+  getSettings(options?: RequestOptions): Promise<AppSettings>;
   updateSettings(req: UpdateSettingsRequest): Promise<AppSettings>;
   listOpenCodeModels(): Promise<OpenCodeModelsResponse>;
   getOpenCodeUsage(): Promise<OpenCodeUsageResponse>;
   testOpenCode(token?: string, model?: string): Promise<TestOpenCodeResult>;
-  getCloudStatus(): Promise<CloudStatusResponse>;
+  getCloudStatus(options?: RequestOptions): Promise<CloudStatusResponse>;
   startCloudOAuth(params: {
     provider_id?: CloudProviderId;
     client_id?: string;

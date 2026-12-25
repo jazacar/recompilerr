@@ -5,17 +5,34 @@ import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import type { SettingsTarget } from '../SettingsTarget';
 
 export function CloudZipPasswordCard({
   cloud,
-  onSavePatch,
+  isSaving,
+  onSave,
 }: {
   cloud: CloudConfig;
-  onSavePatch: (patch: UpdateSettingsRequest, toastKey?: string) => void;
+  isSaving: boolean;
+  onSave: (
+    target: SettingsTarget,
+    patch: UpdateSettingsRequest,
+    toastKey: string,
+  ) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [zipPasswordInput, setZipPasswordInput] = useState('');
   const [revealZipPw, setRevealZipPw] = useState(false);
+
+  const handleSave = async () => {
+    const saved = await onSave(
+      'cloud-zip-password',
+      { cloud_zip_password: zipPasswordInput.trim() },
+      'main_settings_storage_toast_saved',
+    );
+    // Keeps what was typed in the meantime
+    if (saved) setZipPasswordInput((current) => (current === zipPasswordInput ? '' : current));
+  };
 
   return (
     <section className="panel-card od-stack" style={{ '--od-gap': '16px' } as React.CSSProperties}>
@@ -66,15 +83,10 @@ export function CloudZipPasswordCard({
           </div>
           <AppButton
             variant="secondary"
+            loading={isSaving}
             disabled={zipPasswordInput.trim().length < 4}
             data-testid={RecompilerrTestTags.MAIN_SETTINGS_CLOUD_ZIP_PW_SAVE}
-            onClick={() => {
-              onSavePatch(
-                { cloud_zip_password: zipPasswordInput.trim() },
-                'main_settings_storage_toast_saved',
-              );
-              setZipPasswordInput('');
-            }}
+            onClick={() => void handleSave()}
           >
             <span>{t('common_save')}</span>
           </AppButton>

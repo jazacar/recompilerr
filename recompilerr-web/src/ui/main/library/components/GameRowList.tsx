@@ -15,6 +15,7 @@ export function GameRowList({
   isAdmin,
   canExportCloud = false,
   isExportingCloud = false,
+  isBusy = false,
   onOpen,
   onDownload,
   onExportCloud,
@@ -27,6 +28,7 @@ export function GameRowList({
   isAdmin: boolean;
   canExportCloud?: boolean;
   isExportingCloud?: boolean;
+  isBusy?: boolean;
   onOpen: (gameId: string) => void;
   onDownload: (game: Game) => void;
   onExportCloud?: (game: Game) => void;
@@ -96,6 +98,7 @@ export function GameRowList({
           compact
           canExportCloud={canExportCloud}
           isExportingCloud={isExportingCloud}
+          isBusy={isBusy}
           onOpen={onOpen}
           onDownload={onDownload}
           onExportCloud={onExportCloud}
@@ -106,6 +109,7 @@ export function GameRowList({
       {isAdmin ? (
         <div className="game-row__hide-sm" style={{ position: 'relative' }}>
           <GameAdminMenu
+            isBusy={isBusy}
             game={game}
             onSearch={onSearch}
             onRecompile={onRecompile}

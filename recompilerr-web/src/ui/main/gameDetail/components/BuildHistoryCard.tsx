@@ -7,13 +7,13 @@ import { AppButton } from '../../../components/AppButton';
 export function BuildHistoryCard({
   builds,
   canExportCloud = false,
-  exportingArtifactId = null,
+  isExportingArtifact,
   onDownloadArtifact,
   onExportArtifactToCloud,
 }: {
   builds: GameBuildArtifact[];
   canExportCloud?: boolean;
-  exportingArtifactId?: string | null;
+  isExportingArtifact: (artifactId: string) => boolean;
   onDownloadArtifact: (artifactId: string) => void;
   onExportArtifactToCloud?: (artifactId: string) => void;
 }) {
@@ -79,7 +79,7 @@ export function BuildHistoryCard({
                     size="sm"
                     icon="cloud"
                     iconSize="14px"
-                    loading={exportingArtifactId === build.id}
+                    loading={isExportingArtifact(build.id)}
                     aria-label={t('main_game_detail_export_cloud')}
                     title={t('main_game_detail_export_cloud')}
                     onClick={() => onExportArtifactToCloud(build.id)}

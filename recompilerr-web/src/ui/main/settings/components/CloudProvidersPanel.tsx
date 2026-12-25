@@ -6,6 +6,8 @@ import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSetting
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppIcon } from '../../../components/AppIcon';
+import type { SettingsDraft } from '../SettingsDraft';
+import type { SettingsTarget } from '../SettingsTarget';
 import { CloudConnectionCard } from './CloudConnectionCard';
 import { CloudFoldersCard } from './CloudFoldersCard';
 import { CloudZipPasswordCard } from './CloudZipPasswordCard';
@@ -16,8 +18,9 @@ export function CloudProvidersPanel({
   cloudStatus,
   cloudTestLoading,
   cloudTestResult,
-  cloudAuthLoading,
-  onSavePatch,
+  isPending,
+  onSave,
+  onAdjust,
   onStartOAuth,
   onExchangeOAuth,
   onTestConnection,
@@ -28,8 +31,13 @@ export function CloudProvidersPanel({
   cloudStatus: CloudStatusResponse | null;
   cloudTestLoading: boolean;
   cloudTestResult: CloudTestResponse | null;
-  cloudAuthLoading: boolean;
-  onSavePatch: (patch: UpdateSettingsRequest, toastKey?: string) => void;
+  isPending: (target: SettingsTarget) => boolean;
+  onSave: (
+    target: SettingsTarget,
+    patch: UpdateSettingsRequest,
+    toastKey: string,
+  ) => Promise<boolean>;
+  onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
   onStartOAuth: (params: {
     client_id?: string;
     client_secret?: string;
@@ -90,14 +98,24 @@ export function CloudProvidersPanel({
         cloud={cloud}
         testLoading={cloudTestLoading}
         testResult={cloudTestResult}
-        authLoading={cloudAuthLoading}
+        isPending={isPending}
         onStartOAuth={onStartOAuth}
         onExchangeOAuth={onExchangeOAuth}
         onTestConnection={onTestConnection}
         onDisconnect={onDisconnect}
       />
-      <CloudZipPasswordCard cloud={cloud} onSavePatch={onSavePatch} />
-      <CloudFoldersCard cloud={cloud} retention={settings.retention} onSavePatch={onSavePatch} />
+      <CloudZipPasswordCard
+        cloud={cloud}
+        isSaving={isPending('cloud-zip-password')}
+        onSave={onSave}
+      />
+      <CloudFoldersCard
+        cloud={cloud}
+        retention={settings.retention}
+        isSaving={isPending('cloud-folders')}
+        onSave={onSave}
+        onAdjust={onAdjust}
+      />
     </div>
   );
 }

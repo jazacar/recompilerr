@@ -1,6 +1,7 @@
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 
 export function GameCardActionButton({
@@ -9,6 +10,7 @@ export function GameCardActionButton({
   compact = false,
   canExportCloud = false,
   isExportingCloud = false,
+  isBusy = false,
   onOpen,
   onDownload,
   onExportCloud,
@@ -19,6 +21,7 @@ export function GameCardActionButton({
   compact?: boolean;
   canExportCloud?: boolean;
   isExportingCloud?: boolean;
+  isBusy?: boolean;
   onOpen: (gameId: string) => void;
   onDownload: (game: Game) => void;
   onExportCloud?: (game: Game) => void;
@@ -104,6 +107,8 @@ export function GameCardActionButton({
         fullWidth={!compact}
         icon="refresh"
         iconSize="14px"
+        loading={isBusy}
+        data-testid={`${RecompilerrTestTags.MAIN_LIBRARY_GAME_ACTION_PREFIX}${game.id}`}
         onClick={() => onRecompile(game)}
       >
         <span>{t('common_retry')}</span>
@@ -119,6 +124,8 @@ export function GameCardActionButton({
         fullWidth={!compact}
         icon="sparkles"
         iconSize="14px"
+        loading={isBusy}
+        data-testid={`${RecompilerrTestTags.MAIN_LIBRARY_GAME_ACTION_PREFIX}${game.id}`}
         onClick={() => onRecompile(game)}
       >
         <span>{t('main_library_recompile')}</span>

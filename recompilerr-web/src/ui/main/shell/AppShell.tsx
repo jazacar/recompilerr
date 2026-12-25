@@ -7,6 +7,7 @@ import { MainRoute } from '../route/MainRoute';
 import { AppSidebar } from './components/AppSidebar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileTopbar } from './components/MobileTopbar';
+import { TopLoadingBar } from './components/TopLoadingBar';
 import { UploadFloatingWidget } from './components/UploadFloatingWidget';
 import { UploadRomModal } from './components/UploadRomModal';
 
@@ -37,6 +38,7 @@ export function AppShell() {
 
   return (
     <>
+      <TopLoadingBar />
       <MobileTopbar
         user={user}
         isAdmin={isAdmin}

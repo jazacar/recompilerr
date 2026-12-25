@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { AppSettings } from '../../../../data/model/AppSettings';
 import type { OpenCodeUsageResponse } from '../../../../data/model/OpenCodeUsageResponse';
 import type { TestOpenCodeResult } from '../../../../data/model/TestOpenCodeResult';
@@ -6,6 +6,8 @@ import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import { LoadingRegion } from '../../../components/LoadingRegion';
+import { SkeletonBlock } from '../../../components/SkeletonBlock';
 import { OpenCodeUsageCard } from './OpenCodeUsageCard';
 
 const CUSTOM_OPTION_VALUE = '__custom__';
@@ -16,12 +18,18 @@ export function AiSettingsTab({
   opencodeModels,
   opencodeModelsSource,
   opencodeModelsLoading,
+  opencodeModelsFailed,
   opencodeUsage,
   opencodeUsageLoading,
+  opencodeUsageFailed,
+  isSavingOpenCodeToken,
+  isSavingModel,
+  isSavingGithubToken,
   aiTestLoading,
   aiTestResult,
   onSaveOpenCodeToken,
   onSelectOpenCodeModel,
+  onSaveCustomModel,
   onRefreshModels,
   onRefreshUsage,
   onTestOpenCode,
@@ -31,16 +39,22 @@ export function AiSettingsTab({
   opencodeModels: string[];
   opencodeModelsSource: string | null;
   opencodeModelsLoading: boolean;
+  opencodeModelsFailed: boolean;
   opencodeUsage: OpenCodeUsageResponse | null;
   opencodeUsageLoading: boolean;
+  opencodeUsageFailed: boolean;
+  isSavingOpenCodeToken: boolean;
+  isSavingModel: boolean;
+  isSavingGithubToken: boolean;
   aiTestLoading: boolean;
   aiTestResult: TestOpenCodeResult | null;
-  onSaveOpenCodeToken: (token: string) => void;
+  onSaveOpenCodeToken: (token: string) => Promise<boolean>;
   onSelectOpenCodeModel: (model: string) => void;
+  onSaveCustomModel: (model: string) => Promise<boolean>;
   onRefreshModels: () => void;
   onRefreshUsage: () => void;
   onTestOpenCode: (token?: string, model?: string) => void;
-  onSaveGithubToken: (token: string) => void;
+  onSaveGithubToken: (token: string) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [opencodeInput, setOpencodeInput] = useState('');
@@ -49,6 +63,8 @@ export function AiSettingsTab({
   const [revealGithub, setRevealGithub] = useState(false);
   const [customMode, setCustomMode] = useState(false);
   const [customModelInput, setCustomModelInput] = useState('');
+  const customModelRef = useRef(customModelInput);
+  customModelRef.current = customModelInput;
 
   const activeModel = settings.opencode_model?.trim() || DEFAULT_MODEL;
 
@@ -70,6 +86,7 @@ export function AiSettingsTab({
     return { zen, go, other, all: unique };
   }, [activeModel, opencodeModels]);
 
+  const showModelsSkeleton = opencodeModelsLoading && opencodeModels.length === 0;
   const isActiveInCatalog = groupedModels.all.includes(activeModel);
   const selectValue = customMode ? CUSTOM_OPTION_VALUE : activeModel;
   const effectiveModelForTest =
@@ -87,11 +104,22 @@ export function AiSettingsTab({
     }
   };
 
-  const handleSaveCustomModel = () => {
+  // The fields keep what was typed while the server was saving, and everything if it fails
+  const handleSaveCustomModel = async () => {
     const trimmed = customModelInput.trim();
     if (!trimmed) return;
-    onSelectOpenCodeModel(trimmed);
-    setCustomMode(false);
+    const saved = await onSaveCustomModel(trimmed);
+    if (saved && customModelRef.current === customModelInput) setCustomMode(false);
+  };
+
+  const handleSaveOpenCodeToken = async () => {
+    const saved = await onSaveOpenCodeToken(opencodeInput.trim());
+    if (saved) setOpencodeInput((current) => (current === opencodeInput ? '' : current));
+  };
+
+  const handleSaveGithubToken = async () => {
+    const saved = await onSaveGithubToken(githubInput.trim());
+    if (saved) setGithubInput((current) => (current === githubInput ? '' : current));
   };
 
   return (
@@ -141,6 +169,7 @@ export function AiSettingsTab({
                   ? settings.opencode_token_masked
                   : t('main_settings_ai_opencode_token_placeholder')
               }
+              data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_TOKEN_INPUT}
               value={opencodeInput}
               onChange={(e) => setOpencodeInput(e.target.value)}
             />
@@ -171,52 +200,67 @@ export function AiSettingsTab({
                     : t('main_settings_ai_model_source_fallback')}
                 </span>
               </span>
+            ) : showModelsSkeleton ? (
+              <div className="loading-region" aria-hidden="true">
+                <SkeletonBlock width="130px" height="29px" radius="var(--radius-pill)" />
+              </div>
             ) : null}
           </div>
           <span id="opencode-model-hint" className="form-hint">
             {t('main_settings_ai_model_hint')}
           </span>
           <div className="od-row" style={{ '--od-gap': '10px', flexWrap: 'wrap' } as React.CSSProperties}>
-            <select
-              id="opencode-model-select"
-              className="form-select t-mono od-fill"
-              aria-describedby="opencode-model-hint"
-              data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT}
-              value={selectValue}
-              onChange={(e) => handleModelSelectChange(e.target.value)}
-            >
-              {!isActiveInCatalog ? (
-                <option value={activeModel}>{activeModel}</option>
-              ) : null}
-              {groupedModels.zen.length > 0 ? (
-                <optgroup label={t('main_settings_ai_model_group_zen')}>
-                  {groupedModels.zen.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-              {groupedModels.go.length > 0 ? (
-                <optgroup label={t('main_settings_ai_model_group_go')}>
-                  {groupedModels.go.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-              {groupedModels.other.length > 0 ? (
-                <optgroup label={t('main_settings_ai_model_group_other')}>
-                  {groupedModels.other.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-              <option value={CUSTOM_OPTION_VALUE}>{t('main_settings_ai_model_custom_option')}</option>
-            </select>
+            {showModelsSkeleton ? (
+              <div className="od-fill">
+                <LoadingRegion
+                  label={t('main_settings_ai_model_loading_aria')}
+                  testId={RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SKELETON}
+                >
+                  <SkeletonBlock height="42px" radius="var(--radius-input)" />
+                </LoadingRegion>
+              </div>
+            ) : (
+              <select
+                id="opencode-model-select"
+                className="form-select t-mono od-fill"
+                aria-describedby="opencode-model-hint"
+                data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT}
+                value={selectValue}
+                onChange={(e) => handleModelSelectChange(e.target.value)}
+              >
+                {!isActiveInCatalog ? (
+                  <option value={activeModel}>{activeModel}</option>
+                ) : null}
+                {groupedModels.zen.length > 0 ? (
+                  <optgroup label={t('main_settings_ai_model_group_zen')}>
+                    {groupedModels.zen.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {groupedModels.go.length > 0 ? (
+                  <optgroup label={t('main_settings_ai_model_group_go')}>
+                    {groupedModels.go.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {groupedModels.other.length > 0 ? (
+                  <optgroup label={t('main_settings_ai_model_group_other')}>
+                    {groupedModels.other.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                <option value={CUSTOM_OPTION_VALUE}>{t('main_settings_ai_model_custom_option')}</option>
+              </select>
+            )}
             <AppButton
               variant="secondary"
               icon="refresh"
@@ -229,6 +273,18 @@ export function AiSettingsTab({
               <span>{t('main_settings_ai_model_refresh_btn')}</span>
             </AppButton>
           </div>
+
+          {opencodeModelsFailed ? (
+            <div
+              className="info-banner info-banner--error"
+              role="status"
+              data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_ERROR}
+            >
+              <span className="t-caption" style={{ color: 'var(--status-error-text)' }}>
+                {t('main_settings_ai_model_error')}
+              </span>
+            </div>
+          ) : null}
 
           {customMode ? (
             <div
@@ -245,15 +301,16 @@ export function AiSettingsTab({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    handleSaveCustomModel();
+                    void handleSaveCustomModel();
                   }
                 }}
               />
               <AppButton
                 variant="secondary"
+                loading={isSavingModel}
                 disabled={!customModelInput.trim()}
                 data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_CUSTOM_SAVE}
-                onClick={handleSaveCustomModel}
+                onClick={() => void handleSaveCustomModel()}
               >
                 <span>{t('main_settings_ai_model_custom_save')}</span>
               </AppButton>
@@ -267,17 +324,17 @@ export function AiSettingsTab({
             icon="sparkles"
             iconSize="15px"
             loading={aiTestLoading}
+            data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_TEST_BTN}
             onClick={() => onTestOpenCode(opencodeInput.trim() || undefined, effectiveModelForTest)}
           >
             <span>{t('main_settings_ai_test_btn')}</span>
           </AppButton>
           <AppButton
             variant="secondary"
+            loading={isSavingOpenCodeToken}
             disabled={!opencodeInput.trim()}
-            onClick={() => {
-              onSaveOpenCodeToken(opencodeInput.trim());
-              setOpencodeInput('');
-            }}
+            data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_TOKEN_SAVE}
+            onClick={() => void handleSaveOpenCodeToken()}
           >
             <span>{t('main_settings_ai_save_btn')}</span>
           </AppButton>
@@ -321,6 +378,7 @@ export function AiSettingsTab({
       <OpenCodeUsageCard
         usage={opencodeUsage}
         loading={opencodeUsageLoading}
+        failed={opencodeUsageFailed}
         onRefresh={onRefreshUsage}
       />
 
@@ -344,6 +402,7 @@ export function AiSettingsTab({
                   ? settings.github_token_masked
                   : t('main_settings_ai_github_placeholder')
               }
+              data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_GITHUB_INPUT}
               value={githubInput}
               onChange={(e) => setGithubInput(e.target.value)}
             />
@@ -360,11 +419,10 @@ export function AiSettingsTab({
         <div>
           <AppButton
             variant="secondary"
+            loading={isSavingGithubToken}
             disabled={!githubInput.trim()}
-            onClick={() => {
-              onSaveGithubToken(githubInput.trim());
-              setGithubInput('');
-            }}
+            data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_GITHUB_SAVE}
+            onClick={() => void handleSaveGithubToken()}
           >
             <span>{t('common_save')}</span>
           </AppButton>

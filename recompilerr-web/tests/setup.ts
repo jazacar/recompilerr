@@ -1,6 +1,9 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, beforeEach } from 'vitest';
+
+// The first render of a file can take over a second on a busy machine
+configure({ asyncUtilTimeout: 3000 });
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();

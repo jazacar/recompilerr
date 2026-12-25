@@ -1,35 +1,61 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { CloudConfig } from '../../../../data/model/CloudConfig';
 import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
 import { useI18n } from '../../../../i18n/useI18n';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
+import type { SettingsDraft } from '../SettingsDraft';
+import type { SettingsTarget } from '../SettingsTarget';
 import { StorageRetentionSetting } from './StorageRetentionSetting';
+
+const FOLDER_IDS = ['roms', 'builds', 'exports'] as const;
+type FolderId = (typeof FOLDER_IDS)[number];
 
 export function CloudFoldersCard({
   cloud,
   retention,
-  onSavePatch,
+  isSaving,
+  onSave,
+  onAdjust,
 }: {
   cloud: CloudConfig;
   retention: string;
-  onSavePatch: (patch: UpdateSettingsRequest, toastKey?: string) => void;
+  isSaving: boolean;
+  onSave: (
+    target: SettingsTarget,
+    patch: UpdateSettingsRequest,
+    toastKey: string,
+  ) => Promise<boolean>;
+  onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
 }) {
   const { t } = useI18n();
-  const [romsFolder, setRomsFolder] = useState(cloud.roms_folder_name);
-  const [buildsFolder, setBuildsFolder] = useState(cloud.builds_folder_name);
-  const [exportsFolder, setExportsFolder] = useState(cloud.exports_folder_name);
+  // Only what the user has changed, so that an answer of the server does not replace it
+  const [edits, setEdits] = useState<Partial<Record<FolderId, string>>>({});
+  const names: Record<FolderId, string> = {
+    roms: edits.roms ?? cloud.roms_folder_name,
+    builds: edits.builds ?? cloud.builds_folder_name,
+    exports: edits.exports ?? cloud.exports_folder_name,
+  };
 
-  useEffect(() => {
-    setRomsFolder(cloud.roms_folder_name);
-    setBuildsFolder(cloud.builds_folder_name);
-    setExportsFolder(cloud.exports_folder_name);
-  }, [cloud.roms_folder_name, cloud.builds_folder_name, cloud.exports_folder_name]);
-
-  const folders = [
-    { id: 'roms', value: romsFolder, onChange: setRomsFolder },
-    { id: 'builds', value: buildsFolder, onChange: setBuildsFolder },
-    { id: 'exports', value: exportsFolder, onChange: setExportsFolder },
-  ];
+  const handleSave = async () => {
+    const saved = await onSave(
+      'cloud-folders',
+      {
+        cloud_roms_folder_name: names.roms.trim(),
+        cloud_builds_folder_name: names.builds.trim(),
+        cloud_exports_folder_name: names.exports.trim(),
+      },
+      'main_settings_storage_toast_saved',
+    );
+    if (!saved) return;
+    setEdits((current) => {
+      const rest = { ...current };
+      for (const id of FOLDER_IDS) {
+        if (rest[id] === names[id]) delete rest[id];
+      }
+      return rest;
+    });
+  };
 
   return (
     <section className="panel-card od-stack" style={{ '--od-gap': '16px' } as React.CSSProperties}>
@@ -38,16 +64,17 @@ export function CloudFoldersCard({
         <span className="t-caption">{t('main_settings_cloud_folders_desc')}</span>
       </div>
       <div className="quota-grid">
-        {folders.map((folder) => (
-          <div key={folder.id} className="form-field">
-            <label className="form-hint" htmlFor={`cloud-${folder.id}-folder`}>
-              {t(`main_settings_cloud_folder_${folder.id}`)}
+        {FOLDER_IDS.map((id) => (
+          <div key={id} className="form-field">
+            <label className="form-hint" htmlFor={`cloud-${id}-folder`}>
+              {t(`main_settings_cloud_folder_${id}`)}
             </label>
             <input
-              id={`cloud-${folder.id}-folder`}
+              id={`cloud-${id}-folder`}
               className="form-input t-mono"
-              value={folder.value}
-              onChange={(e) => folder.onChange(e.target.value)}
+              data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_CLOUD_FOLDER_PREFIX}${id}`}
+              value={names[id]}
+              onChange={(e) => setEdits((current) => ({ ...current, [id]: e.target.value }))}
             />
           </div>
         ))}
@@ -56,22 +83,15 @@ export function CloudFoldersCard({
         <AppButton
           variant="secondary"
           size="sm"
-          onClick={() =>
-            onSavePatch(
-              {
-                cloud_roms_folder_name: romsFolder.trim(),
-                cloud_builds_folder_name: buildsFolder.trim(),
-                cloud_exports_folder_name: exportsFolder.trim(),
-              },
-              'main_settings_storage_toast_saved',
-            )
-          }
+          loading={isSaving}
+          data-testid={RecompilerrTestTags.MAIN_SETTINGS_CLOUD_FOLDERS_SAVE}
+          onClick={() => void handleSave()}
         >
           <span>{t('main_settings_cloud_folders_save')}</span>
         </AppButton>
       </div>
 
-      <StorageRetentionSetting retention={retention} onSavePatch={onSavePatch} />
+      <StorageRetentionSetting retention={retention} onAdjust={onAdjust} />
     </section>
   );
 }

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { LanguageCode } from '../../src/data/model/LanguageCode';
+import { RequestActivity } from '../../src/data/remote/RequestActivity';
 import { AppContainerContext } from '../../src/di/AppContainerContext';
 import type { AppContainerType } from '../../src/di/AppContainerType';
 import { I18nProvider } from '../../src/i18n/I18nContext';
@@ -18,13 +19,15 @@ export function renderWithProviders({
   lang = 'en',
   ui,
 }: {
-  container: AppContainerType;
+  /** Without an activity, the global loading bar never shows. */
+  container: Omit<AppContainerType, 'requestActivity'> & Partial<AppContainerType>;
   initialEntries?: string[];
   lang?: LanguageCode;
   ui?: ReactNode;
 }) {
+  const fullContainer = { requestActivity: new RequestActivity(), ...container };
   return render(
-    <AppContainerContext.Provider value={container}>
+    <AppContainerContext.Provider value={fullContainer}>
       <RecompilerrTheme>
         <I18nProvider initialLang={lang}>
           <ToastProvider>
