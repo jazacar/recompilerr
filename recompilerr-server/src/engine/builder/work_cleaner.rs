@@ -113,6 +113,38 @@ pub fn remove_game(config: &ServerConfig, game_id: &str) -> Result<(), String> {
     }
 }
 
+/// Resets the candidate repository and temporary build folders when switching to another
+/// project candidate during the same job. Preserves `rom/` (the job's prepared ROM copy)
+/// and `cache/` (reusable toolchains), and recreates an empty `tmp/` folder.
+pub fn reset_for_candidate_switch(config: &ServerConfig, game_id: &str) -> Result<(), String> {
+    reset_for_candidate_switch_in(&config.into(), game_id)
+}
+
+pub fn reset_for_candidate_switch_in(root: &WorkRoot, game_id: &str) -> Result<(), String> {
+    let Some(dir) = game_folder(root, game_id)? else {
+        return Ok(());
+    };
+    let mut errors = Vec::new();
+    for entry in read_dir(&dir)? {
+        let name = entry.name.as_str();
+        let keep = matches!(name, ROM_DIR | CACHE_DIR) && is_dir(&entry);
+        if !keep {
+            if let Err(err) = remove_path(&entry.path) {
+                errors.push(err);
+            }
+        }
+    }
+    for name in [TMP_DIR, CACHE_DIR] {
+        let path = dir.join(name);
+        match std::fs::create_dir(&path) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => errors.push(format!("failed to create {:?}: {}", path, e)),
+            Ok(()) => {}
+        }
+    }
+    joined(errors)
+}
+
 /// Cleans what an earlier run of the server left. Call it before accepting uploads and jobs. It
 /// checks every game each time: a build could forge any mark saying that its folder is clean.
 pub fn clean_on_startup(config: &ServerConfig, game_ids: &[String]) {

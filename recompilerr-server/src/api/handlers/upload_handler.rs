@@ -431,6 +431,7 @@ pub async fn complete_upload(
             "Archive verified successfully. Start an OpenCode discovery scan to locate a static recompilation project.".to_string(),
         ],
         strategy: None,
+        candidates: Vec::new(),
         builds: Vec::new(),
         logs: vec![
             JobLog::now("ok", format!("[Ingest] {}", inspection.summary)),

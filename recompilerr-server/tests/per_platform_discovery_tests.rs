@@ -168,6 +168,7 @@ impl AiProvider for DivergentAiProvider {
             repo: Some(win_repo),
             strategy: assignments.first().and_then(|a| a.strategy.clone()),
             platform_repos: assignments,
+            candidates: Vec::new(),
             improvements: vec!["Per-platform projects matched".to_string()],
             update_summary: None,
             logs: vec![JobLog::now("ok", "[DivergentFakeAI] Completed")],
