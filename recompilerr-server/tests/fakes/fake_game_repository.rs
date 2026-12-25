@@ -27,6 +27,8 @@ pub struct FakeGameRepository {
     pub final_saves_broken: AtomicBool,
     /// Makes every `find_by_id` fail as with a locked database
     pub reads_busy: AtomicBool,
+    /// Makes every `update` fail as with a locked database
+    pub updates_busy: AtomicBool,
     failing_updates: Mutex<u32>,
     /// When set, the next `update` waits for one permit before it does anything
     pub next_update_gate: Mutex<Option<Arc<Semaphore>>>,
@@ -52,6 +54,9 @@ impl FakeGameRepository {
     }
 
     fn check_failures(&self, game: &Game) -> Result<(), RepoError> {
+        if self.updates_busy.load(Ordering::SeqCst) {
+            return Err(RepoError::Busy("database is locked".to_string()));
+        }
         let mut failing = self.failing_updates.lock().unwrap();
         if *failing > 0 {
             *failing -= 1;

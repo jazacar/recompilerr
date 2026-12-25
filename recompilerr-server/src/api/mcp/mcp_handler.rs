@@ -7,10 +7,11 @@ use serde_json::{json, Value};
 
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
+use crate::api::handlers::games_handler;
+use crate::api::handlers::settings_handler;
 use crate::config::APP_VERSION;
+use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::console_id::ConsoleId;
-use crate::data::model::game::Game;
-use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os::TargetOs;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
@@ -331,10 +332,22 @@ pub async fn mcp_post(
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/mcp",
+    tag = "MCP",
+    responses((status = 204, description = "Stateless MCP session closed"))
+)]
 pub async fn mcp_delete(AdminUser(_admin): AdminUser) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/mcp",
+    tag = "MCP",
+    responses((status = 405, description = "Server-initiated SSE streams are not used; send JSON-RPC requests via POST"))
+)]
 pub async fn mcp_get(AdminUser(_admin): AdminUser) -> StatusCode {
     StatusCode::METHOD_NOT_ALLOWED
 }
@@ -437,7 +450,7 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
                 if settings.opencode_model.trim().is_empty() {
                     settings.opencode_model = state.config.opencode_model.clone();
                 }
-                settings.api_auth_forced_by_env = state.config.force_auth;
+                settings_handler::enrich_api_access_settings(state, &mut settings).await;
                 tool_ok(serde_json::to_value(settings).unwrap_or_default())
             }
             Err(e) => tool_err(e.to_string()),
@@ -506,12 +519,21 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
                 return tool_err("Missing required argument: id");
             };
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-            let targets: Option<Vec<TargetOs>> = args
-                .get("targets")
-                .and_then(|v| serde_json::from_value(v.clone()).ok());
-            let res = match targets {
-                Some(t) if !t.is_empty() => {
-                    state.scheduler.enqueue_targets(id.to_string(), force, t).await
+            let res = match args.get("targets") {
+                Some(raw_targets) if !raw_targets.is_null() => {
+                    let parsed: Vec<TargetOs> = match serde_json::from_value(raw_targets.clone()) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            return tool_err(format!(
+                                "Invalid targets argument: {}. Expected an array of: windows, linux, steamdeck, macos",
+                                e
+                            ));
+                        }
+                    };
+                    if parsed.is_empty() {
+                        return tool_err("targets must contain at least one platform when provided");
+                    }
+                    state.scheduler.enqueue_targets(id.to_string(), force, parsed).await
                 }
                 _ => state.scheduler.enqueue_recompile(id.to_string(), force).await,
             };
@@ -524,43 +546,18 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
             let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                 return tool_err("Missing required argument: id");
             };
-            let title = args.get("title").and_then(|v| v.as_str()).map(str::trim);
-            if title == Some("") {
-                return tool_err("title cannot be empty");
-            }
+            let title = args.get("title").and_then(|v| v.as_str());
             let clear_cover = args.get("clear_cover").and_then(|v| v.as_bool()) == Some(true);
-            let _entry = state.storage_gate.enter().await;
-            if let Err(e) = state.active_games.require(id).await {
-                return tool_err(e.to_string());
-            }
-            match state
-                .game_repo
-                .update(id, &mut |game| {
-                    if let Some(t) = title {
-                        game.title = t.to_string();
-                        game.initials = Game::compute_initials(t);
-                    }
-                    if clear_cover {
-                        game.cover_path = None;
-                    }
-                    true
-                })
-                .await
-            {
-                Ok(Some(updated)) => {
-                    let _ = state
-                        .sse_tx
-                        .send(SseEvent::GameUpdated(Box::new(updated.clone())));
-                    tool_ok(serde_json::to_value(updated).unwrap_or_default())
-                }
-                Ok(None) => tool_err(format!("game '{}' not found", id)),
-                Err(e) => tool_err(e.to_string()),
+            match games_handler::perform_update_game(state, id, title, clear_cover).await {
+                Ok(updated) => tool_ok(serde_json::to_value(updated).unwrap_or_default()),
+                Err(e) => tool_err(e.message()),
             }
         }
         "fetch_online_cover" => {
             let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                 return tool_err("Missing required argument: id");
             };
+            let _work = state.storage_gate.enter().await.start_work();
             match state.cover_fetcher.fetch_and_save_cover(id, true).await {
                 Ok(Some(game)) => tool_ok(serde_json::to_value(game).unwrap_or_default()),
                 Ok(None) => tool_err("No cover art found online"),
@@ -571,59 +568,121 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
             let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                 return tool_err("Missing required argument: id");
             };
-            let _entry = state.storage_gate.enter().await;
-            if let Err(e) = state.active_games.require(id).await {
-                return tool_err(e.to_string());
-            }
-            match state.game_repo.delete(id).await {
-                Ok(Some(deleted_game)) => {
-                    let _ = state.sse_tx.send(SseEvent::GameDeleted(Box::new(deleted_game)));
-                    tool_ok(json!({ "deleted": true, "id": id }))
-                }
-                Ok(None) => tool_err(format!("game '{}' not found", id)),
-                Err(e) => tool_err(e.to_string()),
+            match games_handler::perform_delete_game(state, id).await {
+                Ok(_) => tool_ok(json!({ "deleted": true, "id": id })),
+                Err(e) => tool_err(e.message()),
             }
         }
         "update_settings" => {
             let cpu_total = std::thread::available_parallelism()
                 .map(|n| n.get() as u32)
                 .unwrap_or(4);
+
+            let cpu_assigned = match args.get("cpu_assigned") {
+                Some(v) if !v.is_null() => match v.as_u64() {
+                    Some(n) if n >= 1 => Some((n as u32).clamp(1, cpu_total)),
+                    _ => return tool_err("cpu_assigned must be a positive integer"),
+                },
+                _ => None,
+            };
+            let concurrency = match args.get("concurrency") {
+                Some(v) if !v.is_null() => match v.as_u64() {
+                    Some(n) if (1..=4).contains(&n) => Some(n as u32),
+                    _ => return tool_err("concurrency must be an integer between 1 and 4"),
+                },
+                _ => None,
+            };
+            let check_frequency = match args.get("check_frequency") {
+                Some(v) if !v.is_null() => {
+                    let Some(s) = v.as_str() else {
+                        return tool_err("check_frequency must be a string");
+                    };
+                    let Some(parsed) = CheckFrequency::from_value(s) else {
+                        let allowed = CheckFrequency::ALL.map(|f| f.as_str()).join(", ");
+                        return tool_err(format!("check_frequency must be one of: {}", allowed));
+                    };
+                    Some(parsed.as_str().to_string())
+                }
+                _ => None,
+            };
+            let auto_recompile = match args.get("auto_recompile") {
+                Some(v) if !v.is_null() => match v.as_bool() {
+                    Some(b) => Some(b),
+                    None => return tool_err("auto_recompile must be a boolean"),
+                },
+                _ => None,
+            };
+            let retention = match args.get("retention") {
+                Some(v) if !v.is_null() => {
+                    let Some(s) = v.as_str() else {
+                        return tool_err("retention must be a string");
+                    };
+                    let low = s.trim().to_lowercase();
+                    if !matches!(low.as_str(), "last1" | "last2" | "last3" | "all") {
+                        return tool_err("retention must be one of: last1, last2, last3, all");
+                    }
+                    Some(low)
+                }
+                _ => None,
+            };
+            let quiet_enabled = match args.get("quiet_enabled") {
+                Some(v) if !v.is_null() => match v.as_bool() {
+                    Some(b) => Some(b),
+                    None => return tool_err("quiet_enabled must be a boolean"),
+                },
+                _ => None,
+            };
+            let opencode_model = match args.get("opencode_model") {
+                Some(v) if !v.is_null() => {
+                    let Some(s) = v.as_str() else {
+                        return tool_err("opencode_model must be a string");
+                    };
+                    let trimmed = s.trim().to_string();
+                    if trimmed.is_empty()
+                        || trimmed.len() > 120
+                        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+                    {
+                        return tool_err(
+                            "opencode_model must be a valid provider/model identifier without spaces",
+                        );
+                    }
+                    Some(trimmed)
+                }
+                _ => None,
+            };
+
             let res = state
                 .settings_repo
                 .update_settings(&mut |settings| {
-                    if let Some(cpus) = args.get("cpu_assigned").and_then(|v| v.as_u64()) {
-                        settings.cpu_assigned = (cpus as u32).clamp(1, cpu_total);
+                    if let Some(cpus) = cpu_assigned {
+                        settings.cpu_assigned = cpus;
                     }
-                    if let Some(conc) = args.get("concurrency").and_then(|v| v.as_u64()) {
-                        settings.concurrency = (conc as u32).clamp(1, 4);
+                    if let Some(conc) = concurrency {
+                        settings.concurrency = conc;
                     }
-                    if let Some(freq) = args.get("check_frequency").and_then(|v| v.as_str()) {
-                        if matches!(freq, "daily" | "weekly" | "manual") {
-                            settings.check_frequency = freq.to_string();
-                        }
+                    if let Some(ref freq) = check_frequency {
+                        settings.check_frequency = freq.clone();
                     }
-                    if let Some(auto) = args.get("auto_recompile").and_then(|v| v.as_bool()) {
+                    if let Some(auto) = auto_recompile {
                         settings.auto_recompile = auto;
                     }
-                    if let Some(ret) = args.get("retention").and_then(|v| v.as_str()) {
-                        if matches!(ret, "last1" | "last2" | "last3" | "all") {
-                            settings.retention = ret.to_string();
-                        }
+                    if let Some(ref ret) = retention {
+                        settings.retention = ret.clone();
                     }
-                    if let Some(quiet) = args.get("quiet_enabled").and_then(|v| v.as_bool()) {
+                    if let Some(quiet) = quiet_enabled {
                         settings.quiet_enabled = quiet;
                     }
-                    if let Some(model) = args.get("opencode_model").and_then(|v| v.as_str()) {
-                        let trimmed = model.trim();
-                        if !trimmed.is_empty() && !trimmed.chars().any(char::is_whitespace) {
-                            settings.opencode_model = trimmed.to_string();
-                        }
+                    if let Some(ref model) = opencode_model {
+                        settings.opencode_model = model.clone();
                     }
                     true
                 })
                 .await;
             match res {
-                Ok(saved) => tool_ok(serde_json::to_value(saved).unwrap_or_default()),
+                Ok(mut saved) => {
+                    settings_handler::enrich_api_access_settings(state, &mut saved).await;
+                    tool_ok(serde_json::to_value(saved).unwrap_or_default())
+                }
                 Err(e) => tool_err(e.to_string()),
             }
         }

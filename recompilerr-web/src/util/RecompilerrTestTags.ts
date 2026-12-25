@@ -78,6 +78,15 @@ export const RecompilerrTestTags = {
   MAIN_GAME_DETAIL_LOGS_CONSOLE: 'main_game_detail_logs_console',
   MAIN_GAME_DETAIL_LOGS_SIMPLIFIED: 'main_game_detail_logs_simplified',
   MAIN_GAME_DETAIL_BUILD_HISTORY: 'main_game_detail_build_history',
+  MAIN_GAME_DETAIL_HERO_CREDIT: 'main_game_detail_hero_credit',
+  MAIN_GAME_DETAIL_UPSTREAM_SHOWCASE: 'main_game_detail_upstream_showcase',
+  MAIN_GAME_DETAIL_UPSTREAM_TAB_PREFIX: 'main_game_detail_upstream_tab_',
+  MAIN_GAME_DETAIL_UPSTREAM_REFRESH_BTN: 'main_game_detail_upstream_refresh_btn',
+  MAIN_GAME_DETAIL_UPSTREAM_README: 'main_game_detail_upstream_readme',
+  MAIN_GAME_DETAIL_UPSTREAM_HOMEPAGE_TOGGLE: 'main_game_detail_upstream_homepage_toggle',
+  MAIN_GAME_DETAIL_UPSTREAM_HOMEPAGE_FRAME: 'main_game_detail_upstream_homepage_frame',
+  MAIN_GAME_DETAIL_UPSTREAM_SOCIAL_BAR: 'main_game_detail_upstream_social_bar',
+  MAIN_GAME_DETAIL_UPSTREAM_AUTHOR: 'main_game_detail_upstream_author',
 
   // Route: main.settings
   MAIN_SETTINGS_SCREEN: 'main_settings_screen',

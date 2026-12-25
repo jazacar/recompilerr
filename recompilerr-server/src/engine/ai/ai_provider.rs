@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 use utoipa::ToSchema;
 
 use crate::data::model::build_strategy::BuildStrategy;
@@ -7,6 +8,8 @@ use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
+use crate::data::model::target_os::TargetOs;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AiConnectionTest {
@@ -21,6 +24,7 @@ pub struct DiscoveryResult {
     pub found: bool,
     pub repo: Option<GameRepoInfo>,
     pub strategy: Option<BuildStrategy>,
+    pub platform_repos: Vec<PlatformRepoAssignment>,
     pub improvements: Vec<String>,
     pub update_summary: Option<String>,
     pub logs: Vec<JobLog>,
@@ -40,13 +44,16 @@ pub trait AiProvider: Send + Sync {
         opencode_model: Option<&str>,
     ) -> AiConnectionTest;
 
+    #[allow(clippy::too_many_arguments)]
     async fn discover_project(
         &self,
         game: &Game,
+        enabled_targets: &[TargetOs],
         opencode_token: Option<&str>,
         opencode_model: Option<&str>,
         github_token: Option<&str>,
         simulate: bool,
+        progress_tx: Option<mpsc::Sender<String>>,
     ) -> Result<DiscoveryResult, String>;
 
     async fn diagnose_error(

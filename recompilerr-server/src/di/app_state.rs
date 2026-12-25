@@ -11,20 +11,24 @@ use crate::data::local::database::init_database;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::upload_session::UploadSession;
 use crate::data::repo::api_token_repository::ApiTokenRepository;
-use crate::data::repo::api_token_repository_impl::{
-    ApiTokenRepositoryImpl, InMemoryApiTokenRepository,
-};
+use crate::data::repo::api_token_repository_impl::ApiTokenRepositoryImpl;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::game_repository_impl::GameRepositoryImpl;
+use crate::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::data::repo::settings_repository_impl::SettingsRepositoryImpl;
+use crate::data::repo::upstream_metadata_repository::UpstreamMetadataRepository;
+use crate::data::repo::upstream_metadata_repository_impl::{
+    InMemoryUpstreamMetadataRepository, UpstreamMetadataRepositoryImpl,
+};
 use crate::data::repo::user_repository::UserRepository;
 use crate::data::repo::user_repository_impl::UserRepositoryImpl;
 use crate::engine::ai::ai_provider::AiProvider;
 use crate::engine::ai::discovery_service::DiscoveryService;
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::engine::ai::upstream_enrichment::UpstreamEnrichmentService;
 use crate::engine::builder::build_runner::{create_build_runner, BuildRunner};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::console::console_registry::ConsoleRegistry;
@@ -77,6 +81,8 @@ impl AppState {
             Arc::new(ArtifactRepositoryImpl::new(pool.clone()));
         let settings_repo: Arc<dyn SettingsRepository> =
             Arc::new(SettingsRepositoryImpl::new(pool.clone()));
+        let upstream_repo: Arc<dyn UpstreamMetadataRepository> =
+            Arc::new(UpstreamMetadataRepositoryImpl::new(pool.clone()));
 
         let console_registry = Arc::new(ConsoleRegistry::new_default());
         let cloud_registry = Arc::new(CloudStorageRegistry::new_default());
@@ -98,6 +104,7 @@ impl AppState {
             game_repo,
             artifact_repo,
             settings_repo,
+            upstream_repo,
             console_registry,
             cloud_registry,
             ai_provider,
@@ -173,6 +180,7 @@ impl AppState {
             game_repo,
             artifact_repo,
             settings_repo,
+            Arc::new(InMemoryUpstreamMetadataRepository::default()),
             console_registry,
             cloud_registry,
             ai_provider,
@@ -188,6 +196,7 @@ impl AppState {
         game_repo: Arc<dyn GameRepository>,
         artifact_repo: Arc<dyn ArtifactRepository>,
         settings_repo: Arc<dyn SettingsRepository>,
+        upstream_repo: Arc<dyn UpstreamMetadataRepository>,
         console_registry: Arc<ConsoleRegistry>,
         cloud_registry: Arc<CloudStorageRegistry>,
         ai_provider: Arc<dyn AiProvider>,
@@ -200,11 +209,13 @@ impl AppState {
             Arc::clone(&settings_repo),
         ));
 
+        let enrichment = Arc::new(UpstreamEnrichmentService::new(upstream_repo));
         let discovery_service = Arc::new(DiscoveryService::new(
             Arc::clone(&config),
             Arc::clone(&game_repo),
             Arc::clone(&settings_repo),
             Arc::clone(&ai_provider),
+            enrichment,
             sse_tx.clone(),
         ));
 

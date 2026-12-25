@@ -62,4 +62,9 @@ export type IconName =
   | 'opencode'
   | 'cloud'
   | 'folder'
-  | 'lock';
+  | 'lock'
+  | 'star'
+  | 'gitFork'
+  | 'heart'
+  | 'bookOpen'
+  | 'code';

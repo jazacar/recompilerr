@@ -46,6 +46,10 @@ impl ApiError {
         self
     }
 
+    pub fn message(&self) -> &str {
+        &self.error.message
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InternalError, message)
     }

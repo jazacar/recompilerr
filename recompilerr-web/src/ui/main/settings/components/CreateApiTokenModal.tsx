@@ -3,6 +3,7 @@ import type { CreateApiTokenRequest } from '../../../../data/model/CreateApiToke
 import type { CreateApiTokenResponse } from '../../../../data/model/CreateApiTokenResponse';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { copyToClipboard } from '../../../../util/copyToClipboard';
 import { AppButton } from '../../../components/AppButton';
 import { AppDialog } from '../../../components/AppDialog';
 import { AppIcon } from '../../../components/AppIcon';
@@ -34,10 +35,10 @@ export function CreateApiTokenModal({
 
   const handleCopy = async () => {
     if (!createdToken) return;
-    try {
-      await navigator.clipboard?.writeText(createdToken.token);
+    const copied = await copyToClipboard(createdToken.token);
+    if (copied) {
       showToast(t('main_settings_api_token_copied'), 'success');
-    } catch {
+    } else {
       showToast(t('main_settings_api_token_copy_failed'), 'warning');
     }
   };

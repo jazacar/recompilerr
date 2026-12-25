@@ -396,6 +396,7 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_BUILDS_DIR` | `<DATA_DIR>/builds` | Directory storing compiled portable `.zip` build artifacts |
 | `RECOMPILERR_WORK_DIR` | `<DATA_DIR>/work` | Staging, incremental build cache, upload temp chunks, and `.opencode/` state |
 | `RECOMPILERR_JWT_SECRET` | Auto-generated | HS256 JWT signing key; auto-generated and persisted to `<DATA_DIR>/jwt.secret` when unset |
+| `RECOMPILERR_FORCE_AUTH` | `false` | Hard lock that keeps `api_auth_required = true` and rejects disabling authentication via Settings (`409 Conflict`). Recommended for shared or internet-reachable deployments |
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | Build execution mode: `auto` (build worker if `RECOMPILERR_WORKER_DIR` is set, else Docker if `/var/run/docker.sock` is mounted, else local subprocess), `worker`, `local`, or `docker`. Only `worker` isolates builds from the server, and it never falls back to another mode |
 | `RECOMPILERR_WORKER_DIR` | — (`/worker` in `docker-compose.yml`) | Folder shared with the build worker. The worker runs one build at a time, whatever the concurrency in Settings |
 | `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | The server stops a build when the disk of `/worker` has less free space than this (`0` = never) |

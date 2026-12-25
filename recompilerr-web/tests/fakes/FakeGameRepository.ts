@@ -21,6 +21,7 @@ export class FakeGameRepository implements GameRepository {
   /** Error of the next imports from the cloud. */
   importError: Error | null = null;
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
+  refreshProjectCalls: string[] = [];
   uploadRequests: UploadSessionInitRequest[] = [];
   private listeners = new Set<(event: ServerEvent) => void>();
   private uploads = new Map<string, UploadSession>();
@@ -118,6 +119,13 @@ export class FakeGameRepository implements GameRepository {
     const idx = this.games.findIndex((g) => g.id === id);
     if (idx < 0) throw new ApiError(404, 'Game not found');
     this.games[idx] = { ...this.games[idx], status: 'searching', phase_index: 1 };
+    return { ...this.games[idx] };
+  }
+
+  async refreshGameProjects(id: string): Promise<Game> {
+    this.refreshProjectCalls.push(id);
+    const idx = this.games.findIndex((g) => g.id === id);
+    if (idx < 0) throw new ApiError(404, 'Game not found');
     return { ...this.games[idx] };
   }
 

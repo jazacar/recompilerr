@@ -15,6 +15,7 @@ use crate::config::ServerConfig;
 use crate::util::app_logger;
 
 const REPO_DIR: &str = "repo";
+pub const REPOS_DIR: &str = "repos";
 pub const CACHE_DIR: &str = "cache";
 pub const TMP_DIR: &str = "tmp";
 /// Downloaded or decrypted copies of the ROM. Not in `tmp`, which a build may empty between targets.
@@ -62,7 +63,7 @@ pub fn prepare_job_in(root: &WorkRoot, game_id: &str) -> Result<(), String> {
     };
     for entry in read_dir(&dir)? {
         let name = entry.name.as_str();
-        let replaced = matches!(name, REPO_DIR | CACHE_DIR) && !is_dir(&entry);
+        let replaced = matches!(name, REPO_DIR | REPOS_DIR | CACHE_DIR) && !is_dir(&entry);
         if replaced || is_temporary(name) {
             remove_path(&entry.path)?;
         }
@@ -92,7 +93,7 @@ pub fn clean_game_in(root: &WorkRoot, game_id: &str) -> Result<(), String> {
     for entry in read_dir(&dir)? {
         let path = &entry.path;
         let result = match entry.name.as_str() {
-            REPO_DIR | CACHE_DIR if is_dir(&entry) => remove_game_data(&dir, path),
+            REPO_DIR | REPOS_DIR | CACHE_DIR if is_dir(&entry) => remove_game_data(&dir, path),
             _ if is_dir(&entry) && !is_temporary(&entry.name) => {
                 keep_only_caches(&dir, path)
             }

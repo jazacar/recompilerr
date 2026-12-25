@@ -68,7 +68,7 @@ pub async fn get_server_status(
     }))
 }
 
-async fn enrich_api_access_settings(state: &AppState, settings: &mut AppSettings) {
+pub async fn enrich_api_access_settings(state: &AppState, settings: &mut AppSettings) {
     settings.api_auth_forced_by_env = state.config.force_auth;
     if state.config.force_auth {
         settings.api_auth_required = true;

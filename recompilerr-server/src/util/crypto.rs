@@ -96,11 +96,12 @@ pub fn verify_jwt(token: &str, secret: &str) -> Result<JwtClaims, String> {
 pub const API_TOKEN_PREFIX: &str = "rcp_";
 
 /// Generates a high-entropy `rcp_`-prefixed API token, returning `(raw_token, display_prefix, sha256_hex)`.
+/// The display prefix reveals only `rcp_` plus the first 4 hex characters and never includes trailing secret bytes.
 pub fn generate_api_token() -> (String, String, String) {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     let raw = format!("{}{}", API_TOKEN_PREFIX, hex::encode(bytes));
-    let prefix = mask_secret(Some(&raw)).unwrap_or_else(|| "rcp_••••••••".to_string());
+    let prefix = format!("{}••••", &raw[..8]);
     let hash = hash_api_token(&raw);
     (raw, prefix, hash)
 }

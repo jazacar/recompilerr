@@ -1,6 +1,7 @@
 import type { AppSettings } from '../../../../data/model/AppSettings';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { copyToClipboard } from '../../../../util/copyToClipboard';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
 import { useToast } from '../../../components/useToast';
@@ -41,10 +42,10 @@ export function McpIntegrationCard({ settings }: { settings: AppSettings }) {
     : `curl -s "${origin}/api/v1/games"`;
 
   const copyText = async (value: string) => {
-    try {
-      await navigator.clipboard?.writeText(value);
+    const copied = await copyToClipboard(value);
+    if (copied) {
       showToast(t('main_settings_api_copied_snippet'), 'success');
-    } catch {
+    } else {
       showToast(t('main_settings_api_token_copy_failed'), 'warning');
     }
   };
