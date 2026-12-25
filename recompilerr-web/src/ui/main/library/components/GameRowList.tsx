@@ -13,7 +13,7 @@ export function GameRowList({
   game,
   consoleName,
   isAdmin,
-  cloudConnected = false,
+  canExportCloud = false,
   isExportingCloud = false,
   onOpen,
   onDownload,
@@ -25,7 +25,7 @@ export function GameRowList({
   game: Game;
   consoleName: string;
   isAdmin: boolean;
-  cloudConnected?: boolean;
+  canExportCloud?: boolean;
   isExportingCloud?: boolean;
   onOpen: (gameId: string) => void;
   onDownload: (game: Game) => void;
@@ -94,7 +94,7 @@ export function GameRowList({
           game={game}
           isAdmin={isAdmin}
           compact
-          cloudConnected={cloudConnected}
+          canExportCloud={canExportCloud}
           isExportingCloud={isExportingCloud}
           onOpen={onOpen}
           onDownload={onDownload}

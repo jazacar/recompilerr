@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
-use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
 use crate::engine::console::switch_adapter::SwitchAdapter;
+use crate::engine::storage::active_games::ActiveGames;
 
 struct FutureConsoleAdapter {
     id: ConsoleId,
@@ -88,12 +89,13 @@ impl ConsoleRegistry {
 
     pub async fn list_console_infos(
         &self,
-        game_repo: &dyn GameRepository,
+        active_games: &ActiveGames,
         settings_repo: &dyn SettingsRepository,
-    ) -> Vec<ConsoleInfo> {
+    ) -> Result<Vec<ConsoleInfo>, RepoError> {
+        let games = active_games.list(None, None, None, None).await?;
         let mut out = Vec::with_capacity(self.adapters.len());
         for adapter in &self.adapters {
-            let game_count = game_repo.count_by_console(adapter.id()).await.unwrap_or(0);
+            let game_count = games.iter().filter(|g| g.console_id == adapter.id()).count();
             let (aux_status, aux_file_summary) = match settings_repo
                 .get_console_aux(adapter.id())
                 .await
@@ -118,16 +120,16 @@ impl ConsoleRegistry {
                 game_count,
             });
         }
-        out
+        Ok(out)
     }
 
     pub async fn info_for(
         &self,
         id: ConsoleId,
-        game_repo: &dyn GameRepository,
+        active_games: &ActiveGames,
         settings_repo: &dyn SettingsRepository,
-    ) -> Option<ConsoleInfo> {
-        let infos = self.list_console_infos(game_repo, settings_repo).await;
-        infos.into_iter().find(|c| c.id == id)
+    ) -> Result<Option<ConsoleInfo>, RepoError> {
+        let infos = self.list_console_infos(active_games, settings_repo).await?;
+        Ok(infos.into_iter().find(|c| c.id == id))
     }
 }

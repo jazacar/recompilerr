@@ -28,7 +28,7 @@ pub async fn list_build_logs(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<BuildLogInfo>>, ApiError> {
-    require_game(&state, &id).await?;
+    state.active_games.require(&id).await?;
     Ok(Json(state.config.build_logs().list(&id)))
 }
 
@@ -51,7 +51,7 @@ pub async fn download_build_log(
     AdminUser(admin): AdminUser,
     Path((id, log_id)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
-    require_game(&state, &id).await?;
+    state.active_games.require(&id).await?;
     // Open every part now: a running build can move them
     let mut parts = Vec::new();
     for path in state.config.build_logs().files(&id, &log_id) {
@@ -77,11 +77,4 @@ pub async fn download_build_log(
         .header(CACHE_CONTROL, "no-store")
         .body(Body::from_stream(stream::iter(parts).flatten()))
         .map_err(|e| ApiError::Internal(format!("failed to build log response: {}", e)))
-}
-
-async fn require_game(state: &AppState, id: &str) -> Result<(), ApiError> {
-    match state.game_repo.find_by_id(id).await? {
-        Some(_) => Ok(()),
-        None => Err(ApiError::NotFound(format!("game '{}' not found", id))),
-    }
 }

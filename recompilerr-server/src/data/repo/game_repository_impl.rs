@@ -308,15 +308,6 @@ impl GameRepository for GameRepositoryImpl {
         }
     }
 
-    async fn count_by_console(&self, console: ConsoleId) -> Result<usize, RepoError> {
-        let row = sqlx::query("SELECT COUNT(*) as cnt FROM games WHERE console_id = ?")
-            .bind(console.as_str())
-            .fetch_one(&self.pool)
-            .await?;
-        let cnt: i64 = row.get("cnt");
-        Ok(cnt.max(0) as usize)
-    }
-
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
         app_logger::debug(
             "GameRepositoryImpl::upsert",

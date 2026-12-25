@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::{Row, SqlitePool};
+use tokio::sync::Mutex;
 
 use crate::data::model::app_settings::{AppSettings, DEFAULT_OPENCODE_MODEL};
 use crate::data::model::blackout_window::BlackoutWindow;
@@ -8,7 +9,7 @@ use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::repo_error::RepoError;
-use crate::data::repo::settings_repository::SettingsRepository;
+use crate::data::repo::settings_repository::{SettingsChange, SettingsRepository};
 use crate::util::app_logger;
 
 const KEY_APP_SETTINGS: &str = "app_settings";
@@ -20,11 +21,16 @@ const KEY_CLOUD_ZIP_PASSWORD: &str = "cloud_zip_password";
 
 pub struct SettingsRepositoryImpl {
     pool: SqlitePool,
+    /// Held while the settings are saved.
+    saving: Mutex<()>,
 }
 
 impl SettingsRepositoryImpl {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            saving: Mutex::new(()),
+        }
     }
 
     async fn get_raw(&self, key: &str) -> Result<Option<String>, RepoError> {
@@ -53,6 +59,63 @@ impl SettingsRepositoryImpl {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Needs `saving`.
+    async fn store(&self, settings: &AppSettings) -> Result<AppSettings, RepoError> {
+        app_logger::debug("SettingsRepositoryImpl::store", "persisting app settings");
+        let mut updated = settings.clone();
+        updated.refresh_masked_tokens();
+
+        let persisted = PersistedSettings {
+            opencode_connected: updated.opencode_connected,
+            opencode_model: if updated.opencode_model.trim().is_empty() {
+                DEFAULT_OPENCODE_MODEL.to_string()
+            } else {
+                updated.opencode_model.clone()
+            },
+            cpu_assigned: updated.cpu_assigned,
+            concurrency: updated.concurrency,
+            check_frequency: updated.check_frequency.clone(),
+            auto_recompile: updated.auto_recompile,
+            retention: updated.retention.clone(),
+            quiet_enabled: updated.quiet_enabled,
+            quiet_rules: updated.quiet_rules.clone(),
+            target_os: updated.target_os.clone(),
+            cloud: updated.cloud.clone(),
+        };
+        let json = serde_json::to_string(&persisted)
+            .map_err(|e| RepoError::Database(format!("serialize settings: {}", e)))?;
+        self.set_raw(KEY_APP_SETTINGS, &json).await?;
+
+        match &updated.opencode_token_raw {
+            Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_OPENCODE_TOKEN, tok).await?,
+            _ => self.delete_raw(KEY_OPENCODE_TOKEN).await?,
+        }
+        match &updated.github_token_raw {
+            Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_GITHUB_TOKEN, tok).await?,
+            _ => self.delete_raw(KEY_GITHUB_TOKEN).await?,
+        }
+        match &updated.cloud.client_secret_raw {
+            Some(sec) if !sec.trim().is_empty() => {
+                self.set_raw(KEY_CLOUD_CLIENT_SECRET, sec).await?
+            }
+            _ => self.delete_raw(KEY_CLOUD_CLIENT_SECRET).await?,
+        }
+        match &updated.cloud.refresh_token_raw {
+            Some(tok) if !tok.trim().is_empty() => {
+                self.set_raw(KEY_CLOUD_REFRESH_TOKEN, tok).await?
+            }
+            _ => self.delete_raw(KEY_CLOUD_REFRESH_TOKEN).await?,
+        }
+        match &updated.cloud.zip_password_raw {
+            Some(pw) if !pw.trim().is_empty() => {
+                self.set_raw(KEY_CLOUD_ZIP_PASSWORD, pw).await?
+            }
+            _ => self.delete_raw(KEY_CLOUD_ZIP_PASSWORD).await?,
+        }
+
+        Ok(updated)
     }
 }
 
@@ -120,59 +183,20 @@ impl SettingsRepository for SettingsRepositoryImpl {
     }
 
     async fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, RepoError> {
-        app_logger::debug("SettingsRepositoryImpl::save_settings", "persisting app settings");
-        let mut updated = settings.clone();
-        updated.refresh_masked_tokens();
+        let _saving = self.saving.lock().await;
+        self.store(settings).await
+    }
 
-        let persisted = PersistedSettings {
-            opencode_connected: updated.opencode_connected,
-            opencode_model: if updated.opencode_model.trim().is_empty() {
-                DEFAULT_OPENCODE_MODEL.to_string()
-            } else {
-                updated.opencode_model.clone()
-            },
-            cpu_assigned: updated.cpu_assigned,
-            concurrency: updated.concurrency,
-            check_frequency: updated.check_frequency.clone(),
-            auto_recompile: updated.auto_recompile,
-            retention: updated.retention.clone(),
-            quiet_enabled: updated.quiet_enabled,
-            quiet_rules: updated.quiet_rules.clone(),
-            target_os: updated.target_os.clone(),
-            cloud: updated.cloud.clone(),
-        };
-        let json = serde_json::to_string(&persisted)
-            .map_err(|e| RepoError::Database(format!("serialize settings: {}", e)))?;
-        self.set_raw(KEY_APP_SETTINGS, &json).await?;
-
-        match &updated.opencode_token_raw {
-            Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_OPENCODE_TOKEN, tok).await?,
-            _ => self.delete_raw(KEY_OPENCODE_TOKEN).await?,
+    async fn update_settings(
+        &self,
+        change: &mut SettingsChange<'_>,
+    ) -> Result<AppSettings, RepoError> {
+        let _saving = self.saving.lock().await;
+        let mut settings = self.get_settings().await?;
+        if !change(&mut settings) {
+            return self.get_settings().await;
         }
-        match &updated.github_token_raw {
-            Some(tok) if !tok.trim().is_empty() => self.set_raw(KEY_GITHUB_TOKEN, tok).await?,
-            _ => self.delete_raw(KEY_GITHUB_TOKEN).await?,
-        }
-        match &updated.cloud.client_secret_raw {
-            Some(sec) if !sec.trim().is_empty() => {
-                self.set_raw(KEY_CLOUD_CLIENT_SECRET, sec).await?
-            }
-            _ => self.delete_raw(KEY_CLOUD_CLIENT_SECRET).await?,
-        }
-        match &updated.cloud.refresh_token_raw {
-            Some(tok) if !tok.trim().is_empty() => {
-                self.set_raw(KEY_CLOUD_REFRESH_TOKEN, tok).await?
-            }
-            _ => self.delete_raw(KEY_CLOUD_REFRESH_TOKEN).await?,
-        }
-        match &updated.cloud.zip_password_raw {
-            Some(pw) if !pw.trim().is_empty() => {
-                self.set_raw(KEY_CLOUD_ZIP_PASSWORD, pw).await?
-            }
-            _ => self.delete_raw(KEY_CLOUD_ZIP_PASSWORD).await?,
-        }
-
-        Ok(updated)
+        self.store(&settings).await
     }
 
     async fn get_console_aux(

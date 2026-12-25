@@ -161,11 +161,14 @@ pub async fn setup(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let mut settings = state.settings_repo.get_settings().await?;
-        settings.opencode_token_raw = Some(tok.to_string());
-        settings.opencode_connected = true;
-        settings.refresh_masked_tokens();
-        state.settings_repo.save_settings(&settings).await?;
+        state
+            .settings_repo
+            .update_settings(&mut |settings| {
+                settings.opencode_token_raw = Some(tok.to_string());
+                settings.opencode_connected = true;
+                true
+            })
+            .await?;
     }
 
     let token = sign_jwt(&created, &state.config.jwt_secret, true)

@@ -320,6 +320,8 @@ impl Harness {
         let tmp = TempDir::new().unwrap();
         let games = Arc::new(FakeGameRepository::new());
         let mut settings = AppSettings::default();
+        let drive = Arc::new(FakeCloudStorageProvider::new());
+        drive.seed_file("rom", "rom.zip", "", b"rom".to_vec());
         if cloud {
             settings.cloud = CloudConfig {
                 storage_backend: StorageBackendMode::Cloud,
@@ -340,7 +342,7 @@ impl Harness {
             Arc::new(FakeSettingsRepository::new(settings)),
             Arc::new(ConsoleRegistry::new_default()),
             Arc::new(CloudStorageRegistry::with_providers(vec![
-                Arc::new(FakeCloudStorageProvider::new()) as Arc<dyn CloudStorageProvider>,
+                Arc::clone(&drive) as Arc<dyn CloudStorageProvider>,
             ])),
             Arc::new(FakeAiProvider::found()),
             Arc::new(MessyRunner {
@@ -350,6 +352,9 @@ impl Harness {
             }),
         );
         let mut game = sample_game();
+        if cloud {
+            game.rom_path = Some("cloud://google_drive/rom".to_string());
+        }
         change(&mut game);
         games.upsert(&game).await.unwrap();
         Self { tmp, state, games }

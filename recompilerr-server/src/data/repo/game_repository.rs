@@ -10,6 +10,7 @@ use crate::data::repo::repo_error::RepoError;
 /// Changes the fields that its owner may change, and returns false to save nothing.
 pub type GameChange<'a> = dyn FnMut(&mut Game) -> bool + Send + 'a;
 
+/// Stores the games of every storage mode. `ActiveGames` has only those of the active one.
 #[async_trait]
 pub trait GameRepository: Send + Sync {
     async fn list(
@@ -20,7 +21,6 @@ pub trait GameRepository: Send + Sync {
         sort: Option<&str>,
     ) -> Result<Vec<Game>, RepoError>;
     async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError>;
-    async fn count_by_console(&self, console: ConsoleId) -> Result<usize, RepoError>;
     /// Stores a whole game. Only for new ones: use `update` to change a game, or this would undo
     /// what others changed since it was read, or bring it back after its deletion.
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError>;

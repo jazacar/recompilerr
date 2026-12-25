@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::repo::repo_error::RepoError;
-use recompilerr_server::data::repo::settings_repository::SettingsRepository;
+use recompilerr_server::data::repo::settings_repository::{SettingsChange, SettingsRepository};
 use tokio::sync::Semaphore;
 
 /// A read that already has its settings, but does not return them until it is released.
@@ -65,6 +65,20 @@ impl SettingsRepository for FakeSettingsRepository {
         s.refresh_masked_tokens();
         *self.settings.lock().unwrap() = s.clone();
         Ok(s)
+    }
+
+    async fn update_settings(
+        &self,
+        change: &mut SettingsChange<'_>,
+    ) -> Result<AppSettings, RepoError> {
+        let mut stored = self.settings.lock().unwrap();
+        let mut settings = stored.clone();
+        settings.refresh_masked_tokens();
+        if change(&mut settings) {
+            settings.refresh_masked_tokens();
+            *stored = settings;
+        }
+        Ok(stored.clone())
     }
 
     async fn get_console_aux(

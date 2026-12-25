@@ -57,11 +57,11 @@ pub fn inspect_zip_archive(
         } else {
             encrypted = true;
             let pw = password.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-                "The .zip file is password-protected. Configure the ZIP password in Settings → Cloud & Drive."
+                "The .zip file is password-protected. Configure the ZIP password in Settings → Storage."
                     .to_string()
             })?;
             let mut entry = archive.by_index_decrypt(i, pw.as_bytes()).map_err(|_| {
-                "Incorrect ZIP password for the encrypted file. Check the password in Settings → Cloud & Drive."
+                "Incorrect ZIP password for the encrypted file. Check the password in Settings → Storage."
                     .to_string()
             })?;
             let name = entry_name(&entry)?;
@@ -120,7 +120,7 @@ pub fn encrypt_zip_aes256_streaming(
     let dst_pw = dst_password.trim();
     if dst_pw.is_empty() {
         return Err(
-            "You must set a ZIP password in Settings → Cloud & Drive before uploading files to the cloud."
+            "You must set a ZIP password in Settings → Storage before uploading files to the cloud."
                 .to_string(),
         );
     }

@@ -7,7 +7,7 @@ export function GameCardActionButton({
   game,
   isAdmin,
   compact = false,
-  cloudConnected = false,
+  canExportCloud = false,
   isExportingCloud = false,
   onOpen,
   onDownload,
@@ -17,7 +17,7 @@ export function GameCardActionButton({
   game: Game;
   isAdmin: boolean;
   compact?: boolean;
-  cloudConnected?: boolean;
+  canExportCloud?: boolean;
   isExportingCloud?: boolean;
   onOpen: (gameId: string) => void;
   onDownload: (game: Game) => void;
@@ -36,7 +36,7 @@ export function GameCardActionButton({
         : 'windows';
 
   if (game.has_build) {
-    if (cloudConnected && onExportCloud) {
+    if (canExportCloud && onExportCloud) {
       return (
         <div className="od-row" style={{ '--od-gap': '6px', width: compact ? 'auto' : '100%' } as React.CSSProperties}>
           <div className="od-fill">

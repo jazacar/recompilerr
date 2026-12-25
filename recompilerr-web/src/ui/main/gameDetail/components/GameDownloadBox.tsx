@@ -26,7 +26,7 @@ function pickDefaultReadyOs(game: Game): (typeof BUILDABLE_OS)[number] {
 export function GameDownloadBox({
   game,
   isAdmin,
-  cloudConnected,
+  canExportCloud,
   isExportingCloud,
   isRequestingBuild,
   enabledOs,
@@ -38,7 +38,7 @@ export function GameDownloadBox({
 }: {
   game: Game;
   isAdmin: boolean;
-  cloudConnected: boolean;
+  canExportCloud: boolean;
   isExportingCloud: boolean;
   isRequestingBuild: boolean;
   enabledOs?: TargetOsConfig;
@@ -147,7 +147,7 @@ export function GameDownloadBox({
           </AppButton>
         )}
 
-        {cloudConnected && !isMissing ? (
+        {canExportCloud && !isMissing ? (
           <AppButton
             variant="secondary"
             size="lg"

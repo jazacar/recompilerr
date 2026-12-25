@@ -12,11 +12,12 @@ use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use crate::data::model::server_status::ServerStatus;
-use crate::data::model::user_role::UserRole;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_provider::AiConnectionTest;
+use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateSettingsRequest {
@@ -56,9 +57,13 @@ pub struct TestOpenCodeRequest {
 pub async fn get_server_status(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
-) -> Json<ServerStatus> {
-    let status = state.scheduler.server_status().await;
-    Json(if user.role == UserRole::Admin { status } else { status.redact_for_user() })
+) -> Result<Json<ServerStatus>, ApiError> {
+    let status = state.scheduler.server_status().await?;
+    Ok(Json(if user.role == UserRole::Admin {
+        status
+    } else {
+        status.redact_for_user()
+    }))
 }
 
 #[utoipa::path(
@@ -83,14 +88,29 @@ pub async fn get_settings(
     path = "/api/v1/settings",
     tag = "Settings",
     request_body = UpdateSettingsRequest,
-    responses((status = 200, description = "Updated server settings", body = AppSettings))
+    responses(
+        (status = 200, description = "Updated server settings", body = AppSettings),
+        (status = 400, description = "Invalid value, or cloud storage without a connected provider and a ZIP password"),
+        (status = 409, description = "The storage mode cannot change while builds, uploads, searches, imports or exports are in progress")
+    )
 )]
 pub async fn update_settings(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
     Json(req): Json<UpdateSettingsRequest>,
 ) -> Result<Json<AppSettings>, ApiError> {
-    let mut settings = state.settings_repo.get_settings().await?;
+    let saved = state
+        .storage_switch
+        .update_settings(|settings| apply_update(settings, req, &state.cloud_registry))
+        .await?;
+    Ok(Json(saved))
+}
+
+fn apply_update(
+    settings: &mut AppSettings,
+    req: UpdateSettingsRequest,
+    cloud_registry: &CloudStorageRegistry,
+) -> Result<(), ApiError> {
     let cpu_total = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
         .unwrap_or(4);
@@ -172,7 +192,7 @@ pub async fn update_settings(
     }
 
     if let Some(provider_id) = req.cloud_active_provider {
-        if let Some(prov) = state.cloud_registry.get(provider_id) {
+        if let Some(prov) = cloud_registry.get(provider_id) {
             if !prov.enabled() {
                 return Err(ApiError::BadRequest(format!(
                     "{} is not enabled yet",
@@ -225,13 +245,13 @@ pub async fn update_settings(
         if mode == StorageBackendMode::Cloud {
             if !settings.cloud.connected {
                 return Err(ApiError::BadRequest(
-                    "Connect Google Drive before enabling it as primary storage."
+                    "Connect a cloud provider before enabling cloud storage."
                         .to_string(),
                 ));
             }
             if !settings.cloud.zip_password_set {
                 return Err(ApiError::BadRequest(
-                    "Set the ZIP password (AES-256) before enabling the cloud as primary storage."
+                    "Set the ZIP password (AES-256) before enabling cloud storage."
                         .to_string(),
                 ));
             }
@@ -239,12 +259,7 @@ pub async fn update_settings(
         settings.cloud.storage_backend = mode;
     }
 
-    settings.refresh_masked_tokens();
-    let saved = state.settings_repo.save_settings(&settings).await?;
-    state.scheduler.notify_settings_changed();
-    state.scheduler.broadcast_server_status().await;
-
-    Ok(Json(saved))
+    Ok(())
 }
 
 #[utoipa::path(
@@ -310,7 +325,7 @@ pub async fn test_opencode(
     AdminUser(_admin): AdminUser,
     Json(req): Json<TestOpenCodeRequest>,
 ) -> Result<Json<AiConnectionTest>, ApiError> {
-    let mut settings = state.settings_repo.get_settings().await?;
+    let settings = state.settings_repo.get_settings().await?;
     let provided_token = req
         .token
         .as_deref()
@@ -345,15 +360,19 @@ pub async fn test_opencode(
         .await;
 
     if result.ok {
-        if let Some(tok) = provided_token {
-            settings.opencode_token_raw = Some(tok);
-        }
-        if let Some(model) = provided_model {
-            settings.opencode_model = model;
-        }
-        settings.opencode_connected = true;
-        settings.refresh_masked_tokens();
-        let _ = state.settings_repo.save_settings(&settings).await;
+        let _ = state
+            .settings_repo
+            .update_settings(&mut |settings| {
+                if provided_token.is_some() {
+                    settings.opencode_token_raw = provided_token.clone();
+                }
+                if let Some(model) = &provided_model {
+                    settings.opencode_model = model.clone();
+                }
+                settings.opencode_connected = true;
+                true
+            })
+            .await;
     }
 
     Ok(Json(result))

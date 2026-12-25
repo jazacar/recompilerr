@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -18,12 +19,13 @@ use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::sse_event::SseEvent;
-use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::upload_session::UploadSession;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::format_cloud_uri;
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::engine::storage::cloud_folder::CloudFolder;
+use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 use crate::util::file_storage::sha256_file;
 use crate::util::zip_crypto::encrypt_zip_aes256_streaming;
@@ -86,6 +88,9 @@ pub async fn create_upload(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to create temp upload file: {}", e)))?;
 
+    // Until the session is stored, or the storage mode could change without seeing it
+    let _entry = state.storage_gate.enter().await;
+    let storage_scope = state.active_games.scope().await?;
     let session = UploadSession {
         id: id.clone(),
         file_name,
@@ -102,6 +107,8 @@ pub async fn create_upload(
         auto_recompile: req.auto_recompile,
         temp_path: temp_path.to_string_lossy().to_string(),
         created_at: Utc::now().to_rfc3339(),
+        storage_scope,
+        last_activity: Instant::now(),
     };
 
     state
@@ -144,10 +151,11 @@ pub async fn upload_chunk(
     }
 
     let (temp_path, current_uploaded) = {
-        let sessions = state.upload_sessions.read().await;
+        let mut sessions = state.upload_sessions.write().await;
         let session = sessions
-            .get(&id)
+            .get_mut(&id)
             .ok_or_else(|| ApiError::NotFound(format!("upload session '{}' not found", id)))?;
+        session.last_activity = Instant::now();
         (PathBuf::from(&session.temp_path), session.uploaded_bytes)
     };
 
@@ -192,6 +200,7 @@ pub async fn upload_chunk(
             .get_mut(&id)
             .ok_or_else(|| ApiError::NotFound(format!("upload session '{}' not found", id)))?;
         session.uploaded_bytes = session.uploaded_bytes.max(new_end);
+        session.last_activity = Instant::now();
         session.clone()
     };
 
@@ -203,7 +212,10 @@ pub async fn upload_chunk(
     path = "/api/v1/uploads/{id}/complete",
     tag = "Uploads",
     params(("id" = String, Path, description = "Upload session ID")),
-    responses((status = 201, description = "Upload completed and game created", body = Game))
+    responses(
+        (status = 201, description = "Upload completed and game created", body = Game),
+        (status = 409, description = "The storage mode changed since the upload started")
+    )
 )]
 pub async fn complete_upload(
     State(state): State<AppState>,
@@ -236,7 +248,17 @@ pub async fn complete_upload(
         .get(session.console_id)
         .ok_or_else(|| ApiError::Internal("console adapter missing".to_string()))?;
 
-    let mut settings = state.settings_repo.get_settings().await?;
+    let entry = state.storage_gate.enter().await;
+    let settings = state.settings_repo.get_settings().await?;
+    if session.storage_scope != StorageScope::active(&settings.cloud) {
+        return Err(ApiError::Conflict(
+            "The storage mode changed since this upload started. Change it back to complete the \
+             upload, or cancel it and upload the file again."
+                .to_string(),
+        ));
+    }
+    let _work = entry.start_work(); // the mode cannot change until the game is stored
+    drop(entry);
     let zip_pw = settings
         .cloud
         .zip_password_raw
@@ -256,6 +278,7 @@ pub async fn complete_upload(
         .or(inspection.inferred_title)
         .unwrap_or_else(|| session.file_name.clone());
 
+    // IDs are unique among the games of every storage mode
     let base_slug = Game::slugify(&title);
     let game_id = if state.game_repo.find_by_id(&base_slug).await?.is_none() {
         base_slug
@@ -278,14 +301,13 @@ pub async fn complete_upload(
     let rom_sha256 = sha256_file(&temp_path).unwrap_or_else(|_| "verified".to_string());
 
     let (stored_rom_path, storage_log) =
-        if settings.cloud.storage_backend == StorageBackendMode::Cloud && settings.cloud.connected {
+        if let Some(provider_id) = session.storage_scope.cloud_provider() {
             let pw = zip_pw.clone().ok_or_else(|| {
                 ApiError::BadRequest(
-                    "Primary storage is set to Cloud, but the ZIP password (AES-256) is missing in Settings → Cloud & Drive."
+                    "Cloud storage is active, but the ZIP password (AES-256) is missing in Settings → Storage."
                         .to_string(),
                 )
             })?;
-            let provider_id = settings.cloud.active_provider;
             let provider = state
                 .cloud_registry
                 .get(provider_id)
@@ -310,26 +332,25 @@ pub async fn complete_upload(
                 return Err(ApiError::BadRequest(err));
             }
 
-            let roms_folder_id = match settings.cloud.roms_folder_id.clone() {
-                Some(fid) if !fid.is_empty() => fid,
-                _ => {
-                    let fid = provider
-                        .ensure_folder_path(&creds, &settings.cloud.roms_folder_name)
-                        .await
-                        .map_err(ApiError::BadRequest)?;
-                    settings.cloud.roms_folder_id = Some(fid.clone());
-                    let _ = state.settings_repo.save_settings(&settings).await;
-                    fid
-                }
-            };
-
             let cloud_name = format!("{}_{}", game_id, safe_name);
-            let uploaded = provider
-                .upload_file_streaming(&creds, &enc_tmp, &cloud_name, &roms_folder_id)
-                .await;
+            let uploaded = async {
+                let folder_id = CloudFolder::Roms
+                    .ensure(
+                        provider.as_ref(),
+                        &creds,
+                        &settings.cloud,
+                        state.settings_repo.as_ref(),
+                    )
+                    .await?;
+                provider
+                    .upload_file_streaming(&creds, &enc_tmp, &cloud_name, &folder_id)
+                    .await
+            }
+            .await;
             let _ = std::fs::remove_file(&enc_tmp);
-            let _ = std::fs::remove_file(&temp_path);
+            // If it failed, the received file stays, so that the client can complete the upload again
             let uploaded = uploaded.map_err(ApiError::BadRequest)?;
+            let _ = std::fs::remove_file(&temp_path);
 
             (
                 format_cloud_uri(provider_id, &uploaded.file_id),

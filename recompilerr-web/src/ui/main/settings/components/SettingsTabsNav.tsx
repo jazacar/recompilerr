@@ -7,7 +7,7 @@ import type { IconName } from '../../../components/IconName';
 const ALL_TABS: { id: SettingsTabId; labelKey: string; icon: IconName; adminOnly: boolean }[] = [
   { id: 'account', labelKey: 'main_settings_tab_account', icon: 'user', adminOnly: false },
   { id: 'ai', labelKey: 'main_settings_tab_ai', icon: 'opencode', adminOnly: true },
-  { id: 'cloud', labelKey: 'main_settings_tab_cloud', icon: 'cloud', adminOnly: true },
+  { id: 'storage', labelKey: 'main_settings_tab_storage', icon: 'hardDrive', adminOnly: true },
   { id: 'perf', labelKey: 'main_settings_tab_perf', icon: 'sliders', adminOnly: true },
   { id: 'consoles', labelKey: 'main_settings_tab_consoles', icon: 'gamepad', adminOnly: true },
   { id: 'users', labelKey: 'main_settings_tab_users', icon: 'users', adminOnly: true },

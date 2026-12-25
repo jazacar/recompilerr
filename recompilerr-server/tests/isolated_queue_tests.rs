@@ -55,6 +55,9 @@ async fn jobs_stay_queued_until_the_runner_is_ready_and_run_one_by_one() {
     // Neither game has a project yet, and its search does not start before either
     assert_eq!((status("a").await, status("b").await), (GameStatus::Queued, GameStatus::Queued));
     assert!(runner.calls.lock().unwrap().is_empty());
+    // The storage mode cannot change meanwhile, also for the job that already left the queue
+    assert_eq!(state.scheduler.queue_len().await, 1);
+    assert_eq!(state.scheduler.pending_jobs().await, 2);
 
     runner.ready.add_permits(1);
     let calls = async |expected: &[&str]| {

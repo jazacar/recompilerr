@@ -21,11 +21,14 @@ use crate::data::model::sse_event::SseEvent;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::engine::storage::cloud_folder::CloudFolder;
+use crate::engine::storage::storage_gate::StorageWork;
+use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
-use crate::util::file_storage::sha256_file;
 use crate::util::zip_crypto::encrypt_zip_aes256_streaming;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -102,9 +105,12 @@ pub struct CloudExportBuildRequest {
 )]
 pub async fn list_cloud_providers(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AuthUser(user): AuthUser,
 ) -> Result<Json<CloudStatusResponse>, ApiError> {
-    let settings = state.settings_repo.get_settings().await?;
+    let mut settings = state.settings_repo.get_settings().await?;
+    if user.role != UserRole::Admin {
+        settings.cloud.account_email = None; // of the administrator who connected it
+    }
     let providers = state.cloud_registry.list_info(&settings.cloud);
     Ok(Json(CloudStatusResponse {
         storage_backend: settings.cloud.storage_backend,
@@ -131,7 +137,7 @@ pub async fn start_cloud_oauth(
     AdminUser(_admin): AdminUser,
     Json(req): Json<CloudOAuthStartRequest>,
 ) -> Result<Json<CloudOAuthStartResponse>, ApiError> {
-    let mut settings = state.settings_repo.get_settings().await?;
+    let settings = state.settings_repo.get_settings().await?;
     let provider_id = req.provider_id.unwrap_or(settings.cloud.active_provider);
     let provider = state
         .cloud_registry
@@ -145,20 +151,24 @@ pub async fn start_cloud_oauth(
         )));
     }
 
-    if let Some(cid) = req.client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        settings.cloud.client_id = Some(cid.to_string());
-    }
-    if let Some(sec) = req
-        .client_secret
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        settings.cloud.client_secret_raw = Some(sec.to_string());
-    }
-    settings.cloud.active_provider = provider_id;
-    settings.refresh_masked_tokens();
-    let saved = state.settings_repo.save_settings(&settings).await?;
+    let saved = state
+        .storage_switch
+        .update_settings(|settings| {
+            if let Some(cid) = req.client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                settings.cloud.client_id = Some(cid.to_string());
+            }
+            if let Some(sec) = req
+                .client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                settings.cloud.client_secret_raw = Some(sec.to_string());
+            }
+            settings.cloud.active_provider = provider_id;
+            Ok::<_, ApiError>(())
+        })
+        .await?;
 
     let client_id = saved
         .cloud
@@ -199,7 +209,7 @@ pub async fn exchange_cloud_oauth(
     AdminUser(_admin): AdminUser,
     Json(req): Json<CloudOAuthExchangeRequest>,
 ) -> Result<Json<AppSettings>, ApiError> {
-    let mut settings = state.settings_repo.get_settings().await?;
+    let settings = state.settings_repo.get_settings().await?;
     let provider_id = req.provider_id.unwrap_or(settings.cloud.active_provider);
     let provider = state
         .cloud_registry
@@ -236,45 +246,44 @@ pub async fn exchange_cloud_oauth(
         .or_else(|| settings.cloud.refresh_token_raw.clone())
         .ok_or_else(|| {
             ApiError::BadRequest(
-                "Google did not return a refresh_token. Revoke the previous access in your Google account or authorize again with prompt=consent."
+                "The cloud provider did not return a refresh token. Revoke the previous access of this app in your account, then authorize it again."
                     .to_string(),
             )
         })?;
 
-    settings.cloud.active_provider = provider_id;
-    settings.cloud.refresh_token_raw = Some(refresh_token);
+    let mut cloud = settings.cloud;
+    cloud.refresh_token_raw = Some(refresh_token);
 
-    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
+    let creds = CloudStorageRegistry::credentials_from_config(&cloud)
         .map_err(ApiError::BadRequest)?;
     let account = provider
         .test_connection(&creds)
         .await
         .map_err(ApiError::BadRequest)?;
 
-    // Ensure default Recompilerr folders exist inside Drive
-    if let Ok(roms_id) = provider
-        .ensure_folder_path(&creds, &settings.cloud.roms_folder_name)
-        .await
-    {
-        settings.cloud.roms_folder_id = Some(roms_id);
-    }
-    if let Ok(builds_id) = provider
-        .ensure_folder_path(&creds, &settings.cloud.builds_folder_name)
-        .await
-    {
-        settings.cloud.builds_folder_id = Some(builds_id);
-    }
-    if let Ok(exports_id) = provider
-        .ensure_folder_path(&creds, &settings.cloud.exports_folder_name)
-        .await
-    {
-        settings.cloud.exports_folder_id = Some(exports_id);
-    }
+    // Ensure default Recompilerr folders exist in the provider
+    let roms = provider.ensure_folder_path(&creds, &cloud.roms_folder_name).await;
+    let builds = provider.ensure_folder_path(&creds, &cloud.builds_folder_name).await;
+    let exports = provider.ensure_folder_path(&creds, &cloud.exports_folder_name).await;
 
-    settings.cloud.connected = true;
-    settings.cloud.account_email = Some(account.email.clone());
-    settings.refresh_masked_tokens();
-    let saved = state.settings_repo.save_settings(&settings).await?;
+    let saved = state
+        .storage_switch
+        .update_settings(|settings| {
+            // The IDs are of the folders with these names, unless they were renamed meanwhile
+            let id_if = |is_same: bool, id: Result<String, String>| id.ok().filter(|_| is_same);
+            let stored = &mut settings.cloud;
+            stored.roms_folder_id = id_if(stored.roms_folder_name == cloud.roms_folder_name, roms);
+            stored.builds_folder_id =
+                id_if(stored.builds_folder_name == cloud.builds_folder_name, builds);
+            stored.exports_folder_id =
+                id_if(stored.exports_folder_name == cloud.exports_folder_name, exports);
+            stored.active_provider = provider_id;
+            stored.refresh_token_raw = cloud.refresh_token_raw;
+            stored.connected = true;
+            stored.account_email = Some(account.email.clone());
+            Ok::<_, ApiError>(())
+        })
+        .await?;
 
     app_logger::info(
         "cloud_handler::exchange_cloud_oauth",
@@ -294,7 +303,7 @@ pub async fn test_cloud_connection(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
 ) -> Result<Json<CloudTestResponse>, ApiError> {
-    let mut settings = state.settings_repo.get_settings().await?;
+    let settings = state.settings_repo.get_settings().await?;
     let provider = state
         .cloud_registry
         .get(settings.cloud.active_provider)
@@ -316,9 +325,17 @@ pub async fn test_cloud_connection(
 
     match provider.test_connection(&creds).await {
         Ok(info) => {
-            settings.cloud.connected = true;
-            settings.cloud.account_email = Some(info.email.clone());
-            let _ = state.settings_repo.save_settings(&settings).await;
+            let _ = state
+                .storage_switch
+                .update_settings(|stored| {
+                    // Not if it was disconnected during the test
+                    if stored.cloud.refresh_token_raw == settings.cloud.refresh_token_raw {
+                        stored.cloud.connected = true;
+                        stored.cloud.account_email = Some(info.email.clone());
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await;
             Ok(Json(CloudTestResponse {
                 ok: true,
                 email: Some(info.email.clone()),
@@ -343,22 +360,28 @@ pub async fn test_cloud_connection(
     post,
     path = "/api/v1/cloud/disconnect",
     tag = "Cloud",
-    responses((status = 200, description = "Disconnected active cloud provider", body = AppSettings))
+    responses(
+        (status = 200, description = "Disconnected active cloud provider. The storage mode is now local; the games in the cloud stay there", body = AppSettings),
+        (status = 409, description = "Cloud storage is active and has work in progress")
+    )
 )]
 pub async fn disconnect_cloud(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
 ) -> Result<Json<AppSettings>, ApiError> {
-    let mut settings = state.settings_repo.get_settings().await?;
-    settings.cloud.connected = false;
-    settings.cloud.account_email = None;
-    settings.cloud.refresh_token_raw = None;
-    settings.cloud.roms_folder_id = None;
-    settings.cloud.builds_folder_id = None;
-    settings.cloud.exports_folder_id = None;
-    settings.cloud.storage_backend = StorageBackendMode::Local;
-    settings.refresh_masked_tokens();
-    let saved = state.settings_repo.save_settings(&settings).await?;
+    let saved = state
+        .storage_switch
+        .update_settings(|settings| {
+            settings.cloud.connected = false;
+            settings.cloud.account_email = None;
+            settings.cloud.refresh_token_raw = None;
+            settings.cloud.roms_folder_id = None;
+            settings.cloud.builds_folder_id = None;
+            settings.cloud.exports_folder_id = None;
+            settings.cloud.storage_backend = StorageBackendMode::Local;
+            Ok::<_, ApiError>(())
+        })
+        .await?;
 
     app_logger::info("cloud_handler::disconnect_cloud", "disconnected cloud provider");
     Ok(Json(saved))
@@ -369,7 +392,10 @@ pub async fn disconnect_cloud(
     path = "/api/v1/cloud/files",
     tag = "Cloud",
     params(CloudFilesQuery),
-    responses((status = 200, description = "Folders and .zip files in connected cloud storage", body = [CloudFileEntry]))
+    responses(
+        (status = 200, description = "Folders and .zip files in connected cloud storage", body = [CloudFileEntry]),
+        (status = 409, description = "Cloud storage is not the active storage mode")
+    )
 )]
 pub async fn list_cloud_files(
     State(state): State<AppState>,
@@ -377,9 +403,10 @@ pub async fn list_cloud_files(
     Query(query): Query<CloudFilesQuery>,
 ) -> Result<Json<Vec<CloudFileEntry>>, ApiError> {
     let settings = state.settings_repo.get_settings().await?;
+    let provider_id = require_cloud_mode(&settings)?;
     let provider = state
         .cloud_registry
-        .get(settings.cloud.active_provider)
+        .get(provider_id)
         .ok_or_else(|| ApiError::BadRequest("cloud provider is not available".to_string()))?;
 
     let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
@@ -398,7 +425,10 @@ pub async fn list_cloud_files(
     path = "/api/v1/cloud/import-rom",
     tag = "Cloud",
     request_body = CloudImportRomRequest,
-    responses((status = 201, description = "Imported ROM from cloud storage and created game", body = Game))
+    responses(
+        (status = 201, description = "Imported ROM from cloud storage and created game", body = Game),
+        (status = 409, description = "Cloud storage is not the active storage mode")
+    )
 )]
 pub async fn import_rom_from_cloud(
     State(state): State<AppState>,
@@ -423,8 +453,8 @@ pub async fn import_rom_from_cloud(
         ));
     }
 
-    let mut settings = state.settings_repo.get_settings().await?;
-    let provider_id = settings.cloud.active_provider;
+    let (settings, _work) = start_cloud_work(&state).await?;
+    let provider_id = require_cloud_mode(&settings)?;
     let provider = state
         .cloud_registry
         .get(provider_id)
@@ -442,7 +472,7 @@ pub async fn import_rom_from_cloud(
 
     if zip_pw.is_none() {
         return Err(ApiError::BadRequest(
-            "Set the ZIP password (AES-256) in Settings → Cloud & Drive before importing from the cloud."
+            "Set the ZIP password (AES-256) in Settings → Storage before importing from the cloud."
                 .to_string(),
         ));
     }
@@ -484,6 +514,7 @@ pub async fn import_rom_from_cloud(
         .or(inspection.inferred_title)
         .unwrap_or_else(|| file_name.clone());
 
+    // IDs are unique among the games of every storage mode
     let base_slug = Game::slugify(&title);
     let game_id = if state.game_repo.find_by_id(&base_slug).await?.is_none() {
         base_slug
@@ -502,70 +533,39 @@ pub async fn import_rom_from_cloud(
         })
         .collect();
 
-    let rom_sha256 = sha256_file(&temp_path).unwrap_or_else(|_| "verified".to_string());
-
-    let (stored_rom_path, storage_log) = if settings.cloud.storage_backend == StorageBackendMode::Cloud
-    {
-        let pw = zip_pw.as_deref().unwrap_or("");
-        let enc_tmp = temp_dir.join(format!("cloud_enc_{}.zip", Uuid::new_v4().simple()));
-        if let Err(err) = encrypt_zip_aes256_streaming(&temp_path, &enc_tmp, Some(pw), pw) {
-            let _ = std::fs::remove_file(&temp_path);
-            let _ = std::fs::remove_file(&enc_tmp);
-            return Err(ApiError::BadRequest(err));
-        }
+    let pw = zip_pw.as_deref().unwrap_or("");
+    let enc_tmp = temp_dir.join(format!("cloud_enc_{}.zip", Uuid::new_v4().simple()));
+    if let Err(err) = encrypt_zip_aes256_streaming(&temp_path, &enc_tmp, Some(pw), pw) {
         let _ = std::fs::remove_file(&temp_path);
+        let _ = std::fs::remove_file(&enc_tmp);
+        return Err(ApiError::BadRequest(err));
+    }
+    let _ = std::fs::remove_file(&temp_path);
 
-        let folder_id = match settings.cloud.roms_folder_id.clone() {
-            Some(fid) if !fid.is_empty() => fid,
-            _ => {
-                let fid = provider
-                    .ensure_folder_path(&creds, &settings.cloud.roms_folder_name)
-                    .await
-                    .map_err(ApiError::BadRequest)?;
-                settings.cloud.roms_folder_id = Some(fid.clone());
-                let _ = state.settings_repo.save_settings(&settings).await;
-                fid
-            }
-        };
-
-        let cloud_file_name = format!("{}_{}", game_id, safe_name);
-        let uploaded = match provider
+    let cloud_file_name = format!("{}_{}", game_id, safe_name);
+    let uploaded = async {
+        let folder_id = CloudFolder::Roms
+            .ensure(
+                provider.as_ref(),
+                &creds,
+                &settings.cloud,
+                state.settings_repo.as_ref(),
+            )
+            .await?;
+        provider
             .upload_file_streaming(&creds, &enc_tmp, &cloud_file_name, &folder_id)
             .await
-        {
-            Ok(u) => u,
-            Err(e) => {
-                let _ = std::fs::remove_file(&enc_tmp);
-                return Err(ApiError::BadRequest(e));
-            }
-        };
-        let _ = std::fs::remove_file(&enc_tmp);
+    }
+    .await;
+    let _ = std::fs::remove_file(&enc_tmp);
+    let uploaded = uploaded.map_err(ApiError::BadRequest)?;
 
-        let uri = format_cloud_uri(provider_id, &uploaded.file_id);
-        let msg = format!(
-            "[Cloud] AES-256 encrypted ROM stored in {} ({}) — 0 bytes kept on local disk.",
-            provider.name(),
-            settings.cloud.roms_folder_name
-        );
-        (uri, msg)
-    } else {
-        let console_roms_dir = state.config.roms_dir.join(req.console_id.as_str());
-        std::fs::create_dir_all(&console_roms_dir)
-            .map_err(|e| ApiError::Internal(format!("failed to create roms dir: {}", e)))?;
-        let final_rom_path = console_roms_dir.join(format!("{}_{}", game_id, safe_name));
-        if std::fs::rename(&temp_path, &final_rom_path).is_err() {
-            std::fs::copy(&temp_path, &final_rom_path)
-                .map_err(|e| ApiError::Internal(format!("failed moving imported ROM: {}", e)))?;
-            let _ = std::fs::remove_file(&temp_path);
-        }
-        let msg = format!(
-            "[Cloud] Imported from {} and copied to local storage ({} bytes, SHA-256 {}...).",
-            provider.name(),
-            downloaded_bytes,
-            &rom_sha256[..12.min(rom_sha256.len())]
-        );
-        (final_rom_path.to_string_lossy().to_string(), msg)
-    };
+    let stored_rom_path = format_cloud_uri(provider_id, &uploaded.file_id);
+    let storage_log = format!(
+        "[Cloud] AES-256 encrypted ROM stored in {} ({}) — 0 bytes kept on local disk.",
+        provider.name(),
+        settings.cloud.roms_folder_name
+    );
 
     let now = Utc::now().to_rfc3339();
     let game = Game {
@@ -644,7 +644,11 @@ pub async fn import_rom_from_cloud(
     tag = "Cloud",
     params(("id" = String, Path, description = "Game ID")),
     request_body(content = Option<CloudExportBuildRequest>, description = "Optional OS or artifact_id"),
-    responses((status = 200, description = "Build exported to cloud storage as AES-256 password-protected .zip", body = CloudExportResult))
+    responses(
+        (status = 200, description = "Build exported to cloud storage as AES-256 password-protected .zip", body = CloudExportResult),
+        (status = 404, description = "Game or build not found"),
+        (status = 409, description = "Cloud storage is not the active storage mode")
+    )
 )]
 pub async fn export_build_to_cloud(
     State(state): State<AppState>,
@@ -659,6 +663,9 @@ pub async fn export_build_to_cloud(
             .map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {}", e)))?
     };
 
+    let (settings, _work) = start_cloud_work(&state).await?;
+    let provider_id = require_cloud_mode(&settings)?;
+    state.active_games.require(&id).await?;
     let artifact = if let Some(art_id) = req
         .artifact_id
         .as_deref()
@@ -695,10 +702,9 @@ pub async fn export_build_to_cloud(
             })?
     };
 
-    let mut settings = state.settings_repo.get_settings().await?;
     if !settings.cloud.connected {
         return Err(ApiError::BadRequest(
-            "Google Drive is not connected. Ask the administrator to connect it in Settings → Cloud & Drive."
+            "The cloud provider is not connected. Ask the administrator to connect it in Settings → Storage."
                 .to_string(),
         ));
     }
@@ -711,12 +717,11 @@ pub async fn export_build_to_cloud(
         .map(String::from)
         .ok_or_else(|| {
             ApiError::BadRequest(
-                "No ZIP password is configured in Settings → Cloud & Drive. It is required to upload encrypted builds to the cloud."
+                "No ZIP password is configured in Settings → Storage. It is required to upload encrypted builds to the cloud."
                     .to_string(),
             )
         })?;
 
-    let provider_id = settings.cloud.active_provider;
     let provider = state
         .cloud_registry
         .get(provider_id)
@@ -724,18 +729,15 @@ pub async fn export_build_to_cloud(
     let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
         .map_err(ApiError::BadRequest)?;
 
-    let exports_folder_id = match settings.cloud.exports_folder_id.clone() {
-        Some(fid) if !fid.is_empty() => fid,
-        _ => {
-            let fid = provider
-                .ensure_folder_path(&creds, &settings.cloud.exports_folder_name)
-                .await
-                .map_err(ApiError::BadRequest)?;
-            settings.cloud.exports_folder_id = Some(fid.clone());
-            let _ = state.settings_repo.save_settings(&settings).await;
-            fid
-        }
-    };
+    let exports_folder_id = CloudFolder::Exports
+        .ensure(
+            provider.as_ref(),
+            &creds,
+            &settings.cloud,
+            state.settings_repo.as_ref(),
+        )
+        .await
+        .map_err(ApiError::BadRequest)?;
 
     // If artifact already lives in the same cloud provider (already AES-256 encrypted!), copy server-side!
     let uploaded = if let Some((art_provider, art_file_id)) = parse_cloud_uri(&artifact.file_path) {
@@ -798,4 +800,23 @@ pub async fn export_build_to_cloud(
         size_bytes: uploaded.size_bytes.max(artifact.size_bytes),
         encrypted_aes256: true,
     }))
+}
+
+/// The active provider, if the server works in cloud mode.
+fn require_cloud_mode(settings: &AppSettings) -> Result<CloudProviderId, ApiError> {
+    StorageScope::active(&settings.cloud)
+        .cloud_provider()
+        .ok_or_else(|| {
+            ApiError::Conflict(
+                "Cloud storage is not active. An administrator can activate it in Settings → Storage."
+                    .to_string(),
+            )
+        })
+}
+
+/// Settings for an operation with the cloud. Their storage mode cannot change until it ends.
+async fn start_cloud_work(state: &AppState) -> Result<(AppSettings, StorageWork), ApiError> {
+    let entry = state.storage_gate.enter().await;
+    let settings = state.settings_repo.get_settings().await?;
+    Ok((settings, entry.start_work()))
 }

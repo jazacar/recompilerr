@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CreateUserRequest } from '../../../data/model/CreateUserRequest';
 import type { QuietRule } from '../../../data/model/QuietRule';
+import type { StorageBackendMode } from '../../../data/model/StorageBackendMode';
 import type { UpdateSettingsRequest } from '../../../data/model/UpdateSettingsRequest';
 import type { User } from '../../../data/model/User';
 import { useAppContainer } from '../../../di/useAppContainer';
@@ -14,7 +15,7 @@ const TAG = 'useSettingsViewModel';
 
 export function useSettingsViewModel(isAdmin: boolean) {
   const { authRepository, gameRepository, settingsRepository, userRepository } = useAppContainer();
-  const { refreshServerStatus } = useSession();
+  const { state: sessionState, refreshServerStatus } = useSession();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -36,6 +37,8 @@ export function useSettingsViewModel(isAdmin: boolean) {
     cloudTestLoading: false,
     cloudTestResult: null,
     cloudAuthLoading: false,
+    storageSwitchLoading: false,
+    storageSwitchError: null,
     uploadingKeysConsoleId: null,
     newUserModalOpen: false,
     isCreatingUser: false,
@@ -319,6 +322,45 @@ export function useSettingsViewModel(isAdmin: boolean) {
     }
   }, [refreshServerStatus, settingsRepository, showToast, t]);
 
+  const switchStorageMode = useCallback(
+    async (mode: StorageBackendMode) => {
+      AppLogger.debug(TAG, `switchStorageMode - mode=${mode}`);
+      setState((prev) => ({ ...prev, storageSwitchLoading: true, storageSwitchError: null }));
+      try {
+        const updated = await settingsRepository.updateSettings({ cloud_storage_backend: mode });
+        setState((prev) => ({ ...prev, storageSwitchLoading: false, settings: updated }));
+        await refreshServerStatus();
+        showToast(t(`main_settings_storage_toast_${mode}`), 'success');
+      } catch (err) {
+        AppLogger.error(TAG, 'switchStorageMode - failed', err);
+        setState((prev) => ({
+          ...prev,
+          storageSwitchLoading: false,
+          storageSwitchError: err instanceof Error ? err.message : t('common_unknown_error'),
+        }));
+      }
+    },
+    [refreshServerStatus, settingsRepository, showToast, t],
+  );
+
+  const dismissStorageSwitchError = useCallback(() => {
+    setState((prev) => ({ ...prev, storageSwitchError: null }));
+  }, []);
+
+  // Another administrator can change the storage while this screen is open
+  const storageBackend = sessionState.serverStatus?.storage_backend;
+  const cloudConnected = sessionState.serverStatus?.cloud_connected;
+  const loadedCloudRef = useRef(state.settings?.cloud);
+  loadedCloudRef.current = state.settings?.cloud;
+  useEffect(() => {
+    const loaded = loadedCloudRef.current;
+    if (!loaded || !storageBackend) return;
+    if (loaded.storage_backend === storageBackend && loaded.connected === cloudConnected) return;
+    void Promise.all([settingsRepository.getSettings(), settingsRepository.getCloudStatus()])
+      .then(([settings, cloudStatus]) => setState((prev) => ({ ...prev, settings, cloudStatus })))
+      .catch((err) => AppLogger.warn(TAG, `storage change - reload failed: ${String(err)}`));
+  }, [cloudConnected, settingsRepository, storageBackend]);
+
   const updateQuietRules = useCallback(
     (rules: QuietRule[]) => {
       setState((prev) =>
@@ -457,6 +499,8 @@ export function useSettingsViewModel(isAdmin: boolean) {
     exchangeCloudOAuth,
     testCloudConnection,
     disconnectCloud,
+    switchStorageMode,
+    dismissStorageSwitchError,
     updateQuietRules,
     uploadConsoleKeys,
     openNewUserModal,

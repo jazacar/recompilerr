@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Game } from '../../../data/model/Game';
 import type { GameStatus } from '../../../data/model/GameStatus';
 import type { LibraryFilter } from '../../../data/model/LibraryFilter';
@@ -8,6 +8,7 @@ import { useAppContainer } from '../../../di/useAppContainer';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { useSession } from '../../app/useSession';
+import { useStorageMode } from '../../app/useStorageMode';
 import { useUpload } from '../../app/useUpload';
 import { useToast } from '../../components/useToast';
 import type { LibraryState } from './LibraryState';
@@ -29,6 +30,7 @@ const STATUS_ORDER: Record<GameStatus, number> = {
 export function useLibraryViewModel() {
   const { gameRepository } = useAppContainer();
   const { subscribeEvents } = useSession();
+  const { scope: storageScope } = useStorageMode();
   const { subscribeUploadCompleted } = useUpload();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -48,7 +50,10 @@ export function useLibraryViewModel() {
     exportingCloudGameId: null,
   });
 
+  const lastLoadRef = useRef(0);
+
   const loadData = useCallback(async () => {
+    const load = ++lastLoadRef.current;
     AppLogger.debug(TAG, 'loadData - fetching consoles and games');
     setState((prev) => ({ ...prev, isLoading: true, errorMessage: null }));
     try {
@@ -56,6 +61,7 @@ export function useLibraryViewModel() {
         gameRepository.listConsoles(),
         gameRepository.listGames(),
       ]);
+      if (load !== lastLoadRef.current) return;
       setState((prev) => {
         const hasSelected = consoles.some((c) => c.id === prev.selectedConsole);
         const defaultConsole = hasSelected
@@ -70,6 +76,7 @@ export function useLibraryViewModel() {
         };
       });
     } catch (err) {
+      if (load !== lastLoadRef.current) return;
       AppLogger.error(TAG, 'loadData - failed', err);
       setState((prev) => ({
         ...prev,
@@ -79,9 +86,11 @@ export function useLibraryViewModel() {
     }
   }, [gameRepository, t]);
 
+  // The server shows the games of one storage at a time
   useEffect(() => {
+    setState((prev) => ({ ...prev, pendingDeleteGame: null }));
     void loadData();
-  }, [loadData]);
+  }, [loadData, storageScope]);
 
   useEffect(() => {
     return subscribeEvents((event) => {
