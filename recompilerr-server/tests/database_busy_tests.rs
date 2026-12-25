@@ -28,7 +28,10 @@ use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use recompilerr_server::data::repo::user_repository_impl::UserRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
+#[cfg(target_os = "linux")]
 use recompilerr_server::engine::builder::build_runner::wrap_cpu_limited_command;
+#[cfg(unix)]
+use recompilerr_server::engine::builder::build_runner::wrap_cpu_limited_command_with;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use recompilerr_server::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use serde_json::{json, Value};
@@ -71,6 +74,7 @@ fn sample_game(status: GameStatus) -> Game {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        platform_repos: vec![],
         last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
@@ -381,17 +385,118 @@ async fn test_final_status_and_logs_survive_a_busy_database() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn test_build_commands_pass_low_disk_priority_and_cpu_affinity_wrappers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let ionice_log = tmp.path().join("ionice.log");
+    let taskset_log = tmp.path().join("taskset.log");
+    let fake_ionice = tmp.path().join("ionice");
+    let fake_taskset = tmp.path().join("taskset");
+
+    std::fs::write(
+        &fake_ionice,
+        format!(
+            "#!/bin/sh\nprintf '%s %s %s\\n' \"$1\" \"$2\" \"$3\" > '{}'\nshift 3\nexec \"$@\"\n",
+            ionice_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &fake_taskset,
+        format!(
+            "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" > '{}'\nshift 2\nexec \"$@\"\n",
+            taskset_log.display()
+        ),
+    )
+    .unwrap();
+    for script in [&fake_ionice, &fake_taskset] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let args = [
+        "-c".to_string(),
+        "echo \"$0\"".to_string(),
+        "two words".to_string(),
+    ];
+    let out = wrap_cpu_limited_command_with(
+        2,
+        "sh",
+        &args,
+        Some(&fake_ionice),
+        Some(&fake_taskset),
+    )
+    .output()
+    .await
+    .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "two words");
+    assert_eq!(std::fs::read_to_string(&ionice_log).unwrap().trim(), "-t -c 3");
+    assert_eq!(std::fs::read_to_string(&taskset_log).unwrap().trim(), "-c 0-1");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn test_build_commands_run_with_low_disk_priority() {
-    if !std::path::Path::new("/usr/bin/ionice").exists() {
-        return;
-    }
+    assert!(
+        std::path::Path::new("/usr/bin/ionice").exists(),
+        "/usr/bin/ionice must be installed on Linux to verify idle I/O scheduling"
+    );
     let args = ["-c".to_string(), "ionice; echo \"$0\"".to_string(), "two words".to_string()];
     let out = wrap_cpu_limited_command(1, "sh", &args).output().await.unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("idle"), "{}", text);
     assert!(text.contains("two words"), "{}", text);
+}
+
+#[tokio::test]
+async fn test_scheduler_endpoints_return_503_on_busy_database_and_404_when_missing() {
+    let tmp = TempDir::new().unwrap();
+    let repo = Arc::new(FakeGameRepository::new());
+    repo.upsert(&sample_game(GameStatus::Uncompiled)).await.unwrap();
+    let state = fake_state(&tmp, &repo, FakeBuildRunner::succeeding());
+    let app = build_router(state);
+    let token = setup_admin(&app).await;
+
+    let endpoints = [
+        (format!("/api/v1/games/{}/search", GAME_ID), json!({})),
+        (format!("/api/v1/games/{}/recompile", GAME_ID), json!({})),
+    ];
+
+    // Busy on read (`ActiveGames::require` -> `GameRepository::find_by_id`)
+    repo.reads_busy.store(true, Ordering::SeqCst);
+    for (uri, body) in &endpoints {
+        let resp = request(&app, Method::POST, uri, Some(&token), body.clone()).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", uri);
+        assert_eq!(resp.headers()["retry-after"], "5", "{}", uri);
+        let json = json_body(resp).await;
+        assert_eq!(json["code"], "database_busy", "{}", uri);
+    }
+    repo.reads_busy.store(false, Ordering::SeqCst);
+
+    // Busy on write (`DiscoveryService::begin` / `RecompScheduler::push_entered` -> `update`)
+    repo.updates_busy.store(true, Ordering::SeqCst);
+    for (uri, body) in &endpoints {
+        let resp = request(&app, Method::POST, uri, Some(&token), body.clone()).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", uri);
+        assert_eq!(resp.headers()["retry-after"], "5", "{}", uri);
+        let json = json_body(resp).await;
+        assert_eq!(json["code"], "database_busy", "{}", uri);
+    }
+    repo.updates_busy.store(false, Ordering::SeqCst);
+
+    // Missing game returns 404 game_not_found on both scheduler routes
+    for uri in [
+        "/api/v1/games/missing-game/search",
+        "/api/v1/games/missing-game/recompile",
+    ] {
+        let resp = request(&app, Method::POST, uri, Some(&token), json!({})).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{}", uri);
+        let json = json_body(resp).await;
+        assert_eq!(json["code"], "game_not_found", "{}", uri);
+    }
 }
 
 #[tokio::test]

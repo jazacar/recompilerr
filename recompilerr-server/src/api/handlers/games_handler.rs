@@ -392,6 +392,30 @@ pub async fn search_game_projects(
 
 #[utoipa::path(
     post,
+    path = "/api/v1/games/{id}/projects/refresh",
+    tag = "Games",
+    params(("id" = String, Path, description = "Game ID")),
+    responses(
+        (status = 200, description = "Upstream project metadata refreshed", body = Game),
+        (status = 404, description = "Game not found")
+    )
+)]
+pub async fn refresh_game_projects(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<Game>, ApiError> {
+    let _work = state.storage_gate.enter().await.start_work();
+    state.active_games.require(&id).await?;
+    let updated = state
+        .discovery_service
+        .refresh_project_metadata(&id)
+        .await?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    post,
     path = "/api/v1/games/{id}/recompile",
     tag = "Games",
     params(("id" = String, Path, description = "Game ID")),

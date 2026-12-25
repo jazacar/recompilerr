@@ -7,7 +7,6 @@ use std::io::{Cursor, Write};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use chrono::Utc;
 use http_body_util::BodyExt;
 use recompilerr_server::api::router::build_router;
 use recompilerr_server::config::ServerConfig;
@@ -73,6 +72,18 @@ fn test_switch2_adapter_inspection_title_ids_and_key_validation() {
             "Sample_Quest_Switch2_v1.2_[0400123456780000]_dump.zip"
         ),
         "Sample Quest"
+    );
+    assert_eq!(
+        Switch2Adapter::clean_title_from_filename(
+            "Sample.Game.v1.2.0400123456780000.zip"
+        ),
+        "Sample Game"
+    );
+    assert_eq!(
+        Switch2Adapter::clean_title_from_filename(
+            "Mario.Kart.8.Deluxe.v3.0.1.0400123456780000.zip"
+        ),
+        "Mario Kart 8 Deluxe"
     );
 
     let tmp = TempDir::new().unwrap();
@@ -377,5 +388,4 @@ async fn test_switch2_api_console_keys_upload_and_filtering() {
     )
     .unwrap();
     assert!(sw1_games.as_array().unwrap().is_empty());
-    let _ = Utc::now();
 }

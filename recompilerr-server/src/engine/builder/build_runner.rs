@@ -406,6 +406,55 @@ fn normalize_git_url(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Stable, filesystem-safe slug for a git repository URL (e.g., `owner--repo`).
+pub fn repo_workspace_slug(repo_url: &str) -> String {
+    let norm = normalize_git_url(repo_url);
+    let tail = norm
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&norm);
+    let segments: Vec<&str> = tail
+        .split(['/', ':'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let raw = if segments.len() >= 2 {
+        format!(
+            "{}--{}",
+            segments[segments.len() - 2],
+            segments[segments.len() - 1]
+        )
+    } else {
+        segments.last().copied().unwrap_or("repo").to_string()
+    };
+    let mut slug = String::with_capacity(raw.len().min(80));
+    for ch in raw.chars() {
+        if slug.len() >= 80 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            slug.push(ch.to_ascii_lowercase());
+        } else {
+            slug.push('_');
+        }
+    }
+    let trimmed = slug.trim_matches(|c| c == '-' || c == '_').to_string();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "repo".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Returns the repo-keyed checkout directory (`<job_dir>/repos/<owner--repo>`) so platforms
+/// sharing one repository reuse the same shallow clone & incremental caches, while divergent
+/// repositories never collide.
+pub fn repo_checkout_dir(job_dir: &Path, repo_url: Option<&str>) -> PathBuf {
+    match repo_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(url) => job_dir.join("repos").join(repo_workspace_slug(url)),
+        None => job_dir.join("repo"),
+    }
+}
+
 async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
     if !repo_dir.join(".git").exists() {
         return false;
@@ -517,6 +566,20 @@ async fn execute_logged_command(
 }
 
 pub fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Command {
+    let ionice = (cfg!(target_os = "linux") && Path::new("/usr/bin/ionice").exists())
+        .then_some(Path::new("/usr/bin/ionice"));
+    let taskset = (cfg!(target_os = "linux") && Path::new("/usr/bin/taskset").exists())
+        .then_some(Path::new("/usr/bin/taskset"));
+    wrap_cpu_limited_command_with(cores, program, args, ionice, taskset)
+}
+
+pub fn wrap_cpu_limited_command_with(
+    cores: u32,
+    program: &str,
+    args: &[String],
+    ionice_bin: Option<&Path>,
+    taskset_bin: Option<&Path>,
+) -> Command {
     if !cfg!(unix) {
         let mut c = Command::new(program);
         c.args(args);
@@ -525,15 +588,14 @@ pub fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> C
 
     let mut c = Command::new("nice");
     c.args(["-n", "10"]);
-    if cfg!(target_os = "linux") {
-        if Path::new("/usr/bin/ionice").exists() {
-            // Idle I/O class, so that the server's own disk access goes first; -t runs the build
-            // anyway where the priority cannot be set
-            c.args(["ionice", "-t", "-c", "3"]);
-        }
-        if Path::new("/usr/bin/taskset").exists() {
-            c.args(["taskset", "-c", &format!("0-{}", cores.max(1) - 1)]);
-        }
+    if let Some(ionice) = ionice_bin {
+        // Idle I/O class, so that the server's own disk access goes first; -t runs the build
+        // anyway where the priority cannot be set
+        c.arg(ionice).args(["-t", "-c", "3"]);
+    }
+    if let Some(taskset) = taskset_bin {
+        c.arg(taskset)
+            .args(["-c", &format!("0-{}", cores.max(1) - 1)]);
     }
     c.arg(program).args(args);
     c
@@ -877,7 +939,7 @@ impl BuildRunner for LocalSubprocessRunner {
         }
 
         let job_dir = req.work_dir.join(&req.game_id);
-        let repo_dir = job_dir.join("repo");
+        let repo_dir = repo_checkout_dir(&job_dir, req.repo_url.as_deref());
         let staged_dir = job_dir.join(format!("staged-{}", req.target_os.as_str()));
         create_staged_dir(&staged_dir)?;
 
@@ -989,6 +1051,10 @@ impl BuildRunner for LocalSubprocessRunner {
 
                 if repo_dir.exists() {
                     let _ = std::fs::remove_dir_all(&repo_dir);
+                }
+                if let Some(parent) = repo_dir.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create repos dir {:?}: {}", parent, e))?;
                 }
 
                 let mut git_cmd = Command::new("git");

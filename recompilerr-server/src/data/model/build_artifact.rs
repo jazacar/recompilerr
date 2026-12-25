@@ -18,4 +18,8 @@ pub struct BuildArtifact {
     pub sha256: String,
     pub is_current: bool,
     pub created_at: String,
+    #[serde(default)]
+    pub repo_name: Option<String>,
+    #[serde(default)]
+    pub repo_url: Option<String>,
 }

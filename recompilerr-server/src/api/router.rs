@@ -35,12 +35,19 @@ use crate::data::model::opencode_local_stats::OpenCodeLocalStats;
 use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
 use crate::data::model::opencode_quota_window::OpenCodeQuotaWindow;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
+use crate::data::model::platform_repo_status::PlatformRepoStatus;
 use crate::data::model::server_status::ServerStatus;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::storage_stats::StorageStats;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::upload_session::UploadSession;
+use crate::data::model::upstream_author::UpstreamAuthor;
+use crate::data::model::upstream_contributor::UpstreamContributor;
+use crate::data::model::upstream_funding_link::UpstreamFundingLink;
+use crate::data::model::upstream_project_metadata::UpstreamProjectMetadata;
+use crate::data::model::upstream_social_link::UpstreamSocialLink;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
@@ -73,6 +80,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         games_handler::get_cover,
         games_handler::delete_game,
         games_handler::search_game_projects,
+        games_handler::refresh_game_projects,
         games_handler::recompile_game,
         games_handler::cancel_game_build,
         build_logs_handler::list_build_logs,
@@ -111,6 +119,13 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         TargetOsFlags,
         BuildArtifact,
         GameRepoInfo,
+        PlatformRepoStatus,
+        PlatformRepoAssignment,
+        UpstreamSocialLink,
+        UpstreamContributor,
+        UpstreamFundingLink,
+        UpstreamAuthor,
+        UpstreamProjectMetadata,
         BuildStrategy,
         JobLog,
         BuildLogInfo,
@@ -246,6 +261,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/games/{id}/search",
             post(games_handler::search_game_projects),
+        )
+        .route(
+            "/api/v1/games/{id}/projects/refresh",
+            post(games_handler::refresh_game_projects),
         )
         .route(
             "/api/v1/games/{id}/recompile",

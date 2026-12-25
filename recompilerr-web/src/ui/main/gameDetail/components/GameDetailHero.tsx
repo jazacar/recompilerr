@@ -19,6 +19,9 @@ export function GameDetailHero({
   isExportingCloud,
   buildAction,
   enabledOs,
+  selectedOs,
+  onSelectOs,
+  onScrollToShowcase,
   onBack,
   onDownload,
   onExportCloud,
@@ -35,6 +38,9 @@ export function GameDetailHero({
   isExportingCloud: boolean;
   buildAction?: GameBuildAction;
   enabledOs?: TargetOsConfig;
+  selectedOs?: TargetOsId;
+  onSelectOs?: (os: TargetOsId) => void;
+  onScrollToShowcase?: () => void;
   onBack: () => void;
   onDownload: (targetOs: TargetOsId) => void;
   onExportCloud: (targetOs: TargetOsId) => void;
@@ -161,6 +167,9 @@ export function GameDetailHero({
               isExportingCloud={isExportingCloud}
               buildAction={buildAction}
               enabledOs={enabledOs}
+              selectedOs={selectedOs}
+              onSelectOs={onSelectOs}
+              onScrollToShowcase={onScrollToShowcase}
               onDownload={onDownload}
               onExportCloud={onExportCloud}
               onRecompile={onRecompile}

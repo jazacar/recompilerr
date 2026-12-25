@@ -1,4 +1,5 @@
 import type { Game } from '../../../../data/model/Game';
+import type { TargetOsId } from '../../../../data/model/TargetOsId';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { AppButton } from '../../../components/AppButton';
@@ -9,16 +10,28 @@ import { BuildStrategyAccordion } from './BuildStrategyAccordion';
 export function OpenCodeIntelligenceCard({
   game,
   isAdmin,
+  selectedOs,
   buildAction,
   onRecompile,
 }: {
   game: Game;
   isAdmin: boolean;
+  selectedOs?: TargetOsId;
   buildAction?: GameBuildAction;
   onRecompile: () => void;
 }) {
   const { t, lang } = useI18n();
-  const improvements = game.improvements ?? [];
+  const platformRepos = game.platform_repos ?? [];
+  const activePlatform =
+    platformRepos.find((p) => p.target_os === selectedOs) ??
+    platformRepos.find((p) => Boolean(p.repo)) ??
+    null;
+  const effectiveRepo = activePlatform?.repo ?? game.repo ?? null;
+  const effectiveStrategy = activePlatform?.strategy ?? game.strategy ?? null;
+  const improvements =
+    activePlatform && activePlatform.improvements.length > 0
+      ? activePlatform.improvements
+      : (game.improvements ?? []);
 
   return (
     <section className="panel-card opencode-card">
@@ -65,19 +78,60 @@ export function OpenCodeIntelligenceCard({
         </div>
       ) : null}
 
-      {game.repo ? (
+      {platformRepos.length > 0 ? (
+        <div className="opencode-platform-list">
+          {platformRepos.map((item) => (
+            <div key={item.target_os} className="opencode-platform-row">
+              <div className="od-cluster" style={{ '--od-gap': '8px' } as React.CSSProperties}>
+                <AppIcon name={item.target_os} size="14px" />
+                <span className="t-title">{t(`common_os_${item.target_os}`)}</span>
+                <span
+                  className="status-badge"
+                  data-tone={
+                    item.status === 'update_available'
+                      ? 'update'
+                      : item.status === 'found'
+                        ? 'ready'
+                        : 'muted'
+                  }
+                >
+                  {t(`main_game_detail_platform_status_${item.status}`)}
+                </span>
+              </div>
+              {item.repo ? (
+                <a
+                  href={item.repo.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="od-row t-mono"
+                  style={{ color: 'var(--brand-text)', fontSize: '0.8rem' }}
+                >
+                  <span className="od-truncate">{`${item.repo.name} · ${item.repo.commit_hash}`}</span>
+                  <AppIcon name="externalLink" size="12px" />
+                </a>
+              ) : (
+                <span className="t-caption">
+                  {item.selection_reason || t('main_game_detail_upstream_unmatched_short')}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {effectiveRepo ? (
         <div className="opencode-repo-grid">
           <div className="panel-card panel-card--compact" style={{ background: 'var(--bg-elevated)' }}>
             <div className="od-field">
               <span className="t-caption">{t('main_game_detail_repo_detected')}</span>
               <a
-                href={game.repo.url}
+                href={effectiveRepo.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="od-row t-mono"
                 style={{ color: 'var(--brand-text)', marginTop: '2px' }}
               >
-                <span className="od-truncate">{game.repo.name}</span>
+                <span className="od-truncate">{effectiveRepo.name}</span>
                 <AppIcon name="externalLink" size="13px" />
               </a>
               <span
@@ -85,7 +139,7 @@ export function OpenCodeIntelligenceCard({
                 style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', marginTop: '4px' }}
               >
                 <AppIcon name="gitCommit" size="13px" />
-                {` ${game.repo.commit_hash} · ${game.repo.version}`}
+                {` ${effectiveRepo.commit_hash} · ${effectiveRepo.version}`}
               </span>
             </div>
           </div>
@@ -95,13 +149,13 @@ export function OpenCodeIntelligenceCard({
               <div className="od-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
                 <span className="t-caption">{t('main_game_detail_last_check')}</span>
                 <span className="t-mono">
-                  {FormatHelper.formatDateTime(game.repo.last_check_at, lang)}
+                  {FormatHelper.formatDateTime(effectiveRepo.last_check_at, lang)}
                 </span>
               </div>
               <div className="od-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
                 <span className="t-caption">{t('main_game_detail_next_check')}</span>
                 <span className="t-mono">
-                  {FormatHelper.formatDateTime(game.repo.next_check_at, lang)}
+                  {FormatHelper.formatDateTime(effectiveRepo.next_check_at, lang)}
                 </span>
               </div>
             </div>
@@ -122,7 +176,7 @@ export function OpenCodeIntelligenceCard({
         )}
       </div>
 
-      {isAdmin && game.strategy ? <BuildStrategyAccordion strategy={game.strategy} /> : null}
+      {isAdmin && effectiveStrategy ? <BuildStrategyAccordion strategy={effectiveStrategy} /> : null}
     </section>
   );
 }

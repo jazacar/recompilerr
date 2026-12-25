@@ -920,7 +920,7 @@ impl RecompScheduler {
         }
 
         // Ensure discovery/strategy exists before building
-        if game.repo.is_none() || game.strategy.is_none() {
+        if !game.has_any_project() || (game.platform_repos.is_empty() && game.strategy.is_none()) {
             match self
                 .discovery_service
                 .run_discovery(&game_id, DiscoveryFollowUp::ContinueJob)
@@ -1104,13 +1104,13 @@ impl RecompScheduler {
         self.save_build_state(&mut game).await;
         self.broadcast_server_status().await;
 
-        let commit_hash = game
+        let default_commit_hash = game
             .repo
             .as_ref()
             .map(|r| r.commit_hash.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "local01".to_string());
-        let version = game
+        let default_version = game
             .repo
             .as_ref()
             .map(|r| r.version.clone())
@@ -1118,15 +1118,55 @@ impl RecompScheduler {
             .unwrap_or_else(|| "v1.0.0".to_string());
 
         full_log
-            .write("info", &format!("[Scheduler] {} {} ({}), {} CPU cores.", game.title, version, commit_hash, cpu_cores))
+            .write("info", &format!("[Scheduler] {} {} ({}), {} CPU cores.", game.title, default_version, default_commit_hash, cpu_cores))
             .await;
         let total_targets = target_oses.len();
         let mut succeeded_targets = 0usize;
+        let mut skipped_targets = 0usize;
         let mut target_failures: Vec<String> = Vec::new();
 
         for (target_idx, target_os) in target_oses.into_iter().enumerate() {
+            let target_repo = game.repo_for_target(target_os).cloned();
+            let target_strategy = game.strategy_for_target(target_os).cloned();
+            let explicitly_unmatched = game
+                .assignment_for_target(target_os)
+                .is_some_and(|a| a.repo.is_none());
+            if explicitly_unmatched {
+                skipped_targets += 1;
+                let msg = format!(
+                    "[Scheduler] Skipping {} — no compatible upstream repository was found for this platform.",
+                    target_os.display_name()
+                );
+                full_log.write("warn", &msg).await;
+                game.log("warn", msg);
+                self.save_build_state(&mut game).await;
+                continue;
+            }
+            let commit_hash = target_repo
+                .as_ref()
+                .map(|r| r.commit_hash.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| default_commit_hash.clone());
+            let version = target_repo
+                .as_ref()
+                .map(|r| r.version.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| default_version.clone());
+
             full_log
-                .write("info", &format!("[Scheduler] Starting build for {}.", target_os.display_name()))
+                .write(
+                    "info",
+                    &format!(
+                        "[Scheduler] Starting build for {} (repo: {}, {} @ {}).",
+                        target_os.display_name(),
+                        target_repo
+                            .as_ref()
+                            .map(|r| r.name.as_str())
+                            .unwrap_or("local"),
+                        version,
+                        commit_hash
+                    ),
+                )
                 .await;
             if total_targets > 1 {
                 game.log(
@@ -1207,10 +1247,10 @@ impl RecompScheduler {
                 console_id: game.console_id,
                 game_title: game.title.clone(),
                 title_id: game.title_id.clone(),
-                repo_url: game.repo.as_ref().map(|r| r.url.clone()),
+                repo_url: target_repo.as_ref().map(|r| r.url.clone()),
                 commit_hash: commit_hash.clone(),
                 version: version.clone(),
-                strategy: game.strategy.clone(),
+                strategy: target_strategy.clone(),
                 rom_path: resolved_rom_for_build.clone(),
                 keys_dir: keys_dir.exists().then_some(keys_dir),
                 work_dir: self.config.work_dir.clone(),
@@ -1434,6 +1474,8 @@ impl RecompScheduler {
                 sha256: final_sha256.clone(),
                 is_current: true,
                 created_at: now_iso.clone(),
+                repo_name: target_repo.as_ref().map(|r| r.name.clone()),
+                repo_url: target_repo.as_ref().map(|r| r.url.clone()),
             };
 
             // The package is ready: record it even if the job is cancelled now. From here on, only
@@ -1500,7 +1542,12 @@ impl RecompScheduler {
 
         if succeeded_targets == 0 {
             let combined_err = if target_failures.is_empty() {
-                "The build finished without producing any artifacts.".to_string()
+                if skipped_targets > 0 {
+                    "None of the requested platforms have a compatible upstream repository."
+                        .to_string()
+                } else {
+                    "The build finished without producing any artifacts.".to_string()
+                }
             } else {
                 target_failures.join(" | ")
             };

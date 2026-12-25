@@ -132,15 +132,24 @@ describe('Nintendo Switch 2 support', () => {
     expect(
       await within(settings).findByText('switch2.keys / prod.keys not uploaded'),
     ).toBeInTheDocument();
-    expect(within(settings).getByText('Nintendo Switch 2')).toBeInTheDocument();
 
-    const fileInputs = settings.querySelectorAll<HTMLInputElement>('input[type="file"][accept*=".keys"]');
-    expect(fileInputs.length).toBeGreaterThanOrEqual(2);
+    const sw2Heading = within(settings).getByText('Nintendo Switch 2');
+    const sw2Card = sw2Heading.closest('.panel-card--compact') as HTMLElement | null;
+    expect(sw2Card).not.toBeNull();
+    const sw2Input = sw2Card!.querySelector<HTMLInputElement>('input[type="file"][accept*=".keys"]');
+    expect(sw2Input).not.toBeNull();
+
     const sw2File = new File(['master_key_00 = 012345'], 'switch2.keys', { type: 'text/plain' });
-    fireEvent.change(fileInputs[1], { target: { files: [sw2File] } });
+    fireEvent.change(sw2Input!, { target: { files: [sw2File] } });
 
     await waitFor(() => {
-      expect(within(settings).getByText('switch2.keys')).toBeInTheDocument();
+      expect(within(sw2Card!).getByText('switch2.keys')).toBeInTheDocument();
     });
+    expect(gameRepository.consoles.find((c) => c.id === 'switch2')?.aux_file_summary).toBe(
+      'switch2.keys',
+    );
+    expect(gameRepository.consoles.find((c) => c.id === 'switch')?.aux_file_summary).toBe(
+      'prod.keys (v19.0.1)',
+    );
   });
 });

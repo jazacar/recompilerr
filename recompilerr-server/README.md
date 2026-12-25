@@ -1,6 +1,6 @@
 # recompilerr-server
 
-Self-hosted Rust backend for **Recompilerr** — static recompilation server for console game dumps (Nintendo Switch V1, with pluggable console adapters for N64 and Xbox 360).
+Self-hosted Rust backend for **Recompilerr** — static recompilation server for console game dumps (Nintendo Switch V1 and Nintendo Switch 2, with pluggable console adapters for N64 and Xbox 360).
 
 > Looking for the full project overview, UI screenshots, end-user guide, or Docker Compose setup? See the root [`README.md`](../README.md).
 

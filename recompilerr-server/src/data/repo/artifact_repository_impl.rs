@@ -33,6 +33,8 @@ impl ArtifactRepositoryImpl {
             sha256: row.get("sha256"),
             is_current: is_cur_i64 != 0,
             created_at: row.get("created_at"),
+            repo_name: row.try_get("repo_name").ok().flatten(),
+            repo_url: row.try_get("repo_url").ok().flatten(),
         }
     }
 }
@@ -41,7 +43,7 @@ impl ArtifactRepositoryImpl {
 impl ArtifactRepository for ArtifactRepositoryImpl {
     async fn list_by_game(&self, game_id: &str) -> Result<Vec<BuildArtifact>, RepoError> {
         let rows = sqlx::query(
-            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at
+            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, repo_name, repo_url
              FROM build_artifacts
              WHERE game_id = ?
              ORDER BY is_current DESC, created_at DESC",
@@ -54,7 +56,7 @@ impl ArtifactRepository for ArtifactRepositoryImpl {
 
     async fn find_by_id(&self, id: &str) -> Result<Option<BuildArtifact>, RepoError> {
         let row = sqlx::query(
-            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at
+            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, repo_name, repo_url
              FROM build_artifacts WHERE id = ?",
         )
         .bind(id)
@@ -69,7 +71,7 @@ impl ArtifactRepository for ArtifactRepositoryImpl {
         target_os: TargetOs,
     ) -> Result<Option<BuildArtifact>, RepoError> {
         let row = sqlx::query(
-            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at
+            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, repo_name, repo_url
              FROM build_artifacts
              WHERE game_id = ? AND target_os = ?
              ORDER BY is_current DESC, created_at DESC
@@ -99,8 +101,8 @@ impl ArtifactRepository for ArtifactRepositoryImpl {
         inserted.is_current = true;
 
         sqlx::query(
-            "INSERT INTO build_artifacts (id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            "INSERT INTO build_artifacts (id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, repo_name, repo_url)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
         )
         .bind(&inserted.id)
         .bind(&inserted.game_id)
@@ -112,6 +114,8 @@ impl ArtifactRepository for ArtifactRepositoryImpl {
         .bind(inserted.size_bytes as i64)
         .bind(&inserted.sha256)
         .bind(&inserted.created_at)
+        .bind(&inserted.repo_name)
+        .bind(&inserted.repo_url)
         .execute(&mut *tx)
         .await?;
 
@@ -121,8 +125,8 @@ impl ArtifactRepository for ArtifactRepositoryImpl {
 
     async fn insert_raw(&self, artifact: &BuildArtifact) -> Result<BuildArtifact, RepoError> {
         sqlx::query(
-            "INSERT INTO build_artifacts (id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO build_artifacts (id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, repo_name, repo_url)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&artifact.id)
         .bind(&artifact.game_id)
@@ -135,6 +139,8 @@ impl ArtifactRepository for ArtifactRepositoryImpl {
         .bind(&artifact.sha256)
         .bind(if artifact.is_current { 1i64 } else { 0i64 })
         .bind(&artifact.created_at)
+        .bind(&artifact.repo_name)
+        .bind(&artifact.repo_url)
         .execute(&self.pool)
         .await?;
         Ok(artifact.clone())

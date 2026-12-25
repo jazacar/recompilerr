@@ -72,43 +72,49 @@ impl Switch2Adapter {
             }
         }
 
-        let tokens: Vec<String> = cleaned
+        let mut tokens: Vec<String> = Vec::new();
+        let mut in_version = false;
+
+        for part in cleaned
             .replace('_', " ")
-            .split_whitespace()
-            .filter(|t| {
-                let low = t.to_ascii_lowercase();
-                !(low.starts_with('v')
-                    && low.len() >= 2
-                    && low
-                        .chars()
-                        .nth(1)
-                        .map(|c| c.is_ascii_digit())
-                        .unwrap_or(false))
-            })
-            .flat_map(|t| t.split('.'))
+            .split(|c: char| c.is_whitespace() || c == '.')
             .filter(|t| !t.is_empty())
-            .filter(|t| {
-                let low = t.to_ascii_lowercase();
-                !matches!(
-                    low.as_str(),
-                    "dump"
-                        | "nsp"
-                        | "nsz"
-                        | "nsp2"
-                        | "xci"
-                        | "xcz"
-                        | "xci2"
-                        | "switch"
-                        | "switch2"
-                        | "sw2"
-                        | "ns2"
-                        | "nx"
-                        | "nx2"
-                        | "rom"
-                ) && !(t.len() == 16 && t.chars().all(|c| c.is_ascii_hexdigit()))
-            })
-            .map(|t| t.to_string())
-            .collect();
+        {
+            let low = part.to_ascii_lowercase();
+            let is_version_head = low.starts_with('v')
+                && low.len() >= 2
+                && low.chars().nth(1).is_some_and(|c| c.is_ascii_digit());
+            if is_version_head {
+                in_version = true;
+                continue;
+            }
+            if in_version && part.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            in_version = false;
+
+            let is_noise_tag = matches!(
+                low.as_str(),
+                "dump"
+                    | "nsp"
+                    | "nsz"
+                    | "nsp2"
+                    | "xci"
+                    | "xcz"
+                    | "xci2"
+                    | "switch"
+                    | "switch2"
+                    | "sw2"
+                    | "ns2"
+                    | "nx"
+                    | "nx2"
+                    | "rom"
+            );
+            let is_title_id = part.len() == 16 && part.chars().all(|c| c.is_ascii_hexdigit());
+            if !is_noise_tag && !is_title_id {
+                tokens.push(part.to_string());
+            }
+        }
 
         if tokens.is_empty() {
             stem.replace('_', " ").trim().to_string()

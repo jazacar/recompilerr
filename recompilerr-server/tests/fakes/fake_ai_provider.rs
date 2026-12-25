@@ -9,8 +9,11 @@ use recompilerr_server::data::model::job_log::JobLog;
 use recompilerr_server::data::model::opencode_local_stats::OpenCodeLocalStats;
 use recompilerr_server::data::model::opencode_quota_window::OpenCodeQuotaWindow;
 use recompilerr_server::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use recompilerr_server::data::model::platform_repo_assignment::PlatformRepoAssignment;
+use recompilerr_server::data::model::platform_repo_status::PlatformRepoStatus;
+use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
-use tokio::sync::Semaphore;
+use tokio::sync::{mpsc, Semaphore};
 
 #[derive(Default)]
 pub struct FakeAiProvider {
@@ -123,10 +126,12 @@ impl AiProvider for FakeAiProvider {
     async fn discover_project(
         &self,
         game: &Game,
+        enabled_targets: &[TargetOs],
         _opencode_token: Option<&str>,
         _opencode_model: Option<&str>,
         _github_token: Option<&str>,
         _simulate: bool,
+        _progress_tx: Option<mpsc::Sender<String>>,
     ) -> Result<DiscoveryResult, String> {
         if let Some(gate) = &self.gate {
             gate.acquire().await.map_err(|e| e.to_string())?.forget();
@@ -139,6 +144,7 @@ impl AiProvider for FakeAiProvider {
                 found: false,
                 repo: None,
                 strategy: None,
+                platform_repos: Vec::new(),
                 improvements: vec!["No project found in fake provider".to_string()],
                 update_summary: None,
                 logs: vec![JobLog::now("info", "[FakeAI] 0 repos found")],
@@ -146,21 +152,42 @@ impl AiProvider for FakeAiProvider {
         }
 
         let slug = Game::slugify(&game.title);
+        let repo = GameRepoInfo {
+            name: format!("nx-static/{}-recomp", slug),
+            url: format!("https://github.com/nx-static/{}-recomp", slug),
+            commit_hash: "abc1234".to_string(),
+            version: "v1.0.0".to_string(),
+            last_check_at: Some(Utc::now().to_rfc3339()),
+            next_check_at: None,
+        };
+        let strategy = BuildStrategy {
+            deps: "Clang, Ninja".to_string(),
+            command: "echo building".to_string(),
+            packaging: "Portable zip".to_string(),
+        };
+        let targets = if enabled_targets.is_empty() {
+            vec![TargetOs::Windows]
+        } else {
+            enabled_targets.to_vec()
+        };
+        let platform_repos = targets
+            .into_iter()
+            .map(|target_os| PlatformRepoAssignment {
+                target_os,
+                status: PlatformRepoStatus::Found,
+                repo: Some(repo.clone()),
+                strategy: Some(strategy.clone()),
+                selection_reason: Some(format!("Matched {} in fake provider", repo.name)),
+                compatibility_note: None,
+                improvements: vec!["60 FPS unlocked".to_string()],
+                upstream: None,
+            })
+            .collect();
         Ok(DiscoveryResult {
             found: true,
-            repo: Some(GameRepoInfo {
-                name: format!("nx-static/{}-recomp", slug),
-                url: format!("https://github.com/nx-static/{}-recomp", slug),
-                commit_hash: "abc1234".to_string(),
-                version: "v1.0.0".to_string(),
-                last_check_at: Some(Utc::now().to_rfc3339()),
-                next_check_at: None,
-            }),
-            strategy: Some(BuildStrategy {
-                deps: "Clang, Ninja".to_string(),
-                command: "echo building".to_string(),
-                packaging: "Portable zip".to_string(),
-            }),
+            repo: Some(repo),
+            strategy: Some(strategy),
+            platform_repos,
             improvements: vec!["60 FPS unlocked".to_string()],
             update_summary: None,
             logs: vec![JobLog::now("ok", "[FakeAI] Project matched")],

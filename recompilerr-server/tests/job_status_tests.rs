@@ -135,6 +135,7 @@ fn new_game(id: &str) -> Game {
         latest_build_at: None,
         os_ready: TargetOsFlags::empty(),
         repo: None,
+        platform_repos: vec![],
         last_search_at: None,
         update_summary: None,
         error_diagnosis: None,
@@ -179,6 +180,8 @@ fn built_game(id: &str, commit: &str) -> Game {
         sha256: "00".to_string(),
         is_current: true,
         created_at: Utc::now().to_rfc3339(),
+        repo_name: None,
+        repo_url: None,
     }];
     game
 }

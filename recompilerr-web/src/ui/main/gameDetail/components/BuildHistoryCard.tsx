@@ -3,6 +3,7 @@ import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
+import { AppIcon } from '../../../components/AppIcon';
 
 export function BuildHistoryCard({
   builds,
@@ -61,6 +62,21 @@ export function BuildHistoryCard({
                   {' · '}
                   <span className="t-mono od-nowrap">{size}</span>
                 </span>
+                {build.repo_name ? (
+                  build.repo_url ? (
+                    <a
+                      href={build.repo_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="od-row t-mono build-history-item__repo"
+                    >
+                      <span className="od-truncate">{build.repo_name}</span>
+                      <AppIcon name="externalLink" size="11px" />
+                    </a>
+                  ) : (
+                    <span className="t-mono build-history-item__repo">{build.repo_name}</span>
+                  )
+                ) : null}
               </div>
 
               <div className="od-row" style={{ '--od-gap': '6px' } as React.CSSProperties}>
