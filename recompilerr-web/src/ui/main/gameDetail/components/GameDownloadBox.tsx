@@ -31,6 +31,9 @@ export function GameDownloadBox({
   isExportingCloud,
   buildAction,
   enabledOs,
+  selectedOs: controlledOs,
+  onSelectOs,
+  onScrollToShowcase,
   onDownload,
   onExportCloud,
   onRecompile,
@@ -43,6 +46,9 @@ export function GameDownloadBox({
   isExportingCloud: boolean;
   buildAction?: GameBuildAction;
   enabledOs?: TargetOsConfig;
+  selectedOs?: TargetOsId;
+  onSelectOs?: (os: TargetOsId) => void;
+  onScrollToShowcase?: () => void;
   onDownload: (targetOs: TargetOsId) => void;
   onExportCloud: (targetOs: TargetOsId) => void;
   onRecompile: () => void;
@@ -50,7 +56,18 @@ export function GameDownloadBox({
   onCompileMissing: () => void;
 }) {
   const { t, lang } = useI18n();
-  const [selectedOs, setSelectedOs] = useState(() => pickDefaultReadyOs(game));
+  const [uncontrolledOs, setUncontrolledOs] = useState<(typeof BUILDABLE_OS)[number]>(() =>
+    pickDefaultReadyOs(game),
+  );
+  const resolvedControlled =
+    controlledOs && BUILDABLE_OS.includes(controlledOs as (typeof BUILDABLE_OS)[number])
+      ? (controlledOs as (typeof BUILDABLE_OS)[number])
+      : undefined;
+  const selectedOs = resolvedControlled ?? uncontrolledOs;
+  const setSelectedOs = (os: (typeof BUILDABLE_OS)[number]) => {
+    setUncontrolledOs(os);
+    onSelectOs?.(os);
+  };
 
   const missingOs = isAdmin
     ? BUILDABLE_OS.filter((os) => enabledOs?.[os] && !game.os_ready?.[os])
@@ -60,10 +77,18 @@ export function GameDownloadBox({
   const isWorking = ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status);
 
   useEffect(() => {
-    if (!isSelectable) {
-      setSelectedOs(pickDefaultReadyOs(game));
+    if (game.has_build && !isSelectable) {
+      const fallback = pickDefaultReadyOs(game);
+      setUncontrolledOs(fallback);
+      onSelectOs?.(fallback);
     }
-  }, [game, isSelectable]);
+  }, [game, isSelectable, onSelectOs]);
+
+  const activeAssignment = game.platform_repos?.find((p) => p.target_os === selectedOs);
+  const creditRepo = activeAssignment?.repo ?? game.repo ?? null;
+  const creditAuthor =
+    activeAssignment?.upstream?.author?.login ??
+    (creditRepo?.name.includes('/') ? creditRepo.name.split('/')[0] : null);
 
   const matchingBuild =
     game.builds?.find((b) => b.target_os === selectedOs && b.is_current) ??
@@ -100,6 +125,24 @@ export function GameDownloadBox({
             </AppButton>
           ) : null}
         </div>
+        {creditRepo ? (
+          <button
+            type="button"
+            className="hero-upstream-credit"
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_HERO_CREDIT}
+            onClick={onScrollToShowcase}
+          >
+            <AppIcon name="bookOpen" size="13px" />
+            <span>
+              {creditAuthor
+                ? t('main_game_detail_hero_credit_with_author', {
+                    repo: creditRepo.name,
+                    author: `@${creditAuthor}`,
+                  })
+                : t('main_game_detail_hero_credit_repo', { repo: creditRepo.name })}
+            </span>
+          </button>
+        ) : null}
       </div>
     );
   }
@@ -227,6 +270,24 @@ export function GameDownloadBox({
         <span className="t-caption">
           {t(isMissing ? 'main_game_detail_compile_hint' : hintKey)}
         </span>
+        {creditRepo ? (
+          <button
+            type="button"
+            className="hero-upstream-credit"
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_HERO_CREDIT}
+            onClick={onScrollToShowcase}
+          >
+            <AppIcon name="bookOpen" size="13px" />
+            <span>
+              {creditAuthor
+                ? t('main_game_detail_hero_credit_with_author', {
+                    repo: creditRepo.name,
+                    author: `@${creditAuthor}`,
+                  })
+                : t('main_game_detail_hero_credit_repo', { repo: creditRepo.name })}
+            </span>
+          </button>
+        ) : null}
       </div>
     </div>
   );

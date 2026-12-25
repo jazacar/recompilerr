@@ -10,6 +10,7 @@ use super::console_id::ConsoleId;
 use super::game_repo_info::GameRepoInfo;
 use super::game_status::GameStatus;
 use super::job_log::JobLog;
+use super::platform_repo_assignment::PlatformRepoAssignment;
 use super::target_os::TargetOs;
 use super::target_os_flags::TargetOsFlags;
 
@@ -45,6 +46,8 @@ pub struct Game {
     pub latest_build_at: Option<String>,
     pub os_ready: TargetOsFlags,
     pub repo: Option<GameRepoInfo>,
+    #[serde(default)]
+    pub platform_repos: Vec<PlatformRepoAssignment>,
     /// When the last search for a project ended, also if it found nothing.
     #[serde(skip_serializing, default)]
     #[schema(ignore)]
@@ -84,7 +87,16 @@ impl Game {
     pub fn is_check_due(&self, cutoff: DateTime<Utc>) -> bool {
         let without_project = self.status == GameStatus::NoProjectFound;
         let last_search = self.last_search_at.as_deref().filter(|_| without_project);
-        let last_check = self.repo.as_ref().and_then(|r| r.last_check_at.as_deref());
+        let last_check = self
+            .repo
+            .as_ref()
+            .and_then(|r| r.last_check_at.as_deref())
+            .or_else(|| {
+                self.platform_repos
+                    .iter()
+                    .filter_map(|p| p.repo.as_ref().and_then(|r| r.last_check_at.as_deref()))
+                    .max()
+            });
         last_search
             .or(last_check)
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
@@ -94,7 +106,54 @@ impl Game {
     pub fn redact_for_user(mut self) -> Self {
         self.logs = Vec::new();
         self.strategy = None;
+        for assignment in &mut self.platform_repos {
+            assignment.strategy = None;
+        }
         self
+    }
+
+    pub fn assignment_for_target(&self, os: TargetOs) -> Option<&PlatformRepoAssignment> {
+        self.platform_repos.iter().find(|p| p.target_os == os)
+    }
+
+    /// Upstream repository assigned to `os`.
+    /// - If `os` has an explicit assignment in `platform_repos` with `repo: None` (partial
+    ///   discovery), returns `None`.
+    /// - If `os` is not listed in `platform_repos` yet (legacy game or newly enabled target),
+    ///   falls back to `self.repo`.
+    /// - When a platform assignment shares the exact same normalized repository URL as `self.repo`
+    ///   but `self.repo` carries a different commit hash (for example when legacy code updates
+    ///   `self.repo.commit_hash` directly), `self.repo` is returned so all targets sharing that
+    ///   URL stay aligned on the updated commit.
+    pub fn repo_for_target(&self, os: TargetOs) -> Option<&GameRepoInfo> {
+        match self.assignment_for_target(os) {
+            Some(assignment) => match assignment.repo.as_ref() {
+                Some(r) => {
+                    if let Some(primary) = self.repo.as_ref() {
+                        if normalize_repo_identity(&primary.url) == normalize_repo_identity(&r.url)
+                            && !is_same_commit(&r.commit_hash, &primary.commit_hash)
+                        {
+                            return Some(primary);
+                        }
+                    }
+                    Some(r)
+                }
+                None => None,
+            },
+            None => self.repo.as_ref(),
+        }
+    }
+
+    /// Build strategy assigned to `os`, falling back to `self.strategy` when not overridden.
+    pub fn strategy_for_target(&self, os: TargetOs) -> Option<&BuildStrategy> {
+        match self.assignment_for_target(os) {
+            Some(assignment) => assignment.strategy.as_ref().or(self.strategy.as_ref()),
+            None => self.strategy.as_ref(),
+        }
+    }
+
+    pub fn has_any_project(&self) -> bool {
+        self.repo.is_some() || self.platform_repos.iter().any(|p| p.repo.is_some())
     }
 
     /// The current build of a platform (or of any, with `None`), or the newest one if none is
@@ -107,13 +166,20 @@ impl Game {
     }
 
     fn is_older_than_project(&self, build: &BuildArtifact) -> bool {
-        self.repo
-            .as_ref()
-            .is_some_and(|repo| !is_same_commit(&build.commit_hash, &repo.commit_hash))
+        let Some(repo) = self.repo_for_target(build.target_os) else {
+            return false;
+        };
+        if let Some(build_repo_url) = build.repo_url.as_deref().filter(|u| !u.trim().is_empty()) {
+            if normalize_repo_identity(build_repo_url) != normalize_repo_identity(&repo.url) {
+                return true;
+            }
+        }
+        !is_same_commit(&build.commit_hash, &repo.commit_hash)
     }
 
-    /// True if the project has a newer commit than the build of any enabled platform. The builds
-    /// of disabled platforms, which nothing updates, only count if there are no others.
+    /// True if the project has a newer commit or superior repo than the build of any enabled
+    /// platform. The builds of disabled platforms, which nothing updates, only count if there are
+    /// no others.
     pub fn is_build_outdated(&self, enabled: &TargetOsFlags) -> bool {
         let mut builds: Vec<&BuildArtifact> = enabled
             .enabled_targets()
@@ -126,10 +192,13 @@ impl Game {
         self.has_build && builds.into_iter().any(|b| self.is_older_than_project(b))
     }
 
-    /// Enabled platforms without a build of the project's latest commit.
+    /// Enabled platforms that have an assigned project without a build of its latest commit.
     pub fn targets_to_update(&self, enabled: &TargetOsFlags) -> Vec<TargetOs> {
         let mut targets = enabled.enabled_targets();
         targets.retain(|os| {
+            if self.assignment_for_target(*os).is_some_and(|a| a.repo.is_none()) {
+                return false;
+            }
             self.latest_build(Some(*os))
                 .is_none_or(|b| self.is_older_than_project(b))
         });
@@ -153,7 +222,7 @@ impl Game {
         } else {
             self.status = GameStatus::Uncompiled;
             self.progress = 0;
-            self.phase_index = if self.repo.is_some() { 2 } else { 0 };
+            self.phase_index = if self.has_any_project() { 2 } else { 0 };
         }
     }
 
@@ -204,4 +273,11 @@ pub fn is_same_commit(old: &str, new: &str) -> bool {
         || new.is_empty()
         || (old.len().min(new.len()) >= MIN_SHORT_HASH
             && (old.starts_with(new) || new.starts_with(old)))
+}
+
+pub fn normalize_repo_identity(url: &str) -> String {
+    url.trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_ascii_lowercase()
 }

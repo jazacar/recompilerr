@@ -1,22 +1,29 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use tokio::sync::{broadcast, Mutex, MutexGuard};
+use tokio::sync::{broadcast, mpsc, Mutex, MutexGuard};
 
 use crate::config::ServerConfig;
 use crate::data::model::coded_error::CodedError;
-use crate::data::model::game::Game;
+use crate::data::model::game::{is_same_commit, normalize_repo_identity, Game};
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
+use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
+use crate::data::model::platform_repo_status::PlatformRepoStatus;
 use crate::data::model::sse_event::SseEvent;
+use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::model::upstream_project_metadata::UpstreamProjectMetadata;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::{AiProvider, DiscoveryResult};
+use crate::engine::ai::upstream_enrichment::{
+    build_simulated_upstream_metadata, UpstreamEnrichmentService,
+};
 use crate::util::app_logger;
 
 const RESTORE_ATTEMPTS: u32 = 5;
@@ -58,6 +65,7 @@ pub struct DiscoveryService {
     game_repo: Arc<dyn GameRepository>,
     settings_repo: Arc<dyn SettingsRepository>,
     ai_provider: Arc<dyn AiProvider>,
+    enrichment: Arc<UpstreamEnrichmentService>,
     sse_tx: broadcast::Sender<SseEvent>,
     owners: Mutex<DiscoveryOwners>,
     next_run_id: AtomicU64,
@@ -69,6 +77,7 @@ impl DiscoveryService {
         game_repo: Arc<dyn GameRepository>,
         settings_repo: Arc<dyn SettingsRepository>,
         ai_provider: Arc<dyn AiProvider>,
+        enrichment: Arc<UpstreamEnrichmentService>,
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
         Self {
@@ -76,6 +85,7 @@ impl DiscoveryService {
             game_repo,
             settings_repo,
             ai_provider,
+            enrichment,
             sse_tx,
             owners: Mutex::new(HashMap::new()),
             next_run_id: AtomicU64::new(1),
@@ -186,16 +196,74 @@ impl DiscoveryService {
             settings.opencode_model.as_str()
         };
 
-        let discovery = self
+        let mut enabled_targets = settings.target_os.enabled_targets();
+        if enabled_targets.is_empty() {
+            enabled_targets.push(TargetOs::Windows);
+        }
+
+        let (progress_tx, mut progress_rx) = mpsc::channel::<String>(32);
+        let prog_repo = Arc::clone(&self.game_repo);
+        let prog_sse = self.sse_tx.clone();
+        let prog_game_id = game.id.clone();
+        let progress_task = tokio::spawn(async move {
+            while let Some(label) = progress_rx.recv().await {
+                if let Ok(Some(saved)) = prog_repo
+                    .update(&prog_game_id, &mut |g| {
+                        if g.status != GameStatus::Searching {
+                            return false;
+                        }
+                        g.progress_label = Some(label.clone());
+                        true
+                    })
+                    .await
+                {
+                    let _ = prog_sse.send(SseEvent::GameUpdated(Box::new(saved)));
+                }
+            }
+        });
+
+        let discovery_res = self
             .ai_provider
             .discover_project(
                 &game,
+                &enabled_targets,
                 settings.opencode_token_raw.as_deref(),
                 Some(effective_model),
                 settings.github_token_raw.as_deref(),
                 self.config.simulate_pipeline,
+                Some(progress_tx),
             )
-            .await?;
+            .await;
+        let _ = progress_task.await;
+        let mut discovery = discovery_res?;
+
+        // Normalize platform_repos when a legacy/fake provider returned only `repo` + `strategy`
+        if discovery.platform_repos.is_empty() && discovery.found {
+            if let Some(ref repo) = discovery.repo {
+                discovery.platform_repos = enabled_targets
+                    .iter()
+                    .map(|&target_os| PlatformRepoAssignment {
+                        target_os,
+                        status: PlatformRepoStatus::Found,
+                        repo: Some(repo.clone()),
+                        strategy: discovery.strategy.clone(),
+                        selection_reason: None,
+                        compatibility_note: None,
+                        improvements: discovery.improvements.clone(),
+                        upstream: None,
+                    })
+                    .collect();
+            }
+        }
+
+        // Enrich each distinct discovered repository once (deduplicated by normalized URL)
+        self.enrich_assignments(
+            &mut discovery.platform_repos,
+            &game.title,
+            settings.github_token_raw.as_deref(),
+            false,
+        )
+        .await;
 
         let owners = self.owners.lock().await;
         // Otherwise a job was queued meanwhile, and it may even have ended: the game is not ours to
@@ -243,6 +311,100 @@ impl DiscoveryService {
             found: discovery.found,
             build_requested,
         })
+    }
+
+    async fn enrich_assignments(
+        &self,
+        assignments: &mut [PlatformRepoAssignment],
+        game_title: &str,
+        github_token: Option<&str>,
+        force_refresh: bool,
+    ) {
+        let mut cache: HashMap<String, Option<UpstreamProjectMetadata>> = HashMap::new();
+        for assignment in assignments.iter_mut() {
+            let Some(ref repo) = assignment.repo else {
+                assignment.upstream = None;
+                continue;
+            };
+            if !force_refresh && assignment.upstream.is_some() {
+                continue;
+            }
+            let norm = normalize_repo_identity(&repo.url);
+            let meta = if let Some(existing) = cache.get(&norm) {
+                existing.clone()
+            } else {
+                let fetched = if self.config.simulate_pipeline {
+                    Some(build_simulated_upstream_metadata(
+                        &repo.name,
+                        &repo.url,
+                        game_title,
+                    ))
+                } else {
+                    self.enrichment
+                        .enrich_repo(&repo.url, github_token, force_refresh)
+                        .await
+                };
+                cache.insert(norm, fetched.clone());
+                fetched
+            };
+            assignment.upstream = meta;
+        }
+    }
+
+    /// Re-fetches and caches upstream attribution metadata for all distinct repositories
+    /// associated with `game_id` (both `platform_repos` and legacy `repo`).
+    pub async fn refresh_project_metadata(&self, game_id: &str) -> Result<Game, CodedError> {
+        let game = self
+            .game_repo
+            .find_by_id(game_id)
+            .await?
+            .ok_or_else(|| RepoError::GameNotFound(format!("game {} not found", game_id)))?;
+        let settings = self.settings_repo.get_settings().await?;
+
+        let mut assignments = game.platform_repos.clone();
+        if assignments.is_empty() {
+            if let Some(ref repo) = game.repo {
+                let mut targets = settings.target_os.enabled_targets();
+                if targets.is_empty() {
+                    targets.push(TargetOs::Windows);
+                }
+                assignments = targets
+                    .into_iter()
+                    .map(|target_os| PlatformRepoAssignment {
+                        target_os,
+                        status: PlatformRepoStatus::Found,
+                        repo: Some(repo.clone()),
+                        strategy: game.strategy.clone(),
+                        selection_reason: None,
+                        compatibility_note: None,
+                        improvements: game.improvements.clone(),
+                        upstream: None,
+                    })
+                    .collect();
+            }
+        }
+
+        self.enrich_assignments(
+            &mut assignments,
+            &game.title,
+            settings.github_token_raw.as_deref(),
+            true,
+        )
+        .await;
+
+        let updated = self
+            .game_repo
+            .update(game_id, &mut |g| {
+                g.platform_repos = assignments.clone();
+                true
+            })
+            .await?
+            .ok_or_else(|| RepoError::GameNotFound(format!("game {} not found", game_id)))?;
+
+        let _ = self
+            .sse_tx
+            .send(SseEvent::GameUpdated(Box::new(updated.clone())));
+        Ok(updated)
     }
 
     async fn restore(&self, run: &DiscoveryRun, err: &str) {
@@ -324,7 +486,14 @@ fn apply_discovery(
     if !discovery.improvements.is_empty() {
         game.improvements = discovery.improvements.clone();
     }
+
+    let previous_platform_repos = game.platform_repos.clone();
+    let previous_legacy_repo = game.repo.clone();
+
     if !discovery.found {
+        if !discovery.platform_repos.is_empty() {
+            game.platform_repos = discovery.platform_repos.clone();
+        }
         game.settle_status(enabled);
         if !game.has_build {
             game.status = GameStatus::NoProjectFound;
@@ -336,9 +505,84 @@ fn apply_discovery(
         return;
     }
 
-    game.repo = discovery.repo.clone();
-    game.strategy = discovery.strategy.clone();
-    game.update_summary = discovery.update_summary.clone();
+    let mut updated_platforms = discovery.platform_repos.clone();
+    let mut updated_notes: Vec<String> = Vec::new();
+    let mut seen_notes: HashSet<TargetOs> = HashSet::new();
+
+    for assignment in &mut updated_platforms {
+        if let Some(ref new_repo) = assignment.repo {
+            let prev_repo = previous_platform_repos
+                .iter()
+                .find(|p| p.target_os == assignment.target_os)
+                .and_then(|p| p.repo.as_ref())
+                .or(previous_legacy_repo.as_ref());
+
+            let build_for_os = game
+                .builds
+                .iter()
+                .filter(|b| b.target_os == assignment.target_os)
+                .max_by(|a, b| (a.is_current, &a.created_at).cmp(&(b.is_current, &b.created_at)));
+
+            let repo_changed_vs_prev = prev_repo.is_some_and(|old| {
+                normalize_repo_identity(&old.url) != normalize_repo_identity(&new_repo.url)
+            });
+            let commit_changed_vs_prev = prev_repo
+                .is_some_and(|old| !is_same_commit(&old.commit_hash, &new_repo.commit_hash));
+            let older_than_build = build_for_os.is_some_and(|b| {
+                let url_diff = b
+                    .repo_url
+                    .as_deref()
+                    .filter(|u| !u.trim().is_empty())
+                    .is_some_and(|u| normalize_repo_identity(u) != normalize_repo_identity(&new_repo.url));
+                url_diff || !is_same_commit(&b.commit_hash, &new_repo.commit_hash)
+            });
+
+            if older_than_build || (game.has_build && (repo_changed_vs_prev || commit_changed_vs_prev)) {
+                assignment.status = PlatformRepoStatus::UpdateAvailable;
+                if seen_notes.insert(assignment.target_os) {
+                    if repo_changed_vs_prev {
+                        updated_notes.push(format!(
+                            "{}: switched to {} ({})",
+                            assignment.target_os.short_label(),
+                            new_repo.name,
+                            new_repo.version
+                        ));
+                    } else {
+                        updated_notes.push(format!(
+                            "{}: {} @ {}",
+                            assignment.target_os.short_label(),
+                            new_repo.name,
+                            new_repo.commit_hash
+                        ));
+                    }
+                }
+            } else {
+                assignment.status = PlatformRepoStatus::Found;
+            }
+        } else {
+            assignment.status = PlatformRepoStatus::NoProjectFound;
+        }
+    }
+
+    game.platform_repos = updated_platforms;
+    game.repo = discovery.repo.clone().or_else(|| {
+        game.platform_repos
+            .iter()
+            .find_map(|p| p.repo.clone())
+    });
+    game.strategy = discovery.strategy.clone().or_else(|| {
+        game.platform_repos
+            .iter()
+            .find_map(|p| p.strategy.clone())
+    });
+    game.update_summary = discovery.update_summary.clone().or_else(|| {
+        if updated_notes.is_empty() {
+            None
+        } else {
+            Some(updated_notes.join(" · "))
+        }
+    });
+
     let will_build = match follow_up {
         DiscoveryFollowUp::None => false,
         DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,

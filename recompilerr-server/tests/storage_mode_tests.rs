@@ -161,6 +161,8 @@ impl Lab {
             sha256: "00".to_string(),
             is_current: true,
             created_at: now,
+            repo_name: None,
+            repo_url: None,
         };
         self.state.artifact_repo.insert_raw(&artifact).await.unwrap();
     }

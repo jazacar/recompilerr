@@ -123,6 +123,8 @@ fn build_created_at(time: &str) -> BuildArtifact {
         sha256: "00".to_string(),
         is_current: true,
         created_at: time.to_string(),
+        repo_name: None,
+        repo_url: None,
     }
 }
 

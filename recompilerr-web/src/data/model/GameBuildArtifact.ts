@@ -9,4 +9,6 @@ export interface GameBuildArtifact {
   sha256?: string;
   created_at?: string | null;
   is_current: boolean;
+  repo_name?: string | null;
+  repo_url?: string | null;
 }

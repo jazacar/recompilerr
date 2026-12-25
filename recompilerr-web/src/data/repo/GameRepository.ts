@@ -20,6 +20,7 @@ export interface GameRepository {
   fetchOnlineCover(id: string): Promise<Game>;
   deleteGame(id: string): Promise<void>;
   searchGame(id: string): Promise<Game>;
+  refreshGameProjects(id: string): Promise<Game>;
   recompileGame(id: string, request?: RecompileRequest): Promise<Game>;
   cancelBuild(id: string): Promise<Game>;
   /** Complete build logs, newest first (administrators only) */

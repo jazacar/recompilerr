@@ -5,5 +5,7 @@ pub mod game_repository_impl;
 pub mod repo_error;
 pub mod settings_repository;
 pub mod settings_repository_impl;
+pub mod upstream_metadata_repository;
+pub mod upstream_metadata_repository_impl;
 pub mod user_repository;
 pub mod user_repository_impl;
