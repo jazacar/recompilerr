@@ -26,7 +26,7 @@ fn invalid_zip(message: String) -> CodedError {
     CodedError::new(ErrorCode::ZipInvalid, message)
 }
 
-fn wrong_password(message: &str) -> CodedError {
+fn cannot_decrypt(message: &str) -> CodedError {
     CodedError::new(ErrorCode::ZipPasswordIncorrect, message)
 }
 
@@ -78,7 +78,7 @@ pub fn inspect_zip_archive(
                 )
             })?;
             let mut entry = archive.by_index_decrypt(i, pw.as_bytes()).map_err(|_| {
-                wrong_password(
+                cannot_decrypt(
                     "Incorrect ZIP password for the encrypted file. Check the password in Settings → Storage.",
                 )
             })?;
@@ -88,7 +88,7 @@ pub fn inspect_zip_archive(
             if !is_dir && !validated_decrypt {
                 let mut probe = [0u8; 256];
                 let _ = entry.read(&mut probe).map_err(|_| {
-                    wrong_password("Incorrect ZIP password or corrupted encrypted file.")
+                    cannot_decrypt("Incorrect ZIP password or corrupted encrypted file.")
                 })?;
                 validated_decrypt = true;
             }
@@ -191,7 +191,7 @@ pub fn encrypt_zip_aes256_streaming(
             in_archive
                 .by_index_decrypt(i, read_pw.as_bytes())
                 .map_err(|_| {
-                    wrong_password("Incorrect ZIP password while decrypting the source file.")
+                    cannot_decrypt("Incorrect ZIP password while decrypting the source file.")
                 })?
         } else {
             in_archive
