@@ -13,6 +13,12 @@ use crate::api::handlers::{
     events_handler, games_handler, settings_handler, upload_handler, users_handler,
 };
 use crate::config::APP_VERSION;
+use crate::data::model::ai_config::AiConfig;
+use crate::data::model::ai_models_response::AiModelsResponse;
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_provider_info::AiProviderInfo;
+use crate::data::model::ai_transport_mode::AiTransportMode;
+use crate::data::model::ai_usage_response::AiUsageResponse;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
@@ -88,6 +94,10 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         settings_handler::list_opencode_models,
         settings_handler::get_opencode_usage,
         settings_handler::test_opencode,
+        settings_handler::list_ai_providers,
+        settings_handler::list_ai_models,
+        settings_handler::get_ai_usage,
+        settings_handler::test_ai_connection,
         cloud_handler::list_cloud_providers,
         cloud_handler::start_cloud_oauth,
         cloud_handler::exchange_cloud_oauth,
@@ -116,6 +126,12 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         BuildLogInfo,
         Game,
         BlackoutWindow,
+        AiProviderId,
+        AiTransportMode,
+        AiProviderInfo,
+        AiConfig,
+        AiModelsResponse,
+        AiUsageResponse,
         AppSettings,
         CloudProviderId,
         StorageBackendMode,
@@ -149,6 +165,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         upload_handler::CancelUploadResponse,
         settings_handler::UpdateSettingsRequest,
         settings_handler::TestOpenCodeRequest,
+        settings_handler::TestAiRequest,
         cloud_handler::CloudStatusResponse,
         cloud_handler::CloudOAuthStartRequest,
         cloud_handler::CloudOAuthStartResponse,
@@ -302,6 +319,22 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/settings/test-opencode",
             post(settings_handler::test_opencode),
+        )
+        .route(
+            "/api/v1/settings/ai/providers",
+            get(settings_handler::list_ai_providers),
+        )
+        .route(
+            "/api/v1/settings/ai/models",
+            get(settings_handler::list_ai_models),
+        )
+        .route(
+            "/api/v1/settings/ai/usage",
+            get(settings_handler::get_ai_usage),
+        )
+        .route(
+            "/api/v1/settings/ai/test",
+            post(settings_handler::test_ai_connection),
         )
         // Live SSE
         .route("/api/v1/events", get(events_handler::sse_events))

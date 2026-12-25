@@ -8,6 +8,8 @@ use std::sync::Arc;
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc;
 
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_runner::{
     BuildProgress, BuildRequest, BuildRunner, LocalSubprocessRunner,
@@ -96,6 +98,8 @@ fn run_build(
         opencode_home,
         opencode_token: model_port.map(|_| PLACEHOLDER_TOKEN.to_string()),
         opencode_model: build.opencode_model,
+        ai_provider: AiProviderId::Opencode,
+        ai_transport: AiTransportMode::Cli,
         target_os: build.target_os,
         cpu_cores: build.cpu_cores,
         simulate: false,

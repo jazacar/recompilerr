@@ -19,6 +19,7 @@ use crate::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use crate::data::repo::user_repository::UserRepository;
 use crate::data::repo::user_repository_impl::UserRepositoryImpl;
 use crate::engine::ai::ai_provider::AiProvider;
+use crate::engine::ai::ai_provider_registry::AiProviderRegistry;
 use crate::engine::ai::discovery_service::DiscoveryService;
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
 use crate::engine::builder::build_runner::{create_build_runner, BuildRunner};
@@ -45,6 +46,7 @@ pub struct AppState {
     pub console_registry: Arc<ConsoleRegistry>,
     pub cloud_registry: Arc<CloudStorageRegistry>,
     pub ai_provider: Arc<dyn AiProvider>,
+    pub ai_registry: Arc<AiProviderRegistry>,
     pub discovery_service: Arc<DiscoveryService>,
     pub cover_fetcher: Arc<CoverFetcher>,
     pub build_runner: Arc<dyn BuildRunner>,
@@ -150,6 +152,11 @@ impl AppState {
         build_runner: Arc<dyn BuildRunner>,
     ) -> Self {
         let (sse_tx, _) = broadcast::channel(256);
+        let ai_registry = Arc::new(AiProviderRegistry::new(
+            config.opencode_home_dir(),
+            config.opencode_model.clone(),
+            config.simulate_pipeline,
+        ));
         let storage_gate = Arc::new(StorageGate::default());
         let active_games = Arc::new(ActiveGames::new(
             Arc::clone(&game_repo),
@@ -213,6 +220,7 @@ impl AppState {
             console_registry,
             cloud_registry,
             ai_provider,
+            ai_registry,
             discovery_service,
             cover_fetcher,
             build_runner,

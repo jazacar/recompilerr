@@ -2,11 +2,14 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AiConnectionTest {
@@ -14,6 +17,10 @@ pub struct AiConnectionTest {
     pub latency_ms: u64,
     pub message: String,
     pub cli_detected: bool,
+    #[serde(default)]
+    pub provider: AiProviderId,
+    #[serde(default)]
+    pub transport: AiTransportMode,
 }
 
 #[derive(Debug, Clone)]
@@ -56,4 +63,31 @@ pub trait AiProvider: Send + Sync {
         opencode_token: Option<&str>,
         opencode_model: Option<&str>,
     ) -> String;
+
+    async fn discover_project_with_config(
+        &self,
+        game: &Game,
+        cfg: &AiRuntimeConfig,
+        github_token: Option<&str>,
+        simulate: bool,
+    ) -> Result<DiscoveryResult, String> {
+        self.discover_project(
+            game,
+            cfg.api_key.as_deref(),
+            Some(&cfg.model),
+            github_token,
+            simulate,
+        )
+        .await
+    }
+
+    async fn diagnose_error_with_config(
+        &self,
+        game: &Game,
+        error_logs: &[JobLog],
+        cfg: &AiRuntimeConfig,
+    ) -> String {
+        self.diagnose_error(game, error_logs, cfg.api_key.as_deref(), Some(&cfg.model))
+            .await
+    }
 }

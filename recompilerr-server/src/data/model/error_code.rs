@@ -90,6 +90,8 @@ pub enum ErrorCode {
 
     // Settings
     OpencodeModelInvalid,
+    /// Consumer subscription OAuth tokens (e.g. `sk-ant-oat*`) are prohibited in API mode
+    AiConsumerOauthTokenProhibited,
     CheckFrequencyInvalid,
     RetentionInvalid,
     TargetOsRequired,

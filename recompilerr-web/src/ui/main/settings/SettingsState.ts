@@ -1,3 +1,5 @@
+import type { AiProviderInfo } from '../../../data/model/AiProviderInfo';
+import type { AiUsageResponse } from '../../../data/model/AiUsageResponse';
 import type { AppSettings } from '../../../data/model/AppSettings';
 import type { CloudStatusResponse } from '../../../data/model/CloudStatusResponse';
 import type { CloudTestResponse } from '../../../data/model/CloudTestResponse';
@@ -17,13 +19,14 @@ export interface SettingsState {
   consoles: ConsoleInfo[];
   users: User[];
   isChangingPassword: boolean;
+  aiProviders: AiProviderInfo[];
   aiTestLoading: boolean;
   aiTestResult: TestOpenCodeResult | null;
   opencodeModels: string[];
   opencodeModelsSource: string | null;
   opencodeModelsLoading: boolean;
   opencodeModelsFailed: boolean;
-  opencodeUsage: OpenCodeUsageResponse | null;
+  opencodeUsage: AiUsageResponse | OpenCodeUsageResponse | null;
   opencodeUsageLoading: boolean;
   opencodeUsageFailed: boolean;
   cloudStatus: CloudStatusResponse | null;

@@ -1,4 +1,9 @@
 import { AppLogger } from '../../util/AppLogger';
+import type { AiModelsResponse } from '../model/AiModelsResponse';
+import type { AiProviderId } from '../model/AiProviderId';
+import type { AiProviderInfo } from '../model/AiProviderInfo';
+import type { AiTransportMode } from '../model/AiTransportMode';
+import type { AiUsageResponse } from '../model/AiUsageResponse';
 import type { AppSettings } from '../model/AppSettings';
 import type { CloudFileEntry } from '../model/CloudFileEntry';
 import type { CloudOAuthStartResponse } from '../model/CloudOAuthStartResponse';
@@ -8,6 +13,7 @@ import type { CloudTestResponse } from '../model/CloudTestResponse';
 import type { OpenCodeModelsResponse } from '../model/OpenCodeModelsResponse';
 import type { OpenCodeUsageResponse } from '../model/OpenCodeUsageResponse';
 import type { ServerStatus } from '../model/ServerStatus';
+import type { TestAiRequest } from '../model/TestAiRequest';
 import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
 import type { ApiClient } from '../remote/ApiClient';
@@ -59,6 +65,37 @@ export class SettingsRepositoryImpl implements SettingsRepository {
     return this.apiClient.requestJson<TestOpenCodeResult>('/api/v1/settings/test-opencode', {
       method: 'POST',
       body,
+    });
+  }
+
+  async listAiProviders(): Promise<AiProviderInfo[]> {
+    AppLogger.debug(TAG, 'listAiProviders - loading AI providers & CLI status');
+    return this.apiClient.requestJson<AiProviderInfo[]>('/api/v1/settings/ai/providers');
+  }
+
+  async listAiModels(
+    provider: AiProviderId,
+    transport: AiTransportMode,
+  ): Promise<AiModelsResponse> {
+    const qs = new URLSearchParams({ provider, transport }).toString();
+    AppLogger.debug(TAG, `listAiModels - ${qs}`);
+    return this.apiClient.requestJson<AiModelsResponse>(`/api/v1/settings/ai/models?${qs}`);
+  }
+
+  async getAiUsage(
+    provider: AiProviderId,
+    transport: AiTransportMode,
+  ): Promise<AiUsageResponse> {
+    const qs = new URLSearchParams({ provider, transport }).toString();
+    AppLogger.debug(TAG, `getAiUsage - ${qs}`);
+    return this.apiClient.requestJson<AiUsageResponse>(`/api/v1/settings/ai/usage?${qs}`);
+  }
+
+  async testAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult> {
+    AppLogger.debug(TAG, `testAiConnection - provider=${req.provider ?? 'active'}`);
+    return this.apiClient.requestJson<TestOpenCodeResult>('/api/v1/settings/ai/test', {
+      method: 'POST',
+      body: req,
     });
   }
 

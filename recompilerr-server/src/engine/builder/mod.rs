@@ -1,3 +1,4 @@
+pub mod api_build_agent;
 pub mod build_log;
 pub mod build_log_store;
 pub mod build_output_reader;

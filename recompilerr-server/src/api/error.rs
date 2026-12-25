@@ -105,6 +105,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::UploadIncomplete
         | ErrorCode::ChunkOffsetInvalid
         | ErrorCode::OpencodeModelInvalid
+        | ErrorCode::AiConsumerOauthTokenProhibited
         | ErrorCode::CheckFrequencyInvalid
         | ErrorCode::RetentionInvalid
         | ErrorCode::TargetOsRequired

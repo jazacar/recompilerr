@@ -53,6 +53,7 @@ export const API_ERROR_CODES = [
   'chunk_too_large',
   'chunk_offset_invalid',
   'opencode_model_invalid',
+  'ai_consumer_oauth_token_prohibited',
   'check_frequency_invalid',
   'retention_invalid',
   'target_os_required',

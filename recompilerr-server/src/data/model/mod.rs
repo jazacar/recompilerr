@@ -1,3 +1,9 @@
+pub mod ai_config;
+pub mod ai_models_response;
+pub mod ai_provider_id;
+pub mod ai_provider_info;
+pub mod ai_transport_mode;
+pub mod ai_usage_response;
 pub mod app_settings;
 pub mod blackout_window;
 pub mod build_activity;

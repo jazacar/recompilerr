@@ -17,6 +17,7 @@ use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::{AiProvider, DiscoveryResult};
+use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::util::app_logger;
 
 const RESTORE_ATTEMPTS: u32 = 5;
@@ -180,18 +181,13 @@ impl DiscoveryService {
             .await
             .map_err(|e| e.to_string())?;
 
-        let effective_model = if settings.opencode_model.trim().is_empty() {
-            self.config.opencode_model.as_str()
-        } else {
-            settings.opencode_model.as_str()
-        };
+        let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
 
         let discovery = self
             .ai_provider
-            .discover_project(
+            .discover_project_with_config(
                 &game,
-                settings.opencode_token_raw.as_deref(),
-                Some(effective_model),
+                &ai_cfg,
                 settings.github_token_raw.as_deref(),
                 self.config.simulate_pipeline,
             )

@@ -8,6 +8,8 @@ use reqwest::Client;
 use serde::Deserialize;
 use tokio::process::Command;
 
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
@@ -16,6 +18,8 @@ use crate::data::model::opencode_local_stats::OpenCodeLocalStats;
 use crate::data::model::opencode_quota_window::OpenCodeQuotaWindow;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use crate::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
+use crate::engine::ai::ai_provider_registry::AiProviderRegistry;
+use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::util::app_logger;
 
 const AWESOME_SWITCH_RECOMP_URL: &str =
@@ -1164,6 +1168,8 @@ impl AiProvider for OpenCodeProvider {
                     "No OpenCode API token was provided.".to_string()
                 },
                 cli_detected,
+                provider: AiProviderId::Opencode,
+                transport: AiTransportMode::Cli,
             };
         }
 
@@ -1173,6 +1179,8 @@ impl AiProvider for OpenCodeProvider {
                 latency_ms: start.elapsed().as_millis() as u64,
                 message: "The OpenCode token looks too short.".to_string(),
                 cli_detected,
+                provider: AiProviderId::Opencode,
+                transport: AiTransportMode::Cli,
             };
         }
 
@@ -1186,6 +1194,8 @@ impl AiProvider for OpenCodeProvider {
                     format!("OpenCode token accepted ({}, simulate mode).", target_model)
                 },
                 cli_detected,
+                provider: AiProviderId::Opencode,
+                transport: AiTransportMode::Cli,
             };
         }
 
@@ -1195,6 +1205,8 @@ impl AiProvider for OpenCodeProvider {
                 latency_ms: start.elapsed().as_millis() as u64,
                 message: "The `opencode` binary is not installed on the server. Rebuild the updated Docker image.".to_string(),
                 cli_detected: false,
+                provider: AiProviderId::Opencode,
+                transport: AiTransportMode::Cli,
             };
         }
 
@@ -1216,12 +1228,16 @@ impl AiProvider for OpenCodeProvider {
                     target_model
                 ),
                 cli_detected: true,
+                provider: AiProviderId::Opencode,
+                transport: AiTransportMode::Cli,
             },
             Err(err) => AiConnectionTest {
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
                 message: format!("OpenCode CLI rejected model {}: {}", target_model, err),
                 cli_detected: true,
+                provider: AiProviderId::Opencode,
+                transport: AiTransportMode::Cli,
             },
         }
     }
@@ -1575,5 +1591,245 @@ impl AiProvider for OpenCodeProvider {
                 last_err
             )
         }
+    }
+
+    async fn discover_project_with_config(
+        &self,
+        game: &Game,
+        cfg: &AiRuntimeConfig,
+        github_token: Option<&str>,
+        simulate: bool,
+    ) -> Result<DiscoveryResult, String> {
+        if cfg.provider == AiProviderId::Opencode && cfg.transport == AiTransportMode::Cli {
+            return self
+                .discover_project(
+                    game,
+                    cfg.api_key.as_deref(),
+                    Some(&cfg.model),
+                    github_token,
+                    simulate,
+                )
+                .await;
+        }
+        if simulate {
+            return self
+                .discover_project(
+                    game,
+                    cfg.api_key.as_deref(),
+                    Some(&cfg.model),
+                    github_token,
+                    true,
+                )
+                .await;
+        }
+
+        let mut logs = vec![JobLog::now(
+            "info",
+            format!(
+                "[{} / {}] Starting search for {} (TitleID {})...",
+                cfg.provider.display_name(),
+                cfg.transport.as_str(),
+                game.title,
+                game.title_id
+            ),
+        )];
+        let (catalog_excerpt, catalog_repos) = self.fetch_awesome_catalog_context(game).await;
+        let candidates = self
+            .gather_candidates(game, &catalog_repos, github_token)
+            .await;
+
+        let mut candidate_summary = String::new();
+        for (idx, c) in candidates.iter().enumerate() {
+            candidate_summary.push_str(&format!(
+                "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Commit: {} | Latest Release: {:?}\nDescription: {}\nREADME excerpt:\n{}\n",
+                idx + 1,
+                c.full_name,
+                c.html_url,
+                c.language,
+                c.stars,
+                c.commit_sha,
+                c.release_tag,
+                c.description,
+                c.readme_excerpt.chars().take(900).collect::<String>(),
+            ));
+        }
+
+        let prompt = format!(
+            "You are Recompilerr's discovery analyst. Evaluate whether ANY candidate repository below is a GENUINE static recompilation or native PC port project specifically for {title} (TitleID: {title_id}).\n\
+             CATALOG:\n{catalog}\n\
+             CANDIDATES:\n{candidates}\n\
+             Reply ONLY with a single raw JSON object:\n\
+             {{\"found\":bool,\"repo_full_name\":string|null,\"repo_url\":string|null,\"version\":string|null,\"commit_hash\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}",
+            title = game.title,
+            title_id = game.title_id,
+            catalog = if catalog_excerpt.is_empty() { "(unavailable)" } else { &catalog_excerpt },
+            candidates = if candidate_summary.is_empty() { "(none)" } else { &candidate_summary },
+        );
+
+        let registry = AiProviderRegistry::new(
+            cfg.agent_home_dir.clone(),
+            cfg.model.clone(),
+            self.simulate_mode,
+        );
+        let now = Utc::now();
+        let next_check = (now + chrono::Duration::days(7)).to_rfc3339();
+
+        match registry.run_text_completion(cfg, &prompt, 120).await {
+            Ok(raw) => {
+                if let Some(decision) = extract_json_object(&raw)
+                    .and_then(|s| serde_json::from_str::<AiTriageDecision>(s).ok())
+                {
+                    if decision.found {
+                        if let (Some(repo_name), Some(repo_url)) =
+                            (decision.repo_full_name, decision.repo_url)
+                        {
+                            let matched_cand = candidates
+                                .iter()
+                                .find(|c| c.full_name.eq_ignore_ascii_case(&repo_name));
+                            let commit_hash = decision
+                                .commit_hash
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| matched_cand.map(|c| c.commit_sha.clone()))
+                                .unwrap_or_else(|| "main".to_string());
+                            let version = decision
+                                .version
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| matched_cand.and_then(|c| c.release_tag.clone()))
+                                .unwrap_or_else(|| "main".to_string());
+                            logs.push(JobLog::now(
+                                "ok",
+                                format!(
+                                    "[{}] Verified project: {} ({} @ {}).",
+                                    cfg.provider.display_name(),
+                                    repo_name,
+                                    version,
+                                    commit_hash
+                                ),
+                            ));
+                            return Ok(DiscoveryResult {
+                                found: true,
+                                repo: Some(GameRepoInfo {
+                                    name: repo_name,
+                                    url: repo_url,
+                                    commit_hash,
+                                    version,
+                                    last_check_at: Some(now.to_rfc3339()),
+                                    next_check_at: Some(next_check),
+                                }),
+                                strategy: Some(BuildStrategy {
+                                    deps: decision
+                                        .deps
+                                        .unwrap_or_else(|| "AI Build Agent + cross-toolchain".to_string()),
+                                    command: decision
+                                        .command
+                                        .filter(|s| !s.trim().is_empty())
+                                        .unwrap_or_else(|| "opencode-agent".to_string()),
+                                    packaging: decision
+                                        .packaging
+                                        .unwrap_or_else(|| "Portable package (.zip).".to_string()),
+                                }),
+                                improvements: decision.improvements,
+                                update_summary: None,
+                                logs,
+                            });
+                        }
+                    }
+                    return Ok(DiscoveryResult {
+                        found: false,
+                        repo: None,
+                        strategy: None,
+                        improvements: decision.improvements,
+                        update_summary: None,
+                        logs,
+                    });
+                }
+            }
+            Err(err) => {
+                logs.push(JobLog::now(
+                    "warn",
+                    format!(
+                        "[{}] AI evaluation unavailable ({}); applying deterministic filter.",
+                        cfg.provider.display_name(),
+                        err
+                    ),
+                ));
+            }
+        }
+
+        if let Some(best) = deterministic_pick_candidate(game, &candidates) {
+            let version = best
+                .release_tag
+                .clone()
+                .unwrap_or_else(|| best.default_branch.clone());
+            return Ok(DiscoveryResult {
+                found: true,
+                repo: Some(GameRepoInfo {
+                    name: best.full_name.clone(),
+                    url: best.html_url.clone(),
+                    commit_hash: best.commit_sha.clone(),
+                    version,
+                    last_check_at: Some(now.to_rfc3339()),
+                    next_check_at: Some(next_check),
+                }),
+                strategy: Some(infer_strategy_for_candidate(best)),
+                improvements: vec![best.description.clone()],
+                update_summary: None,
+                logs,
+            });
+        }
+
+        Ok(DiscoveryResult {
+            found: false,
+            repo: None,
+            strategy: None,
+            improvements: vec![format!(
+                "No compatible public static recompilation project for {} has been found yet.",
+                game.title
+            )],
+            update_summary: None,
+            logs,
+        })
+    }
+
+    async fn diagnose_error_with_config(
+        &self,
+        game: &Game,
+        error_logs: &[JobLog],
+        cfg: &AiRuntimeConfig,
+    ) -> String {
+        if cfg.provider == AiProviderId::Opencode && cfg.transport == AiTransportMode::Cli {
+            return self
+                .diagnose_error(game, error_logs, cfg.api_key.as_deref(), Some(&cfg.model))
+                .await;
+        }
+        if !self.simulate_mode {
+            let tail: Vec<String> = error_logs
+                .iter()
+                .rev()
+                .take(35)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|l| format!("[{}] {} {}", l.level, l.ts, l.msg))
+                .collect();
+            let prompt = format!(
+                "Explain in 2-3 clear English sentences why this static recompilation build failed for {} ({}) and what the user should do. No markdown headings.\n\nLOGS:\n{}",
+                game.title,
+                game.title_id,
+                tail.join("\n")
+            );
+            let registry = AiProviderRegistry::new(
+                cfg.agent_home_dir.clone(),
+                cfg.model.clone(),
+                self.simulate_mode,
+            );
+            if let Ok(reply) = registry.run_text_completion(cfg, &prompt, 90).await {
+                let cleaned = reply.trim().to_string();
+                if !cleaned.is_empty() {
+                    return cleaned;
+                }
+            }
+        }
+        self.diagnose_error(game, error_logs, None, None).await
     }
 }

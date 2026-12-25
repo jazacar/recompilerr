@@ -1,3 +1,5 @@
+import type { AiProviderId } from './AiProviderId';
+import type { AiTransportMode } from './AiTransportMode';
 import type { CloudProviderId } from './CloudProviderId';
 import type { QuietRule } from './QuietRule';
 import type { StorageBackendMode } from './StorageBackendMode';
@@ -6,6 +8,10 @@ import type { TargetOsConfig } from './TargetOsConfig';
 export interface UpdateSettingsRequest {
   opencode_token?: string;
   opencode_model?: string;
+  ai_provider?: AiProviderId;
+  ai_transport?: AiTransportMode;
+  ai_model?: string;
+  ai_api_key?: string;
   github_token?: string;
   cpu_assigned?: number;
   concurrency?: number;

@@ -30,6 +30,7 @@ use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::AiProvider;
+use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
 use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
 use crate::engine::builder::portable_packager::{package_portable_zip, PackagedArtifact};
@@ -1197,11 +1198,7 @@ impl RecompScheduler {
             });
 
             let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
-            let effective_model = if settings.opencode_model.trim().is_empty() {
-                self.config.opencode_model.clone()
-            } else {
-                settings.opencode_model.clone()
-            };
+            let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
             let req = BuildRequest {
                 game_id: game.id.clone(),
                 game_title: game.title.clone(),
@@ -1213,9 +1210,11 @@ impl RecompScheduler {
                 rom_path: resolved_rom_for_build.clone(),
                 keys_dir: keys_dir.exists().then_some(keys_dir),
                 work_dir: self.config.work_dir.clone(),
-                opencode_home: self.config.opencode_home_dir(),
-                opencode_token: settings.opencode_token_raw.clone(),
-                opencode_model: effective_model,
+                opencode_home: ai_cfg.agent_home_dir,
+                opencode_token: ai_cfg.api_key,
+                opencode_model: ai_cfg.model,
+                ai_provider: ai_cfg.provider,
+                ai_transport: ai_cfg.transport,
                 target_os,
                 cpu_cores,
                 simulate: self.config.simulate_pipeline,
@@ -1580,19 +1579,10 @@ impl RecompScheduler {
             format!("[Build] Error: {}", err_msg),
         );
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
-        let effective_model = if settings.opencode_model.trim().is_empty() {
-            self.config.opencode_model.as_str()
-        } else {
-            settings.opencode_model.as_str()
-        };
+        let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
         let diagnosis = self
             .ai_provider
-            .diagnose_error(
-                game,
-                &game.logs,
-                settings.opencode_token_raw.as_deref(),
-                Some(effective_model),
-            )
+            .diagnose_error_with_config(game, &game.logs, &ai_cfg)
             .await;
         self.save_failed(game, diagnosis).await;
     }

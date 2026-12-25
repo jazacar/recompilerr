@@ -9,8 +9,19 @@ Only the latest release tags (`server-v*` and `web-v*`) on the `main` branch rec
 - **Passwords & Auth**: Argon2id password hashing, signed JWT authentication, RBAC (`ADMIN` / `USER`).
 - **Login Limit**: Failed logins are limited by client address, and by address and username, with delays that double up to 15 minutes. The counters are in memory, so a restart clears them. They slow down password guessing from a few addresses, not a distributed attack. Behind a reverse proxy, set [`RECOMPILERR_TRUSTED_PROXIES`](README.md#login-limit-and-client-addresses).
 - **Cloud Storage Encryption**: All `.zip` archives uploaded to or stored on cloud providers use streaming **WinZip AES-256** encryption protected by the administrator's global ZIP password.
-- **Secrets Storage**: API tokens (OpenCode, GitHub) and OAuth2 secrets/refresh tokens are persisted outside the serialized public settings blob and are always masked in API responses and OpenAPI schemas.
+- **Secrets Storage**: API tokens (OpenCode, Claude, OpenAI, Antigravity/Gemini, OpenRouter, GitHub) and OAuth2 secrets/refresh tokens are persisted outside the serialized public settings blob and are always masked in API responses and OpenAPI schemas.
 - **Deployment Recommendation**: Recompilerr is designed to run on a private LAN or mesh VPN (such as Nebula, Tailscale, or WireGuard) behind a reverse proxy when accessed remotely.
+
+## AI Providers, Direct API vs. CLI Mode, and Terms of Service Compliance
+
+Recompilerr supports **OpenCode**, **Claude (Anthropic)**, **OpenAI**, **Antigravity (Google / Gemini)**, and **OpenRouter** over both **CLI mode** (official unmodified vendor binaries) and **Direct API mode** (pay-as-you-go developer REST APIs).
+
+> [!WARNING]
+> **Never extract CLI/OAuth tokens from consumer (non-API) subscription accounts** (such as Claude Pro/Max `sk-ant-oat*` tokens from `claude setup-token` or `~/.claude/.credentials.json`, ChatGPT Plus/Pro browser cookies/OAuth tokens, or Antigravity/Gemini CLI consumer OAuth tokens) to paste them into API key fields, third-party tools, or proxies. Doing so violates provider Terms of Service and **actively triggers account suspensions and permanent bans** across Anthropic, Google, and OpenAI.
+
+- **Direct API mode (`api`)** requires an official pay-as-you-go developer API key from the provider's developer console (Anthropic Console `sk-ant-api*`, OpenAI Platform `sk-...`, Google AI Studio `GEMINI_API_KEY`, OpenRouter `sk-or-v1-...`, or OpenCode Zen/Go) and works without any vendor CLI binary installed. Recompilerr proactively rejects known consumer OAuth token formats (`sk-ant-oat*`).
+- **CLI mode (`cli`)** only invokes official, unmodified vendor CLI binaries (`opencode`, `claude`, `codex`, `agy`) in headless mode with isolated state directories. Recompilerr never reads, decrypts, or scrapes vendor CLI credential stores.
+- **Shared multi-user servers**: Do not share or pool a personal consumer subscription across multiple Recompilerr users. Use dedicated, revocable pay-as-you-go API keys with provider-side spend limits.
 
 ## Builds Run Third-Party Code
 

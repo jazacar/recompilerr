@@ -11,11 +11,15 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
+use crate::engine::ai::ai_provider_registry::{apply_isolated_cli_env, AiProviderRegistry};
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
+use crate::engine::builder::api_build_agent::run_api_build_agent;
 use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_phase::PHASE_MARKERS_PROMPT;
@@ -42,6 +46,8 @@ pub struct BuildRequest {
     pub opencode_home: PathBuf,
     pub opencode_token: Option<String>,
     pub opencode_model: String,
+    pub ai_provider: AiProviderId,
+    pub ai_transport: AiTransportMode,
     pub target_os: TargetOs,
     pub cpu_cores: u32,
     pub simulate: bool,
@@ -582,23 +588,12 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
     if let Some(keys) = &req.keys_dir {
         cmd.env("RECOMPILERR_KEYS_DIR", keys);
     }
-    if let Some(tok) = req.opencode_token.as_deref().filter(|s| !s.trim().is_empty()) {
-        let data = req.opencode_home.join("data");
-        let config = req.opencode_home.join("config");
-        let cache = req.opencode_home.join("cache");
-        let state = req.opencode_home.join("state");
-        let _ = std::fs::create_dir_all(&data);
-        let _ = std::fs::create_dir_all(&config);
-        let _ = std::fs::create_dir_all(&cache);
-        let _ = std::fs::create_dir_all(&state);
-
-        cmd.env("OPENCODE_API_KEY", tok.trim())
-            .env("OPENCODE_GO_API_KEY", tok.trim())
-            .env("XDG_DATA_HOME", data)
-            .env("XDG_CONFIG_HOME", config)
-            .env("XDG_CACHE_HOME", cache)
-            .env("XDG_STATE_HOME", state);
-    }
+    apply_isolated_cli_env(
+        cmd,
+        req.ai_provider,
+        &req.opencode_home,
+        req.opencode_token.as_deref(),
+    );
 }
 
 /// The model of the second try, if the first one is not available.
@@ -1025,149 +1020,276 @@ impl BuildRunner for LocalSubprocessRunner {
         }
 
         let work_cwd = if repo_dir.exists() { &repo_dir } else { &job_dir };
-        let has_opencode_token = req
+        let has_api_key = req
             .opencode_token
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
-        let has_opencode_cli = OpenCodeProvider::detect_opencode_cli().await;
+        let rom_info = req
+            .rom_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(none)".to_string());
+        let keys_info = req
+            .keys_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(none)".to_string());
+        let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir)
+            + &work_folders_prompt(&staged_dir);
 
-        if has_opencode_cli && has_opencode_token {
-            let _ = progress_tx
-                .send(BuildProgress {
-                    progress: 40,
-                    phase_index: 3,
-                    label: "OpenCode analyzing and building...".to_string(),
-                    indeterminate: true,
-                    log: Some(JobLog::now(
-                        "info",
-                        format!(
-                            "[OpenCode] Running build agent in {} (model {}).",
-                            work_cwd.display(),
-                            req.opencode_model
-                        ),
-                    )),
-                })
-                .await;
+        if req.ai_transport == AiTransportMode::Api && has_api_key {
+            if let Err(err) = run_api_build_agent(
+                &req,
+                work_cwd,
+                &staged_dir,
+                &agent_prompt,
+                &progress_tx,
+                &mut logs,
+            )
+            .await
+            {
+                if let Some(explicit) = extract_explicit_blocker(&logs) {
+                    return Err(explicit);
+                }
+                return Err(err);
+            }
+        } else if req.ai_transport == AiTransportMode::Cli
+            && req.ai_provider != AiProviderId::Opencode
+            && req.ai_provider != AiProviderId::Openrouter
+        {
+            let cli_bin = req.ai_provider.cli_binary().unwrap_or("");
+            let cli_available = !cli_bin.is_empty() && AiProviderRegistry::detect_binary(cli_bin).await;
+            if cli_available {
+                let _ = progress_tx
+                    .send(BuildProgress {
+                        progress: 40,
+                        phase_index: 3,
+                        label: format!("{} CLI building...", req.ai_provider.display_name()),
+                        indeterminate: true,
+                        log: Some(JobLog::now(
+                            "info",
+                            format!(
+                                "[{}] Running official `{}` CLI in {} (model {}).",
+                                req.ai_provider.display_name(),
+                                cli_bin,
+                                work_cwd.display(),
+                                req.opencode_model
+                            ),
+                        )),
+                    })
+                    .await;
 
-            let rom_info = req
-                .rom_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(none)".to_string());
-            let keys_info = req
-                .keys_dir
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(none)".to_string());
-
-            let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir)
-                + &work_folders_prompt(&staged_dir);
-
-            let mut models_to_try = vec![req.opencode_model.clone()];
-            models_to_try.push(fallback_model(&req.opencode_model).to_string());
-
-            let mut opencode_err = None;
-            for (idx, model_name) in models_to_try.iter().enumerate() {
-                let args = vec![
-                    "run".to_string(),
-                    "--standalone".to_string(),
-                    "--auto".to_string(),
-                    "--model".to_string(),
-                    model_name.clone(),
-                    format!("{}{}", agent_prompt, PHASE_MARKERS_PROMPT),
-                ];
-                let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "opencode", &args);
+                let full_prompt = format!("{}{}", agent_prompt, PHASE_MARKERS_PROMPT);
+                let args: Vec<String> = match req.ai_provider {
+                    AiProviderId::Claude => {
+                        let mut a = vec![
+                            "-p".to_string(),
+                            full_prompt,
+                            "--model".to_string(),
+                            req.opencode_model.clone(),
+                        ];
+                        if has_api_key {
+                            a.push("--bare".to_string());
+                        }
+                        a
+                    }
+                    AiProviderId::Openai => vec![
+                        "exec".to_string(),
+                        "--model".to_string(),
+                        req.opencode_model.clone(),
+                        "--full-auto".to_string(),
+                        full_prompt,
+                    ],
+                    AiProviderId::Antigravity => vec![
+                        "-p".to_string(),
+                        full_prompt,
+                        "--model".to_string(),
+                        req.opencode_model.clone(),
+                    ],
+                    _ => unreachable!(),
+                };
+                let mut cmd = wrap_cpu_limited_command(req.cpu_cores, cli_bin, &args);
                 cmd.current_dir(work_cwd);
                 apply_build_env(&mut cmd, &req, &staged_dir);
 
-                match execute_logged_command(
+                if let Err(err) = execute_logged_command(
                     cmd,
                     &req,
                     &progress_tx,
                     &mut logs,
                     40,
                     BUILDING_PHASE,
-                    "OpenCode building...",
+                    &format!("{} building...", req.ai_provider.display_name()),
                     configured_build_timeout(),
                 )
                 .await
                 {
-                    Ok(()) => {
-                        opencode_err = None;
-                        break;
+                    if let Some(explicit) = extract_explicit_blocker(&logs) {
+                        return Err(explicit);
                     }
-                    Err(err) => {
-                        let low = err.to_ascii_lowercase();
-                        let auth_or_model_err = low.contains("api key")
-                            || low.contains("unauthorized")
-                            || low.contains("not found")
-                            || low.contains("provider");
-                        opencode_err = Some(err);
-                        if idx == 0 && auth_or_model_err {
-                            let _ = progress_tx
-                                .send(BuildProgress {
-                                    progress: 42,
-                                    phase_index: 3,
-                                    label: "Retrying OpenCode with an alternative model..."
-                                        .to_string(),
-                                    indeterminate: true,
-                                    log: Some(JobLog::now(
-                                        "warn",
-                                        format!(
-                                            "[OpenCode] Retrying with alternative model {}.",
-                                            models_to_try[1]
-                                        ),
-                                    )),
-                                })
-                                .await;
-                            continue;
-                        }
-                        break;
-                    }
+                    return Err(err);
                 }
-            }
+            } else {
+                let fallback_cmd = detect_deterministic_fallback_command(work_cwd, req.target_os)?;
+                let _ = progress_tx
+                    .send(BuildProgress {
+                        progress: 45,
+                        phase_index: 3,
+                        label: "Building project...".to_string(),
+                        indeterminate: true,
+                        log: Some(JobLog::now(
+                            "warn",
+                            format!(
+                                "[LocalRunner] Official `{}` CLI not installed; running detected recipe: {}",
+                                cli_bin, fallback_cmd
+                            ),
+                        )),
+                    })
+                    .await;
 
-            if let Some(err) = opencode_err {
-                if let Some(explicit) = extract_explicit_blocker(&logs) {
-                    return Err(explicit);
-                }
-                return Err(err);
+                let args = vec!["-c".to_string(), fallback_cmd];
+                let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "sh", &args);
+                cmd.current_dir(work_cwd);
+                apply_build_env(&mut cmd, &req, &staged_dir);
+
+                execute_logged_command(
+                    cmd,
+                    &req,
+                    &progress_tx,
+                    &mut logs,
+                    45,
+                    BUILDING_PHASE,
+                    "Building project...",
+                    configured_build_timeout(),
+                )
+                .await?;
             }
         } else {
-            let fallback_cmd = detect_deterministic_fallback_command(work_cwd, req.target_os)?;
-            let _ = progress_tx
-                .send(BuildProgress {
-                    progress: 45,
-                    phase_index: 3,
-                    label: "Building project...".to_string(),
-                    indeterminate: true,
-                    log: Some(JobLog::now(
-                        "warn",
-                        format!(
-                            "[LocalRunner] OpenCode CLI/token not active; running detected recipe: {}",
-                            fallback_cmd
-                        ),
-                    )),
-                })
-                .await;
+            let has_opencode_cli = OpenCodeProvider::detect_opencode_cli().await;
+            if has_opencode_cli && has_api_key {
+                let _ = progress_tx
+                    .send(BuildProgress {
+                        progress: 40,
+                        phase_index: 3,
+                        label: "OpenCode analyzing and building...".to_string(),
+                        indeterminate: true,
+                        log: Some(JobLog::now(
+                            "info",
+                            format!(
+                                "[OpenCode] Running build agent in {} (model {}).",
+                                work_cwd.display(),
+                                req.opencode_model
+                            ),
+                        )),
+                    })
+                    .await;
 
-            let args = vec!["-c".to_string(), fallback_cmd];
-            let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "sh", &args);
-            cmd.current_dir(work_cwd);
-            apply_build_env(&mut cmd, &req, &staged_dir);
+                let mut models_to_try = vec![req.opencode_model.clone()];
+                models_to_try.push(fallback_model(&req.opencode_model).to_string());
 
-            execute_logged_command(
-                cmd,
-                &req,
-                &progress_tx,
-                &mut logs,
-                45,
-                BUILDING_PHASE,
-                "Building project...",
-                configured_build_timeout(),
-            )
-            .await?;
+                let mut opencode_err = None;
+                for (idx, model_name) in models_to_try.iter().enumerate() {
+                    let args = vec![
+                        "run".to_string(),
+                        "--standalone".to_string(),
+                        "--auto".to_string(),
+                        "--model".to_string(),
+                        model_name.clone(),
+                        format!("{}{}", agent_prompt, PHASE_MARKERS_PROMPT),
+                    ];
+                    let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "opencode", &args);
+                    cmd.current_dir(work_cwd);
+                    apply_build_env(&mut cmd, &req, &staged_dir);
+
+                    match execute_logged_command(
+                        cmd,
+                        &req,
+                        &progress_tx,
+                        &mut logs,
+                        40,
+                        BUILDING_PHASE,
+                        "OpenCode building...",
+                        configured_build_timeout(),
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            opencode_err = None;
+                            break;
+                        }
+                        Err(err) => {
+                            let low = err.to_ascii_lowercase();
+                            let auth_or_model_err = low.contains("api key")
+                                || low.contains("unauthorized")
+                                || low.contains("not found")
+                                || low.contains("provider");
+                            opencode_err = Some(err);
+                            if idx == 0 && auth_or_model_err {
+                                let _ = progress_tx
+                                    .send(BuildProgress {
+                                        progress: 42,
+                                        phase_index: 3,
+                                        label: "Retrying OpenCode with an alternative model..."
+                                            .to_string(),
+                                        indeterminate: true,
+                                        log: Some(JobLog::now(
+                                            "warn",
+                                            format!(
+                                                "[OpenCode] Retrying with alternative model {}.",
+                                                models_to_try[1]
+                                            ),
+                                        )),
+                                    })
+                                    .await;
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(err) = opencode_err {
+                    if let Some(explicit) = extract_explicit_blocker(&logs) {
+                        return Err(explicit);
+                    }
+                    return Err(err);
+                }
+            } else {
+                let fallback_cmd = detect_deterministic_fallback_command(work_cwd, req.target_os)?;
+                let _ = progress_tx
+                    .send(BuildProgress {
+                        progress: 45,
+                        phase_index: 3,
+                        label: "Building project...".to_string(),
+                        indeterminate: true,
+                        log: Some(JobLog::now(
+                            "warn",
+                            format!(
+                                "[LocalRunner] AI CLI/token not active; running detected recipe: {}",
+                                fallback_cmd
+                            ),
+                        )),
+                    })
+                    .await;
+
+                let args = vec!["-c".to_string(), fallback_cmd];
+                let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "sh", &args);
+                cmd.current_dir(work_cwd);
+                apply_build_env(&mut cmd, &req, &staged_dir);
+
+                execute_logged_command(
+                    cmd,
+                    &req,
+                    &progress_tx,
+                    &mut logs,
+                    45,
+                    BUILDING_PHASE,
+                    "Building project...",
+                    configured_build_timeout(),
+                )
+                .await?;
+            }
         }
 
         let staged_files = match verify_staged_portable_output(&staged_dir, req.target_os) {
