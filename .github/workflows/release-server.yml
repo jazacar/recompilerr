@@ -1,6 +1,7 @@
 name: Server Release (GHCR)
 
 # develop -> :next | server-vX.Y.Z-rc.N -> :X.Y.Z-rc.N | server-vX.Y.Z -> :X.Y.Z and :latest
+# Weekly schedule (Monday 01:00 UTC) runs only on develop and refreshes Debian apt packages in :next.
 # There is no manual trigger on purpose: it would allow publishing from an unreviewed branch.
 on:
   push:
@@ -11,19 +12,25 @@ on:
       - '.github/scripts/resolve-release.sh'
     tags:
       - 'server-v*'
+  schedule:
+    # Runs shortly after the ISO week rolls over (Monday 00:00 UTC) so the weekly APT_CACHE_EPOCH
+    # refreshes :next and warms the Buildx cache for the rest of the week.
+    - cron: '0 1 * * 1'
 
 concurrency:
   group: release-server-${{ github.ref }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/develop' }}
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   verify:
     name: Clippy & Tests (Server)
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: recompilerr-server
@@ -31,10 +38,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Read pinned Rust version
+        id: rust
+        shell: bash
+        run: |
+          version="$(sed -n 's/^ARG RUST_VERSION=//p' Dockerfile | head -n 1 | tr -d '"'\''[:space:]')"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid or missing RUST_VERSION in recompilerr-server/Dockerfile: '${version}'" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust.outputs.version }}
           components: clippy
 
       - name: Cache Cargo dependencies
@@ -62,11 +80,15 @@ jobs:
   publish-docker:
     name: Build & Push GHCR (Server)
     needs: verify
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       packages: write
+    outputs:
+      image_ref: ${{ steps.published.outputs.image_ref }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,6 +98,14 @@ jobs:
       - name: Resolve version and image tags
         id: ver
         run: .github/scripts/resolve-release.sh server
+
+      - name: Compute weekly APT cache epoch
+        id: epoch
+        shell: bash
+        run: |
+          epoch="$(date -u +%G-W%V)"
+          echo "APT cache epoch: ${epoch}"
+          echo "apt_cache_epoch=${epoch}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -96,6 +126,7 @@ jobs:
           tags: ${{ steps.ver.outputs.tags }}
 
       - name: Build and push Docker image (linux/amd64)
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./recompilerr-server
@@ -104,7 +135,94 @@ jobs:
           push: true
           build-args: |
             APP_VERSION=${{ steps.ver.outputs.version }}
+            APT_CACHE_EPOCH=${{ steps.epoch.outputs.apt_cache_epoch }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=server
           cache-to: type=gha,mode=max,scope=server
+
+      - name: Export published image reference
+        id: published
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          repo="${GITHUB_REPOSITORY,,}"
+          echo "image_ref=ghcr.io/${repo}/server@${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+
+  scan-image:
+    name: Scan Published Image (Trivy)
+    needs: publish-docker
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Checkout repository metadata for SARIF upload
+        if: github.ref == 'refs/heads/develop'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Non-blocking scan of fixable HIGH/CRITICAL vulnerabilities to show when a refresh or bump is needed.
+      - name: Scan image with Trivy (table summary)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ needs.publish-docker.outputs.image_ref }}
+          format: table
+          output: ${{ runner.temp }}/trivy-server.txt
+          severity: HIGH,CRITICAL
+          ignore-unfixed: 'true'
+          exit-code: '0'
+
+      - name: Write vulnerability summary
+        shell: bash
+        env:
+          IMAGE_REF: ${{ needs.publish-docker.outputs.image_ref }}
+          IMAGE_VERSION: ${{ needs.publish-docker.outputs.version }}
+        run: |
+          report="${RUNNER_TEMP}/trivy-server.txt"
+          {
+            echo "### Trivy vulnerability scan (\`${IMAGE_VERSION}\`)"
+            echo ""
+            echo "Image: \`${IMAGE_REF}\` (fixable \`HIGH,CRITICAL\` OS and library vulnerabilities)"
+            echo ""
+            echo '```text'
+            if [[ -s "${report}" ]]; then
+              head -c 200000 "${report}"
+            else
+              echo "No fixable HIGH or CRITICAL vulnerabilities found."
+            fi
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Scan image with Trivy (SARIF)
+        if: github.ref == 'refs/heads/develop'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ needs.publish-docker.outputs.image_ref }}
+          format: sarif
+          output: ${{ runner.temp }}/trivy-server.sarif
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: 'true'
+          ignore-unfixed: 'true'
+          skip-setup-trivy: 'true'
+          cache: 'false'
+          exit-code: '0'
+
+      - name: Upload Trivy SARIF to GitHub Code Scanning
+        if: github.ref == 'refs/heads/develop'
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/trivy-server.sarif
+          category: server-image-trivy

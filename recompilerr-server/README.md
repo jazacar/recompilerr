@@ -106,6 +106,7 @@ GitHub Actions runs `cargo clippy` + the tests (with `cargo nextest`) and publis
 | Trigger | Image tags |
 |---|---|
 | Merge to `develop` | `next` |
+| Weekly schedule (Monday 01:00 UTC on `develop`) | `next` (refreshes Debian `apt` packages) |
 | `server-vX.Y.Z-rc.N` tag | `X.Y.Z-rc.N` |
 | `server-vX.Y.Z` tag on `main` | `X.Y.Z` and `latest` |
 

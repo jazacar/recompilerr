@@ -1,7 +1,21 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:bookworm AS builder
+# Single source of truth for the Rust version across CI, builder and runtime stages.
+# Keep in sync with the builder FROM tag below (Dependabot cannot parse ARG in FROM).
+ARG RUST_VERSION=1.100.1
+# Forwarded under a distinct name for the builder stage, because rust:*-bookworm sets ENV RUST_VERSION.
+ARG EXPECTED_RUST_VERSION=${RUST_VERSION}
+
+FROM rust:1.100.1-bookworm AS builder
+ARG EXPECTED_RUST_VERSION
 WORKDIR /app
+
+# Fail fast if the builder image tag and RUST_VERSION drift (e.g. after a Dependabot PR)
+RUN installed="$(rustc --version | awk '{print $2}')" \
+    && if [ "${installed}" != "${EXPECTED_RUST_VERSION}" ]; then \
+        echo "Expected builder rustc ${EXPECTED_RUST_VERSION}, got ${installed}" >&2; \
+        exit 1; \
+    fi
 
 # Dependencies only, built against an empty crate: this layer is reused until Cargo.toml or Cargo.lock change
 COPY Cargo.toml Cargo.lock ./
@@ -18,12 +32,19 @@ ARG APP_VERSION=""
 RUN touch src/lib.rs src/main.rs \
     && APP_VERSION="${APP_VERSION}" cargo build --release --locked
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Bumped weekly by CI (ISO week YYYY-Www) so Debian security updates are pulled on schedule;
+# defaults to a static value so local builds reuse the cached apt layer.
+ARG APT_CACHE_EPOCH=default
+
 # Core native Linux, Steam Deck (Zen 2) & Windows x64 cross-compilation toolchains + runtime libs
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN echo "APT cache epoch: ${APT_CACHE_EPOCH}" \
+    && apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     build-essential \
     clang \
     lld \
@@ -59,15 +80,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tini \
     && rm -rf /var/lib/apt/lists/*
 
-# Rust toolchain + Windows GNU cross-compilation target (for Rust-based Switch recompilers)
+# Rust toolchain + Windows GNU cross-compilation target (for Rust-based Switch recompilers).
+# Declared after apt-get so bumping RUST_VERSION reuses the apt layer above.
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH="/usr/local/cargo/bin:/usr/local/bin:${PATH}"
 
+ARG RUST_VERSION
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --no-modify-path --profile minimal \
+    | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
     && rustup target add x86_64-pc-windows-gnu \
-    && rustc --version && cargo --version
+    && rustc_ver="$(rustc --version | awk '{print $2}')" \
+    && cargo_ver="$(cargo --version | awk '{print $2}')" \
+    && echo "Installed rustc ${rustc_ver}, cargo ${cargo_ver}" \
+    && if [ "${rustc_ver}" != "${RUST_VERSION}" ]; then \
+        echo "Expected runtime rustc ${RUST_VERSION}, got ${rustc_ver}" >&2; \
+        exit 1; \
+    fi \
+    && case "${cargo_ver}" in \
+        "${RUST_VERSION}"|"${RUST_VERSION%.*}".*) ;; \
+        *) echo "Expected runtime cargo ${RUST_VERSION%.*}.*, got ${cargo_ver}" >&2; exit 1 ;; \
+    esac
 
 # Official OpenCode CLI v2 (for AI discovery, recipe analysis & assisted compilation)
 RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path \
