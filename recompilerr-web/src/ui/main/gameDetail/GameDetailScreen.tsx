@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { ClientOsHelper } from '../../../util/ClientOsHelper';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
@@ -20,6 +21,7 @@ import { UpstreamProjectShowcase } from './components/UpstreamProjectShowcase';
 import { useGameDetailViewModel } from './useGameDetailViewModel';
 
 const TAG = 'GameDetailScreen';
+const DETAIL_OS_OPTIONS = ['windows', 'linux', 'steamdeck'] as const;
 
 export function GameDetailScreen() {
   const { id = '' } = useParams<{ id: string }>();
@@ -35,21 +37,51 @@ export function GameDetailScreen() {
   }, [navigate]);
 
   const vm = useGameDetailViewModel(id, handleBackToLibrary);
-  const [selectedOs, setSelectedOs] = useState<TargetOsId>('windows');
+  const [selectedOs, setSelectedOs] = useState<TargetOsId>(() =>
+    ClientOsHelper.resolvePreferredOs(
+      { os_ready: { windows: false, linux: false, steamdeck: false, macos: false } },
+      undefined,
+      DETAIL_OS_OPTIONS,
+    ),
+  );
+  const prevGameIdRef = useRef<string | undefined>(undefined);
+  const prevHasBuildRef = useRef(false);
 
   useEffect(() => {
     const g = vm.state.game;
     if (!g) return;
-    if (g.os_ready?.windows) {
-      setSelectedOs('windows');
-    } else if (g.os_ready?.linux) {
-      setSelectedOs('linux');
-    } else if (g.os_ready?.steamdeck) {
-      setSelectedOs('steamdeck');
-    } else if (g.platform_repos && g.platform_repos.length > 0) {
-      setSelectedOs(g.platform_repos[0].target_os);
+    const gameChanged = prevGameIdRef.current !== g.id;
+    const becameReady = !prevHasBuildRef.current && g.has_build;
+    prevGameIdRef.current = g.id;
+    prevHasBuildRef.current = g.has_build;
+    if (!gameChanged && !becameReady) return;
+
+    const hasReadyBuild = Boolean(
+      g.os_ready?.windows || g.os_ready?.linux || g.os_ready?.steamdeck || g.builds?.length,
+    );
+    if (hasReadyBuild) {
+      setSelectedOs(ClientOsHelper.resolvePreferredOs(g, undefined, DETAIL_OS_OPTIONS));
+      return;
     }
-  }, [vm.state.game?.id]);
+
+    if (g.platform_repos && g.platform_repos.length > 0) {
+      const order = ClientOsHelper.getOsPreferenceOrder(ClientOsHelper.detectClientOs());
+      const preferredWithRepo = order.find((os) =>
+        g.platform_repos?.some((p) => p.target_os === os && Boolean(p.repo)),
+      );
+      if (preferredWithRepo) {
+        setSelectedOs(preferredWithRepo);
+        return;
+      }
+      const preferredEntry = order.find((os) =>
+        g.platform_repos?.some((p) => p.target_os === os),
+      );
+      setSelectedOs(preferredEntry ?? g.platform_repos[0].target_os);
+      return;
+    }
+
+    setSelectedOs(ClientOsHelper.resolvePreferredOs(g, undefined, DETAIL_OS_OPTIONS));
+  }, [vm.state.game]);
 
   const scrollToShowcase = useCallback(() => {
     document

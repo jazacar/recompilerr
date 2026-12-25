@@ -306,6 +306,11 @@ describe('UpstreamProjectShowcase & per-platform attribution', () => {
     });
 
     await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_SHOWCASE);
+
+    // Switch to Windows via platform tab -> displays Windows upstream project
+    fireEvent.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_TAB_PREFIX}windows`),
+    );
     expect(screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_AUTHOR)).toHaveTextContent(
       'alice/zelda-recomp',
     );

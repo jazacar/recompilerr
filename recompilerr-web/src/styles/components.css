@@ -77,11 +77,42 @@
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 8px 22px -6px var(--glow-brand);
   }
 }
+.app-btn--card-download {
+  min-width: 0;
+  padding: 6px var(--space-3);
+  white-space: normal;
+  text-align: left;
+  line-height: 1.2;
+}
+.app-btn__stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.app-btn__label {
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  overflow-wrap: break-word;
+}
 .app-btn__meta {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 500;
   opacity: 0.88;
+}
+@media (max-width: 480px) {
+  .app-btn--card-download {
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .app-btn--card-download .app-btn__label {
+    font-size: 0.75rem;
+  }
+  .app-btn--card-download .app-btn__meta {
+    font-size: 0.6875rem;
+  }
 }
 
 .app-btn--secondary {
