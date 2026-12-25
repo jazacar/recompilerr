@@ -404,6 +404,55 @@ fn normalize_git_url(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Stable, filesystem-safe slug for a git repository URL (e.g., `owner--repo`).
+pub fn repo_workspace_slug(repo_url: &str) -> String {
+    let norm = normalize_git_url(repo_url);
+    let tail = norm
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&norm);
+    let segments: Vec<&str> = tail
+        .split(['/', ':'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let raw = if segments.len() >= 2 {
+        format!(
+            "{}--{}",
+            segments[segments.len() - 2],
+            segments[segments.len() - 1]
+        )
+    } else {
+        segments.last().copied().unwrap_or("repo").to_string()
+    };
+    let mut slug = String::with_capacity(raw.len().min(80));
+    for ch in raw.chars() {
+        if slug.len() >= 80 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            slug.push(ch.to_ascii_lowercase());
+        } else {
+            slug.push('_');
+        }
+    }
+    let trimmed = slug.trim_matches(|c| c == '-' || c == '_').to_string();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "repo".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Returns the repo-keyed checkout directory (`<job_dir>/repos/<owner--repo>`) so platforms
+/// sharing one repository reuse the same shallow clone & incremental caches, while divergent
+/// repositories never collide.
+pub fn repo_checkout_dir(job_dir: &Path, repo_url: Option<&str>) -> PathBuf {
+    match repo_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(url) => job_dir.join("repos").join(repo_workspace_slug(url)),
+        None => job_dir.join("repo"),
+    }
+}
+
 async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
     if !repo_dir.join(".git").exists() {
         return false;
@@ -862,7 +911,7 @@ impl BuildRunner for LocalSubprocessRunner {
         }
 
         let job_dir = req.work_dir.join(&req.game_id);
-        let repo_dir = job_dir.join("repo");
+        let repo_dir = repo_checkout_dir(&job_dir, req.repo_url.as_deref());
         let staged_dir = job_dir.join(format!("staged-{}", req.target_os.as_str()));
         create_staged_dir(&staged_dir)?;
 
@@ -974,6 +1023,10 @@ impl BuildRunner for LocalSubprocessRunner {
 
                 if repo_dir.exists() {
                     let _ = std::fs::remove_dir_all(&repo_dir);
+                }
+                if let Some(parent) = repo_dir.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create repos dir {:?}: {}", parent, e))?;
                 }
 
                 let mut git_cmd = Command::new("git");
