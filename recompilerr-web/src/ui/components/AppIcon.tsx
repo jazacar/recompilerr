@@ -82,6 +82,8 @@ const ICON_PATHS: Record<IconName, string | { fill: true; body: string }> = {
     '<circle cx="12" cy="12" r="9.5"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>',
   switch:
     '<path d="M10 3H7.5A4.5 4.5 0 0 0 3 7.5v9A4.5 4.5 0 0 0 7.5 21H10V3Z"/><path d="M14 3h2.5A4.5 4.5 0 0 1 21 7.5v9a4.5 4.5 0 0 1-4.5 4.5H14V3Z"/><circle cx="6.75" cy="9" r="1.35" fill="currentColor" stroke="none"/><circle cx="17.25" cy="14.5" r="1.35" fill="currentColor" stroke="none"/>',
+  switch2:
+    '<path d="M8.5 3H6.5A4 4 0 0 0 2.5 7v10a4 4 0 0 0 4 4h2V3Z"/><path d="M11.5 3h2a4 4 0 0 1 4 4v2.5"/><path d="M11.5 3v18h2"/><circle cx="5.75" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><path d="M16 14.5c0-1.2 1-2 2.25-2s2.25.8 2.25 1.9c0 .9-.6 1.6-1.8 2.4L16 19.25V20h5"/>',
   n64: '<path d="M4.5 7.5 12 3.5l7.5 4v9L12 20.5l-7.5-4v-9Z"/><path d="M4.5 7.5 12 11.5l7.5-4"/><path d="M12 11.5v9"/><path d="M8.25 13.5V9.5l3.75 2"/>',
   xbox360:
     '<circle cx="12" cy="12" r="9"/><path d="M6.2 6.8c3.4 1.9 7.6 5.9 10.6 11"/><path d="M17.8 6.8c-3.4 1.9-7.6 5.9-10.6 11"/>',

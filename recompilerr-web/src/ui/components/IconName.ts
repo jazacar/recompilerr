@@ -53,6 +53,7 @@ export type IconName =
   | 'wrench'
   | 'arrowUpCircle'
   | 'switch'
+  | 'switch2'
   | 'n64'
   | 'xbox360'
   | 'windows'

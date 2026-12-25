@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
@@ -30,6 +31,7 @@ use crate::util::app_logger;
 #[derive(Debug, Clone)]
 pub struct BuildRequest {
     pub game_id: String,
+    pub console_id: ConsoleId,
     pub game_title: String,
     pub title_id: String,
     pub repo_url: Option<String>,
@@ -568,6 +570,7 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
         .env("CARGO_BUILD_JOBS", cores.to_string())
         .env("RAYON_NUM_THREADS", cores.to_string())
         .env("RECOMPILERR_GAME_TITLE", &req.game_title)
+        .env("RECOMPILERR_CONSOLE_ID", req.console_id.as_str())
         .env("RECOMPILERR_TITLE_ID", &req.title_id)
         .env("RECOMPILERR_TARGET_OS", req.target_os.as_str())
         .env("RECOMPILERR_OUT_DIR", staged_dir);
@@ -748,9 +751,12 @@ pub fn build_opencode_target_prompt(
     staged_dir: &Path,
 ) -> String {
     let slug = Game::slugify(&req.game_title);
+    let console_name = req.console_id.display_name();
+    let console_id = req.console_id.as_str();
     match req.target_os {
         TargetOs::Windows => format!(
             "You are building a real plug-and-play {target} portable game package inside a Linux server container.\n\
+             CONSOLE: {console_name} ({console_id}, also in $RECOMPILERR_CONSOLE_ID)\n\
              GAME: {title} (TitleID: {title_id})\n\
              USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
@@ -758,14 +764,16 @@ pub fn build_opencode_target_prompt(
              CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
              \n\
              INSTRUCTIONS:\n\
-             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
-             2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
-             3. Build or cross-compile the project for Windows x64 (x86_64-pc-windows-gnu / x86_64-w64-mingw32) using a separate build dir (e.g. `build-win64` or Cargo target `x86_64-pc-windows-gnu`) and run its recompilation/asset-extraction pipeline against the user's ROM & keys, OR if the project distributes official Windows portable binaries plus a CLI builder, use them to assemble the ready-to-run game. Reuse existing compiled object files for this target so retries continue incrementally.\n\
+             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases) and match the build/decompilation/recompilation pipeline expected for {console_name}.\n\
+             2. Verify whether this repository actually matches the user's {console_name} game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
+             3. Build or cross-compile the project for Windows x64 (x86_64-pc-windows-gnu / x86_64-w64-mingw32) using a separate build dir (e.g. `build-win64` or Cargo target `x86_64-pc-windows-gnu`) and run its recompilation/decompilation/asset-extraction pipeline against the user's ROM & keys, OR if the project distributes official Windows portable binaries plus a CLI builder, use them to assemble the ready-to-run game. Reuse existing compiled object files for this target so retries continue incrementally.\n\
                 {flags_rule}\n\
              4. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Configure or patch the project's save/config directory resolution in source code (`SDL_GetPrefPath`, `SHGetKnownFolderPath`, `APPDATA`/`LOCALAPPDATA`, `dirs::data_dir`, `./save`, `./user`, etc.) so ALL game saves and user settings are stored in `<exe_dir>/recompilerr-saves` (resolved relative to the executable's own directory via `GetModuleFileNameW`/`current_exe()`, auto-created on launch if missing). If assembling prebuilt binaries whose source cannot be patched, place internal binaries inside `bin/` and compile a tiny Windows root launcher `.exe` with `x86_64-w64-mingw32-gcc` that creates `<exe_dir>\\recompilerr-saves` and redirects `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_DATA_HOME`, and `XDG_CONFIG_HOME` to it before launching the game (if a closed prebuilt binary ignores env vars via `SHGetKnownFolderPath`, note it clearly in `README.txt`). NEVER bundle save files inside `recompilerr-saves/` in the output.\n\
              5. Place ALL final runnable Windows portable files (single clear `.exe` in the root, required DLLs, runtime assets/data, plus a short English `README.txt` explaining double-click launch and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR` so the user only needs to unzip (or unzip on top of an older version to update without losing saves) and double-click the `.exe`.\n\
              6. STRICT HONESTY RULE: NEVER create fake/dummy/placeholder .exe files. If this repository cannot be built on Linux or is incompatible with the user's dump (e.g. requires Switch 2 Edition v2.4.0 while user provided Switch 1 dump, or requires Windows-only MSVC/proprietary SDK), print a clear concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
             target = req.target_os.display_name(),
+            console_name = console_name,
+            console_id = console_id,
             title = req.game_title,
             title_id = req.title_id,
             rom = rom_info,
@@ -776,6 +784,7 @@ pub fn build_opencode_target_prompt(
         ),
         TargetOs::Linux => format!(
             "You are building a real plug-and-play {target} portable game package inside a Linux x86_64 server container.\n\
+             CONSOLE: {console_name} ({console_id}, also in $RECOMPILERR_CONSOLE_ID)\n\
              GAME: {title} (TitleID: {title_id})\n\
              USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
@@ -783,15 +792,17 @@ pub fn build_opencode_target_prompt(
              CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
              \n\
              INSTRUCTIONS (GENERIC PORTABLE LINUX x86_64):\n\
-             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
-             2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
-             3. Compile natively for **generic x86_64 Linux** using a dedicated build directory (`build-linux` for CMake or `--target-dir target-linux` for Cargo) so objects never clash with Windows or Steam Deck builds. The binary must run on any 64-bit Linux PC, so NEVER tune it for this server's CPU: if the project uses `-march=native` or `target-cpu=native`, replace only that flag with the generic x86-64 one and report it as described below. Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing build artifacts for this target on retries.\n\
+             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases) and match the build/decompilation/recompilation pipeline expected for {console_name}.\n\
+             2. Verify whether this repository actually matches the user's {console_name} game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
+             3. Compile natively for **generic x86_64 Linux** using a dedicated build directory (`build-linux` for CMake or `--target-dir target-linux` for Cargo) so objects never clash with Windows or Steam Deck builds. The binary must run on any 64-bit Linux PC, so NEVER tune it for this server's CPU: if the project uses `-march=native` or `target-cpu=native`, replace only that flag with the generic x86-64 one and report it as described below. Run the project's asset extraction / decompilation / recompilation pipeline against the user's ROM & keys. Reuse existing build artifacts for this target on retries.\n\
                 {flags_rule}\n\
              4. SELF-CONTAINED PORTABILITY: Inspect dynamic dependencies of the compiled ELF binary with `ldd`. Copy all non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`) into `$RECOMPILERR_OUT_DIR/lib/`, and run `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` on the ELF binary so it runs cleanly across Ubuntu, Fedora, Arch, Mint, etc. without missing-library errors.\n\
              5. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Patch save/config resolution in source code (`SDL_GetPrefPath`, `XDG_DATA_HOME`, `HOME`, `dirs::data_dir`, etc.) so ALL saves & config live in `<exe_dir>/recompilerr-saves` (or `<root>/recompilerr-saves` relative to the executable, auto-created if missing). Also create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}.sh` that creates `\"$SCRIPT_DIR/recompilerr-saves\"`, exports `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` to it and sets `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"` before `exec`ing the real ELF binary. NEVER bundle save files inside `recompilerr-saves/`.\n\
              6. Place the final runnable ELF binary (e.g. inside `bin/` or root), `lib/`, assets/data, executable `{slug}.sh` in the root, and a concise English `README.txt` explaining how to unzip and launch `./{slug}.sh` (and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
              7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only (e.g. Direct3D11/Win32-only without Linux support) or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
             target = req.target_os.display_name(),
+            console_name = console_name,
+            console_id = console_id,
             title = req.game_title,
             title_id = req.title_id,
             rom = rom_info,
@@ -803,6 +814,7 @@ pub fn build_opencode_target_prompt(
         ),
         TargetOs::Steamdeck => format!(
             "You are building a real plug-and-play {target} portable game package specifically for Valve Steam Deck (SteamOS / Arch-based immutable Linux, AMD Custom APU Van Gogh Zen 2 + RDNA 2 / RADV Vulkan, 1280x800 16:10 handheld screen, Gamescope).\n\
+             CONSOLE: {console_name} ({console_id}, also in $RECOMPILERR_CONSOLE_ID)\n\
              GAME: {title} (TitleID: {title_id})\n\
              USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
@@ -810,14 +822,14 @@ pub fn build_opencode_target_prompt(
              CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
              \n\
              INSTRUCTIONS (STEAM DECK / STEAMOS):\n\
-             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases).\n\
-             2. Verify whether this repository actually matches the user's game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
+             1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases) and match the build/decompilation/recompilation pipeline expected for {console_name}.\n\
+             2. Verify whether this repository actually matches the user's {console_name} game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
              3. Compile natively for **Steam Deck** using a dedicated build directory (`build-steamdeck` for CMake or `--target-dir target-steamdeck` for Cargo) so objects NEVER mix with generic Linux or Windows builds:\n\
                 - {flags_rule}\n\
                 - If the project has its own Steam Deck instructions, preset or target, use them. Otherwise use its normal Linux build.\n\
                 - You may add `-march=znver2 -mtune=znver2` (Rust: `-C target-cpu=znver2`) to the project's flags, but only if that does not conflict with what the project recommends. If the project uses `-march=native` or `target-cpu=native`, replace only that flag with the Zen 2 one.\n\
                 - Prefer Vulkan (RADV) backend when the project offers graphics backend options.\n\
-                Run the project's asset extraction / recompilation pipeline against the user's ROM & keys. Reuse existing Steam Deck build artifacts on retries.\n\
+                Run the project's asset extraction / decompilation / recompilation pipeline against the user's ROM & keys. Reuse existing Steam Deck build artifacts on retries.\n\
              4. STEAMOS SELF-CONTAINED PORTABILITY: SteamOS is Arch-based and immutable, whereas this build container is Debian-based. Inspect the compiled ELF binary with `ldd`, copy ALL non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`, `libstdc++.so*`, `libgcc_s.so*` — bundle `libstdc++` ONLY if newer symbols are needed, or prefer static linking of non-system libs!) into `$RECOMPILERR_OUT_DIR/lib/`, and patch RPATH with `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` so it runs zero-dependency on SteamOS 3.x.\n\
              5. STEAM DECK HANDHELD UX & PORTABLE SAVES (`recompilerr-saves/`):\n\
                 - Patch save/config paths to `<root>/recompilerr-saves` when possible, and create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}-SteamDeck.sh`.\n\
@@ -826,6 +838,8 @@ pub fn build_opencode_target_prompt(
              6. Place the compiled ELF binary, `lib/`, game assets/data, executable `{slug}-SteamDeck.sh`, and a clear English `README-SteamDeck.txt` (explaining: 1. Extract in Desktop Mode, 2. Right-click `{slug}-SteamDeck.sh` -> Add to Steam, 3. Play in Gaming Mode at 1280x800; saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
              7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
             target = req.target_os.display_name(),
+            console_name = console_name,
+            console_id = console_id,
             title = req.game_title,
             title_id = req.title_id,
             rom = rom_info,
@@ -836,8 +850,9 @@ pub fn build_opencode_target_prompt(
             slug = slug,
         ),
         TargetOs::Macos => format!(
-            "Build a portable macOS package for {title} ({title_id}) into {out}. Print `BUILD_BLOCKED:` if macOS cross-compilation is unsupported on Linux.\n\
+            "Build a portable macOS package for {console_name} game {title} ({title_id}) into {out}. Print `BUILD_BLOCKED:` if macOS cross-compilation is unsupported on Linux.\n\
              {flags_rule}",
+            console_name = console_name,
             title = req.game_title,
             title_id = req.title_id,
             out = staged_dir.display(),

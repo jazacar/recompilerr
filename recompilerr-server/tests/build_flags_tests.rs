@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::builder::build_runner::{
     apply_build_env, build_opencode_target_prompt, detect_deterministic_fallback_command,
@@ -20,6 +21,7 @@ const OPTIONAL_ZEN2_FLAGS: &str = "You may add `-march=znver2 -mtune=znver2` (Ru
 fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
     BuildRequest {
         game_id: "sample-game".to_string(),
+        console_id: ConsoleId::Switch,
         game_title: "Sample Game".to_string(),
         title_id: "0100000000010000".to_string(),
         repo_url: None,
