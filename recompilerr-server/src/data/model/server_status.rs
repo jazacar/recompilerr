@@ -44,10 +44,22 @@ impl ServerStatus {
     pub fn redact_for_user(mut self) -> Self {
         self.builds_isolated = None;
         self.worker_online = None;
+        if self.storage.worker_same_disk == Some(true) {
+            if let Some(worker_bytes) = self.storage.worker_bytes {
+                self.storage.other_bytes = self.storage.other_bytes.saturating_add(worker_bytes);
+            }
+        }
         self.storage.data_dir = String::new();
         self.storage.roms_dir = String::new();
         self.storage.builds_dir = String::new();
         self.storage.work_dir = String::new();
+        self.storage.worker_dir = None;
+        self.storage.worker_bytes = None;
+        self.storage.worker_total_bytes = None;
+        self.storage.worker_free_bytes = None;
+        self.storage.worker_other_bytes = None;
+        self.storage.worker_same_disk = None;
+        self.storage.worker_min_free_bytes = None;
         self
     }
 }

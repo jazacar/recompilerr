@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::worker_min_free_bytes_from_env;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::job_log::JobLog;
@@ -34,7 +35,6 @@ use crate::util::app_logger;
 use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const DEFAULT_MIN_FREE_GB: u64 = 5;
 /// Far more than any game. A build could create a huge file that takes no space on its disk.
 const MAX_OUTPUT_BYTES: u64 = 100 * GIB;
 const MAX_TEXT_CHARS: usize = 2000;
@@ -78,14 +78,10 @@ struct ActiveJob {
 impl WorkerRunner {
     /// Nothing happens until `remove_leftovers`.
     pub fn new(layout: WorkerLayout, timings: WorkerTimings) -> Self {
-        let min_free_gb = std::env::var("RECOMPILERR_WORKER_MIN_FREE_GB")
-            .ok()
-            .and_then(|gb| gb.trim().parse().ok())
-            .unwrap_or(DEFAULT_MIN_FREE_GB);
         let inner = Inner {
             layout,
             timings,
-            min_free_bytes: min_free_gb * GIB,
+            min_free_bytes: worker_min_free_bytes_from_env(),
             idle: Mutex::new(None),
             idle_changed: Notify::new(),
             last_seen: Mutex::new(None),
