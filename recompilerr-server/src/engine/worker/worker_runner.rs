@@ -58,6 +58,9 @@ struct Inner {
     last_seen: Mutex<Option<Instant>>,
     /// Why nothing can be built for now
     broken: Mutex<Option<String>>,
+    /// Games that a worker could not clean. They are not tried again until another job ends, so
+    /// that they cannot stop the builds of the others.
+    not_cleaned: Mutex<Vec<String>>,
 }
 
 struct ActiveJob {
@@ -85,6 +88,7 @@ impl WorkerRunner {
             idle_changed: Notify::new(),
             last_seen: Mutex::new(None),
             broken: Mutex::new(None),
+            not_cleaned: Mutex::default(),
         };
         Self { inner: Arc::new(inner), active: tokio::sync::Mutex::new(None) }
     }
@@ -160,6 +164,7 @@ impl WorkerRunner {
             // Done again with the next worker, before any other job
             Err(err) => app_logger::warn("WorkerRunner::end_job", &err),
         }
+        self.inner.not_cleaned.lock().unwrap().clear();
         log_error("close_games", layout.close_games());
         log_error("remove_inputs", layout.remove_inputs());
     }
@@ -361,19 +366,25 @@ impl Inner {
         let mut session = self.accept(&listener).await?;
         self.layout.close_door()?;
 
-        let Some(game_id) = self.layout.unclean_games().into_iter().next() else {
+        let mut unclean = self.layout.unclean_games();
+        unclean.retain(|id| !self.not_cleaned.lock().unwrap().contains(id));
+        let Some(game_id) = unclean.into_iter().next() else {
             app_logger::info("WorkerRunner", "the build worker is ready");
             return Ok(Some(session));
         };
         app_logger::info("WorkerRunner", &format!("cleaning the interrupted job of {}", game_id));
         self.layout.open_game(&game_id)?;
         let message = ServerMessage::Clean { game_id: game_id.clone() };
-        if let Err(err) = clean(&mut session, message, self.timings.clean).await {
-            // Not tried again until its next job, which cleans it first: it could fail forever
-            app_logger::warn("WorkerRunner", &format!("{} was not cleaned: {}", game_id, err));
-        }
+        let cleaned = clean(&mut session, message, self.timings.clean).await;
         self.layout.close_games()?;
-        self.layout.mark_clean(&game_id)?;
+        match cleaned {
+            Ok(()) => self.layout.mark_clean(&game_id)?,
+            Err(err) => {
+                let msg = format!("{} was not cleaned, trying again after the next job: {}", game_id, err);
+                app_logger::warn("WorkerRunner", &msg);
+                self.not_cleaned.lock().unwrap().push(game_id);
+            }
+        }
         Ok(None)
     }
 

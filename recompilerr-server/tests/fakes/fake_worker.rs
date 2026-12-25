@@ -33,6 +33,8 @@ pub struct FakeWorker {
     pub ignores_permissions: bool,
     /// For the next builds. Then they succeed.
     pub builds: Arc<Mutex<Vec<FakeBuild>>>,
+    /// How many of the next cleanups fail
+    pub failing_cleans: Arc<Mutex<usize>>,
     /// Everything that the server asked for, in order
     pub received: Arc<Mutex<Vec<String>>>,
     pub last_build: Arc<Mutex<Option<WorkerBuild>>>,
@@ -46,6 +48,7 @@ impl FakeWorker {
             layout,
             ignores_permissions: false,
             builds: Arc::default(),
+            failing_cleans: Arc::default(),
             received: Arc::default(),
             last_build: Arc::default(),
             open_games: Arc::default(),
@@ -93,7 +96,14 @@ impl FakeWorker {
                 }
                 ServerMessage::Clean { game_id } => {
                     self.received.lock().unwrap().push(format!("clean {}", game_id));
-                    let _ = write_message(&mut writer, &WorkerMessage::Cleaned { error: None }).await;
+                    let fails = {
+                        let mut left = self.failing_cleans.lock().unwrap();
+                        let fails = *left > 0;
+                        *left = left.saturating_sub(1);
+                        fails
+                    };
+                    let error = fails.then(|| "a folder cannot be deleted".to_string());
+                    let _ = write_message(&mut writer, &WorkerMessage::Cleaned { error }).await;
                     return;
                 }
                 ServerMessage::Build(build) => {

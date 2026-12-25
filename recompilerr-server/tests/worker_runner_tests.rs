@@ -180,6 +180,24 @@ async fn a_dead_worker_fails_the_build_and_the_next_one_cleans() {
 }
 
 #[tokio::test]
+async fn leftovers_that_cannot_be_deleted_are_tried_again_without_stopping_other_games() {
+    let lab = Lab::started().await;
+    *lab.worker.failing_cleans.lock().unwrap() = 2;
+    lab.build(lab.request("a")).await.0.unwrap();
+    lab.runner.finish_job("a").await;
+    lab.runner.wait_until_ready().await.unwrap();
+    assert_eq!(lab.received(), ["build a", "clean a", "clean a"]);
+    assert_eq!(lab.layout.unclean_games(), ["a"]);
+    assert_eq!(mode(&lab.layout.game_root("a")), 0o700);
+
+    lab.build(lab.request("b")).await.0.unwrap();
+    lab.runner.finish_job("b").await;
+    lab.runner.wait_until_ready().await.unwrap();
+    assert_eq!(lab.received()[3..], ["build b", "clean b", "clean a"]);
+    assert!(lab.layout.unclean_games().is_empty());
+}
+
+#[tokio::test]
 async fn without_a_worker_nothing_is_built() {
     let lab = Lab::new();
     lab.runner.remove_leftovers().await;
