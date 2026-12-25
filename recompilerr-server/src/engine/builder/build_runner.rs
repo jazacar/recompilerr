@@ -686,13 +686,29 @@ pub fn fallback_model(model: &str) -> &'static str {
     }
 }
 
+/// Strips leading bracketed log tags such as `[OpenCode] ` or `[Worker] ` before matching
+/// explicit blocker prefixes, preventing arbitrary mid-sentence prose from triggering a blocker.
+fn strip_leading_tags(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            if let Some(end) = rest.find(']') {
+                s = &rest[end + 1..];
+                continue;
+            }
+        }
+        return trimmed;
+    }
+}
+
 fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
     logs.iter().rev().find_map(|entry| {
-        let trimmed = entry.msg.trim();
-        trimmed
-            .find(BUILD_BLOCKED_PREFIX)
-            .or_else(|| trimmed.find("INCOMPATIBLE:"))
-            .map(|idx| trimmed[idx..].to_string())
+        let content = strip_leading_tags(&entry.msg);
+        if content.starts_with(BUILD_BLOCKED_PREFIX) || content.starts_with("INCOMPATIBLE:") {
+            Some(content.to_string())
+        } else {
+            None
+        }
     })
 }
 

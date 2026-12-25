@@ -1643,10 +1643,30 @@ fn is_negated_in_clause(hay_lower: &str, pos: usize) -> bool {
     if NEGATIONS.iter().any(|n| window.contains(n)) {
         return true;
     }
+    if contains_standalone_word(window, "not") {
+        // E.g. "not Windows-only, runs on Linux" (without matching "cannot ").
+        return true;
+    }
     if window.contains("without ") {
         // "builds without Visual Studio" is a negation, whereas "cannot build without Visual Studio" is a requirement.
         const FAILURE_WORDS: &[&str] = &["cannot", "can't", "unable", "impossible", "fails", "blocked"];
         if !FAILURE_WORDS.iter().any(|w| clause_prefix.contains(w)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_standalone_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(word) {
+        let start = offset + pos;
+        let end = start + word.len();
+        offset = end;
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
             return true;
         }
     }
