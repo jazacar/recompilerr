@@ -63,7 +63,7 @@ jobs:
 
           # Avoid re-pushing if an open PR branch already has this exact update.
           if git ls-remote --exit-code --heads origin "${branch}" >/dev/null 2>&1; then
-            git fetch --depth 1 origin "${branch}"
+            git fetch --depth 1 origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"
             if git diff --quiet "origin/${branch}" -- recompilerr-server/Dockerfile; then
               existing_open="$(gh pr list --base develop --head "${branch}" --state open --json number --jq '.[0].number // empty')"
               if [[ -n "${existing_open}" ]]; then
@@ -80,7 +80,7 @@ jobs:
           git add recompilerr-server/Dockerfile
           git commit -m "${title}"
 
-          git push --force origin "${branch}"
+          git push --force-with-lease origin "${branch}"
 
           body="$(cat <<EOF
           Bumps the pinned OpenCode CLI v2 version in \`recompilerr-server/Dockerfile\` from \`v${CURRENT_VERSION}\` to \`v${LATEST_VERSION}\`.
