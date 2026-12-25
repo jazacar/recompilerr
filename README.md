@@ -125,7 +125,7 @@ Enable any combination of **Windows**, **Linux**, and **Steam Deck** targets per
 
 ### Local or Cloud Storage & Mandatory AES-256 Encryption
 
-Choose between **Local Storage** and **Cloud Storage** in **Settings → Storage**, which also shows the disk usage of ROMs, portable builds and caches in local mode. To activate the cloud, connect Google Drive via OAuth2 and set the global AES-256 ZIP password that encrypts every cloud archive. Changing the mode never deletes the games of the other one: they come back when you activate it again.
+Choose between **Local Storage** and **Cloud Storage** in **Settings → Storage**, which in local mode also shows real server disk occupancy (ROMs, portable builds, cache, dedicated build worker storage when isolated builds are enabled, non-Recompilerr usage, free space, and low-space warnings, including a separate disk view when `/worker` is mounted on its own volume). To activate the cloud, connect Google Drive via OAuth2 and set the global AES-256 ZIP password that encrypts every cloud archive. Changing the mode never deletes the games of the other one: they come back when you activate it again.
 
 <img src="docs/screenshots/settings-storage-cloud.webp" alt="Recompilerr Storage settings with the Local Storage and Cloud Storage mode cards, Cloud Storage active, Google Drive connected, OAuth2 configuration, AES-256 ZIP password and cloud folders" width="100%" />
 

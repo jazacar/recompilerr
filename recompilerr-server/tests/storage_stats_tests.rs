@@ -21,7 +21,7 @@ use recompilerr_server::data::model::user_role::UserRole;
 use recompilerr_server::data::repo::user_repository::UserRepository;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
-use recompilerr_server::util::crypto::{hash_password, sign_jwt};
+use recompilerr_server::util::crypto::sign_jwt;
 use recompilerr_server::util::file_storage::{
     compute_storage_stats, compute_storage_stats_with, dir_size_bytes, DiskVolume, VolumeId,
 };
@@ -95,6 +95,7 @@ fn single_disk_with_worker_exposes_worker_separately_and_preserves_disk_sum() {
     let data_root = tmp.path().join("data");
     let worker_root = tmp.path().join("worker");
     let mut config = ServerConfig::for_temp_dir(&data_root, true).unwrap();
+    config.build_runner = "auto".to_string();
     config.worker_dir = Some(worker_root.clone());
     config.worker_min_free_bytes = 5 * 1024 * 1024 * 1024;
 
@@ -139,6 +140,7 @@ fn nested_and_overlapping_directories_are_never_double_counted() {
     // Case 1: worker_dir nested inside work_dir
     let case1 = tmp.path().join("case1");
     let mut cfg = ServerConfig::for_temp_dir(&case1, true).unwrap();
+    cfg.build_runner = "auto".to_string();
     let nested_worker = cfg.work_dir.join("worker");
     cfg.worker_dir = Some(nested_worker.clone());
     write_bytes(cfg.work_dir.join("opencode/state.json"), 1_500);
@@ -152,6 +154,7 @@ fn nested_and_overlapping_directories_are_never_double_counted() {
     // Case 2: worker_dir nested inside data_dir (sibling of roms/builds/work)
     let case2 = tmp.path().join("case2");
     let mut cfg2 = ServerConfig::for_temp_dir(&case2, true).unwrap();
+    cfg2.build_runner = "auto".to_string();
     let data_worker = cfg2.data_dir.join("worker");
     cfg2.worker_dir = Some(data_worker.clone());
     write_bytes(cfg2.roms_dir.join("a.zip"), 2_000);
@@ -167,6 +170,7 @@ fn nested_and_overlapping_directories_are_never_double_counted() {
     // Case 3: worker_dir == work_dir (worker takes precedence, cache_bytes becomes 0)
     let case3 = tmp.path().join("case3");
     let mut cfg3 = ServerConfig::for_temp_dir(&case3, true).unwrap();
+    cfg3.build_runner = "auto".to_string();
     cfg3.worker_dir = Some(cfg3.work_dir.clone());
     write_bytes(cfg3.work_dir.join("shared.o"), 3_000);
 
@@ -178,6 +182,7 @@ fn nested_and_overlapping_directories_are_never_double_counted() {
     // Case 4: work_dir == data_dir (work excludes roms, builds, and worker)
     let case4 = tmp.path().join("case4");
     let mut cfg4 = ServerConfig::for_temp_dir(&case4, true).unwrap();
+    cfg4.build_runner = "auto".to_string();
     cfg4.work_dir = cfg4.data_dir.clone();
     let w4 = cfg4.data_dir.join("worker");
     cfg4.worker_dir = Some(w4.clone());
@@ -209,6 +214,7 @@ fn split_disk_worker_does_not_distort_data_disk_and_reports_worker_volume() {
     let data_root = tmp.path().join("data");
     let worker_root = tmp.path().join("worker");
     let mut config = ServerConfig::for_temp_dir(&data_root, true).unwrap();
+    config.build_runner = "auto".to_string();
     config.worker_dir = Some(worker_root.clone());
 
     write_bytes(config.roms_dir.join("rom.zip"), 10_000);
@@ -338,6 +344,7 @@ fn real_filesystem_compute_storage_stats_and_redaction_invariant() {
     let data_root = tmp.path().join("data");
     let worker_root = tmp.path().join("worker");
     let mut config = ServerConfig::for_temp_dir(&data_root, true).unwrap();
+    config.build_runner = "auto".to_string();
     config.worker_dir = Some(worker_root.clone());
 
     write_bytes(config.roms_dir.join("rom.zip"), 2_048);
@@ -434,6 +441,7 @@ async fn server_status_api_exposes_worker_storage_to_admin_and_redacts_for_user(
     let data_root = tmp.path().join("data");
     let worker_root = tmp.path().join("worker");
     let mut config = ServerConfig::for_temp_dir(&data_root, true).unwrap();
+    config.build_runner = "auto".to_string();
     config.worker_dir = Some(worker_root.clone());
     write_bytes(worker_root.join("games/g1/obj.o"), 3_333);
 
@@ -445,7 +453,7 @@ async fn server_status_api_exposes_worker_storage_to_admin_and_redacts_for_user(
         initials: "AD".to_string(),
         role: UserRole::Admin,
         active: true,
-        password_hash: hash_password("Secret123!").unwrap(),
+        password_hash: String::new(),
         last_login_at: None,
         created_at: "2026-01-01T00:00:00Z".to_string(),
     };
@@ -456,7 +464,7 @@ async fn server_status_api_exposes_worker_storage_to_admin_and_redacts_for_user(
         initials: "ME".to_string(),
         role: UserRole::User,
         active: true,
-        password_hash: hash_password("Secret123!").unwrap(),
+        password_hash: String::new(),
         last_login_at: None,
         created_at: "2026-01-01T00:00:00Z".to_string(),
     };
@@ -519,4 +527,46 @@ async fn server_status_api_exposes_worker_storage_to_admin_and_redacts_for_user(
     for dir_key in ["data_dir", "roms_dir", "builds_dir", "work_dir"] {
         assert_eq!(user_json["storage"][dir_key], "", "storage.{dir_key}");
     }
+}
+
+#[test]
+fn local_and_docker_runners_ignore_worker_dir_even_when_configured() {
+    let tmp = TempDir::new().unwrap();
+    let data_root = tmp.path().join("data");
+    let worker_root = tmp.path().join("worker");
+    write_bytes(worker_root.join("games/g1/unused.o"), 12_000);
+
+    let disk = volume(1, 100_000, 20_000);
+    for runner in ["local", "docker"] {
+        let mut config = ServerConfig::for_temp_dir(&data_root, true).unwrap();
+        config.build_runner = runner.to_string();
+        config.worker_dir = Some(worker_root.clone());
+
+        assert_eq!(config.effective_worker_dir(), None, "runner={runner}");
+        let stats = compute_storage_stats_with(&config, |_| Some(disk.clone()));
+        assert_eq!(stats.worker_bytes, None, "runner={runner}");
+        assert_eq!(stats.worker_dir, None, "runner={runner}");
+        assert_eq!(stats.worker_total_bytes, None, "runner={runner}");
+        assert_eq!(stats.worker_free_bytes, None, "runner={runner}");
+        assert_eq!(stats.worker_other_bytes, None, "runner={runner}");
+        assert_eq!(stats.worker_same_disk, None, "runner={runner}");
+        assert_eq!(stats.worker_min_free_bytes, None, "runner={runner}");
+        assert_eq!(
+            stats.roms_bytes + stats.builds_bytes + stats.cache_bytes + stats.other_bytes + stats.free_bytes,
+            stats.total_bytes,
+            "runner={runner}"
+        );
+    }
+
+    // Explicit `worker` runner defaults to DEFAULT_WORKER_DIR when worker_dir is None (on Linux).
+    let mut worker_only = ServerConfig::for_temp_dir(&data_root, true).unwrap();
+    worker_only.build_runner = "worker".to_string();
+    worker_only.worker_dir = None;
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        worker_only.effective_worker_dir(),
+        Some(Path::new(recompilerr_server::config::DEFAULT_WORKER_DIR))
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(worker_only.effective_worker_dir(), None);
 }

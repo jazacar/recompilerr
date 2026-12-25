@@ -16,6 +16,8 @@ const DEFAULT_BUILD_STALL_WARNING_SECS: u64 = 15 * 60;
 const MAX_LOGIN_DELAY_SECS: u64 = 24 * 60 * 60;
 const GIB: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_WORKER_MIN_FREE_GB: u64 = 5;
+/// The folder of the worker in `docker-compose.yml`.
+pub const DEFAULT_WORKER_DIR: &str = "/worker";
 
 /// Minimum free space kept on the worker disk before builds stop (`RECOMPILERR_WORKER_MIN_FREE_GB`).
 pub fn worker_min_free_bytes_from_env() -> u64 {
@@ -234,11 +236,27 @@ impl ServerConfig {
         self.work_dir.join(".opencode")
     }
 
-    /// Configured build worker folder, or `/worker` when `RECOMPILERR_BUILD_RUNNER=worker`.
+    /// Build worker folder when the configured build runner actually uses the isolated worker
+    /// (mirrors `create_build_runner`: `worker` uses `worker_dir` or `DEFAULT_WORKER_DIR`, `auto`
+    /// uses `worker_dir` when set, `local`/`docker` ignore `worker_dir`, and non-Linux hosts cannot
+    /// run the isolated worker).
     pub fn effective_worker_dir(&self) -> Option<&Path> {
-        self.worker_dir
-            .as_deref()
-            .or_else(|| (self.build_runner == "worker").then_some(Path::new("/worker")))
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match self.build_runner.trim().to_lowercase().as_str() {
+                "worker" => Some(
+                    self.worker_dir
+                        .as_deref()
+                        .unwrap_or_else(|| Path::new(DEFAULT_WORKER_DIR)),
+                ),
+                "local" | "docker" => None,
+                _ => self.worker_dir.as_deref(),
+            }
+        }
     }
 }
 

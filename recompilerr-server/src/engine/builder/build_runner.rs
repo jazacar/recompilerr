@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::config::DEFAULT_WORKER_DIR;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_strategy::BuildStrategy;
@@ -191,9 +192,6 @@ pub fn create_build_runner(
         }
     }
 }
-
-/// The folder of the worker in `docker-compose.yml`
-const DEFAULT_WORKER_DIR: &str = "/worker";
 
 #[cfg(target_os = "linux")]
 fn create_worker_runner(dir: &Path) -> Arc<dyn BuildRunner> {
