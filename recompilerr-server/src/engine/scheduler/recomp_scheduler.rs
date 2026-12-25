@@ -1495,6 +1495,7 @@ impl RecompScheduler {
                     opencode_home: ai_cfg.agent_home_dir,
                     opencode_token: ai_cfg.api_key,
                     opencode_model: ai_cfg.model,
+                    opencode_fallback_model: ai_cfg.opencode_fallback_model,
                     ai_provider: ai_cfg.provider,
                     ai_transport: ai_cfg.transport,
                     target_os,
@@ -2005,7 +2006,7 @@ impl RecompScheduler {
             .running_job(&game.id)
             .and_then(|job| job.request.requested_by_user_id);
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
-        let diagnosis = match AiRuntimeConfig::resolve_for_job(
+        let diagnosis_message = match AiRuntimeConfig::resolve_for_job(
             &settings,
             &self.config,
             self.user_ai_repo.as_ref(),
@@ -2014,9 +2015,12 @@ impl RecompScheduler {
         .await
         {
             Ok(ai_cfg) => {
-                self.ai_provider
+                let diagnosis = self
+                    .ai_provider
                     .diagnose_error_with_config(game, &game.logs, &ai_cfg)
-                    .await
+                    .await;
+                game.add_logs(diagnosis.logs);
+                diagnosis.message
             }
             Err(_) => {
                 if game.has_build {
@@ -2032,7 +2036,7 @@ impl RecompScheduler {
                 }
             }
         };
-        self.save_failed(game, diagnosis).await;
+        self.save_failed(game, diagnosis_message).await;
     }
 
     /// Needs the platforms of the running job, so call it before `close_job`.

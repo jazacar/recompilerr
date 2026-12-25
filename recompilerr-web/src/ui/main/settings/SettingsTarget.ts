@@ -5,6 +5,7 @@ export type SettingsTarget =
   | 'ai-transport'
   | 'opencode-token'
   | 'opencode-model'
+  | 'opencode-fallback-model'
   | 'user-ai-provider'
   | 'user-ai-transport'
   | 'user-ai-token'

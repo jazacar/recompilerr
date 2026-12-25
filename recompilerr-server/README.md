@@ -33,6 +33,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Default OpenCode CLI model for discovery, build orchestration, and diagnostics |
+| `RECOMPILERR_OPENCODE_FALLBACK_MODEL` | `auto` | Default OpenCode fallback model (`auto`, `none`, or a specific `provider/model` identifier) |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |

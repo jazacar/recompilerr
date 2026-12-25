@@ -11,6 +11,11 @@ use crate::util::crypto::mask_secret;
 use crate::util::system_cpu_count::detect_available_cpus;
 
 pub const DEFAULT_OPENCODE_MODEL: &str = "opencode/big-pickle";
+pub const DEFAULT_OPENCODE_FALLBACK_MODEL: &str = "auto";
+
+fn default_opencode_fallback_model() -> String {
+    DEFAULT_OPENCODE_FALLBACK_MODEL.to_string()
+}
 
 fn default_true() -> bool {
     true
@@ -20,6 +25,9 @@ fn default_true() -> bool {
 pub struct AppSettings {
     pub opencode_connected: bool,
     pub opencode_model: String,
+    /// Fallback model setting: `"auto"` (automatic default), `"none"` (disabled), or a specific `provider/model` identifier.
+    #[serde(default = "default_opencode_fallback_model")]
+    pub opencode_fallback_model: String,
     pub opencode_token_masked: Option<String>,
     pub opencode_token_set: bool,
     pub github_token_masked: Option<String>,
@@ -67,6 +75,7 @@ impl Default for AppSettings {
         Self {
             opencode_connected: false,
             opencode_model: DEFAULT_OPENCODE_MODEL.to_string(),
+            opencode_fallback_model: DEFAULT_OPENCODE_FALLBACK_MODEL.to_string(),
             opencode_token_masked: None,
             opencode_token_set: false,
             github_token_masked: None,

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -15,7 +15,9 @@ use recompilerr_server::data::model::platform_repo_assignment::PlatformRepoAssig
 use recompilerr_server::data::model::platform_repo_status::PlatformRepoStatus;
 use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::target_os::TargetOs;
-use recompilerr_server::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
+use recompilerr_server::engine::ai::ai_provider::{
+    AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
+};
 use tokio::sync::{mpsc, Semaphore};
 
 #[derive(Default)]
@@ -24,6 +26,14 @@ pub struct FakeAiProvider {
     pub should_fail: bool,
     /// When set, each discovery waits for one permit.
     pub gate: Option<Arc<Semaphore>>,
+    /// Records `(opencode_model, opencode_fallback_model)` passed to `discover_project`.
+    pub last_discovery_models: Mutex<Option<(Option<String>, Option<String>)>>,
+    /// Extra logs appended to `DiscoveryResult.logs` (e.g. simulated fallback warning).
+    pub extra_discovery_logs: Mutex<Vec<JobLog>>,
+    /// Records `(opencode_model, opencode_fallback_model)` passed to `diagnose_error`.
+    pub last_diagnosis_models: Mutex<Option<(Option<String>, Option<String>)>>,
+    /// Extra logs returned from `diagnose_error`.
+    pub extra_diagnosis_logs: Mutex<Vec<JobLog>>,
 }
 
 #[allow(dead_code)]
@@ -133,18 +143,25 @@ impl AiProvider for FakeAiProvider {
         game: &Game,
         enabled_targets: &[TargetOs],
         _opencode_token: Option<&str>,
-        _opencode_model: Option<&str>,
+        opencode_model: Option<&str>,
+        opencode_fallback_model: Option<&str>,
         _github_token: Option<&str>,
         _simulate: bool,
         _progress_tx: Option<mpsc::Sender<String>>,
     ) -> Result<DiscoveryResult, String> {
+        *self.last_discovery_models.lock().unwrap() = Some((
+            opencode_model.map(String::from),
+            opencode_fallback_model.map(String::from),
+        ));
         if let Some(gate) = &self.gate {
             gate.acquire().await.map_err(|e| e.to_string())?.forget();
         }
         if self.should_fail {
             return Err("fake provider is down".to_string());
         }
+        let mut logs = self.extra_discovery_logs.lock().unwrap().clone();
         if !self.should_find {
+            logs.push(JobLog::now("info", "[FakeAI] 0 repos found"));
             return Ok(DiscoveryResult {
                 found: false,
                 repo: None,
@@ -153,7 +170,7 @@ impl AiProvider for FakeAiProvider {
                 candidates: vec![],
                 improvements: vec!["No project found in fake provider".to_string()],
                 update_summary: None,
-                logs: vec![JobLog::now("info", "[FakeAI] 0 repos found")],
+                logs,
             });
         }
 
@@ -197,6 +214,7 @@ impl AiProvider for FakeAiProvider {
             feasibility_reason: Some("Builds with Clang and Ninja in Debian container.".to_string()),
             discarded_reason: None,
         };
+        logs.push(JobLog::now("ok", "[FakeAI] Project matched"));
         Ok(DiscoveryResult {
             found: true,
             repo: Some(repo),
@@ -205,7 +223,7 @@ impl AiProvider for FakeAiProvider {
             candidates: vec![candidate],
             improvements: vec!["60 FPS unlocked".to_string()],
             update_summary: None,
-            logs: vec![JobLog::now("ok", "[FakeAI] Project matched")],
+            logs,
         })
     }
 
@@ -214,8 +232,16 @@ impl AiProvider for FakeAiProvider {
         game: &Game,
         _error_logs: &[JobLog],
         _opencode_token: Option<&str>,
-        _opencode_model: Option<&str>,
-    ) -> String {
-        format!("Fake diagnosis for {}", game.title)
+        opencode_model: Option<&str>,
+        opencode_fallback_model: Option<&str>,
+    ) -> DiagnosisResult {
+        *self.last_diagnosis_models.lock().unwrap() = Some((
+            opencode_model.map(String::from),
+            opencode_fallback_model.map(String::from),
+        ));
+        DiagnosisResult {
+            message: format!("Fake diagnosis for {}", game.title),
+            logs: self.extra_diagnosis_logs.lock().unwrap().clone(),
+        }
     }
 }

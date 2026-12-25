@@ -293,6 +293,37 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     assert_eq!(del_body["deleted"], true);
 
     // 5. Settings Persistence + OpenCode Models + OpenCode Test + Server Status
+    let (st, initial_settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/settings",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(initial_settings["opencode_fallback_model"], "auto");
+
+    let (st, openapi_spec) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/openapi.json",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        openapi_spec["components"]["schemas"]["AppSettings"]["properties"]
+            .get("opencode_fallback_model")
+            .is_some()
+    );
+    assert!(
+        openapi_spec["components"]["schemas"]["UpdateSettingsRequest"]["properties"]
+            .get("opencode_fallback_model")
+            .is_some()
+    );
+
     let (st, models_body) = send_json(
         &app,
         Method::GET,
@@ -326,6 +357,7 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
         Some(&admin_token),
         Some(json!({
             "opencode_model": "opencode-go/deepseek-v4.1-flash",
+            "opencode_fallback_model": "opencode-go/deepseek-v4-pro",
             "cpu_assigned": 2,
             "concurrency": 2,
             "check_frequency": "daily",
@@ -341,8 +373,43 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(settings_body["opencode_fallback_model"], "opencode-go/deepseek-v4-pro");
     assert_eq!(settings_body["target_os"]["linux"], true);
     assert_eq!(settings_body["target_os"]["steamdeck"], true);
+
+    // Fallback model options: specific model, none (disabled), auto (and empty -> auto), plus invalid rejection
+    for (value, expected_status, expected_saved) in [
+        ("none", StatusCode::OK, Some("none")),
+        ("NONE", StatusCode::OK, Some("none")),
+        ("opencode/deepseek-v4.1-flash-free", StatusCode::OK, Some("opencode/deepseek-v4.1-flash-free")),
+        ("", StatusCode::OK, Some("auto")),
+        ("auto", StatusCode::OK, Some("auto")),
+        ("   ", StatusCode::BAD_REQUEST, None),
+        ("bad model", StatusCode::BAD_REQUEST, None),
+    ] {
+        let (st, body) = send_json(
+            &app,
+            Method::PUT,
+            "/api/v1/settings",
+            Some(&admin_token),
+            Some(json!({ "opencode_fallback_model": value })),
+        )
+        .await;
+        assert_eq!(st, expected_status, "fallback={value:?}");
+        if let Some(saved) = expected_saved {
+            assert_eq!(body["opencode_fallback_model"], saved);
+        }
+    }
+    let (st, current_after_fallback) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/settings",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(current_after_fallback["opencode_fallback_model"], "auto");
 
     // Every check frequency can be saved, and an unknown one is rejected without changing it
     for (freq, expected) in [
