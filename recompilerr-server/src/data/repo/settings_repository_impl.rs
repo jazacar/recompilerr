@@ -27,14 +27,37 @@ const KEY_CLOUD_ZIP_PASSWORD: &str = "cloud_zip_password";
 
 pub struct SettingsRepositoryImpl {
     pool: SqlitePool,
+    default_opencode_model: String,
+    default_opencode_fallback_model: String,
     /// Held while the settings are saved.
     saving: Mutex<()>,
 }
 
 impl SettingsRepositoryImpl {
     pub fn new(pool: SqlitePool) -> Self {
+        Self::with_defaults(
+            pool,
+            DEFAULT_OPENCODE_MODEL.to_string(),
+            DEFAULT_OPENCODE_FALLBACK_MODEL.to_string(),
+        )
+    }
+
+    pub fn with_defaults(
+        pool: SqlitePool,
+        default_opencode_model: String,
+        default_opencode_fallback_model: String,
+    ) -> Self {
+        let model = if default_opencode_model.trim().is_empty() {
+            DEFAULT_OPENCODE_MODEL.to_string()
+        } else {
+            default_opencode_model.trim().to_string()
+        };
+        let fallback = normalize_fallback_setting(&default_opencode_fallback_model)
+            .unwrap_or_else(|_| DEFAULT_OPENCODE_FALLBACK_MODEL.to_string());
         Self {
             pool,
+            default_opencode_model: model,
+            default_opencode_fallback_model: fallback,
             saving: Mutex::new(()),
         }
     }
@@ -75,13 +98,15 @@ impl SettingsRepositoryImpl {
 
         let persisted = PersistedSettings {
             opencode_connected: updated.opencode_connected,
-            opencode_model: if updated.opencode_model.trim().is_empty() {
-                DEFAULT_OPENCODE_MODEL.to_string()
+            opencode_model: Some(if updated.opencode_model.trim().is_empty() {
+                self.default_opencode_model.clone()
             } else {
                 updated.opencode_model.clone()
-            },
-            opencode_fallback_model: normalize_fallback_setting(&updated.opencode_fallback_model)
-                .unwrap_or_else(|_| DEFAULT_OPENCODE_FALLBACK_MODEL.to_string()),
+            }),
+            opencode_fallback_model: Some(
+                normalize_fallback_setting(&updated.opencode_fallback_model)
+                    .unwrap_or_else(|_| self.default_opencode_fallback_model.clone()),
+            ),
             cpu_assigned: updated.cpu_assigned,
             concurrency: updated.concurrency,
             check_frequency: updated.check_frequency.clone(),
@@ -141,14 +166,6 @@ impl SettingsRepositoryImpl {
     }
 }
 
-fn default_opencode_model() -> String {
-    DEFAULT_OPENCODE_MODEL.to_string()
-}
-
-fn default_opencode_fallback_model() -> String {
-    DEFAULT_OPENCODE_FALLBACK_MODEL.to_string()
-}
-
 fn default_api_auth_required() -> bool {
     true
 }
@@ -156,10 +173,10 @@ fn default_api_auth_required() -> bool {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PersistedSettings {
     opencode_connected: bool,
-    #[serde(default = "default_opencode_model")]
-    opencode_model: String,
-    #[serde(default = "default_opencode_fallback_model")]
-    opencode_fallback_model: String,
+    #[serde(default)]
+    opencode_model: Option<String>,
+    #[serde(default)]
+    opencode_fallback_model: Option<String>,
     cpu_assigned: u32,
     concurrency: u32,
     check_frequency: String,
@@ -181,14 +198,27 @@ struct PersistedSettings {
 #[async_trait]
 impl SettingsRepository for SettingsRepositoryImpl {
     async fn get_settings(&self) -> Result<AppSettings, RepoError> {
+        let default_settings = || {
+            let mut s = AppSettings {
+                opencode_model: self.default_opencode_model.clone(),
+                opencode_fallback_model: self.default_opencode_fallback_model.clone(),
+                ..AppSettings::default()
+            };
+            s.ai.model = self.default_opencode_model.clone();
+            s.ai.provider_models.insert(
+                AiProviderId::Opencode.as_str().to_string(),
+                self.default_opencode_model.clone(),
+            );
+            s
+        };
+
         let mut settings = match self.get_raw(KEY_APP_SETTINGS).await? {
             Some(json) => match serde_json::from_str::<PersistedSettings>(&json) {
                 Ok(p) => {
-                    let opencode_model = if p.opencode_model.trim().is_empty() {
-                        DEFAULT_OPENCODE_MODEL.to_string()
-                    } else {
-                        p.opencode_model
-                    };
+                    let opencode_model = p
+                        .opencode_model
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| self.default_opencode_model.clone());
                     let ai = p.ai.unwrap_or_else(|| AiConfig {
                         provider: AiProviderId::Opencode,
                         transport: AiTransportMode::Cli,
@@ -199,10 +229,12 @@ impl SettingsRepository for SettingsRepositoryImpl {
                     AppSettings {
                         opencode_connected: p.opencode_connected,
                         opencode_model,
-                        opencode_fallback_model: normalize_fallback_setting(
-                            &p.opencode_fallback_model,
-                        )
-                        .unwrap_or_else(|_| DEFAULT_OPENCODE_FALLBACK_MODEL.to_string()),
+                        opencode_fallback_model: p
+                            .opencode_fallback_model
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .and_then(|raw| normalize_fallback_setting(raw).ok())
+                            .unwrap_or_else(|| self.default_opencode_fallback_model.clone()),
                         opencode_token_masked: None,
                         opencode_token_set: false,
                         github_token_masked: None,
@@ -225,9 +257,9 @@ impl SettingsRepository for SettingsRepositoryImpl {
                         github_token_raw: None,
                     }
                 }
-                Err(_) => AppSettings::default(),
+                Err(_) => default_settings(),
             },
-            None => AppSettings::default(),
+            None => default_settings(),
         };
 
         settings.opencode_token_raw = self.get_raw(KEY_OPENCODE_TOKEN).await?;

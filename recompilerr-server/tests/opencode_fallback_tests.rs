@@ -352,3 +352,45 @@ async fn local_build_project_error_does_not_trigger_fallback() {
     assert!(result.is_err());
     assert_eq!(read_called_models(&calls_file), vec!["opencode/big-pickle"]);
 }
+
+#[tokio::test]
+async fn config_fallback_default_applies_to_fresh_and_upgraded_databases_until_overridden() {
+    use recompilerr_server::data::local::database::init_database;
+    use recompilerr_server::data::repo::settings_repository::SettingsRepository;
+    use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
+
+    let tmp = TempDir::new().unwrap();
+    let mut config = ServerConfig::for_temp_dir(tmp.path(), false).unwrap();
+    config.opencode_fallback_model = "none".to_string();
+
+    let pool = init_database(&config.db_path()).await.unwrap();
+    let repo = SettingsRepositoryImpl::with_defaults(
+        pool.clone(),
+        config.opencode_model.clone(),
+        config.opencode_fallback_model.clone(),
+    );
+
+    // 1. Fresh DB (no persisted row): honors config default ("none")
+    let fresh = repo.get_settings().await.unwrap();
+    assert_eq!(fresh.opencode_fallback_model, "none");
+
+    // 2. Upgraded DB (persisted row without `opencode_fallback_model`): still honors config default
+    sqlx::query(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_settings', ?)",
+    )
+    .bind(
+        r#"{"opencode_connected":true,"opencode_model":"opencode/big-pickle","cpu_assigned":2,"concurrency":1,"check_frequency":"weekly","auto_recompile":false,"retention":"last2","quiet_enabled":false,"quiet_rules":[],"target_os":{"windows":true,"linux":false,"steamdeck":false,"macos":false}}"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let upgraded = repo.get_settings().await.unwrap();
+    assert_eq!(upgraded.opencode_fallback_model, "none");
+
+    // 3. Explicit admin override persists and takes precedence over config default
+    let mut updated = upgraded;
+    updated.opencode_fallback_model = "auto".to_string();
+    repo.save_settings(&updated).await.unwrap();
+    let overridden = repo.get_settings().await.unwrap();
+    assert_eq!(overridden.opencode_fallback_model, "auto");
+}

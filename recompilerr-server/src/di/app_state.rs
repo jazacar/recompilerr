@@ -82,7 +82,11 @@ impl AppState {
         let artifact_repo: Arc<dyn ArtifactRepository> =
             Arc::new(ArtifactRepositoryImpl::new(pool.clone()));
         let settings_repo: Arc<dyn SettingsRepository> =
-            Arc::new(SettingsRepositoryImpl::new(pool.clone()));
+            Arc::new(SettingsRepositoryImpl::with_defaults(
+                pool.clone(),
+                config.opencode_model.clone(),
+                config.opencode_fallback_model.clone(),
+            ));
         let upstream_repo: Arc<dyn UpstreamMetadataRepository> =
             Arc::new(UpstreamMetadataRepositoryImpl::new(pool.clone()));
 

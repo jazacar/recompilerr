@@ -12,8 +12,9 @@ const MAX_MODEL_ID_LEN: usize = 120;
 /// Normalizes and validates an `opencode_fallback_model` setting value.
 /// - `""` or `"auto"` (case-insensitive) -> `"auto"`
 /// - `"none"` (case-insensitive) -> `"none"`
-/// - Trimmed `<provider>/<model>` identifier without spaces/control characters -> kept as-is
-/// - Blank whitespace-only strings or invalid identifiers -> `Err`
+/// - Trimmed model identifier without spaces or control characters (matching `opencode_model`
+///   validation) -> kept as-is
+/// - Blank whitespace-only strings or identifiers with spaces/control characters -> `Err`
 pub fn normalize_fallback_setting(raw: &str) -> Result<String, &'static str> {
     if raw.is_empty() {
         return Ok(FALLBACK_AUTO.to_string());
@@ -32,7 +33,7 @@ pub fn normalize_fallback_setting(raw: &str) -> Result<String, &'static str> {
         || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err(
-            "opencode_fallback_model must be \"auto\", \"none\", or a valid provider/model identifier without spaces",
+            "opencode_fallback_model must be \"auto\", \"none\", or a model identifier without spaces",
         );
     }
     Ok(trimmed.to_string())
