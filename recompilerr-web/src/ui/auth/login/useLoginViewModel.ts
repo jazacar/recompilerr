@@ -4,6 +4,7 @@ import { useAppContainer } from '../../../di/useAppContainer';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { FormatHelper } from '../../../util/FormatHelper';
+import { usePendingActions } from '../../app/usePendingActions';
 import { useSession } from '../../app/useSession';
 import { useToast } from '../../components/useToast';
 import type { LoginState } from './LoginState';
@@ -14,6 +15,7 @@ export function useLoginViewModel(onSuccess: () => void) {
   const { authRepository } = useAppContainer();
   const { completeAuth } = useSession();
   const { showToast } = useToast();
+  const { run } = usePendingActions();
   const { lang, t } = useI18n();
 
   const [state, setState] = useState<LoginState>({
@@ -77,6 +79,6 @@ export function useLoginViewModel(onSuccess: () => void) {
     setPassword,
     setRemember,
     toggleShowPassword,
-    submitLogin,
+    submitLogin: () => run('login', 'submit', submitLogin),
   };
 }

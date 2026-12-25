@@ -166,7 +166,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const storage = `${storage_backend}:${active_cloud_provider}:${cloud_connected}`;
         if (knownStorage !== null && knownStorage !== storage) {
           settingsRepository
-            .getCloudStatus()
+            .getCloudStatus({ background: true })
             .then((cloudStatus) => setState((prev) => ({ ...prev, cloudStatus })))
             .catch((err) => AppLogger.warn(TAG, `getCloudStatus - failed: ${String(err)}`));
         }

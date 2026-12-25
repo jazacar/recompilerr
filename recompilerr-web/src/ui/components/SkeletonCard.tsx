@@ -1,11 +1,23 @@
+import { SkeletonBlock } from './SkeletonBlock';
+
+/** Same structure as a card of the library grid, so that the content takes the same space. */
 export function SkeletonCard() {
   return (
-    <div className="skeleton-card" aria-hidden="true">
+    <div className="skeleton-card">
       <div className="skeleton-block skeleton-card__media" />
-      <div className="skeleton-card__body">
-        <div className="skeleton-block" style={{ height: '18px', width: '84%' }} />
-        <div className="skeleton-block" style={{ height: '14px', width: '52%' }} />
-        <div className="skeleton-block" style={{ height: '38px', width: '100%', marginTop: '8px' }} />
+      <div className="game-card__body">
+        <div className="game-card__title">
+          <SkeletonBlock width="84%" height="1em" />
+        </div>
+        <div className="game-card__os-row">
+          <SkeletonBlock width="92px" height="23px" radius="var(--radius-pill)" />
+        </div>
+        <div className="game-card__meta">
+          <SkeletonBlock width="60%" height="1em" />
+        </div>
+        <div className="game-card__footer">
+          <SkeletonBlock height="40px" radius="var(--radius-control)" />
+        </div>
       </div>
     </div>
   );

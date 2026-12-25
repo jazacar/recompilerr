@@ -3,10 +3,12 @@ import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
+import type { UserAction } from '../UserAction';
 
 export function UsersSettingsTab({
   currentUserId,
   users,
+  userAction,
   onOpenNewUser,
   onToggleRole,
   onToggleActive,
@@ -14,6 +16,7 @@ export function UsersSettingsTab({
 }: {
   currentUserId: string;
   users: User[];
+  userAction: (userId: string) => UserAction | undefined;
   onOpenNewUser: () => void;
   onToggleRole: (user: User) => void;
   onToggleActive: (user: User) => void;
@@ -47,6 +50,7 @@ export function UsersSettingsTab({
       <div className="users-list" data-testid={RecompilerrTestTags.MAIN_SETTINGS_USERS_LIST}>
         {users.map((user) => {
           const isSelf = user.id === currentUserId;
+          const running = userAction(user.id);
           const lastSeen = user.last_login_at
             ? FormatHelper.formatDateTime(user.last_login_at, lang)
             : t('main_settings_users_never');
@@ -80,7 +84,9 @@ export function UsersSettingsTab({
                   size="sm"
                   icon="shield"
                   iconSize="13px"
-                  disabled={isSelf}
+                  loading={running === 'role'}
+                  disabled={isSelf || running !== undefined}
+                  data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_USER_ROLE_PREFIX}${user.id}`}
                   onClick={() => onToggleRole(user)}
                 >
                   <span>
@@ -92,7 +98,9 @@ export function UsersSettingsTab({
                 <AppButton
                   variant="secondary"
                   size="sm"
-                  disabled={isSelf}
+                  loading={running === 'active'}
+                  disabled={isSelf || running !== undefined}
+                  data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_USER_ACTIVE_PREFIX}${user.id}`}
                   onClick={() => onToggleActive(user)}
                 >
                   <span>
@@ -106,7 +114,7 @@ export function UsersSettingsTab({
                   size="sm"
                   icon="trash"
                   iconSize="14px"
-                  disabled={isSelf}
+                  disabled={isSelf || running !== undefined}
                   aria-label={t('main_settings_users_delete_aria', { username: user.username })}
                   onClick={() => onDeleteUser(user)}
                 />

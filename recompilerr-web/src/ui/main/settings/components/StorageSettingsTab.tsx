@@ -7,6 +7,8 @@ import type { CloudTestResponse } from '../../../../data/model/CloudTestResponse
 import type { ServerStatus } from '../../../../data/model/ServerStatus';
 import type { StorageBackendMode } from '../../../../data/model/StorageBackendMode';
 import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
+import type { SettingsDraft } from '../SettingsDraft';
+import type { SettingsTarget } from '../SettingsTarget';
 import { CloudProvidersPanel } from './CloudProvidersPanel';
 import { LocalStoragePanel } from './LocalStoragePanel';
 import { StorageActivationCard } from './StorageActivationCard';
@@ -30,12 +32,13 @@ export function StorageSettingsTab({
   cloudStatus,
   cloudTestLoading,
   cloudTestResult,
-  cloudAuthLoading,
+  isPending,
   modeSwitchLoading,
   modeSwitchError,
   onSwitchMode,
   onDismissSwitchError,
-  onSavePatch,
+  onSave,
+  onAdjust,
   onStartOAuth,
   onExchangeOAuth,
   onTestConnection,
@@ -46,12 +49,17 @@ export function StorageSettingsTab({
   cloudStatus: CloudStatusResponse | null;
   cloudTestLoading: boolean;
   cloudTestResult: CloudTestResponse | null;
-  cloudAuthLoading: boolean;
+  isPending: (target: SettingsTarget) => boolean;
   modeSwitchLoading: boolean;
   modeSwitchError: string | null;
   onSwitchMode: (mode: StorageBackendMode) => void;
   onDismissSwitchError: () => void;
-  onSavePatch: (patch: UpdateSettingsRequest, toastKey?: string) => void;
+  onSave: (
+    target: SettingsTarget,
+    patch: UpdateSettingsRequest,
+    toastKey: string,
+  ) => Promise<boolean>;
+  onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
   onStartOAuth: (params: {
     client_id?: string;
     client_secret?: string;
@@ -103,7 +111,7 @@ export function StorageSettingsTab({
         <LocalStoragePanel
           settings={settings}
           storage={serverStatus?.storage}
-          onSavePatch={onSavePatch}
+          onAdjust={onAdjust}
         />
       ) : (
         <CloudProvidersPanel
@@ -112,8 +120,9 @@ export function StorageSettingsTab({
           cloudStatus={cloudStatus}
           cloudTestLoading={cloudTestLoading}
           cloudTestResult={cloudTestResult}
-          cloudAuthLoading={cloudAuthLoading}
-          onSavePatch={onSavePatch}
+          isPending={isPending}
+          onSave={onSave}
+          onAdjust={onAdjust}
           onStartOAuth={onStartOAuth}
           onExchangeOAuth={onExchangeOAuth}
           onTestConnection={onTestConnection}

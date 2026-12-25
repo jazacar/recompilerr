@@ -14,6 +14,7 @@ import { GameCardGrid } from './components/GameCardGrid';
 import { GameRowList } from './components/GameRowList';
 import { LibraryFilterBar } from './components/LibraryFilterBar';
 import { LibrarySkeletonGrid } from './components/LibrarySkeletonGrid';
+import { LibrarySkeletonList } from './components/LibrarySkeletonList';
 import { LibraryToolbar } from './components/LibraryToolbar';
 import { useLibraryViewModel } from './useLibraryViewModel';
 
@@ -40,6 +41,7 @@ export function LibraryScreen() {
     <div data-testid={RecompilerrTestTags.MAIN_LIBRARY_SCREEN}>
       <ConsoleTabsBar
         consoles={vm.state.consoles}
+        isLoading={vm.state.isLoading}
         selectedConsole={vm.state.selectedConsole}
         consoleCounts={vm.consoleCounts}
         isAdmin={isAdmin}
@@ -71,7 +73,11 @@ export function LibraryScreen() {
           }
         />
       ) : vm.state.isLoading ? (
-        <LibrarySkeletonGrid />
+        vm.state.viewMode === 'grid' ? (
+          <LibrarySkeletonGrid />
+        ) : (
+          <LibrarySkeletonList />
+        )
       ) : vm.gamesInConsoleCount === 0 ? (
         isAdmin ? (
           <EmptyState
@@ -113,7 +119,8 @@ export function LibraryScreen() {
               game={game}
               isAdmin={isAdmin}
               canExportCloud={isCloud}
-              isExportingCloud={vm.state.exportingCloudGameId === game.id}
+              isExportingCloud={vm.isExportingGame(game.id)}
+              isBusy={vm.isGameBusy(game.id)}
               onOpen={handleOpenGame}
               onDownload={vm.downloadGame}
               onExportCloud={(g) => void vm.exportGameToCloud(g)}
@@ -132,7 +139,8 @@ export function LibraryScreen() {
               consoleName={selectedConsoleName}
               isAdmin={isAdmin}
               canExportCloud={isCloud}
-              isExportingCloud={vm.state.exportingCloudGameId === game.id}
+              isExportingCloud={vm.isExportingGame(game.id)}
+              isBusy={vm.isGameBusy(game.id)}
               onOpen={handleOpenGame}
               onDownload={vm.downloadGame}
               onExportCloud={(g) => void vm.exportGameToCloud(g)}
@@ -151,7 +159,7 @@ export function LibraryScreen() {
         })}
         message={t('main_library_delete_confirm_desc')}
         confirmLabel={t('common_delete')}
-        loading={vm.state.isDeleting}
+        loading={vm.isDeleting}
         onCancel={vm.dismissDeleteGame}
         onConfirm={() => void vm.confirmDeleteGame()}
       />

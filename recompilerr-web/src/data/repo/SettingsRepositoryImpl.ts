@@ -11,6 +11,7 @@ import type { ServerStatus } from '../model/ServerStatus';
 import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
 import type { ApiClient } from '../remote/ApiClient';
+import type { RequestOptions } from '../remote/RequestOptions';
 import type { SettingsRepository } from './SettingsRepository';
 
 const TAG = 'SettingsRepositoryImpl';
@@ -27,9 +28,9 @@ export class SettingsRepositoryImpl implements SettingsRepository {
     return this.apiClient.requestJson<ServerStatus>('/api/v1/server/status');
   }
 
-  async getSettings(): Promise<AppSettings> {
+  async getSettings(options?: RequestOptions): Promise<AppSettings> {
     AppLogger.debug(TAG, 'getSettings - loading application settings');
-    return this.apiClient.requestJson<AppSettings>('/api/v1/settings');
+    return this.apiClient.requestJson<AppSettings>('/api/v1/settings', options);
   }
 
   async updateSettings(req: UpdateSettingsRequest): Promise<AppSettings> {
@@ -61,9 +62,9 @@ export class SettingsRepositoryImpl implements SettingsRepository {
     });
   }
 
-  async getCloudStatus(): Promise<CloudStatusResponse> {
+  async getCloudStatus(options?: RequestOptions): Promise<CloudStatusResponse> {
     AppLogger.debug(TAG, 'getCloudStatus - loading cloud storage providers & status');
-    return this.apiClient.requestJson<CloudStatusResponse>('/api/v1/cloud/providers');
+    return this.apiClient.requestJson<CloudStatusResponse>('/api/v1/cloud/providers', options);
   }
 
   async startCloudOAuth(params: {

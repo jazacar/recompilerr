@@ -1,22 +1,19 @@
 import type { AppSettings } from '../../../../data/model/AppSettings';
-import type { QuietRule } from '../../../../data/model/QuietRule';
 import type { ServerStatus } from '../../../../data/model/ServerStatus';
-import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppIcon } from '../../../components/AppIcon';
+import type { SettingsDraft } from '../SettingsDraft';
 import { BlackoutScheduleEditor } from './BlackoutScheduleEditor';
 
 export function PerformanceSettingsTab({
   settings,
   serverStatus,
-  onSavePatch,
-  onQuietRulesChange,
+  onAdjust,
 }: {
   settings: AppSettings;
   serverStatus: ServerStatus | null;
-  onSavePatch: (patch: UpdateSettingsRequest, toastKey?: string) => void;
-  onQuietRulesChange: (rules: QuietRule[]) => void;
+  onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
 }) {
   const { t } = useI18n();
   const cpuTotal = Math.max(1, serverStatus?.cpu_total ?? Math.max(settings.cpu_assigned, 8));
@@ -54,7 +51,7 @@ export function PerformanceSettingsTab({
           data-testid={RecompilerrTestTags.MAIN_SETTINGS_CPU_SLIDER}
           style={{ width: '100%', accentColor: 'var(--brand-primary)' }}
           onChange={(e) =>
-            onSavePatch({ cpu_assigned: Number(e.target.value) })
+            onAdjust({ cpu_assigned: Number(e.target.value) })
           }
         />
 
@@ -65,7 +62,7 @@ export function PerformanceSettingsTab({
               type="button"
               className="filter-chip"
               aria-pressed={settings.cpu_assigned === cores}
-              onClick={() => onSavePatch({ cpu_assigned: cores })}
+              onClick={() => onAdjust({ cpu_assigned: cores })}
             >
               <span className="t-mono od-nowrap">{`${cores} ${t('common_cores_label')}`}</span>
             </button>
@@ -84,7 +81,7 @@ export function PerformanceSettingsTab({
             aria-label={t('main_settings_perf_freq_title')}
             data-testid={RecompilerrTestTags.MAIN_SETTINGS_CHECK_FREQUENCY}
             onChange={(e) =>
-              onSavePatch({ check_frequency: e.target.value }, 'main_settings_perf_toast_saved')
+              onAdjust({ check_frequency: e.target.value }, 'main_settings_perf_toast_saved')
             }
           >
             <option value="daily">{t('main_settings_perf_freq_daily')}</option>
@@ -105,7 +102,7 @@ export function PerformanceSettingsTab({
               type="checkbox"
               checked={settings.auto_recompile}
               aria-label={t('main_settings_perf_auto_aria')}
-              onChange={(e) => onSavePatch({ auto_recompile: e.target.checked })}
+              onChange={(e) => onAdjust({ auto_recompile: e.target.checked })}
             />
           </label>
         </div>
@@ -115,8 +112,8 @@ export function PerformanceSettingsTab({
         quietEnabled={settings.quiet_enabled}
         quietActive={Boolean(serverStatus?.quiet_active ?? settings.quiet_enabled)}
         rules={settings.quiet_rules ?? []}
-        onToggleEnabled={(enabled) => onSavePatch({ quiet_enabled: enabled })}
-        onRulesChange={onQuietRulesChange}
+        onToggleEnabled={(enabled) => onAdjust({ quiet_enabled: enabled })}
+        onRulesChange={(rules) => onAdjust({ quiet_rules: rules })}
       />
     </>
   );

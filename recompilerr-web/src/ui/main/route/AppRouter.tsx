@@ -1,11 +1,13 @@
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
 import { LoginScreen } from '../../auth/login/LoginScreen';
 import { AuthRoute } from '../../auth/route/AuthRoute';
 import { SetupScreen } from '../../auth/setup/SetupScreen';
 import { BrandLogo } from '../../components/BrandLogo';
+import { ProgressBar } from '../../components/ProgressBar';
 import { GameDetailScreen } from '../gameDetail/GameDetailScreen';
 import { LibraryScreen } from '../library/LibraryScreen';
 import { SettingsScreen } from '../settings/SettingsScreen';
@@ -29,7 +31,13 @@ export function AppRouter() {
           style={{ '--od-gap': '14px', alignItems: 'center' } as React.CSSProperties}
         >
           <BrandLogo height={38} />
-          <span className="t-caption">{t('common_loading')}</span>
+          <div
+            className="loading-region"
+            style={{ width: '160px' }}
+            data-testid={RecompilerrTestTags.APP_BOOT_PROGRESS}
+          >
+            <ProgressBar value={0} indeterminate ariaLabel={t('common_loading')} />
+          </div>
         </div>
       </main>
     );
