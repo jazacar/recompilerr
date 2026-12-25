@@ -31,6 +31,7 @@ use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, 
 use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
 use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
+use crate::util::system_cpu_count::detect_available_cpus;
 
 #[derive(Debug, Clone)]
 pub struct BuildRequest {
@@ -572,11 +573,23 @@ async fn execute_logged_command(
 }
 
 pub fn wrap_cpu_limited_command(cores: u32, program: &str, args: &[String]) -> Command {
+    wrap_cpu_limited_command_with_max(cores, detect_available_cpus(), program, args)
+}
+
+/// Wraps a command with `nice`, `ionice`, and `taskset`, clamping `cores` to `1..=max_cores.max(1)`
+/// so `taskset` never receives out-of-range CPU indices.
+pub fn wrap_cpu_limited_command_with_max(
+    cores: u32,
+    max_cores: u32,
+    program: &str,
+    args: &[String],
+) -> Command {
+    let clamped_cores = cores.clamp(1, max_cores.max(1));
     let ionice = (cfg!(target_os = "linux") && Path::new("/usr/bin/ionice").exists())
         .then_some(Path::new("/usr/bin/ionice"));
     let taskset = (cfg!(target_os = "linux") && Path::new("/usr/bin/taskset").exists())
         .then_some(Path::new("/usr/bin/taskset"));
-    wrap_cpu_limited_command_with(cores, program, args, ionice, taskset)
+    wrap_cpu_limited_command_with(clamped_cores, program, args, ionice, taskset)
 }
 
 pub fn wrap_cpu_limited_command_with(
@@ -926,12 +939,15 @@ impl BuildRunner for LocalSubprocessRunner {
 
     async fn run_build(
         &self,
-        req: BuildRequest,
+        mut req: BuildRequest,
         progress_tx: mpsc::Sender<BuildProgress>,
     ) -> Result<BuildOutput, String> {
         if req.simulate {
             return run_simulated_pipeline("LocalRunner", &req, &progress_tx).await;
         }
+
+        // Clamp against this host/worker container's own available CPUs as defense-in-depth.
+        req.cpu_cores = req.cpu_cores.clamp(1, detect_available_cpus());
 
         let job_dir = req.work_dir.join(&req.game_id);
         let repo_dir = repo_checkout_dir(&job_dir, req.repo_url.as_deref());
@@ -1448,18 +1464,18 @@ impl BuildRunner for DockerRunner {
             .filter(|c| c != "opencode-agent")
             .unwrap_or_else(|| "echo 'DockerRunner requires custom build command'".to_string());
 
+        let cores = req.cpu_cores.clamp(1, detect_available_cpus());
         let mut logs = vec![JobLog::now(
             "info",
             format!(
                 "[DockerRunner] Spawning container {} (--cpus={}) for {} ({}).",
                 self.image,
-                req.cpu_cores,
+                cores,
                 req.game_title,
                 req.target_os.display_name()
             ),
         )];
 
-        let cores = req.cpu_cores.max(1);
         let container = format!("recompilerr-build-{}", Uuid::new_v4().simple());
         let mut cmd = Command::new("docker");
         cmd.args([
