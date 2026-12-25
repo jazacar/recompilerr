@@ -9,6 +9,7 @@ import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
 import { CoverVisual } from '../../../components/CoverVisual';
 import { StatusBadge } from '../../../components/StatusBadge';
+import type { GameBuildAction } from '../GameBuildAction';
 import { GameDownloadBox } from './GameDownloadBox';
 
 export function GameDetailHero({
@@ -16,7 +17,7 @@ export function GameDetailHero({
   isAdmin,
   canExportCloud,
   isExportingCloud,
-  isRequestingBuild,
+  buildAction,
   enabledOs,
   onBack,
   onDownload,
@@ -32,7 +33,7 @@ export function GameDetailHero({
   isAdmin: boolean;
   canExportCloud: boolean;
   isExportingCloud: boolean;
-  isRequestingBuild: boolean;
+  buildAction?: GameBuildAction;
   enabledOs?: TargetOsConfig;
   onBack: () => void;
   onDownload: (targetOs: TargetOsId) => void;
@@ -80,6 +81,8 @@ export function GameDetailHero({
                 size="sm"
                 icon="refresh"
                 iconSize="14px"
+                loading={buildAction === 'recompile'}
+                disabled={buildAction !== undefined}
                 data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_RECOMPILE}
                 onClick={onRecompile}
               >
@@ -90,6 +93,8 @@ export function GameDetailHero({
                 size="sm"
                 icon="radar"
                 iconSize="14px"
+                loading={buildAction === 'search'}
+                disabled={buildAction !== undefined}
                 data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_SEARCH}
                 onClick={onSearch}
               >
@@ -152,7 +157,7 @@ export function GameDetailHero({
               isAdmin={isAdmin}
               canExportCloud={canExportCloud}
               isExportingCloud={isExportingCloud}
-              isRequestingBuild={isRequestingBuild}
+              buildAction={buildAction}
               enabledOs={enabledOs}
               onDownload={onDownload}
               onExportCloud={onExportCloud}

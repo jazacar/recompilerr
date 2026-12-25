@@ -5,6 +5,7 @@ import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import { OpenCodeUsageSkeleton } from './OpenCodeUsageSkeleton';
 
 type QuotaTone = 'ready' | 'update' | 'error';
 
@@ -27,10 +28,12 @@ function formatPercent(value: number): string {
 export function OpenCodeUsageCard({
   usage,
   loading,
+  failed,
   onRefresh,
 }: {
   usage: OpenCodeUsageResponse | null;
   loading: boolean;
+  failed: boolean;
   onRefresh: () => void;
 }) {
   const { t, lang } = useI18n();
@@ -101,7 +104,21 @@ export function OpenCodeUsageCard({
         </AppButton>
       </div>
 
-      {hasAnyQuota ? (
+      {failed ? (
+        <div
+          className="info-banner info-banner--error"
+          role="status"
+          data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_USAGE_ERROR}
+        >
+          <span className="t-caption" style={{ color: 'var(--status-error-text)' }}>
+            {t('main_settings_ai_usage_error')}
+          </span>
+        </div>
+      ) : null}
+
+      {loading && !usage ? (
+        <OpenCodeUsageSkeleton />
+      ) : hasAnyQuota ? (
         <div className="quota-grid">
           {quotaEntries.map(({ key, labelKey, testId, window }) => {
             if (!window) return null;
@@ -157,7 +174,7 @@ export function OpenCodeUsageCard({
             );
           })}
         </div>
-      ) : (
+      ) : failed ? null : (
         <div className="info-banner" role="status">
           <div className="od-row" style={{ '--od-gap': '10px', alignItems: 'flex-start' } as React.CSSProperties}>
             <AppIcon name="info" size="16px" />

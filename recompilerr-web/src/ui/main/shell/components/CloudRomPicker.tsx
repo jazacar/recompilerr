@@ -5,8 +5,10 @@ import { useErrorMessage } from '../../../../i18n/useErrorMessage';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { useRequestOrder } from '../../../app/useRequestOrder';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import { CloudFilesSkeleton } from './CloudFilesSkeleton';
 
 interface FolderCrumb {
   id?: string;
@@ -23,6 +25,7 @@ export function CloudRomPicker({
   const { settingsRepository } = useAppContainer();
   const { t } = useI18n();
   const describeError = useErrorMessage();
+  const startRequest = useRequestOrder();
 
   const [breadcrumbs, setBreadcrumbs] = useState<FolderCrumb[]>([
     { id: undefined, name: t('main_upload_cloud_root') },
@@ -36,6 +39,7 @@ export function CloudRomPicker({
   const currentFolder = breadcrumbs[breadcrumbs.length - 1];
 
   const loadFiles = useCallback(async () => {
+    const isCurrent = startRequest('files');
     setIsLoading(true);
     setErrorMessage(null);
     try {
@@ -43,14 +47,16 @@ export function CloudRomPicker({
         appliedQuery.trim() ? undefined : currentFolder?.id,
         appliedQuery.trim() || undefined,
       );
+      if (!isCurrent()) return;
       setEntries(list);
+      setIsLoading(false);
     } catch (err) {
+      if (!isCurrent()) return;
       setErrorMessage(describeError(err));
       setEntries([]);
-    } finally {
       setIsLoading(false);
     }
-  }, [appliedQuery, currentFolder?.id, describeError, settingsRepository]);
+  }, [appliedQuery, currentFolder?.id, describeError, settingsRepository, startRequest]);
 
   useEffect(() => {
     void loadFiles();
@@ -74,6 +80,7 @@ export function CloudRomPicker({
           type="search"
           className="form-input od-fill"
           placeholder={t('main_upload_cloud_search_placeholder')}
+          data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_SEARCH_INPUT}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -88,6 +95,8 @@ export function CloudRomPicker({
           size="sm"
           icon="search"
           iconSize="14px"
+          loading={isLoading}
+          data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_SEARCH_BTN}
           onClick={() => setAppliedQuery(searchQuery)}
         >
           <span>{t('common_search')}</span>
@@ -116,48 +125,48 @@ export function CloudRomPicker({
         </div>
       ) : null}
 
-      <div className="cloud-file-list" role="listbox" aria-label={t('main_upload_source_cloud')}>
-        {isLoading ? (
-          <div style={{ padding: '18px 14px' }}>
-            <span className="t-caption">{t('common_loading')}</span>
-          </div>
-        ) : entries.length === 0 ? (
-          <div style={{ padding: '18px 14px' }}>
-            <span className="t-caption">{t('main_upload_cloud_empty')}</span>
-          </div>
-        ) : (
-          entries.map((entry) => {
-            const isSelected = !entry.is_folder && selectedFile?.id === entry.id;
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                className="cloud-file-item"
-                data-testid={`${RecompilerrTestTags.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${entry.id}`}
-                onClick={() => {
-                  if (entry.is_folder) {
-                    handleOpenFolder(entry);
-                  } else {
-                    onSelectFile(entry);
-                  }
-                }}
-              >
-                <span className="od-row od-fill" style={{ '--od-gap': '10px', minWidth: 0 } as React.CSSProperties}>
-                  <AppIcon name={entry.is_folder ? 'folder' : 'fileArchive'} size="16px" />
-                  <span className="t-body od-truncate">{entry.name}</span>
-                </span>
-                <span className="t-mono t-caption od-nowrap">
-                  {entry.is_folder
-                    ? t('main_upload_cloud_folder_badge')
-                    : FormatHelper.formatBytes(entry.size_bytes)}
-                </span>
-              </button>
-            );
-          })
-        )}
-      </div>
+      {isLoading ? (
+        <CloudFilesSkeleton />
+      ) : (
+        <div className="cloud-file-list" role="listbox" aria-label={t('main_upload_source_cloud')}>
+          {entries.length === 0 ? (
+            <div style={{ padding: '18px 14px' }}>
+              <span className="t-caption">{t('main_upload_cloud_empty')}</span>
+            </div>
+          ) : (
+            entries.map((entry) => {
+              const isSelected = !entry.is_folder && selectedFile?.id === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className="cloud-file-item"
+                  data-testid={`${RecompilerrTestTags.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${entry.id}`}
+                  onClick={() => {
+                    if (entry.is_folder) {
+                      handleOpenFolder(entry);
+                    } else {
+                      onSelectFile(entry);
+                    }
+                  }}
+                >
+                  <span className="od-row od-fill" style={{ '--od-gap': '10px', minWidth: 0 } as React.CSSProperties}>
+                    <AppIcon name={entry.is_folder ? 'folder' : 'fileArchive'} size="16px" />
+                    <span className="t-body od-truncate">{entry.name}</span>
+                  </span>
+                  <span className="t-mono t-caption od-nowrap">
+                    {entry.is_folder
+                      ? t('main_upload_cloud_folder_badge')
+                      : FormatHelper.formatBytes(entry.size_bytes)}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
 
       <div className="od-row" style={{ '--od-gap': '8px', alignItems: 'flex-start' } as React.CSSProperties}>
         <AppIcon name="lock" size="14px" />

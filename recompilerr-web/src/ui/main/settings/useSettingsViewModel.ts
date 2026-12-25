@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AppSettings } from '../../../data/model/AppSettings';
 import type { CreateUserRequest } from '../../../data/model/CreateUserRequest';
-import type { QuietRule } from '../../../data/model/QuietRule';
 import type { StorageBackendMode } from '../../../data/model/StorageBackendMode';
 import type { UpdateSettingsRequest } from '../../../data/model/UpdateSettingsRequest';
 import type { User } from '../../../data/model/User';
@@ -8,9 +8,14 @@ import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { usePendingActions } from '../../app/usePendingActions';
+import { useRequestOrder } from '../../app/useRequestOrder';
 import { useSession } from '../../app/useSession';
 import { useToast } from '../../components/useToast';
+import type { SettingsDraft } from './SettingsDraft';
 import type { SettingsState } from './SettingsState';
+import type { SettingsTarget } from './SettingsTarget';
+import type { UserAction } from './UserAction';
 
 const TAG = 'useSettingsViewModel';
 
@@ -20,10 +25,14 @@ export function useSettingsViewModel(isAdmin: boolean) {
   const { showToast } = useToast();
   const { t } = useI18n();
   const errorMessage = useErrorMessage();
+  const { pendingAction, run } = usePendingActions();
+  const startRequest = useRequestOrder();
 
   const [state, setState] = useState<SettingsState>({
     isLoading: isAdmin,
+    loadError: null,
     settings: null,
+    draft: {},
     serverStatus: null,
     consoles: [],
     users: [],
@@ -32,20 +41,19 @@ export function useSettingsViewModel(isAdmin: boolean) {
     aiTestResult: null,
     opencodeModels: [],
     opencodeModelsSource: null,
-    opencodeModelsLoading: false,
+    opencodeModelsLoading: isAdmin,
+    opencodeModelsFailed: false,
     opencodeUsage: null,
-    opencodeUsageLoading: false,
+    opencodeUsageLoading: isAdmin,
+    opencodeUsageFailed: false,
     cloudStatus: null,
     cloudTestLoading: false,
     cloudTestResult: null,
-    cloudAuthLoading: false,
     storageSwitchLoading: false,
     storageSwitchError: null,
-    uploadingKeysConsoleId: null,
     newUserModalOpen: false,
     isCreatingUser: false,
     pendingDeleteUser: null,
-    isDeletingUser: false,
   });
 
   const loadAdminData = useCallback(async () => {
@@ -54,22 +62,17 @@ export function useSettingsViewModel(isAdmin: boolean) {
       return;
     }
     AppLogger.debug(TAG, 'loadAdminData - loading settings, server status, consoles, users');
-    setState((prev) => ({ ...prev, isLoading: true }));
+    const isCurrent = startRequest('settings');
+    setState((prev) => ({ ...prev, isLoading: true, loadError: null }));
     try {
-      const [settings, serverStatus, consoles, users, modelsRes, usageRes, cloudStatus] =
-        await Promise.all([
-          settingsRepository.getSettings(),
-          settingsRepository.getServerStatus(),
-          gameRepository.listConsoles(),
-          userRepository.listUsers(),
-          settingsRepository.listOpenCodeModels().catch(() => ({
-            models: [],
-            current_model: 'opencode/big-pickle',
-            source: 'fallback',
-          })),
-          settingsRepository.getOpenCodeUsage().catch(() => null),
-          settingsRepository.getCloudStatus().catch(() => null),
-        ]);
+      const [settings, serverStatus, consoles, users, cloudStatus] = await Promise.all([
+        settingsRepository.getSettings(),
+        settingsRepository.getServerStatus(),
+        gameRepository.listConsoles(),
+        userRepository.listUsers(),
+        settingsRepository.getCloudStatus().catch(() => null),
+      ]);
+      if (!isCurrent()) return;
       setState((prev) => ({
         ...prev,
         isLoading: false,
@@ -77,21 +80,127 @@ export function useSettingsViewModel(isAdmin: boolean) {
         serverStatus,
         consoles,
         users,
-        opencodeModels: modelsRes.models,
-        opencodeModelsSource: modelsRes.source,
-        opencodeUsage: usageRes,
         cloudStatus,
       }));
     } catch (err) {
+      if (!isCurrent()) return;
       AppLogger.error(TAG, 'loadAdminData - failed', err);
-      setState((prev) => ({ ...prev, isLoading: false }));
-      showToast(errorMessage(err), 'error');
+      const loadError = errorMessage(err);
+      setState((prev) => ({ ...prev, isLoading: false, loadError }));
+      showToast(loadError, 'error');
     }
-  }, [errorMessage, gameRepository, isAdmin, settingsRepository, showToast, userRepository]);
+  }, [
+    errorMessage,
+    gameRepository,
+    isAdmin,
+    settingsRepository,
+    showToast,
+    startRequest,
+    userRepository,
+  ]);
 
-  useEffect(() => {
+  // Both ask OpenCode, which takes seconds. Nothing else in Settings waits for them.
+  const loadOpenCodeModels = useCallback(
+    async (notifyError: boolean) => {
+      AppLogger.debug(TAG, 'loadOpenCodeModels - querying available models');
+      const isCurrent = startRequest('opencode-models');
+      setState((prev) => ({ ...prev, opencodeModelsLoading: true, opencodeModelsFailed: false }));
+      try {
+        const modelsRes = await settingsRepository.listOpenCodeModels();
+        if (!isCurrent()) return;
+        setState((prev) => ({
+          ...prev,
+          opencodeModels: modelsRes.models,
+          opencodeModelsSource: modelsRes.source,
+          opencodeModelsLoading: false,
+        }));
+      } catch (err) {
+        if (!isCurrent()) return;
+        AppLogger.error(TAG, 'loadOpenCodeModels - failed', err);
+        setState((prev) => ({ ...prev, opencodeModelsLoading: false, opencodeModelsFailed: true }));
+        if (!notifyError) return;
+        showToast(errorMessage(err), 'error');
+      }
+    },
+    [errorMessage, settingsRepository, showToast, startRequest],
+  );
+
+  const loadOpenCodeUsage = useCallback(
+    async (notifyError: boolean) => {
+      AppLogger.debug(TAG, 'loadOpenCodeUsage - loading OpenCode quota & local stats');
+      const isCurrent = startRequest('opencode-usage');
+      setState((prev) => ({ ...prev, opencodeUsageLoading: true, opencodeUsageFailed: false }));
+      try {
+        const usageRes = await settingsRepository.getOpenCodeUsage();
+        if (!isCurrent()) return;
+        setState((prev) => ({ ...prev, opencodeUsage: usageRes, opencodeUsageLoading: false }));
+      } catch (err) {
+        if (!isCurrent()) return;
+        AppLogger.error(TAG, 'loadOpenCodeUsage - failed', err);
+        setState((prev) => ({ ...prev, opencodeUsageLoading: false, opencodeUsageFailed: true }));
+        if (!notifyError) return;
+        showToast(errorMessage(err), 'error');
+      }
+    },
+    [errorMessage, settingsRepository, showToast, startRequest],
+  );
+
+  // Through a ref: a change of language gives new functions, but it is no reason to load again
+  const loadAllRef = useRef<() => void>(() => undefined);
+  loadAllRef.current = () => {
     void loadAdminData();
-  }, [loadAdminData]);
+    if (!isAdmin) return;
+    void loadOpenCodeModels(false);
+    void loadOpenCodeUsage(false);
+  };
+  useEffect(() => {
+    loadAllRef.current();
+  }, [isAdmin]);
+
+  // One at a time, so that the last change is also the last one that the server saves. The answer
+  // has every setting, and it is newer than any reading that has not arrived yet.
+  const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const writeSettings = useCallback(
+    (write: () => Promise<AppSettings>): Promise<AppSettings> => {
+      const result = writeQueueRef.current.then(write).then((settings) => {
+        startRequest('settings');
+        setState((prev) => ({ ...prev, settings }));
+        return settings;
+      });
+      writeQueueRef.current = result.catch(() => undefined);
+      return result;
+    },
+    [startRequest],
+  );
+
+  const reloadSettings = useCallback(async () => {
+    const isCurrent = startRequest('settings');
+    try {
+      const settings = await settingsRepository.getSettings();
+      if (isCurrent()) setState((prev) => ({ ...prev, settings }));
+    } catch (err) {
+      AppLogger.warn(TAG, `reloadSettings - failed: ${String(err)}`);
+    }
+  }, [settingsRepository, startRequest]);
+
+  const reloadStatus = useCallback(async () => {
+    void refreshServerStatus();
+    const isCurrent = startRequest('status');
+    try {
+      const [serverStatus, cloudStatus] = await Promise.all([
+        settingsRepository.getServerStatus(),
+        settingsRepository.getCloudStatus().catch(() => null),
+      ]);
+      if (!isCurrent()) return;
+      setState((prev) => ({
+        ...prev,
+        serverStatus,
+        cloudStatus: cloudStatus ?? prev.cloudStatus,
+      }));
+    } catch (err) {
+      AppLogger.warn(TAG, `reloadStatus - failed: ${String(err)}`);
+    }
+  }, [refreshServerStatus, settingsRepository, startRequest]);
 
   const changePassword = useCallback(
     async (currentPassword: string, newPassword: string): Promise<boolean> => {
@@ -115,86 +224,66 @@ export function useSettingsViewModel(isAdmin: boolean) {
     [authRepository, errorMessage, showToast, t],
   );
 
+  /** For the buttons: gives whether it was saved. */
   const saveSettingsPatch = useCallback(
-    async (patch: UpdateSettingsRequest, toastKey?: string) => {
+    async (patch: UpdateSettingsRequest, toastKey?: string): Promise<boolean> => {
       AppLogger.debug(TAG, 'saveSettingsPatch - updating settings');
       try {
-        const updated = await settingsRepository.updateSettings(patch);
-        const [serverStatus, cloudStatus] = await Promise.all([
-          settingsRepository.getServerStatus(),
-          settingsRepository.getCloudStatus().catch(() => null),
-        ]);
-        let nextModels = undefined;
-        let nextSource = undefined;
-        let nextUsage = undefined;
+        await writeSettings(() => settingsRepository.updateSettings(patch));
+        void reloadStatus();
         if (patch.opencode_token !== undefined) {
-          const [modelsRes, usageRes] = await Promise.all([
-            settingsRepository.listOpenCodeModels().catch(() => null),
-            settingsRepository.getOpenCodeUsage().catch(() => null),
-          ]);
-          if (modelsRes) {
-            nextModels = modelsRes.models;
-            nextSource = modelsRes.source;
-          }
-          if (usageRes) {
-            nextUsage = usageRes;
-          }
+          // The usage on screen is the one of the previous token
+          setState((prev) => ({ ...prev, opencodeUsage: null }));
+          void loadOpenCodeModels(false);
+          void loadOpenCodeUsage(false);
         }
-        setState((prev) => ({
-          ...prev,
-          settings: updated,
-          serverStatus,
-          cloudStatus: cloudStatus ?? prev.cloudStatus,
-          opencodeModels: nextModels ?? prev.opencodeModels,
-          opencodeModelsSource: nextSource ?? prev.opencodeModelsSource,
-          opencodeUsage: nextUsage ?? prev.opencodeUsage,
-        }));
-        await refreshServerStatus();
         if (toastKey) {
           showToast(t(toastKey), 'success');
         }
+        return true;
       } catch (err) {
         AppLogger.error(TAG, 'saveSettingsPatch - failed', err);
         showToast(errorMessage(err), 'error');
+        return false;
       }
     },
-    [errorMessage, refreshServerStatus, settingsRepository, showToast, t],
+    [
+      errorMessage,
+      loadOpenCodeModels,
+      loadOpenCodeUsage,
+      reloadStatus,
+      settingsRepository,
+      showToast,
+      t,
+      writeSettings,
+    ],
   );
 
-  const refreshOpenCodeModels = useCallback(async () => {
-    AppLogger.debug(TAG, 'refreshOpenCodeModels - querying available models');
-    setState((prev) => ({ ...prev, opencodeModelsLoading: true }));
-    try {
-      const modelsRes = await settingsRepository.listOpenCodeModels();
-      setState((prev) => ({
-        ...prev,
-        opencodeModels: modelsRes.models,
-        opencodeModelsSource: modelsRes.source,
-        opencodeModelsLoading: false,
-      }));
-    } catch (err) {
-      AppLogger.error(TAG, 'refreshOpenCodeModels - failed', err);
-      setState((prev) => ({ ...prev, opencodeModelsLoading: false }));
-      showToast(errorMessage(err), 'error');
-    }
-  }, [errorMessage, settingsRepository, showToast]);
-
-  const refreshOpenCodeUsage = useCallback(async () => {
-    AppLogger.debug(TAG, 'refreshOpenCodeUsage - reloading OpenCode quota & local stats');
-    setState((prev) => ({ ...prev, opencodeUsageLoading: true }));
-    try {
-      const usageRes = await settingsRepository.getOpenCodeUsage();
-      setState((prev) => ({
-        ...prev,
-        opencodeUsage: usageRes,
-        opencodeUsageLoading: false,
-      }));
-    } catch (err) {
-      AppLogger.error(TAG, 'refreshOpenCodeUsage - failed', err);
-      setState((prev) => ({ ...prev, opencodeUsageLoading: false }));
-      showToast(errorMessage(err), 'error');
-    }
-  }, [errorMessage, settingsRepository, showToast]);
+  // For the switches, lists and sliders: the value is shown at once, and goes back if it is not
+  // saved. While a field is being saved only its last value waits, as a slider gives many.
+  const waitingRef = useRef(new Map<string, { draft: SettingsDraft; toastKey?: string }>());
+  const adjustSettings = useCallback(
+    (draft: SettingsDraft, toastKey?: string) => {
+      const fields = Object.keys(draft) as (keyof SettingsDraft)[];
+      const target = `adjust:${fields.join()}`;
+      waitingRef.current.set(target, { draft, toastKey });
+      setState((prev) => ({ ...prev, draft: { ...prev.draft, ...draft } }));
+      void run(target, 'save', async () => {
+        for (;;) {
+          const next = waitingRef.current.get(target);
+          if (!next) break;
+          waitingRef.current.delete(target);
+          await saveSettingsPatch(next.draft, next.toastKey);
+        }
+        setState((prev) => {
+          const rest = { ...prev.draft };
+          fields.forEach((field) => delete rest[field]);
+          return { ...prev, draft: rest };
+        });
+      });
+    },
+    [run, saveSettingsPatch],
+  );
 
   const testOpenCode = useCallback(
     async (token?: string, model?: string) => {
@@ -202,17 +291,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
       setState((prev) => ({ ...prev, aiTestLoading: true }));
       try {
         const result = await settingsRepository.testOpenCode(token, model);
-        const [updatedSettings, usageRes] = await Promise.all([
-          settingsRepository.getSettings(),
-          settingsRepository.getOpenCodeUsage().catch(() => null),
-        ]);
-        setState((prev) => ({
-          ...prev,
-          aiTestLoading: false,
-          aiTestResult: result,
-          settings: updatedSettings,
-          opencodeUsage: usageRes ?? prev.opencodeUsage,
-        }));
+        setState((prev) => ({ ...prev, aiTestLoading: false, aiTestResult: result }));
+        void reloadSettings();
+        void loadOpenCodeUsage(false);
         showToast(
           result.ok ? t('main_settings_ai_test_ok', { ms: result.latency_ms }) : result.message,
           result.ok ? 'success' : 'error',
@@ -232,7 +313,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
         showToast(t('main_settings_ai_test_fail'), 'error');
       }
     },
-    [errorMessage, settingsRepository, showToast, t],
+    [errorMessage, loadOpenCodeUsage, reloadSettings, settingsRepository, showToast, t],
   );
 
   const startCloudOAuth = useCallback(
@@ -242,96 +323,80 @@ export function useSettingsViewModel(isAdmin: boolean) {
       redirect_uri?: string;
     }): Promise<string | null> => {
       AppLogger.debug(TAG, 'startCloudOAuth - requesting auth url');
-      setState((prev) => ({ ...prev, cloudAuthLoading: true }));
       try {
         const res = await settingsRepository.startCloudOAuth(params);
-        const updatedSettings = await settingsRepository.getSettings();
-        setState((prev) => ({
-          ...prev,
-          cloudAuthLoading: false,
-          settings: updatedSettings,
-        }));
+        await reloadSettings();
         return res.auth_url;
       } catch (err) {
         AppLogger.error(TAG, 'startCloudOAuth - failed', err);
-        setState((prev) => ({ ...prev, cloudAuthLoading: false }));
         showToast(errorMessage(err), 'error');
         return null;
       }
     },
-    [errorMessage, settingsRepository, showToast],
+    [errorMessage, reloadSettings, settingsRepository, showToast],
   );
 
   const exchangeCloudOAuth = useCallback(
     async (code: string, redirectUri: string): Promise<boolean> => {
       AppLogger.debug(TAG, 'exchangeCloudOAuth - completing OAuth exchange');
-      setState((prev) => ({ ...prev, cloudAuthLoading: true }));
       try {
-        const updated = await settingsRepository.exchangeCloudOAuth({
-          code,
-          redirect_uri: redirectUri,
-        });
-        const cloudStatus = await settingsRepository.getCloudStatus().catch(() => null);
-        setState((prev) => ({
-          ...prev,
-          cloudAuthLoading: false,
-          settings: updated,
-          cloudStatus: cloudStatus ?? prev.cloudStatus,
-        }));
-        await refreshServerStatus();
+        await writeSettings(() =>
+          settingsRepository.exchangeCloudOAuth({ code, redirect_uri: redirectUri }),
+        );
+        void reloadStatus();
         showToast(t('main_settings_cloud_toast_connected'), 'success');
         return true;
       } catch (err) {
         AppLogger.error(TAG, 'exchangeCloudOAuth - failed', err);
-        setState((prev) => ({ ...prev, cloudAuthLoading: false }));
         showToast(errorMessage(err), 'error');
         return false;
       }
     },
-    [errorMessage, refreshServerStatus, settingsRepository, showToast, t],
+    [errorMessage, reloadStatus, settingsRepository, showToast, t, writeSettings],
   );
 
   const testCloudConnection = useCallback(async () => {
     AppLogger.debug(TAG, 'testCloudConnection - testing active provider');
+    const isCurrent = startRequest('cloud-test');
     setState((prev) => ({ ...prev, cloudTestLoading: true }));
     try {
       const result = await settingsRepository.testCloudConnection();
-      setState((prev) => ({ ...prev, cloudTestLoading: false, cloudTestResult: result }));
+      setState((prev) => ({ ...prev, cloudTestLoading: false }));
+      if (!isCurrent()) return;
+      setState((prev) => ({ ...prev, cloudTestResult: result }));
       showToast(result.message, result.ok ? 'success' : 'error');
     } catch (err) {
       AppLogger.error(TAG, 'testCloudConnection - failed', err);
       setState((prev) => ({ ...prev, cloudTestLoading: false }));
+      if (!isCurrent()) return;
       showToast(errorMessage(err), 'error');
     }
-  }, [errorMessage, settingsRepository, showToast]);
+  }, [errorMessage, settingsRepository, showToast, startRequest]);
 
   const disconnectCloud = useCallback(async () => {
     AppLogger.debug(TAG, 'disconnectCloud - disconnecting cloud provider');
     try {
-      const updated = await settingsRepository.disconnectCloud();
-      const cloudStatus = await settingsRepository.getCloudStatus().catch(() => null);
-      setState((prev) => ({
-        ...prev,
-        settings: updated,
-        cloudStatus: cloudStatus ?? prev.cloudStatus,
-        cloudTestResult: null,
-      }));
-      await refreshServerStatus();
+      await writeSettings(() => settingsRepository.disconnectCloud());
+      startRequest('cloud-test'); // a test that has not answered yet was for this connection
+      setState((prev) => ({ ...prev, cloudTestResult: null }));
+      void reloadStatus();
       showToast(t('main_settings_cloud_toast_disconnected'), 'warning');
     } catch (err) {
       AppLogger.error(TAG, 'disconnectCloud - failed', err);
       showToast(errorMessage(err), 'error');
     }
-  }, [errorMessage, refreshServerStatus, settingsRepository, showToast, t]);
+  }, [errorMessage, reloadStatus, settingsRepository, showToast, startRequest, t, writeSettings]);
 
   const switchStorageMode = useCallback(
     async (mode: StorageBackendMode) => {
       AppLogger.debug(TAG, `switchStorageMode - mode=${mode}`);
       setState((prev) => ({ ...prev, storageSwitchLoading: true, storageSwitchError: null }));
       try {
-        const updated = await settingsRepository.updateSettings({ cloud_storage_backend: mode });
-        setState((prev) => ({ ...prev, storageSwitchLoading: false, settings: updated }));
-        await refreshServerStatus();
+        await writeSettings(() =>
+          settingsRepository.updateSettings({ cloud_storage_backend: mode }),
+        );
+        setState((prev) => ({ ...prev, storageSwitchLoading: false }));
+        void refreshServerStatus();
         showToast(t(`main_settings_storage_toast_${mode}`), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'switchStorageMode - failed', err);
@@ -342,7 +407,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
         }));
       }
     },
-    [errorMessage, refreshServerStatus, settingsRepository, showToast, t],
+    [errorMessage, refreshServerStatus, settingsRepository, showToast, t, writeSettings],
   );
 
   const dismissStorageSwitchError = useCallback(() => {
@@ -358,36 +423,29 @@ export function useSettingsViewModel(isAdmin: boolean) {
     const loaded = loadedCloudRef.current;
     if (!loaded || !storageBackend) return;
     if (loaded.storage_backend === storageBackend && loaded.connected === cloudConnected) return;
-    void Promise.all([settingsRepository.getSettings(), settingsRepository.getCloudStatus()])
-      .then(([settings, cloudStatus]) => setState((prev) => ({ ...prev, settings, cloudStatus })))
+    const isCurrent = startRequest('settings');
+    void Promise.all([
+      settingsRepository.getSettings({ background: true }),
+      settingsRepository.getCloudStatus({ background: true }),
+    ])
+      .then(([settings, cloudStatus]) => {
+        if (isCurrent()) setState((prev) => ({ ...prev, settings, cloudStatus }));
+      })
       .catch((err) => AppLogger.warn(TAG, `storage change - reload failed: ${String(err)}`));
-  }, [cloudConnected, settingsRepository, storageBackend]);
-
-  const updateQuietRules = useCallback(
-    (rules: QuietRule[]) => {
-      setState((prev) =>
-        prev.settings ? { ...prev, settings: { ...prev.settings, quiet_rules: rules } } : prev,
-      );
-      void saveSettingsPatch({ quiet_rules: rules });
-    },
-    [saveSettingsPatch],
-  );
+  }, [cloudConnected, settingsRepository, startRequest, storageBackend]);
 
   const uploadConsoleKeys = useCallback(
     async (consoleId: string, file: File) => {
       AppLogger.debug(TAG, `uploadConsoleKeys - consoleId=${consoleId} file=${file.name}`);
-      setState((prev) => ({ ...prev, uploadingKeysConsoleId: consoleId }));
       try {
         const updatedConsole = await gameRepository.uploadConsoleKeys(consoleId, file);
         setState((prev) => ({
           ...prev,
-          uploadingKeysConsoleId: null,
           consoles: prev.consoles.map((c) => (c.id === updatedConsole.id ? updatedConsole : c)),
         }));
         showToast(t('main_settings_consoles_keys_toast_ok', { console: updatedConsole.name }), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'uploadConsoleKeys - failed', err);
-        setState((prev) => ({ ...prev, uploadingKeysConsoleId: null }));
         showToast(errorMessage(err), 'error');
       }
     },
@@ -473,45 +531,74 @@ export function useSettingsViewModel(isAdmin: boolean) {
     const target = state.pendingDeleteUser;
     if (!target) return;
     AppLogger.debug(TAG, `confirmDeleteUser - userId=${target.id}`);
-    setState((prev) => ({ ...prev, isDeletingUser: true }));
     try {
       await userRepository.deleteUser(target.id);
       setState((prev) => ({
         ...prev,
         users: prev.users.filter((u) => u.id !== target.id),
-        pendingDeleteUser: null,
-        isDeletingUser: false,
+        // The dialog can be open for another user by now
+        pendingDeleteUser: prev.pendingDeleteUser?.id === target.id ? null : prev.pendingDeleteUser,
       }));
       showToast(t('main_settings_users_toast_deleted', { username: target.username }), 'warning');
     } catch (err) {
       AppLogger.error(TAG, 'confirmDeleteUser - failed', err);
-      setState((prev) => ({ ...prev, isDeletingUser: false }));
       showToast(errorMessage(err), 'error');
     }
   }, [errorMessage, showToast, state.pendingDeleteUser, t, userRepository]);
 
+  const settings = useMemo(
+    () => state.settings && { ...state.settings, ...state.draft },
+    [state.settings, state.draft],
+  );
+
   return {
     state,
-    changePassword,
-    saveSettingsPatch,
-    refreshOpenCodeModels,
-    refreshOpenCodeUsage,
-    testOpenCode,
-    startCloudOAuth,
-    exchangeCloudOAuth,
-    testCloudConnection,
-    disconnectCloud,
-    switchStorageMode,
+    /** With the changes that are being saved. `state.settings` has only the saved ones. */
+    settings,
+    isPending: (target: SettingsTarget) => pendingAction(target) !== undefined,
+    userAction: (userId: string) => pendingAction(`user:${userId}`) as UserAction | undefined,
+    isUploadingKeys: (consoleId: string) => pendingAction(`keys:${consoleId}`) !== undefined,
+    isDeletingUser: pendingAction(`delete:${state.pendingDeleteUser?.id}`) !== undefined,
+    reload: loadAdminData,
+    changePassword: async (currentPassword: string, newPassword: string) =>
+      (await run('password', 'change', () => changePassword(currentPassword, newPassword))) ??
+      false,
+    /** Gives false if it was not saved or the same target is already being saved. */
+    saveSettings: async (
+      target: SettingsTarget,
+      patch: UpdateSettingsRequest,
+      toastKey: string,
+    ): Promise<boolean> =>
+      (await run(target, 'save', () => saveSettingsPatch(patch, toastKey))) ?? false,
+    adjustSettings,
+    refreshOpenCodeModels: () =>
+      run('opencode-models', 'refresh', () => loadOpenCodeModels(true)),
+    refreshOpenCodeUsage: () => run('opencode-usage', 'refresh', () => loadOpenCodeUsage(true)),
+    testOpenCode: (token?: string, model?: string) =>
+      run('opencode-test', 'test', () => testOpenCode(token, model)),
+    startCloudOAuth: async (params: Parameters<typeof startCloudOAuth>[0]) =>
+      (await run('cloud-oauth-start', 'start', () => startCloudOAuth(params))) ?? null,
+    exchangeCloudOAuth: async (code: string, redirectUri: string) =>
+      (await run('cloud-oauth-exchange', 'exchange', () =>
+        exchangeCloudOAuth(code, redirectUri),
+      )) ?? false,
+    testCloudConnection: () => run('cloud-test', 'test', testCloudConnection),
+    disconnectCloud: () => run('cloud-disconnect', 'disconnect', disconnectCloud),
+    switchStorageMode: (mode: StorageBackendMode) =>
+      run('storage-mode', 'switch', () => switchStorageMode(mode)),
     dismissStorageSwitchError,
-    updateQuietRules,
-    uploadConsoleKeys,
+    uploadConsoleKeys: (consoleId: string, file: File) =>
+      run(`keys:${consoleId}`, 'upload', () => uploadConsoleKeys(consoleId, file)),
     openNewUserModal,
     closeNewUserModal,
-    createUser,
-    toggleUserRole,
-    toggleUserActive,
+    createUser: (req: CreateUserRequest) => run('new-user', 'create', () => createUser(req)),
+    toggleUserRole: (user: User) =>
+      run(`user:${user.id}`, 'role' satisfies UserAction, () => toggleUserRole(user)),
+    toggleUserActive: (user: User) =>
+      run(`user:${user.id}`, 'active' satisfies UserAction, () => toggleUserActive(user)),
     requestDeleteUser,
     dismissDeleteUser,
-    confirmDeleteUser,
+    confirmDeleteUser: () =>
+      run(`delete:${state.pendingDeleteUser?.id}`, 'delete', confirmDeleteUser),
   };
 }

@@ -121,7 +121,22 @@
   }
 }
 
-.app-btn--loading .app-btn__spinner {
+.app-btn--loading:disabled {
+  opacity: 0.7;
+}
+.app-btn--loading-over {
+  position: relative;
+}
+.app-btn--loading-over > :not(.app-btn__spinner) {
+  opacity: 0;
+}
+.app-btn--loading-over > .app-btn__spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+.app-btn--loading .app-btn__spinner,
+.icon-spin {
   animation: rec-spin 0.85s linear infinite;
 }
 
@@ -588,9 +603,29 @@
   width: 38%;
   animation: rec-indeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
+@media (prefers-reduced-motion: reduce) {
+  /* Without movement, a part of the bar would look like a percentage */
+  .progress-bar--indeterminate .progress-bar__fill {
+    width: 100% !important;
+    opacity: 0.6;
+  }
+}
 @keyframes rec-indeterminate {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(310%); }
+}
+
+.top-loading-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 55;
+  pointer-events: none;
+}
+.top-loading-bar .progress-bar {
+  height: 3px;
+  border-radius: 0;
 }
 
 /* 7. ServerStatusPill (Sidebar / Shell Telemetry) */
@@ -893,11 +928,13 @@
   aspect-ratio: 500 / 809;
   border-radius: 0;
 }
-.skeleton-card__body {
-  padding: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+/* The space is taken at once, but nothing is seen if the answer is quick */
+.loading-region {
+  animation: rec-loading-in 160ms ease-out 120ms both;
+  pointer-events: none;
+}
+@keyframes rec-loading-in {
+  from { opacity: 0; }
 }
 @keyframes rec-shimmer {
   0% { background-position: 200% 0; }

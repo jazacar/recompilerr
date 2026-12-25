@@ -1,4 +1,7 @@
 export const RecompilerrTestTags = {
+  // Startup
+  APP_BOOT_PROGRESS: 'app_boot_progress',
+
   // Route: auth.setup
   AUTH_SETUP_SCREEN: 'auth_setup_screen',
   AUTH_SETUP_USERNAME_INPUT: 'auth_setup_username_input',
@@ -29,6 +32,7 @@ export const RecompilerrTestTags = {
   MAIN_SHELL_SERVER_PILL: 'main_shell_server_pill',
   MAIN_SHELL_STORAGE_LINK: 'main_shell_storage_link',
   MAIN_SHELL_ACCOUNT_TRIGGER: 'main_shell_account_trigger',
+  MAIN_SHELL_TOP_LOADING_BAR: 'main_shell_top_loading_bar',
   MAIN_SHELL_UPLOAD_WIDGET: 'main_shell_upload_widget',
 
   // Route: main.library
@@ -41,14 +45,19 @@ export const RecompilerrTestTags = {
   MAIN_LIBRARY_VIEW_GRID_BTN: 'main_library_view_grid_btn',
   MAIN_LIBRARY_VIEW_LIST_BTN: 'main_library_view_list_btn',
   MAIN_LIBRARY_FILTER_CHIP_PREFIX: 'main_library_filter_chip_',
+  MAIN_LIBRARY_TABS_SKELETON: 'main_library_tabs_skeleton',
+  MAIN_LIBRARY_GRID_SKELETON: 'main_library_grid_skeleton',
+  MAIN_LIBRARY_LIST_SKELETON: 'main_library_list_skeleton',
   MAIN_LIBRARY_GAMES_GRID: 'main_library_games_grid',
   MAIN_LIBRARY_GAMES_LIST: 'main_library_games_list',
   MAIN_LIBRARY_GAME_CARD_PREFIX: 'main_library_game_card_',
+  MAIN_LIBRARY_GAME_ACTION_PREFIX: 'main_library_game_action_',
   MAIN_LIBRARY_GAME_MENU_PREFIX: 'main_library_game_menu_',
   MAIN_LIBRARY_EMPTY_STATE: 'main_library_empty_state',
 
   // Route: main.game_detail
   MAIN_GAME_DETAIL_SCREEN: 'main_game_detail_screen',
+  MAIN_GAME_DETAIL_SKELETON: 'main_game_detail_skeleton',
   MAIN_GAME_DETAIL_BTN_BACK: 'main_game_detail_btn_back',
   MAIN_GAME_DETAIL_ADMIN_ACTIONS: 'main_game_detail_admin_actions',
   MAIN_GAME_DETAIL_BTN_DOWNLOAD: 'main_game_detail_btn_download',
@@ -72,15 +81,26 @@ export const RecompilerrTestTags = {
 
   // Route: main.settings
   MAIN_SETTINGS_SCREEN: 'main_settings_screen',
+  MAIN_SETTINGS_SKELETON: 'main_settings_skeleton',
+  MAIN_SETTINGS_LOAD_ERROR: 'main_settings_load_error',
   MAIN_SETTINGS_TABS: 'main_settings_tabs',
   MAIN_SETTINGS_TAB_PREFIX: 'main_settings_tab_',
   MAIN_SETTINGS_THEME_PREFIX: 'main_settings_theme_',
   MAIN_SETTINGS_LANG_PREFIX: 'main_settings_lang_',
+  MAIN_SETTINGS_AI_TOKEN_INPUT: 'main_settings_ai_token_input',
+  MAIN_SETTINGS_AI_TOKEN_SAVE: 'main_settings_ai_token_save',
+  MAIN_SETTINGS_AI_GITHUB_INPUT: 'main_settings_ai_github_input',
+  MAIN_SETTINGS_AI_GITHUB_SAVE: 'main_settings_ai_github_save',
+  MAIN_SETTINGS_AI_TEST_BTN: 'main_settings_ai_test_btn',
+  MAIN_SETTINGS_AI_MODEL_SKELETON: 'main_settings_ai_model_skeleton',
+  MAIN_SETTINGS_AI_MODEL_ERROR: 'main_settings_ai_model_error',
   MAIN_SETTINGS_AI_MODEL_SELECT: 'main_settings_ai_model_select',
   MAIN_SETTINGS_AI_MODEL_CUSTOM_INPUT: 'main_settings_ai_model_custom_input',
   MAIN_SETTINGS_AI_MODEL_CUSTOM_SAVE: 'main_settings_ai_model_custom_save',
   MAIN_SETTINGS_AI_MODEL_REFRESH_BTN: 'main_settings_ai_model_refresh_btn',
   MAIN_SETTINGS_AI_USAGE_CARD: 'main_settings_ai_usage_card',
+  MAIN_SETTINGS_AI_USAGE_SKELETON: 'main_settings_ai_usage_skeleton',
+  MAIN_SETTINGS_AI_USAGE_ERROR: 'main_settings_ai_usage_error',
   MAIN_SETTINGS_AI_USAGE_REFRESH_BTN: 'main_settings_ai_usage_refresh_btn',
   MAIN_SETTINGS_AI_QUOTA_5H: 'main_settings_ai_quota_5h',
   MAIN_SETTINGS_AI_QUOTA_WEEKLY: 'main_settings_ai_quota_weekly',
@@ -89,11 +109,14 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_CLOUD_PROVIDERS: 'main_settings_cloud_providers',
   MAIN_SETTINGS_CLOUD_CLIENT_ID: 'main_settings_cloud_client_id',
   MAIN_SETTINGS_CLOUD_CLIENT_SECRET: 'main_settings_cloud_client_secret',
+  MAIN_SETTINGS_CLOUD_DISCONNECT_BTN: 'main_settings_cloud_disconnect_btn',
   MAIN_SETTINGS_CLOUD_OAUTH_START_BTN: 'main_settings_cloud_oauth_start_btn',
   MAIN_SETTINGS_CLOUD_OAUTH_CODE_INPUT: 'main_settings_cloud_oauth_code_input',
   MAIN_SETTINGS_CLOUD_OAUTH_EXCHANGE_BTN: 'main_settings_cloud_oauth_exchange_btn',
   MAIN_SETTINGS_CLOUD_ZIP_PW_INPUT: 'main_settings_cloud_zip_pw_input',
   MAIN_SETTINGS_CLOUD_ZIP_PW_SAVE: 'main_settings_cloud_zip_pw_save',
+  MAIN_SETTINGS_CLOUD_FOLDER_PREFIX: 'main_settings_cloud_folder_',
+  MAIN_SETTINGS_CLOUD_FOLDERS_SAVE: 'main_settings_cloud_folders_save',
   MAIN_SETTINGS_STORAGE_MODE_PREFIX: 'main_settings_storage_mode_',
   MAIN_SETTINGS_STORAGE_ACTIVATION: 'main_settings_storage_activation',
   MAIN_SETTINGS_STORAGE_ACTIVATE_BTN: 'main_settings_storage_activate_btn',
@@ -110,6 +133,8 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_OS_STEAMDECK: 'main_settings_os_steamdeck',
   MAIN_SETTINGS_OS_ENABLED_NOTICE: 'main_settings_os_enabled_notice',
   MAIN_SETTINGS_USERS_NEW_BTN: 'main_settings_users_new_btn',
+  MAIN_SETTINGS_USER_ROLE_PREFIX: 'main_settings_user_role_',
+  MAIN_SETTINGS_USER_ACTIVE_PREFIX: 'main_settings_user_active_',
   MAIN_SETTINGS_USERS_LIST: 'main_settings_users_list',
 
   // Modals
@@ -118,6 +143,9 @@ export const RecompilerrTestTags = {
   MODAL_UPLOAD_SOURCE_LOCAL: 'modal_upload_source_local',
   MODAL_UPLOAD_SOURCE_CLOUD: 'modal_upload_source_cloud',
   MODAL_UPLOAD_CLOUD_HINT: 'modal_upload_cloud_hint',
+  MODAL_UPLOAD_CLOUD_SEARCH_INPUT: 'modal_upload_cloud_search_input',
+  MODAL_UPLOAD_CLOUD_SEARCH_BTN: 'modal_upload_cloud_search_btn',
+  MODAL_UPLOAD_CLOUD_SKELETON: 'modal_upload_cloud_skeleton',
   MODAL_UPLOAD_CLOUD_FILE_PREFIX: 'modal_upload_cloud_file_',
   MODAL_UPLOAD_CLOUD_IMPORT_BTN: 'modal_upload_cloud_import_btn',
   MODAL_NEW_USER_DIALOG: 'modal_new_user_dialog',

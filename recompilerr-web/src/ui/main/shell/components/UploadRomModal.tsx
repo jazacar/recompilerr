@@ -7,6 +7,7 @@ import { useErrorMessage } from '../../../../i18n/useErrorMessage';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { usePendingActions } from '../../../app/usePendingActions';
 import { useStorageMode } from '../../../app/useStorageMode';
 import { useUpload } from '../../../app/useUpload';
 import { AppButton } from '../../../components/AppButton';
@@ -47,7 +48,8 @@ export function UploadRomModal() {
   const [gameName, setGameName] = useState('');
   const [autoRecompile, setAutoRecompile] = useState(true);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [starting, setStarting] = useState(false);
+  const { pendingAction, run } = usePendingActions();
+  const starting = pendingAction('start') !== undefined;
   const [startError, setStartError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -113,7 +115,6 @@ export function UploadRomModal() {
   const handleStart = async () => {
     if (sourceMode === 'cloud') {
       if (!selectedCloudFile) return;
-      setStarting(true);
       setStartError(null);
       try {
         const created = await gameRepository.importRomFromCloud({
@@ -129,14 +130,11 @@ export function UploadRomModal() {
         notifyGameImported(created);
       } catch (err) {
         setStartError(errorMessage(err, 'main_upload_error_failed'));
-      } finally {
-        setStarting(false);
       }
       return;
     }
 
     if (!selectedFile) return;
-    setStarting(true);
     setStartError(null);
     try {
       await startUpload({
@@ -149,8 +147,6 @@ export function UploadRomModal() {
       setGameName('');
     } catch (err) {
       setStartError(errorMessage(err, 'main_upload_error_failed'));
-    } finally {
-      setStarting(false);
     }
   };
 
@@ -282,13 +278,11 @@ export function UploadRomModal() {
                 ? RecompilerrTestTags.MODAL_UPLOAD_CLOUD_IMPORT_BTN
                 : undefined
             }
-            onClick={() => void handleStart()}
+            onClick={() => void run('start', 'start', handleStart)}
           >
             <span>
               {sourceMode === 'cloud'
-                ? starting
-                  ? t('main_upload_cloud_importing')
-                  : t('main_upload_cloud_btn_import')
+                ? t('main_upload_cloud_btn_import')
                 : t('main_upload_btn_start')}
             </span>
           </AppButton>

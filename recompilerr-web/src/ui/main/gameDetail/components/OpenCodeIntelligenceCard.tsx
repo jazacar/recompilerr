@@ -3,15 +3,18 @@ import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import type { GameBuildAction } from '../GameBuildAction';
 import { BuildStrategyAccordion } from './BuildStrategyAccordion';
 
 export function OpenCodeIntelligenceCard({
   game,
   isAdmin,
+  buildAction,
   onRecompile,
 }: {
   game: Game;
   isAdmin: boolean;
+  buildAction?: GameBuildAction;
   onRecompile: () => void;
 }) {
   const { t, lang } = useI18n();
@@ -47,7 +50,15 @@ export function OpenCodeIntelligenceCard({
             ) : null}
           </div>
           {isAdmin ? (
-            <AppButton variant="primary" size="sm" icon="refresh" iconSize="14px" onClick={onRecompile}>
+            <AppButton
+              variant="primary"
+              size="sm"
+              icon="refresh"
+              iconSize="14px"
+              loading={buildAction === 'recompile'}
+              disabled={buildAction !== undefined}
+              onClick={onRecompile}
+            >
               <span>{t('main_game_detail_recompile_with_version')}</span>
             </AppButton>
           ) : null}

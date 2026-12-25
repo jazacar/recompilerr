@@ -2,11 +2,14 @@ import { AppLogger } from '../../util/AppLogger';
 import { ApiError } from './ApiError';
 import { HttpError } from './HttpError';
 import { NetworkError } from './NetworkError';
+import { RequestActivity } from './RequestActivity';
+import type { RequestOptions } from './RequestOptions';
 import type { TokenStore } from './TokenStore';
 
 const TAG = 'ApiClient';
 
 export class ApiClient {
+  readonly activity = new RequestActivity();
   private readonly baseUrl: string;
   private readonly tokenStore: TokenStore;
   private unauthorizedListeners = new Set<() => void>();
@@ -60,7 +63,7 @@ export class ApiClient {
 
   async requestJson<T>(
     path: string,
-    options?: {
+    options?: RequestOptions & {
       method?: string;
       body?: unknown;
       signal?: AbortSignal;
@@ -82,13 +85,11 @@ export class ApiClient {
     }
 
     AppLogger.trace(TAG, `requestJson - ${method} ${path}`);
-    const response = await this.send(path, {
-      method,
-      headers,
-      body: payload,
-      signal: options?.signal,
-    });
-    return this.parseResponse<T>(response, options?.skipAuthRedirect);
+    return this.send<T>(
+      path,
+      { method, headers, body: payload, signal: options?.signal },
+      options,
+    );
   }
 
   async requestFormData<T>(
@@ -106,13 +107,7 @@ export class ApiClient {
     }
 
     AppLogger.trace(TAG, `requestFormData - ${method} ${path}`);
-    const response = await this.send(path, {
-      method,
-      headers,
-      body: formData,
-      signal: options?.signal,
-    });
-    return this.parseResponse<T>(response);
+    return this.send<T>(path, { method, headers, body: formData, signal: options?.signal });
   }
 
   async requestBinary<T>(
@@ -133,16 +128,29 @@ export class ApiClient {
     }
 
     AppLogger.trace(TAG, `requestBinary - ${method} ${path} bytes=${chunk.size}`);
-    const response = await this.send(path, {
-      method,
-      headers,
-      body: chunk,
-      signal: options?.signal,
-    });
-    return this.parseResponse<T>(response);
+    // The chunks of an upload, which shows its own progress
+    return this.send<T>(
+      path,
+      { method, headers, body: chunk, signal: options?.signal },
+      { background: true },
+    );
   }
 
-  private async send(path: string, init: RequestInit): Promise<Response> {
+  private async send<T>(
+    path: string,
+    init: RequestInit,
+    options?: RequestOptions & { skipAuthRedirect?: boolean },
+  ): Promise<T> {
+    const endActivity = options?.background ? undefined : this.activity.begin();
+    try {
+      const response = await this.fetchResponse(path, init);
+      return await this.parseResponse<T>(response, options?.skipAuthRedirect);
+    } finally {
+      endActivity?.();
+    }
+  }
+
+  private async fetchResponse(path: string, init: RequestInit): Promise<Response> {
     try {
       return await fetch(this.buildUrl(path), init);
     } catch (err) {

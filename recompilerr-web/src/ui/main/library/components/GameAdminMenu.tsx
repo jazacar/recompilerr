@@ -7,12 +7,14 @@ import type { PopoverMenuItem } from '../../../components/PopoverMenuItem';
 
 export function GameAdminMenu({
   game,
+  isBusy,
   onSearch,
   onRecompile,
   onOpen,
   onDelete,
 }: {
   game: Game;
+  isBusy: boolean;
   onSearch: (game: Game) => void;
   onRecompile: (game: Game, force?: boolean) => void;
   onOpen: (gameId: string) => void;
@@ -25,12 +27,14 @@ export function GameAdminMenu({
       id: 'search',
       label: t('main_library_search_now'),
       icon: 'radar',
+      disabled: isBusy,
       onSelect: () => onSearch(game),
     },
     {
       id: 'recompile',
       label: t('main_library_force_recompile'),
       icon: 'refresh',
+      disabled: isBusy,
       onSelect: () => onRecompile(game, true),
     },
     {
@@ -55,7 +59,14 @@ export function GameAdminMenu({
       triggerClassName="game-card__menu-btn"
       triggerAriaLabel={t('main_library_options_aria', { title: game.title })}
       triggerTestId={`${RecompilerrTestTags.MAIN_LIBRARY_GAME_MENU_PREFIX}${game.id}`}
-      triggerContent={<AppIcon name="more" size="16px" />}
+      triggerBusy={isBusy}
+      triggerContent={
+        <AppIcon
+          name={isBusy ? 'loader' : 'more'}
+          size="16px"
+          className={isBusy ? 'icon-spin' : undefined}
+        />
+      }
     />
   );
 }

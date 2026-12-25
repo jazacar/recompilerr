@@ -3,6 +3,7 @@ import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { usePendingActions } from '../../app/usePendingActions';
 import { useSession } from '../../app/useSession';
 import { useToast } from '../../components/useToast';
 import type { LoginState } from './LoginState';
@@ -13,6 +14,7 @@ export function useLoginViewModel(onSuccess: () => void) {
   const { authRepository } = useAppContainer();
   const { completeAuth } = useSession();
   const { showToast } = useToast();
+  const { run } = usePendingActions();
   const { t } = useI18n();
   const errorMessage = useErrorMessage();
 
@@ -66,6 +68,6 @@ export function useLoginViewModel(onSuccess: () => void) {
     setPassword,
     setRemember,
     toggleShowPassword,
-    submitLogin,
+    submitLogin: () => run('login', 'submit', submitLogin),
   };
 }
