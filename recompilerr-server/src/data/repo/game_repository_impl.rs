@@ -11,6 +11,7 @@ use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
+use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::recomp_job::RecompJob;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
@@ -47,6 +48,9 @@ impl GameRepositoryImpl {
             .unwrap_or_else(|_| "[]".to_string());
         let improvements_json: String = row.get("improvements_json");
         let strategy_json: Option<String> = row.get("strategy_json");
+        let candidates_json: String = row
+            .try_get("candidates_json")
+            .unwrap_or_else(|_| "[]".to_string());
         let logs_json: String = row.get("logs_json");
 
         let os_ready =
@@ -62,6 +66,8 @@ impl GameRepositoryImpl {
         let strategy = strategy_json
             .as_deref()
             .and_then(|s| serde_json::from_str::<BuildStrategy>(s).ok());
+        let candidates =
+            serde_json::from_str::<Vec<ProjectCandidate>>(&candidates_json).unwrap_or_default();
         let logs = serde_json::from_str::<Vec<JobLog>>(&logs_json).unwrap_or_default();
 
         let status = GameStatus::from_storage_value(&status_raw);
@@ -100,6 +106,7 @@ impl GameRepositoryImpl {
             error_diagnosis: row.get("error_diagnosis"),
             improvements,
             strategy,
+            candidates,
             builds,
             logs,
             created_at: row.get("created_at"),
@@ -140,6 +147,8 @@ impl GameRepositoryImpl {
             ),
             None => None,
         };
+        let candidates_json = serde_json::to_string(&game.candidates)
+            .map_err(|e| RepoError::Database(e.to_string()))?;
         let logs_json = serde_json::to_string(&game.logs)
             .map_err(|e| RepoError::Database(e.to_string()))?;
 
@@ -148,9 +157,10 @@ impl GameRepositoryImpl {
                 id, console_id, title, initials, title_id, cover_path, rom_path, rom_file_name,
                 rom_size_bytes, status, progress, progress_label, phase_index, queue_position,
                 has_build, latest_build_size_bytes, latest_build_at, os_ready_json, repo_json,
-                platform_repos_json, update_summary, error_diagnosis, improvements_json, strategy_json, logs_json,
-                last_search_at, created_at, updated_at, stalled_since, build_activity_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                platform_repos_json, update_summary, error_diagnosis, improvements_json, strategy_json,
+                candidates_json, logs_json, last_search_at, created_at, updated_at, stalled_since,
+                build_activity_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 console_id = excluded.console_id,
                 title = excluded.title,
@@ -175,6 +185,7 @@ impl GameRepositoryImpl {
                 error_diagnosis = excluded.error_diagnosis,
                 improvements_json = excluded.improvements_json,
                 strategy_json = excluded.strategy_json,
+                candidates_json = excluded.candidates_json,
                 logs_json = excluded.logs_json,
                 last_search_at = excluded.last_search_at,
                 updated_at = excluded.updated_at,
@@ -205,6 +216,7 @@ impl GameRepositoryImpl {
         .bind(&game.error_diagnosis)
         .bind(&improvements_json)
         .bind(&strategy_json)
+        .bind(&candidates_json)
         .bind(&logs_json)
         .bind(&game.last_search_at)
         .bind(&game.created_at)

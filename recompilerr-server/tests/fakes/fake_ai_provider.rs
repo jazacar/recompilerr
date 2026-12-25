@@ -13,6 +13,7 @@ use recompilerr_server::data::model::opencode_quota_window::OpenCodeQuotaWindow;
 use recompilerr_server::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use recompilerr_server::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use recompilerr_server::data::model::platform_repo_status::PlatformRepoStatus;
+use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
 use tokio::sync::{mpsc, Semaphore};
@@ -149,6 +150,7 @@ impl AiProvider for FakeAiProvider {
                 repo: None,
                 strategy: None,
                 platform_repos: Vec::new(),
+                candidates: vec![],
                 improvements: vec!["No project found in fake provider".to_string()],
                 update_summary: None,
                 logs: vec![JobLog::now("info", "[FakeAI] 0 repos found")],
@@ -187,11 +189,20 @@ impl AiProvider for FakeAiProvider {
                 upstream: None,
             })
             .collect();
+        let candidate = ProjectCandidate {
+            releases_url: ProjectCandidate::default_releases_url(&repo.url),
+            repo: repo.clone(),
+            strategy: Some(strategy.clone()),
+            feasible: true,
+            feasibility_reason: Some("Builds with Clang and Ninja in Debian container.".to_string()),
+            discarded_reason: None,
+        };
         Ok(DiscoveryResult {
             found: true,
             repo: Some(repo),
             strategy: Some(strategy),
             platform_repos,
+            candidates: vec![candidate],
             improvements: vec!["60 FPS unlocked".to_string()],
             update_summary: None,
             logs: vec![JobLog::now("ok", "[FakeAI] Project matched")],

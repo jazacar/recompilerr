@@ -21,6 +21,7 @@ use crate::data::model::opencode_quota_window::OpenCodeQuotaWindow;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::platform_repo_status::PlatformRepoStatus;
+use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
 use crate::engine::ai::ai_provider_registry::AiProviderRegistry;
@@ -437,6 +438,7 @@ impl OpenCodeProvider {
             language: repo.language.unwrap_or_else(|| "Unknown".to_string()),
             stars: repo.stargazers_count.unwrap_or(0),
             default_branch: branch,
+            pushed_at: repo.pushed_at,
             release_tag,
             release_assets,
             commit_sha,
@@ -537,91 +539,661 @@ impl OpenCodeProvider {
         candidates: &[CandidateDossier],
         opencode_token: &str,
         opencode_model: Option<&str>,
-    ) -> Result<AiTriageDecision, String> {
-        let mut candidate_summary = String::new();
-        for (idx, c) in candidates.iter().enumerate() {
-            candidate_summary.push_str(&format!(
-                "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Commit: {} | Latest Release: {:?}\nRelease Assets: {:?}\nDescription: {}\nREADME excerpt:\n{}\n",
-                idx + 1,
-                c.full_name,
-                c.html_url,
-                c.language,
-                c.stars,
-                c.commit_sha,
-                c.release_tag,
-                c.release_assets,
-                c.description,
-                c.readme_excerpt.chars().take(900).collect::<String>(),
-            ));
-        }
-
-        let console_name = game.console_id.display_name();
-        let console_rule = match game.console_id {
-            ConsoleId::Switch2 => "3. The user uploaded a Nintendo Switch 2 dump. Prefer open-source Nintendo Switch 2 decompilation or static recompilation projects (or multi-generation projects that explicitly support Switch 2). Do NOT falsely match Switch 1-only repositories that do not support the Switch 2 edition.",
-            ConsoleId::Switch => "3. The user uploaded a Nintendo Switch (Switch 1) dump. Do NOT falsely match Nintendo Switch 2-only projects unless the repository explicitly supports Switch 1 dumps; if a repo targets a specific game update or edition, note the requirement clearly in compatibility_note.",
-            _ => "3. Only match repositories that explicitly target this game's console platform.",
-        };
-        let platform_criteria = match target_os {
-            TargetOs::Windows => "Target OS: Windows x64 portable (cross-compiled from Linux with mingw-w64 / x86_64-pc-windows-gnu or official Windows portable binaries). Reject projects that have zero Windows/PC support.",
-            TargetOs::Linux => "Target OS: Native Linux x86_64 portable (CMake/Ninja/Cargo/Make with SDL/Vulkan/OpenGL, no Win32/DirectX/MSVC lock-in). Prefer repos or active forks with explicit Linux support.",
-            TargetOs::Steamdeck => "Target OS: Steam Deck / SteamOS (Arch-based Linux x86_64, AMD Zen 2 + RDNA 2 / RADV Vulkan, 1280x800 handheld, gamepad support). Prefer Steam Deck-optimized ports/forks or clean native Linux Vulkan+SDL ports; reject Win32/Direct3D-only projects.",
-            TargetOs::Macos => "Target OS: macOS native portable build (Apple Silicon / x86_64). Only match if the repo documents macOS support.",
-        };
-
-        let prompt = format!(
-            "You are Recompilerr's discovery analyst. Evaluate whether ANY candidate repository below is a GENUINE static recompilation, decompilation, or native port project specifically for the user's {console_name} game AND compatible with the specific target platform below.\n\
-             \n\
-             USER GAME:\n\
-             - Console: {console_name} ({console_id})\n\
-             - Title: {title}\n\
-             - TitleID: {title_id}\n\
-             - Uploaded Archive: {rom_name}\n\
-             - {platform_criteria}\n\
-             \n\
-             AWESOME-SWITCH-RECOMP CATALOG EXCERPT:\n\
-             {catalog}\n\
-             \n\
-             GITHUB CANDIDATES:\n\
-             {candidates}\n\
-             \n\
-             RULES:\n\
-             1. Only set \"found\": true if a candidate is a real static recompilation / decompilation / native port for THIS EXACT game AND viable on {target_display} (do NOT match Mario Kart World for Mario Kart 8 Deluxe, do NOT match emulators or unrelated libraries, do NOT pick a Windows-only Win32/DirectX repo for Linux/Steam Deck if it cannot build on Linux).\n\
-             2. If multiple candidates match the game, pick the BEST candidate specifically for {target_display} (e.g., an active Linux/Steam Deck fork over a Windows-only upstream, or the canonical repo if it supports all targets well).\n\
-             {console_rule}\n\
-             4. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust. In \"command\", keep the project's own build flags: never raise its optimization level or add LTO.\n\
-             5. Provide a concise English \"selection_reason\" explaining why this repo was chosen (or why none matched) for {target_display}.\n\
-             6. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
-             {{\"found\":bool,\"repo_full_name\":string|null,\"repo_url\":string|null,\"version\":string|null,\"commit_hash\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"selection_reason\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}",
-            console_name = console_name,
-            console_id = game.console_id.as_str(),
-            console_rule = console_rule,
-            title = game.title,
-            title_id = game.title_id,
-            rom_name = game.rom_file_name.as_deref().unwrap_or("unknown.zip"),
-            platform_criteria = platform_criteria,
-            target_display = target_os.display_name(),
-            catalog = if catalog_excerpt.is_empty() {
-                "(unavailable)"
-            } else {
-                catalog_excerpt
-            },
-            candidates = if candidate_summary.is_empty() {
-                "(no GitHub candidates returned)"
-            } else {
-                &candidate_summary
-            },
-        );
-
+    ) -> Result<ParsedTriageDecision, String> {
+        let prompt =
+            build_candidate_evaluation_prompt_for_target(game, target_os, catalog_excerpt, candidates);
         let isolated_home = self
             .opencode_home
             .join(format!("discover-{}", target_os.as_str()));
         let raw = self
             .run_opencode_text_in(&isolated_home, &prompt, opencode_token, opencode_model, true, 180)
             .await?;
-        let json_str = extract_json_object(&raw)
-            .ok_or_else(|| format!("OpenCode did not return valid JSON: {}", raw))?;
-        serde_json::from_str::<AiTriageDecision>(json_str)
-            .map_err(|e| format!("failed to parse OpenCode JSON ({}): {}", e, json_str))
+        parse_ai_triage_decision(&raw)
+    }
+
+    async fn evaluate_candidates_with_registry_for_target(
+        &self,
+        game: &Game,
+        target_os: TargetOs,
+        catalog_excerpt: &str,
+        candidates: &[CandidateDossier],
+        cfg: &AiRuntimeConfig,
+        registry: &AiProviderRegistry,
+    ) -> Result<ParsedTriageDecision, String> {
+        let prompt =
+            build_candidate_evaluation_prompt_for_target(game, target_os, catalog_excerpt, candidates);
+        let raw = registry.run_text_completion(cfg, &prompt, 120).await?;
+        parse_ai_triage_decision(&raw)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn discover_project_internal(
+        &self,
+        game: &Game,
+        enabled_targets: &[TargetOs],
+        provider_label: &str,
+        opencode_cli: Option<(&str, Option<&str>)>,
+        multi_provider: Option<(&AiRuntimeConfig, &AiProviderRegistry)>,
+        github_token: Option<&str>,
+        progress_tx: Option<mpsc::Sender<String>>,
+    ) -> Result<DiscoveryResult, String> {
+        let targets: Vec<TargetOs> = if enabled_targets.is_empty() {
+            vec![TargetOs::Windows]
+        } else {
+            enabled_targets.to_vec()
+        };
+
+        let target_labels: Vec<&str> = targets.iter().map(|t| t.short_label()).collect();
+        let mut logs = vec![JobLog::now(
+            "info",
+            format!(
+                "[{}] Starting per-platform {} search for {} (TitleID {}) across [{}]...",
+                provider_label,
+                game.console_id.display_name(),
+                game.title,
+                game.title_id,
+                target_labels.join(", ")
+            ),
+        )];
+
+        // 1. Fetch community Switch recomp catalog + shared GitHub candidate pool ONCE per game
+        let (catalog_excerpt, catalog_repos) = self.fetch_awesome_catalog_context(game).await;
+        if !catalog_repos.is_empty() {
+            logs.push(JobLog::now(
+                "info",
+                format!(
+                    "[Catalog] References found in awesome-switch-recomp: {}",
+                    catalog_repos.join(", ")
+                ),
+            ));
+        }
+
+        let candidates = self
+            .gather_candidates(game, &targets, &catalog_repos, github_token)
+            .await;
+
+        logs.push(JobLog::now(
+            "info",
+            format!(
+                "[GitHub] Collected {} shared candidate(s) for per-platform {} evaluation.",
+                candidates.len(),
+                provider_label
+            ),
+        ));
+
+        let now = Utc::now();
+        let next_check = (now + chrono::Duration::days(7)).to_rfc3339();
+        let has_ai = opencode_cli.is_some() || multi_provider.is_some();
+
+        let mut platform_repos: Vec<PlatformRepoAssignment> = Vec::with_capacity(targets.len());
+        let mut combined_improvements: Vec<String> = Vec::new();
+        let mut seen_repo_urls: HashSet<String> = HashSet::new();
+        let mut all_candidates_map: HashMap<String, (ProjectCandidate, CandidateMeta)> =
+            HashMap::new();
+        let mut global_order: usize = 0;
+
+        let mut record_candidate = |cand: &ProjectCandidate, meta: &CandidateMeta| {
+            let key = ProjectCandidate::normalize_url(&cand.repo.url);
+            if key.is_empty() {
+                return;
+            }
+            match all_candidates_map.get_mut(&key) {
+                Some((existing_cand, existing_meta)) => {
+                    // Prefer feasible version if a repo is feasible on at least one enabled target.
+                    if cand.feasible && !existing_cand.feasible {
+                        *existing_cand = cand.clone();
+                        existing_meta.stars = existing_meta.stars.max(meta.stars);
+                        existing_meta.has_release |= meta.has_release;
+                    }
+                }
+                None => {
+                    let mut tracked_meta = meta.clone();
+                    tracked_meta.original_order = global_order;
+                    global_order += 1;
+                    all_candidates_map.insert(key, (cand.clone(), tracked_meta));
+                }
+            }
+        };
+
+        // 2. Run an independent feasibility + ranking evaluation per enabled target platform
+        for (idx, &target_os) in targets.iter().enumerate() {
+            if let Some(ref tx) = progress_tx {
+                let _ = tx
+                    .send(format!(
+                        "Searching {} ({}/{})...",
+                        target_os.display_name(),
+                        idx + 1,
+                        targets.len()
+                    ))
+                    .await;
+            }
+
+            let mut evaluated_by_ai = false;
+            let mut assignment: Option<PlatformRepoAssignment> = None;
+
+            if has_ai {
+                let ai_result = if let Some((cfg, registry)) = multi_provider {
+                    self.evaluate_candidates_with_registry_for_target(
+                        game,
+                        target_os,
+                        &catalog_excerpt,
+                        &candidates,
+                        cfg,
+                        registry,
+                    )
+                    .await
+                } else if let Some((tok, model)) = opencode_cli {
+                    self.evaluate_candidates_with_opencode_for_target(
+                        game,
+                        target_os,
+                        &catalog_excerpt,
+                        &candidates,
+                        tok,
+                        model,
+                    )
+                    .await
+                } else {
+                    Err("AI provider unavailable".to_string())
+                };
+
+                match ai_result {
+                    Ok(decision) => {
+                        evaluated_by_ai = true;
+                        let mut to_rank = Vec::new();
+                        let mut extra_notes: HashMap<String, CandidateNotes> = HashMap::new();
+
+                        for (cand_idx, ai_cand) in decision.candidates.into_iter().enumerate() {
+                            let Some(repo_name) = ai_cand.repo_full_name else {
+                                continue;
+                            };
+                            let Some(repo_url) = ai_cand.repo_url else {
+                                continue;
+                            };
+                            let norm_url = ProjectCandidate::normalize_url(&repo_url);
+                            let matched_cand = candidates.iter().find(|c| {
+                                c.full_name.eq_ignore_ascii_case(&repo_name)
+                                    || ProjectCandidate::normalize_url(&c.html_url) == norm_url
+                            });
+                            let commit_hash = ai_cand
+                                .commit_hash
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| matched_cand.map(|c| c.commit_sha.clone()))
+                                .unwrap_or_else(|| "main".to_string());
+                            let version = ai_cand
+                                .version
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| matched_cand.and_then(|c| c.release_tag.clone()))
+                                .unwrap_or_else(|| "main".to_string());
+
+                            let repo_info = GameRepoInfo {
+                                name: repo_name,
+                                url: repo_url,
+                                commit_hash,
+                                version,
+                                last_check_at: Some(now.to_rfc3339()),
+                                next_check_at: Some(next_check.clone()),
+                            };
+                            let fallback_strat = matched_cand
+                                .map(|c| infer_strategy_for_candidate_and_target(c, target_os));
+                            let strategy = BuildStrategy {
+                                deps: ai_cand.deps.unwrap_or_else(|| {
+                                    fallback_strat
+                                        .as_ref()
+                                        .map(|s| s.deps.clone())
+                                        .unwrap_or_else(|| {
+                                            format!(
+                                                "{} Agent + {} toolchain",
+                                                provider_label,
+                                                target_os.display_name()
+                                            )
+                                        })
+                                }),
+                                command: ai_cand
+                                    .command
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| "opencode-agent".to_string()),
+                                packaging: ai_cand.packaging.unwrap_or_else(|| {
+                                    fallback_strat
+                                        .map(|s| s.packaging)
+                                        .unwrap_or_else(|| {
+                                            format!(
+                                                "Portable {} package (.zip).",
+                                                target_os.display_name()
+                                            )
+                                        })
+                                }),
+                            };
+
+                            let (feasible, feasibility_reason) = assess_candidate_feasibility(
+                                &repo_info,
+                                Some(&strategy),
+                                ai_cand.feasible,
+                                ai_cand.feasibility_reason.as_deref(),
+                            );
+                            let releases_url = ai_cand
+                                .releases_url
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| ProjectCandidate::default_releases_url(&repo_info.url));
+
+                            extra_notes.insert(
+                                norm_url,
+                                CandidateNotes {
+                                    improvements: ai_cand.improvements,
+                                    compatibility_note: ai_cand.compatibility_note,
+                                    selection_reason: ai_cand.selection_reason,
+                                },
+                            );
+
+                            let meta = CandidateMeta {
+                                stars: matched_cand.map(|c| c.stars).unwrap_or(0),
+                                has_release: matched_cand.is_some_and(|c| c.release_tag.is_some()),
+                                pushed_at: matched_cand.and_then(|c| c.pushed_at.clone()),
+                                original_order: cand_idx,
+                            };
+                            let proj_cand = ProjectCandidate {
+                                repo: repo_info,
+                                strategy: Some(strategy),
+                                feasible,
+                                feasibility_reason,
+                                releases_url,
+                                discarded_reason: None,
+                            };
+                            record_candidate(&proj_cand, &meta);
+                            to_rank.push((proj_cand, meta));
+                        }
+
+                        let ranked = rank_candidates(to_rank);
+                        for (r_idx, cand) in ranked.iter().enumerate() {
+                            let status_tag = if cand.feasible {
+                                "feasible"
+                            } else {
+                                "not buildable in container"
+                            };
+                            let detail = cand
+                                .feasibility_reason
+                                .as_deref()
+                                .map(|r| format!(" — {}", r))
+                                .unwrap_or_default();
+                            logs.push(JobLog::now(
+                                if cand.feasible { "info" } else { "warn" },
+                                format!(
+                                    "[{}/{}] Candidate #{}: {} ({} @ {}) [{}]{}",
+                                    provider_label,
+                                    target_os.short_label(),
+                                    r_idx + 1,
+                                    cand.repo.name,
+                                    cand.repo.version,
+                                    cand.repo.commit_hash,
+                                    status_tag,
+                                    detail
+                                ),
+                            ));
+                        }
+
+                        if let Some(selected) = ranked.first() {
+                            let selected_key = ProjectCandidate::normalize_url(&selected.repo.url);
+                            let notes = extra_notes.remove(&selected_key).unwrap_or_default();
+                            let mut improvements = notes.improvements;
+                            let compat_note = notes.compatibility_note;
+                            let selection_reason = notes.selection_reason;
+                            if improvements.is_empty() {
+                                improvements = decision.improvements.clone();
+                            }
+                            let compat_note = compat_note.filter(|s| !s.trim().is_empty());
+                            let selection_reason = selection_reason
+                                .or_else(|| decision.selection_reason.clone())
+                                .filter(|s| !s.trim().is_empty());
+
+                            if selected.feasible {
+                                logs.push(JobLog::now(
+                                    "ok",
+                                    format!(
+                                        "[{}/{}] Selected buildable project: {} ({} @ {}).",
+                                        provider_label,
+                                        target_os.short_label(),
+                                        selected.repo.name,
+                                        selected.repo.version,
+                                        selected.repo.commit_hash
+                                    ),
+                                ));
+                                if let Some(ref warn) = compat_note {
+                                    logs.push(JobLog::now(
+                                        "warn",
+                                        format!(
+                                            "[{}/{}] {}",
+                                            provider_label,
+                                            target_os.short_label(),
+                                            warn
+                                        ),
+                                    ));
+                                }
+                                if improvements.is_empty() {
+                                    improvements.push(format!(
+                                        "Static recompilation project verified for {}: {}.",
+                                        target_os.display_name(),
+                                        selected.repo.name
+                                    ));
+                                }
+                                seen_repo_urls.insert(normalize_repo_identity(&selected.repo.url));
+                                for imp in &improvements {
+                                    if !combined_improvements.contains(imp) {
+                                        combined_improvements.push(imp.clone());
+                                    }
+                                }
+                                assignment = Some(PlatformRepoAssignment {
+                                    target_os,
+                                    status: PlatformRepoStatus::Found,
+                                    repo: Some(selected.repo.clone()),
+                                    strategy: selected.strategy.clone(),
+                                    selection_reason,
+                                    compatibility_note: compat_note,
+                                    improvements,
+                                    upstream: None,
+                                });
+                            } else {
+                                assignment = Some(PlatformRepoAssignment {
+                                    target_os,
+                                    status: PlatformRepoStatus::NoProjectFound,
+                                    repo: None,
+                                    strategy: None,
+                                    selection_reason: selected
+                                        .feasibility_reason
+                                        .clone()
+                                        .or(selection_reason),
+                                    compatibility_note: compat_note,
+                                    improvements,
+                                    upstream: None,
+                                });
+                            }
+                        } else {
+                            logs.push(JobLog::now(
+                                "info",
+                                format!(
+                                    "[{}/{}] No compatible repository found for {} ({}).",
+                                    provider_label,
+                                    target_os.short_label(),
+                                    game.title,
+                                    game.title_id
+                                ),
+                            ));
+                            assignment = Some(PlatformRepoAssignment {
+                                target_os,
+                                status: PlatformRepoStatus::NoProjectFound,
+                                repo: None,
+                                strategy: None,
+                                selection_reason: decision
+                                    .selection_reason
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or_else(|| {
+                                        Some(format!(
+                                            "No compatible repository was found for {} among {} candidate(s).",
+                                            target_os.display_name(),
+                                            candidates.len()
+                                        ))
+                                    }),
+                                compatibility_note: None,
+                                improvements: decision.improvements,
+                                upstream: None,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        logs.push(JobLog::now(
+                            "warn",
+                            format!(
+                                "[{}/{}] AI evaluation unavailable ({}); applying the deterministic filter.",
+                                provider_label,
+                                target_os.short_label(),
+                                err
+                            ),
+                        ));
+                    }
+                }
+            } else if idx == 0 {
+                logs.push(JobLog::now(
+                    "warn",
+                    format!(
+                        "[{}] No API token configured; using the deterministic repository filter.",
+                        provider_label
+                    ),
+                ));
+            }
+
+            if !evaluated_by_ai {
+                let matching =
+                    deterministic_matching_candidates_for_target(game, target_os, &candidates);
+                if !matching.is_empty() {
+                    let mut descriptions: HashMap<String, String> = HashMap::new();
+                    let mut to_rank = Vec::new();
+                    for (cand_idx, cand) in matching.into_iter().enumerate() {
+                        let version = cand
+                            .release_tag
+                            .clone()
+                            .unwrap_or_else(|| cand.default_branch.clone());
+                        let repo_info = GameRepoInfo {
+                            name: cand.full_name.clone(),
+                            url: cand.html_url.clone(),
+                            commit_hash: cand.commit_sha.clone(),
+                            version,
+                            last_check_at: Some(now.to_rfc3339()),
+                            next_check_at: Some(next_check.clone()),
+                        };
+                        let strategy = infer_strategy_for_candidate_and_target(cand, target_os);
+                        let (readme_feasible, readme_reason) =
+                            assess_readme_feasibility(&cand.readme_excerpt, &cand.description);
+                        let (feasible, feasibility_reason) = assess_candidate_feasibility(
+                            &repo_info,
+                            Some(&strategy),
+                            Some(readme_feasible),
+                            readme_reason.as_deref(),
+                        );
+                        descriptions.insert(
+                            ProjectCandidate::normalize_url(&cand.html_url),
+                            cand.description.clone(),
+                        );
+                        let releases_url = ProjectCandidate::default_releases_url(&repo_info.url);
+                        let meta = CandidateMeta {
+                            stars: cand.stars,
+                            has_release: cand.release_tag.is_some(),
+                            pushed_at: cand.pushed_at.clone(),
+                            original_order: cand_idx,
+                        };
+                        let proj_cand = ProjectCandidate {
+                            repo: repo_info,
+                            strategy: Some(strategy),
+                            feasible,
+                            feasibility_reason,
+                            releases_url,
+                            discarded_reason: None,
+                        };
+                        record_candidate(&proj_cand, &meta);
+                        to_rank.push((proj_cand, meta));
+                    }
+
+                    let ranked = rank_candidates(to_rank);
+                    if let Some(best) = ranked.first() {
+                        let desc = descriptions
+                            .get(&ProjectCandidate::normalize_url(&best.repo.url))
+                            .cloned()
+                            .unwrap_or_default();
+                        if best.feasible {
+                            logs.push(JobLog::now(
+                                "ok",
+                                format!(
+                                    "[Discovery/{}] Compatible candidate selected: {} ({} @ {}).",
+                                    target_os.short_label(),
+                                    best.repo.name,
+                                    best.repo.version,
+                                    best.repo.commit_hash
+                                ),
+                            ));
+                            let imp = if !desc.trim().is_empty() {
+                                desc
+                            } else {
+                                format!("Repository found: {}.", best.repo.name)
+                            };
+                            if !combined_improvements.contains(&imp) {
+                                combined_improvements.push(imp.clone());
+                            }
+                            seen_repo_urls.insert(normalize_repo_identity(&best.repo.url));
+                            assignment = Some(PlatformRepoAssignment {
+                                target_os,
+                                status: PlatformRepoStatus::Found,
+                                repo: Some(best.repo.clone()),
+                                strategy: best.strategy.clone(),
+                                selection_reason: Some(format!(
+                                    "Selected {} for {} via deterministic repository match.",
+                                    best.repo.name,
+                                    target_os.display_name()
+                                )),
+                                compatibility_note: None,
+                                improvements: vec![imp],
+                                upstream: None,
+                            });
+                        } else {
+                            assignment = Some(PlatformRepoAssignment {
+                                target_os,
+                                status: PlatformRepoStatus::NoProjectFound,
+                                repo: None,
+                                strategy: None,
+                                selection_reason: best.feasibility_reason.clone(),
+                                compatibility_note: None,
+                                improvements: Vec::new(),
+                                upstream: None,
+                            });
+                        }
+                    }
+                } else {
+                    assignment = Some(PlatformRepoAssignment {
+                        target_os,
+                        status: PlatformRepoStatus::NoProjectFound,
+                        repo: None,
+                        strategy: None,
+                        selection_reason: Some(format!(
+                            "No compatible public static recompilation repository was matched for {}.",
+                            target_os.display_name()
+                        )),
+                        compatibility_note: None,
+                        improvements: Vec::new(),
+                        upstream: None,
+                    });
+                }
+            }
+
+            if let Some(entry) = assignment {
+                platform_repos.push(entry);
+            }
+        }
+
+        // 3. Rank merged candidates across targets (feasible first) and pick primary repo
+        let mut ranked_candidates =
+            rank_candidates(all_candidates_map.into_values().collect());
+
+        let priority = [
+            TargetOs::Windows,
+            TargetOs::Linux,
+            TargetOs::Steamdeck,
+            TargetOs::Macos,
+        ];
+        let primary = priority
+            .iter()
+            .find_map(|os| {
+                platform_repos
+                    .iter()
+                    .find(|p| p.target_os == *os && p.repo.is_some())
+            })
+            .or_else(|| platform_repos.iter().find(|p| p.repo.is_some()));
+
+        if let Some(primary) = primary {
+            if let Some(primary_repo) = primary.repo.as_ref() {
+                if let Some(pos) = ranked_candidates
+                    .iter()
+                    .position(|c| c.matches_url(&primary_repo.url))
+                {
+                    let chosen = ranked_candidates.remove(pos);
+                    ranked_candidates.insert(0, chosen);
+                }
+            }
+            let matched_count = platform_repos.iter().filter(|p| p.repo.is_some()).count();
+            logs.push(JobLog::now(
+                "info",
+                format!(
+                    "[Discovery] Matched {}/{} platform(s) across {} unique repository(ies).",
+                    matched_count,
+                    platform_repos.len(),
+                    seen_repo_urls.len().max(1)
+                ),
+            ));
+            return Ok(DiscoveryResult {
+                found: true,
+                repo: primary.repo.clone(),
+                strategy: primary.strategy.clone(),
+                platform_repos,
+                candidates: ranked_candidates,
+                improvements: combined_improvements,
+                update_summary: None,
+                logs,
+            });
+        }
+
+        // Genuine candidates were matched, but NONE can be built in this Debian container.
+        if let Some(best) = ranked_candidates.first() {
+            let link = best
+                .releases_url
+                .as_deref()
+                .unwrap_or(best.repo.url.as_str());
+            let reason = best
+                .feasibility_reason
+                .as_deref()
+                .unwrap_or("Not buildable in this Debian Linux server container.");
+            logs.push(JobLog::now(
+                "warn",
+                format!(
+                    "[Discovery] Matching project(s) found for {}, but none can be built in this container. {} Releases/instructions: {}",
+                    game.title, reason, link
+                ),
+            ));
+            if combined_improvements.is_empty() {
+                combined_improvements.push(format!(
+                    "Found {}, but it cannot be built in this Debian Linux server container ({}). See releases/instructions: {}",
+                    best.repo.name, reason, link
+                ));
+            }
+            return Ok(DiscoveryResult {
+                found: true,
+                repo: Some(best.repo.clone()),
+                strategy: best.strategy.clone(),
+                platform_repos: Vec::new(),
+                candidates: ranked_candidates,
+                improvements: combined_improvements,
+                update_summary: None,
+                logs,
+            });
+        }
+
+        logs.push(JobLog::now(
+            "info",
+            format!(
+                "[{}] Scan completed for TitleID {}: 0 compatible projects across [{}].",
+                provider_label,
+                game.title_id,
+                target_labels.join(", ")
+            ),
+        ));
+        Ok(DiscoveryResult {
+            found: false,
+            repo: None,
+            strategy: None,
+            platform_repos,
+            candidates: Vec::new(),
+            improvements: vec![format!(
+                "No public static recompilation project compatible with {} has been found yet. The server will check again automatically every week.",
+                game.title
+            )],
+            update_summary: None,
+            logs,
+        })
     }
 }
 
@@ -664,27 +1236,174 @@ struct GithubCommit {
     sha: String,
 }
 
-#[derive(Debug, Clone)]
-struct CandidateDossier {
-    full_name: String,
-    html_url: String,
-    description: String,
-    language: String,
-    stars: u64,
-    default_branch: String,
-    release_tag: Option<String>,
-    release_assets: Vec<String>,
-    commit_sha: String,
-    readme_excerpt: String,
+#[derive(Debug, Clone, Default)]
+struct CandidateNotes {
+    improvements: Vec<String>,
+    compatibility_note: Option<String>,
+    selection_reason: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct AiTriageDecision {
+#[derive(Debug, Clone)]
+pub struct CandidateDossier {
+    pub full_name: String,
+    pub html_url: String,
+    pub description: String,
+    pub language: String,
+    pub stars: u64,
+    pub default_branch: String,
+    pub pushed_at: Option<String>,
+    pub release_tag: Option<String>,
+    pub release_assets: Vec<String>,
+    pub commit_sha: String,
+    pub readme_excerpt: String,
+}
+
+/// Real capabilities and limitations of the Debian Linux x86_64 build container.
+pub const SERVER_BUILD_ENVIRONMENT_SUMMARY: &str = "\
+- OS/Arch: Debian Linux x86_64 container (no Windows host, no Wine, no macOS).\n\
+- Installed toolchains: clang, lld, gcc/g++, CMake, Ninja, Make, MinGW-w64 (x86_64-w64-mingw32), Rust + Cargo with x86_64-pc-windows-gnu target, Python 3.\n\
+- Installed dev libraries: SDL2, Vulkan, OpenGL/Mesa, X11, Wayland, ALSA, udev, zstd, OpenSSL.\n\
+- NOT available (cannot build): Visual Studio (VS2019/VS2022), MSVC / cl.exe / clang-cl / MSBuild / devenv, Windows SDK / WinRT / UWP / WinUI, Microsoft WebView2 SDK, DirectX SDK, Xbox GDK, macOS / Xcode.";
+
+pub fn build_candidate_evaluation_prompt(
+    game: &Game,
+    catalog_excerpt: &str,
+    candidates: &[CandidateDossier],
+) -> String {
+    build_candidate_evaluation_prompt_inner(game, None, catalog_excerpt, candidates)
+}
+
+pub fn build_candidate_evaluation_prompt_for_target(
+    game: &Game,
+    target_os: TargetOs,
+    catalog_excerpt: &str,
+    candidates: &[CandidateDossier],
+) -> String {
+    build_candidate_evaluation_prompt_inner(game, Some(target_os), catalog_excerpt, candidates)
+}
+
+fn build_candidate_evaluation_prompt_inner(
+    game: &Game,
+    target_os: Option<TargetOs>,
+    catalog_excerpt: &str,
+    candidates: &[CandidateDossier],
+) -> String {
+    let mut candidate_summary = String::new();
+    for (idx, c) in candidates.iter().enumerate() {
+        candidate_summary.push_str(&format!(
+            "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Pushed: {} | Commit: {} | Latest Release: {:?}\nRelease Assets: {:?}\nDescription: {}\nREADME excerpt:\n{}\n",
+            idx + 1,
+            c.full_name,
+            c.html_url,
+            c.language,
+            c.stars,
+            c.pushed_at.as_deref().unwrap_or("unknown"),
+            c.commit_sha,
+            c.release_tag,
+            c.release_assets,
+            c.description,
+            c.readme_excerpt.chars().take(1200).collect::<String>(),
+        ));
+    }
+
+    let console_name = game.console_id.display_name();
+    let console_rule = match game.console_id {
+        ConsoleId::Switch2 => "5. The user uploaded a Nintendo Switch 2 dump. Prefer open-source Nintendo Switch 2 decompilation or static recompilation projects (or multi-generation projects that explicitly support Switch 2). Do NOT falsely match Switch 1-only repositories that do not support the Switch 2 edition.",
+        ConsoleId::Switch => "5. If a repo targets a specific game update or Switch 2 Edition while the user's dump might be Switch 1, still include it if it's the same game title and note the requirement clearly in compatibility_note (do NOT falsely match Switch 2-only repos that cannot use Switch 1 dumps).",
+        _ => "5. Only match repositories that explicitly target this game's console platform.",
+    };
+    let platform_line = match target_os {
+        Some(TargetOs::Windows) => "Target OS: Windows x64 portable (cross-compiled from Linux with mingw-w64 / x86_64-pc-windows-gnu or official Windows portable binaries). Reject projects that have zero Windows/PC support.",
+        Some(TargetOs::Linux) => "Target OS: Native Linux x86_64 portable (CMake/Ninja/Cargo/Make with SDL/Vulkan/OpenGL, no Win32/DirectX/MSVC lock-in). Prefer repos or active forks with explicit Linux support.",
+        Some(TargetOs::Steamdeck) => "Target OS: Steam Deck / SteamOS (Arch-based Linux x86_64, AMD Zen 2 + RDNA 2 / RADV Vulkan, 1280x800 handheld, gamepad support). Prefer Steam Deck-optimized ports/forks or clean native Linux Vulkan+SDL ports; reject Win32/Direct3D-only projects.",
+        Some(TargetOs::Macos) => "Target OS: macOS native portable build (Apple Silicon / x86_64). Only match if the repo documents macOS support.",
+        None => "Target OS: Windows x64 / Linux portable",
+    };
+
+    format!(
+        "You are Recompilerr's discovery analyst. Evaluate ALL candidate repositories below and return a RANKED list of GENUINE static recompilation, decompilation, or native PC port projects specifically for the user's {console_name} game.\n\
+         \n\
+         USER GAME:\n\
+         - Console: {console_name} ({console_id})\n\
+         - Title: {title}\n\
+         - TitleID: {title_id}\n\
+         - Uploaded Archive: {rom_name}\n\
+         - {platform_line}\n\
+         \n\
+         SERVER BUILD ENVIRONMENT (evaluate build feasibility strictly against this container):\n\
+         {env_summary}\n\
+         \n\
+         AWESOME-SWITCH-RECOMP CATALOG EXCERPT:\n\
+         {catalog}\n\
+         \n\
+         GITHUB CANDIDATES:\n\
+         {candidates}\n\
+         \n\
+         RULES:\n\
+         1. Include ONLY genuine static recompilation / decompilation / native PC projects for THIS EXACT game (do NOT match Mario Kart World for Mario Kart 8 Deluxe, do NOT match iOS-only/Android-only ports without PC support, do NOT match emulators or unrelated libraries).\n\
+         2. For EACH genuine candidate, evaluate build feasibility in THIS Debian Linux container:\n\
+            - Set \"feasible\": true if it can realistically be built in this container (Rust/Cargo with x86_64-pc-windows-gnu, C/C++ with CMake/Ninja/Make + Clang/GCC/MinGW-w64, Python/scripts, or official portable prebuilt binaries + Linux-runnable builder).\n\
+            - Set \"feasible\": false if it requires Visual Studio, MSVC, MSBuild, Windows SDK, WebView2 SDK, WinRT, a native Windows host, Xbox GDK, or macOS/Xcode only, and explain why concisely in \"feasibility_reason\".\n\
+         3. Rank \"candidates\" best-first: ALWAYS place build-feasible candidates ahead of non-feasible ones. Within each tier, prefer projects that publish releases, have more stars, and are more actively maintained.\n\
+         4. Set \"found\": true whenever at least one genuine matching candidate exists in \"candidates\" (even if all genuine candidates have \"feasible\": false, so the user sees what projects exist and where to find releases or manual build instructions).\n\
+         {console_rule}\n\
+         6. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust. In \"command\", keep the project's own build flags: never raise its optimization level or add LTO.\n\
+         7. Write feasibility_reason, selection_reason, improvements, and compatibility_note in concise English.\n\
+         8. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
+         {{\"found\":bool,\"selection_reason\":string|null,\"candidates\":[{{\"repo_full_name\":string,\"repo_url\":string,\"version\":string|null,\"commit_hash\":string|null,\"feasible\":bool,\"feasibility_reason\":string,\"releases_url\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"selection_reason\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}],\"improvements\":[string]}}",
+        console_name = console_name,
+        console_id = game.console_id.as_str(),
+        console_rule = console_rule,
+        platform_line = platform_line,
+        title = game.title,
+        title_id = game.title_id,
+        rom_name = game.rom_file_name.as_deref().unwrap_or("unknown.zip"),
+        env_summary = SERVER_BUILD_ENVIRONMENT_SUMMARY,
+        catalog = if catalog_excerpt.is_empty() {
+            "(unavailable)"
+        } else {
+            catalog_excerpt
+        },
+        candidates = if candidate_summary.is_empty() {
+            "(no GitHub candidates returned)"
+        } else {
+            &candidate_summary
+        },
+    )
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiTriageCandidate {
+    pub repo_full_name: Option<String>,
+    pub repo_url: Option<String>,
+    pub version: Option<String>,
+    pub commit_hash: Option<String>,
+    pub feasible: Option<bool>,
+    pub feasibility_reason: Option<String>,
+    pub releases_url: Option<String>,
+    pub deps: Option<String>,
+    pub command: Option<String>,
+    pub packaging: Option<String>,
+    pub selection_reason: Option<String>,
+    pub compatibility_note: Option<String>,
+    #[serde(default)]
+    pub improvements: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawAiTriageDecision {
+    #[serde(default)]
     found: bool,
+    #[serde(default)]
+    candidates: Vec<AiTriageCandidate>,
+    // Legacy single-object response fields for backward compatibility:
     repo_full_name: Option<String>,
     repo_url: Option<String>,
     version: Option<String>,
     commit_hash: Option<String>,
+    feasible: Option<bool>,
+    feasibility_reason: Option<String>,
+    releases_url: Option<String>,
     deps: Option<String>,
     command: Option<String>,
     packaging: Option<String>,
@@ -692,6 +1411,388 @@ struct AiTriageDecision {
     compatibility_note: Option<String>,
     #[serde(default)]
     improvements: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedTriageDecision {
+    pub found: bool,
+    pub candidates: Vec<AiTriageCandidate>,
+    pub selection_reason: Option<String>,
+    pub improvements: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CandidateMeta {
+    pub stars: u64,
+    pub has_release: bool,
+    pub pushed_at: Option<String>,
+    /// Preserves caller/model ordering when feasibility and repository signals tie.
+    pub original_order: usize,
+}
+
+pub fn parse_ai_triage_decision(raw: &str) -> Result<ParsedTriageDecision, String> {
+    let json_str = extract_json_object(raw)
+        .ok_or_else(|| format!("OpenCode did not return valid JSON: {}", raw))?;
+    let parsed = serde_json::from_str::<RawAiTriageDecision>(json_str)
+        .map_err(|e| format!("failed to parse OpenCode JSON ({}): {}", e, json_str))?;
+
+    let mut raw_candidates = parsed.candidates;
+    if raw_candidates.is_empty()
+        && parsed.found
+        && (parsed.repo_full_name.is_some() || parsed.repo_url.is_some())
+    {
+        raw_candidates.push(AiTriageCandidate {
+            repo_full_name: parsed.repo_full_name,
+            repo_url: parsed.repo_url,
+            version: parsed.version,
+            commit_hash: parsed.commit_hash,
+            feasible: parsed.feasible,
+            feasibility_reason: parsed.feasibility_reason,
+            releases_url: parsed.releases_url,
+            deps: parsed.deps,
+            command: parsed.command,
+            packaging: parsed.packaging,
+            selection_reason: parsed.selection_reason.clone(),
+            compatibility_note: parsed.compatibility_note,
+            improvements: parsed.improvements.clone(),
+        });
+    }
+
+    let mut candidates = Vec::new();
+    let mut seen_urls = HashSet::new();
+    for mut cand in raw_candidates {
+        let mut name = cand
+            .repo_full_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let mut url = cand
+            .repo_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        if url.is_none() {
+            if let Some(ref slug) = name {
+                if slug.contains('/') && !slug.contains(' ') {
+                    url = Some(format!("https://github.com/{}", slug.trim_matches('/')));
+                }
+            }
+        }
+        if name.is_none() {
+            if let Some(ref u) = url {
+                name = extract_github_repo_slugs(u).into_iter().next().or_else(|| Some(u.clone()));
+            }
+        }
+
+        let (Some(final_name), Some(final_url)) = (name, url) else {
+            continue;
+        };
+        let norm = ProjectCandidate::normalize_url(&final_url);
+        if norm.is_empty() || !seen_urls.insert(norm) {
+            continue;
+        }
+        cand.repo_full_name = Some(final_name);
+        cand.repo_url = Some(final_url);
+        candidates.push(cand);
+    }
+
+    let found = !candidates.is_empty();
+    Ok(ParsedTriageDecision {
+        found,
+        candidates,
+        selection_reason: parsed.selection_reason,
+        improvements: parsed.improvements,
+    })
+}
+
+const CONTAINER_BLOCKER_PATTERNS: &[(&[&str], &str)] = &[
+    (
+        &[
+            "visual studio",
+            "vs2017",
+            "vs2019",
+            "vs2022",
+            "vs 2017",
+            "vs 2019",
+            "vs 2022",
+            "vs build tools",
+            "visual c++ build tools",
+            "visual c++",
+            "msbuild",
+            "devenv",
+            "vcvars",
+            "vcvars64",
+            "vcvarsall",
+        ],
+        "Visual Studio / MSBuild",
+    ),
+    (&["msvc", "clang-cl", "cl.exe"], "MSVC toolchain"),
+    (&["webview2", "microsoft.web.webview2"], "Microsoft WebView2 SDK"),
+    (
+        &["windows sdk", "windows 10 sdk", "windows 11 sdk", "winsdk"],
+        "Windows SDK",
+    ),
+    (
+        &["winrt", "c++/winrt", "uwp", "windows app sdk", "winui"],
+        "Windows Runtime / WinUI SDK",
+    ),
+    (&["xbox gdk", "microsoft gdk"], "Xbox GDK"),
+    (&["directx sdk", "dxsdk"], "DirectX SDK"),
+    (
+        &[
+            "windows only",
+            "windows-only",
+            "requires windows",
+            "native windows",
+            "windows host",
+        ],
+        "a native Windows host",
+    ),
+    (
+        &[
+            "xcode only",
+            "xcode-only",
+            "macos only",
+            "macos-only",
+            "requires macos",
+            "xcodebuild",
+        ],
+        "macOS / Xcode",
+    ),
+];
+
+/// Blockers that still make a repository unbuildable in Debian Linux even if a README mentions Linux elsewhere.
+const HARD_README_BLOCKER_PATTERNS: &[(&[&str], &str)] = &[
+    (&["webview2", "microsoft.web.webview2"], "Microsoft WebView2 SDK"),
+    (
+        &["winrt", "c++/winrt", "uwp", "windows app sdk", "winui"],
+        "Windows Runtime / WinUI SDK",
+    ),
+    (&["xbox gdk", "microsoft gdk"], "Xbox GDK"),
+    (
+        &["windows only", "windows-only", "requires windows"],
+        "a native Windows host",
+    ),
+    (
+        &[
+            "xcode only",
+            "xcode-only",
+            "macos only",
+            "macos-only",
+            "requires macos",
+        ],
+        "macOS / Xcode",
+    ),
+];
+
+fn has_non_negated_token(hay_lower: &str, needle: &str, allow_negation: bool) -> bool {
+    let bytes = hay_lower.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = hay_lower[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        start = pos + needle.len().max(1);
+
+        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if !left_ok || !right_ok {
+            continue;
+        }
+        if !allow_negation || !is_negated_in_clause(hay_lower, pos) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_negated_in_clause(hay_lower: &str, pos: usize) -> bool {
+    let prefix_start = hay_lower[..pos]
+        .rfind(['.', ';', '\n'])
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let clause_prefix = &hay_lower[prefix_start..pos];
+    let window = if clause_prefix.len() > 64 {
+        let mut idx = clause_prefix.len() - 64;
+        while !clause_prefix.is_char_boundary(idx) {
+            idx += 1;
+        }
+        &clause_prefix[idx..]
+    } else {
+        clause_prefix
+    };
+
+    const NEGATIONS: &[&str] = &[
+        "no ",
+        "not require",
+        "not need",
+        "doesn't require",
+        "does not require",
+        "doesn't need",
+        "does not need",
+        "don't need",
+        "do not need",
+        "instead of ",
+        "rather than ",
+        "avoid ",
+        "avoids ",
+        "no longer requires",
+    ];
+    if NEGATIONS.iter().any(|n| window.contains(n)) {
+        return true;
+    }
+    if window.contains("without ") {
+        // "builds without Visual Studio" is a negation, whereas "cannot build without Visual Studio" is a requirement.
+        const FAILURE_WORDS: &[&str] = &["cannot", "can't", "unable", "impossible", "fails", "blocked"];
+        if !FAILURE_WORDS.iter().any(|w| clause_prefix.contains(w)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_blockers_in_text(
+    text: &str,
+    patterns: &[(&[&str], &'static str)],
+    allow_negation: bool,
+    out: &mut Vec<&'static str>,
+) {
+    let low = text.to_ascii_lowercase();
+    for (needles, label) in patterns {
+        if out.contains(label) {
+            continue;
+        }
+        if needles
+            .iter()
+            .any(|needle| has_non_negated_token(&low, needle, allow_negation))
+        {
+            out.push(*label);
+        }
+    }
+}
+
+fn format_blocker_reason(blockers: &[&str]) -> String {
+    let verb = if blockers.len() == 1 { "is" } else { "are" };
+    format!(
+        "Requires {}, which {} not available in this Debian Linux server container.",
+        blockers.join(", "),
+        verb
+    )
+}
+
+/// Deterministic container-feasibility check that catches unmistakable blockers (Visual Studio,
+/// MSVC, MSBuild, Windows SDK, WebView2, Xbox GDK, macOS/Xcode-only) even if the model
+/// optimistically marked a candidate as feasible.
+pub fn assess_candidate_feasibility(
+    _repo: &GameRepoInfo,
+    strategy: Option<&BuildStrategy>,
+    model_feasible: Option<bool>,
+    model_reason: Option<&str>,
+) -> (bool, Option<String>) {
+    let cleaned_model_reason = model_reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let mut blockers = Vec::new();
+    if let Some(strat) = strategy {
+        detect_blockers_in_text(&strat.deps, CONTAINER_BLOCKER_PATTERNS, true, &mut blockers);
+        detect_blockers_in_text(
+            &strat.command,
+            CONTAINER_BLOCKER_PATTERNS,
+            true,
+            &mut blockers,
+        );
+        detect_blockers_in_text(
+            &strat.packaging,
+            CONTAINER_BLOCKER_PATTERNS,
+            true,
+            &mut blockers,
+        );
+    }
+    if let Some(reason) = cleaned_model_reason.as_deref() {
+        detect_blockers_in_text(reason, CONTAINER_BLOCKER_PATTERNS, true, &mut blockers);
+    }
+
+    if !blockers.is_empty() {
+        let reason = match (model_feasible, cleaned_model_reason) {
+            (Some(false), Some(r)) => r,
+            _ => format_blocker_reason(&blockers),
+        };
+        return (false, Some(reason));
+    }
+
+    if model_feasible == Some(false) {
+        let reason = cleaned_model_reason.unwrap_or_else(|| {
+            "Not buildable in this Debian Linux server container.".to_string()
+        });
+        return (false, Some(reason));
+    }
+
+    (true, cleaned_model_reason)
+}
+
+/// Deterministic README/description feasibility check used when AI evaluation is unavailable.
+pub fn assess_readme_feasibility(readme: &str, description: &str) -> (bool, Option<String>) {
+    let combined = format!("{} {}", description, readme);
+    let mut hard_blockers = Vec::new();
+    detect_blockers_in_text(
+        &combined,
+        HARD_README_BLOCKER_PATTERNS,
+        true,
+        &mut hard_blockers,
+    );
+    if !hard_blockers.is_empty() {
+        return (false, Some(format_blocker_reason(&hard_blockers)));
+    }
+
+    let mut tool_blockers = Vec::new();
+    detect_blockers_in_text(
+        &combined,
+        CONTAINER_BLOCKER_PATTERNS,
+        true,
+        &mut tool_blockers,
+    );
+    if !tool_blockers.is_empty() {
+        let low = combined.to_ascii_lowercase();
+        let mentions_linux_or_cross = [
+            "linux",
+            "debian",
+            "ubuntu",
+            "mingw",
+            "x86_64-pc-windows-gnu",
+            "x86_64-w64-mingw32",
+            "cross-compil",
+        ]
+        .iter()
+        .any(|kw| low.contains(kw));
+        if !mentions_linux_or_cross {
+            return (false, Some(format_blocker_reason(&tool_blockers)));
+        }
+    }
+
+    (true, None)
+}
+
+/// Deterministically ranks candidates: viable candidates (`feasible && discarded_reason.is_none()`)
+/// ALWAYS sort ahead of non-viable ones; within each tier, candidates with releases, more stars,
+/// and more recent activity sort first, preserving original order as a deterministic tiebreaker.
+pub fn rank_candidates(
+    mut candidates: Vec<(ProjectCandidate, CandidateMeta)>,
+) -> Vec<ProjectCandidate> {
+    candidates.sort_by(|(a_cand, a_meta), (b_cand, b_meta)| {
+        b_cand
+            .is_viable()
+            .cmp(&a_cand.is_viable())
+            .then_with(|| b_cand.feasible.cmp(&a_cand.feasible))
+            .then_with(|| b_meta.has_release.cmp(&a_meta.has_release))
+            .then_with(|| b_meta.stars.cmp(&a_meta.stars))
+            .then_with(|| b_meta.pushed_at.cmp(&a_meta.pushed_at))
+            .then_with(|| a_meta.original_order.cmp(&b_meta.original_order))
+    });
+    candidates.into_iter().map(|(c, _)| c).collect()
 }
 
 pub fn build_game_keywords(title: &str) -> Vec<String> {
@@ -1048,12 +2149,12 @@ fn candidate_platform_score(c: &CandidateDossier, target_os: TargetOs) -> u64 {
     bonus + c.stars
 }
 
-fn deterministic_pick_candidate_for_target<'a>(
+fn deterministic_matching_candidates_for_target<'a>(
     game: &Game,
     target_os: TargetOs,
     candidates: &'a [CandidateDossier],
-) -> Option<&'a CandidateDossier> {
-    candidates
+) -> Vec<&'a CandidateDossier> {
+    let mut matched: Vec<&'a CandidateDossier> = candidates
         .iter()
         .filter(|c| {
             let readme_head: String = c.readme_excerpt.lines().take(5).collect::<Vec<_>>().join(" ");
@@ -1069,7 +2170,9 @@ fn deterministic_pick_candidate_for_target<'a>(
                 candidate_matches_console(game.console_id, &game.title_id, &full_hay_low);
             is_recomp && matches_game && matches_console && candidate_matches_target(c, target_os)
         })
-        .max_by_key(|c| candidate_platform_score(c, target_os))
+        .collect();
+    matched.sort_by_key(|c| std::cmp::Reverse(candidate_platform_score(c, target_os)));
+    matched
 }
 
 fn infer_strategy_for_candidate_and_target(
@@ -1641,12 +2744,24 @@ impl AiProvider for OpenCodeProvider {
             ));
 
             let primary_strategy = platform_repos.first().and_then(|p| p.strategy.clone());
+            let simulated_candidate = ProjectCandidate {
+                releases_url: ProjectCandidate::default_releases_url(&shared_repo.url),
+                repo: shared_repo.clone(),
+                strategy: primary_strategy.clone(),
+                feasible: true,
+                feasibility_reason: Some(
+                    "Compatible with the Debian Linux server container (Clang, CMake, Ninja, mingw-w64)."
+                        .to_string(),
+                ),
+                discarded_reason: None,
+            };
 
             return Ok(DiscoveryResult {
                 found: true,
                 repo: Some(shared_repo),
                 strategy: primary_strategy,
                 platform_repos,
+                candidates: vec![simulated_candidate],
                 improvements: vec![
                     "Native 60 FPS unlocked frame pacing with AOT Vulkan shader pipeline."
                         .to_string(),
@@ -1657,361 +2772,21 @@ impl AiProvider for OpenCodeProvider {
             });
         }
 
-        // 1. Fetch community Switch recomp catalog + shared GitHub candidate pool ONCE per game
-        let (catalog_excerpt, catalog_repos) = self.fetch_awesome_catalog_context(game).await;
-        if !catalog_repos.is_empty() {
-            logs.push(JobLog::now(
-                "info",
-                format!(
-                    "[Catalog] References found in awesome-switch-recomp: {}",
-                    catalog_repos.join(", ")
-                ),
-            ));
-        }
+        let opencode_cli = opencode_token
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|tok| (tok, opencode_model));
 
-        let candidates = self
-            .gather_candidates(game, &targets, &catalog_repos, github_token)
-            .await;
-
-        logs.push(JobLog::now(
-            "info",
-            format!(
-                "[GitHub] Collected {} shared candidate(s) for per-platform OpenCode evaluation.",
-                candidates.len()
-            ),
-        ));
-
-        let now = Utc::now();
-        let next_check = (now + chrono::Duration::days(7)).to_rfc3339();
-        let has_token = opencode_token.map(str::trim).filter(|t| !t.is_empty());
-
-        let mut platform_repos: Vec<PlatformRepoAssignment> = Vec::with_capacity(targets.len());
-        let mut combined_improvements: Vec<String> = Vec::new();
-        let mut seen_repo_urls: HashSet<String> = HashSet::new();
-
-        // 2. Run an independent evaluation per enabled target platform
-        for (idx, &target_os) in targets.iter().enumerate() {
-            if let Some(ref tx) = progress_tx {
-                let _ = tx
-                    .send(format!(
-                        "Searching {} ({}/{})...",
-                        target_os.display_name(),
-                        idx + 1,
-                        targets.len()
-                    ))
-                    .await;
-            }
-
-            let mut evaluated_by_ai = false;
-            let mut assignment: Option<PlatformRepoAssignment> = None;
-
-            if let Some(tok) = has_token {
-                match self
-                    .evaluate_candidates_with_opencode_for_target(
-                        game,
-                        target_os,
-                        &catalog_excerpt,
-                        &candidates,
-                        tok,
-                        opencode_model,
-                    )
-                    .await
-                {
-                    Ok(mut decision) => {
-                        evaluated_by_ai = true;
-                        if decision.found {
-                            if let (Some(repo_name), Some(repo_url)) =
-                                (decision.repo_full_name.take(), decision.repo_url.take())
-                            {
-                                let matched_cand = candidates
-                                    .iter()
-                                    .find(|c| c.full_name.eq_ignore_ascii_case(&repo_name));
-                                let commit_hash = decision
-                                    .commit_hash
-                                    .take()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .or_else(|| matched_cand.map(|c| c.commit_sha.clone()))
-                                    .unwrap_or_else(|| "main".to_string());
-                                let version = decision
-                                    .version
-                                    .take()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .or_else(|| matched_cand.and_then(|c| c.release_tag.clone()))
-                                    .unwrap_or_else(|| "main".to_string());
-
-                                logs.push(JobLog::now(
-                                    "ok",
-                                    format!(
-                                        "[OpenCode/{}] Verified project: {} ({} @ {}).",
-                                        target_os.short_label(),
-                                        repo_name,
-                                        version,
-                                        commit_hash
-                                    ),
-                                ));
-
-                                let mut improvements = std::mem::take(&mut decision.improvements);
-                                let compat_note = decision
-                                    .compatibility_note
-                                    .take()
-                                    .filter(|s| !s.trim().is_empty());
-                                if let Some(ref warn) = compat_note {
-                                    logs.push(JobLog::now(
-                                        "warn",
-                                        format!("[OpenCode/{}] {}", target_os.short_label(), warn),
-                                    ));
-                                }
-                                if improvements.is_empty() {
-                                    improvements.push(format!(
-                                        "Static recompilation project verified by OpenCode for {}: {}.",
-                                        target_os.display_name(),
-                                        repo_name
-                                    ));
-                                }
-
-                                let fallback_strat = matched_cand
-                                    .map(|c| infer_strategy_for_candidate_and_target(c, target_os));
-                                let strategy = BuildStrategy {
-                                    deps: decision.deps.take().unwrap_or_else(|| {
-                                        fallback_strat
-                                            .as_ref()
-                                            .map(|s| s.deps.clone())
-                                            .unwrap_or_else(|| {
-                                                format!(
-                                                    "OpenCode Agent + {} toolchain",
-                                                    target_os.display_name()
-                                                )
-                                            })
-                                    }),
-                                    command: decision
-                                        .command
-                                        .take()
-                                        .filter(|s| !s.trim().is_empty())
-                                        .unwrap_or_else(|| "opencode-agent".to_string()),
-                                    packaging: decision.packaging.take().unwrap_or_else(|| {
-                                        fallback_strat
-                                            .map(|s| s.packaging)
-                                            .unwrap_or_else(|| {
-                                                format!(
-                                                    "Portable {} package (.zip).",
-                                                    target_os.display_name()
-                                                )
-                                            })
-                                    }),
-                                };
-
-                                seen_repo_urls.insert(normalize_repo_identity(&repo_url));
-                                for imp in &improvements {
-                                    if !combined_improvements.contains(imp) {
-                                        combined_improvements.push(imp.clone());
-                                    }
-                                }
-
-                                assignment = Some(PlatformRepoAssignment {
-                                    target_os,
-                                    status: PlatformRepoStatus::Found,
-                                    repo: Some(GameRepoInfo {
-                                        name: repo_name,
-                                        url: repo_url,
-                                        commit_hash,
-                                        version,
-                                        last_check_at: Some(now.to_rfc3339()),
-                                        next_check_at: Some(next_check.clone()),
-                                    }),
-                                    strategy: Some(strategy),
-                                    selection_reason: decision
-                                        .selection_reason
-                                        .take()
-                                        .filter(|s| !s.trim().is_empty()),
-                                    compatibility_note: compat_note,
-                                    improvements,
-                                    upstream: None,
-                                });
-                            }
-                        }
-
-                        if assignment.is_none() {
-                            logs.push(JobLog::now(
-                                "info",
-                                format!(
-                                    "[OpenCode/{}] No compatible repository found for {} ({}).",
-                                    target_os.short_label(),
-                                    game.title,
-                                    game.title_id
-                                ),
-                            ));
-                            assignment = Some(PlatformRepoAssignment {
-                                target_os,
-                                status: PlatformRepoStatus::NoProjectFound,
-                                repo: None,
-                                strategy: None,
-                                selection_reason: decision
-                                    .selection_reason
-                                    .take()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .or_else(|| {
-                                        Some(format!(
-                                            "No compatible repository was found for {} among {} candidate(s).",
-                                            target_os.display_name(),
-                                            candidates.len()
-                                        ))
-                                    }),
-                                compatibility_note: decision
-                                    .compatibility_note
-                                    .take()
-                                    .filter(|s| !s.trim().is_empty()),
-                                improvements: decision.improvements,
-                                upstream: None,
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        logs.push(JobLog::now(
-                            "warn",
-                            format!(
-                                "[OpenCode/{}] AI evaluation unavailable ({}); applying the deterministic filter.",
-                                target_os.short_label(),
-                                err
-                            ),
-                        ));
-                    }
-                }
-            } else if idx == 0 {
-                logs.push(JobLog::now(
-                    "warn",
-                    "[OpenCode] No API token configured; using the deterministic repository filter.",
-                ));
-            }
-
-            if !evaluated_by_ai {
-                if let Some(best) =
-                    deterministic_pick_candidate_for_target(game, target_os, &candidates)
-                {
-                    let version = best
-                        .release_tag
-                        .clone()
-                        .unwrap_or_else(|| best.default_branch.clone());
-                    logs.push(JobLog::now(
-                        "ok",
-                        format!(
-                            "[Discovery/{}] Compatible candidate found: {} ({} @ {}, {}).",
-                            target_os.short_label(),
-                            best.full_name,
-                            version,
-                            best.commit_sha,
-                            best.language
-                        ),
-                    ));
-                    let imp = if !best.description.trim().is_empty() {
-                        best.description.clone()
-                    } else {
-                        format!("Repository found: {}.", best.full_name)
-                    };
-                    if !combined_improvements.contains(&imp) {
-                        combined_improvements.push(imp.clone());
-                    }
-                    seen_repo_urls.insert(normalize_repo_identity(&best.html_url));
-                    assignment = Some(PlatformRepoAssignment {
-                        target_os,
-                        status: PlatformRepoStatus::Found,
-                        repo: Some(GameRepoInfo {
-                            name: best.full_name.clone(),
-                            url: best.html_url.clone(),
-                            commit_hash: best.commit_sha.clone(),
-                            version,
-                            last_check_at: Some(now.to_rfc3339()),
-                            next_check_at: Some(next_check.clone()),
-                        }),
-                        strategy: Some(infer_strategy_for_candidate_and_target(best, target_os)),
-                        selection_reason: Some(format!(
-                            "Selected {} for {} via deterministic repository match.",
-                            best.full_name,
-                            target_os.display_name()
-                        )),
-                        compatibility_note: None,
-                        improvements: vec![imp],
-                        upstream: None,
-                    });
-                } else {
-                    assignment = Some(PlatformRepoAssignment {
-                        target_os,
-                        status: PlatformRepoStatus::NoProjectFound,
-                        repo: None,
-                        strategy: None,
-                        selection_reason: Some(format!(
-                            "No compatible public static recompilation repository was matched for {}.",
-                            target_os.display_name()
-                        )),
-                        compatibility_note: None,
-                        improvements: Vec::new(),
-                        upstream: None,
-                    });
-                }
-            }
-
-            if let Some(entry) = assignment {
-                platform_repos.push(entry);
-            }
-        }
-
-        // 3. Pick deterministic primary repo/strategy for backward compatibility (Windows -> Linux -> SteamDeck -> macOS)
-        let priority = [
-            TargetOs::Windows,
-            TargetOs::Linux,
-            TargetOs::Steamdeck,
-            TargetOs::Macos,
-        ];
-        let primary = priority
-            .iter()
-            .find_map(|os| {
-                platform_repos
-                    .iter()
-                    .find(|p| p.target_os == *os && p.repo.is_some())
-            })
-            .or_else(|| platform_repos.iter().find(|p| p.repo.is_some()));
-
-        if let Some(primary) = primary {
-            let matched_count = platform_repos.iter().filter(|p| p.repo.is_some()).count();
-            logs.push(JobLog::now(
-                "info",
-                format!(
-                    "[Discovery] Matched {}/{} platform(s) across {} unique repository(ies).",
-                    matched_count,
-                    platform_repos.len(),
-                    seen_repo_urls.len().max(1)
-                ),
-            ));
-            return Ok(DiscoveryResult {
-                found: true,
-                repo: primary.repo.clone(),
-                strategy: primary.strategy.clone(),
-                platform_repos,
-                improvements: combined_improvements,
-                update_summary: None,
-                logs,
-            });
-        }
-
-        logs.push(JobLog::now(
-            "info",
-            format!(
-                "[OpenCode] Scan completed for TitleID {}: 0 compatible projects across [{}].",
-                game.title_id,
-                target_labels.join(", ")
-            ),
-        ));
-        Ok(DiscoveryResult {
-            found: false,
-            repo: None,
-            strategy: None,
-            platform_repos,
-            improvements: vec![format!(
-                "No public static recompilation project compatible with {} has been found yet. The server will check again automatically every week.",
-                game.title
-            )],
-            update_summary: None,
-            logs,
-        })
+        self.discover_project_internal(
+            game,
+            &targets,
+            "OpenCode",
+            opencode_cli,
+            None,
+            github_token,
+            progress_tx,
+        )
+        .await
     }
 
     async fn diagnose_error(
@@ -2117,241 +2892,22 @@ impl AiProvider for OpenCodeProvider {
                 .await;
         }
 
-        let targets: Vec<TargetOs> = if enabled_targets.is_empty() {
-            vec![TargetOs::Windows]
-        } else {
-            enabled_targets.to_vec()
-        };
-
-        let mut logs = vec![JobLog::now(
-            "info",
-            format!(
-                "[{} / {}] Starting search for {} (TitleID {})...",
-                cfg.provider.display_name(),
-                cfg.transport.as_str(),
-                game.title,
-                game.title_id
-            ),
-        )];
-        let (catalog_excerpt, catalog_repos) = self.fetch_awesome_catalog_context(game).await;
-        let candidates = self
-            .gather_candidates(game, &targets, &catalog_repos, github_token)
-            .await;
-
-        let mut candidate_summary = String::new();
-        for (idx, c) in candidates.iter().enumerate() {
-            candidate_summary.push_str(&format!(
-                "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Commit: {} | Latest Release: {:?}\nDescription: {}\nREADME excerpt:\n{}\n",
-                idx + 1,
-                c.full_name,
-                c.html_url,
-                c.language,
-                c.stars,
-                c.commit_sha,
-                c.release_tag,
-                c.description,
-                c.readme_excerpt.chars().take(900).collect::<String>(),
-            ));
-        }
-
-        let prompt = format!(
-            "You are Recompilerr's discovery analyst. Evaluate whether ANY candidate repository below is a GENUINE static recompilation or native PC port project specifically for {title} (TitleID: {title_id}).\n\
-             CATALOG:\n{catalog}\n\
-             CANDIDATES:\n{candidates}\n\
-             Reply ONLY with a single raw JSON object:\n\
-             {{\"found\":bool,\"repo_full_name\":string|null,\"repo_url\":string|null,\"version\":string|null,\"commit_hash\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}",
-            title = game.title,
-            title_id = game.title_id,
-            catalog = if catalog_excerpt.is_empty() { "(unavailable)" } else { &catalog_excerpt },
-            candidates = if candidate_summary.is_empty() { "(none)" } else { &candidate_summary },
-        );
-
         let registry = AiProviderRegistry::new(
             cfg.agent_home_dir.clone(),
             cfg.model.clone(),
             self.simulate_mode,
         );
-        let now = Utc::now();
-        let next_check = (now + chrono::Duration::days(7)).to_rfc3339();
-
-        match registry.run_text_completion(cfg, &prompt, 120).await {
-            Ok(raw) => {
-                if let Some(decision) = extract_json_object(&raw)
-                    .and_then(|s| serde_json::from_str::<AiTriageDecision>(s).ok())
-                {
-                    if decision.found {
-                        if let (Some(repo_name), Some(repo_url)) =
-                            (decision.repo_full_name, decision.repo_url)
-                        {
-                            let matched_cand = candidates
-                                .iter()
-                                .find(|c| c.full_name.eq_ignore_ascii_case(&repo_name));
-                            let commit_hash = decision
-                                .commit_hash
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| matched_cand.map(|c| c.commit_sha.clone()))
-                                .unwrap_or_else(|| "main".to_string());
-                            let version = decision
-                                .version
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| matched_cand.and_then(|c| c.release_tag.clone()))
-                                .unwrap_or_else(|| "main".to_string());
-                            logs.push(JobLog::now(
-                                "ok",
-                                format!(
-                                    "[{}] Verified project: {} ({} @ {}).",
-                                    cfg.provider.display_name(),
-                                    repo_name,
-                                    version,
-                                    commit_hash
-                                ),
-                            ));
-                            let repo_info = GameRepoInfo {
-                                name: repo_name,
-                                url: repo_url,
-                                commit_hash,
-                                version,
-                                last_check_at: Some(now.to_rfc3339()),
-                                next_check_at: Some(next_check),
-                            };
-                            let strategy = BuildStrategy {
-                                deps: decision
-                                    .deps
-                                    .unwrap_or_else(|| "AI Build Agent + cross-toolchain".to_string()),
-                                command: decision
-                                    .command
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or_else(|| "opencode-agent".to_string()),
-                                packaging: decision
-                                    .packaging
-                                    .unwrap_or_else(|| "Portable package (.zip).".to_string()),
-                            };
-                            let platform_repos = targets
-                                .iter()
-                                .map(|&target_os| PlatformRepoAssignment {
-                                    target_os,
-                                    status: PlatformRepoStatus::Found,
-                                    repo: Some(repo_info.clone()),
-                                    strategy: Some(strategy.clone()),
-                                    selection_reason: None,
-                                    compatibility_note: decision.compatibility_note.clone(),
-                                    improvements: decision.improvements.clone(),
-                                    upstream: None,
-                                })
-                                .collect();
-                            return Ok(DiscoveryResult {
-                                found: true,
-                                repo: Some(repo_info),
-                                strategy: Some(strategy),
-                                platform_repos,
-                                improvements: decision.improvements,
-                                update_summary: None,
-                                logs,
-                            });
-                        }
-                    }
-                    return Ok(DiscoveryResult {
-                        found: false,
-                        repo: None,
-                        strategy: None,
-                        platform_repos: Vec::new(),
-                        improvements: decision.improvements,
-                        update_summary: None,
-                        logs,
-                    });
-                }
-            }
-            Err(err) => {
-                logs.push(JobLog::now(
-                    "warn",
-                    format!(
-                        "[{}] AI evaluation unavailable ({}); applying deterministic filter.",
-                        cfg.provider.display_name(),
-                        err
-                    ),
-                ));
-            }
-        }
-
-        let mut platform_repos = Vec::new();
-        let mut primary_repo = None;
-        let mut primary_strategy = None;
-        let mut improvements = Vec::new();
-        for &target_os in &targets {
-            if let Some(best) = deterministic_pick_candidate_for_target(game, target_os, &candidates)
-            {
-                let version = best
-                    .release_tag
-                    .clone()
-                    .unwrap_or_else(|| best.default_branch.clone());
-                let repo_info = GameRepoInfo {
-                    name: best.full_name.clone(),
-                    url: best.html_url.clone(),
-                    commit_hash: best.commit_sha.clone(),
-                    version,
-                    last_check_at: Some(now.to_rfc3339()),
-                    next_check_at: Some(next_check.clone()),
-                };
-                let strategy = infer_strategy_for_candidate_and_target(best, target_os);
-                if primary_repo.is_none() {
-                    primary_repo = Some(repo_info.clone());
-                    primary_strategy = Some(strategy.clone());
-                    if !best.description.trim().is_empty() {
-                        improvements.push(best.description.clone());
-                    }
-                }
-                platform_repos.push(PlatformRepoAssignment {
-                    target_os,
-                    status: PlatformRepoStatus::Found,
-                    repo: Some(repo_info),
-                    strategy: Some(strategy),
-                    selection_reason: None,
-                    compatibility_note: None,
-                    improvements: if best.description.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![best.description.clone()]
-                    },
-                    upstream: None,
-                });
-            } else {
-                platform_repos.push(PlatformRepoAssignment {
-                    target_os,
-                    status: PlatformRepoStatus::NoProjectFound,
-                    repo: None,
-                    strategy: None,
-                    selection_reason: None,
-                    compatibility_note: None,
-                    improvements: Vec::new(),
-                    upstream: None,
-                });
-            }
-        }
-
-        if primary_repo.is_some() {
-            return Ok(DiscoveryResult {
-                found: true,
-                repo: primary_repo,
-                strategy: primary_strategy,
-                platform_repos,
-                improvements,
-                update_summary: None,
-                logs,
-            });
-        }
-
-        Ok(DiscoveryResult {
-            found: false,
-            repo: None,
-            strategy: None,
-            platform_repos,
-            improvements: vec![format!(
-                "No compatible public static recompilation project for {} has been found yet.",
-                game.title
-            )],
-            update_summary: None,
-            logs,
-        })
+        let provider_label = format!("{} / {}", cfg.provider.display_name(), cfg.transport.as_str());
+        self.discover_project_internal(
+            game,
+            enabled_targets,
+            &provider_label,
+            None,
+            Some((cfg, &registry)),
+            github_token,
+            progress_tx,
+        )
+        .await
     }
 
     async fn diagnose_error_with_config(
