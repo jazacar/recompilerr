@@ -8,6 +8,7 @@ use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
@@ -90,6 +91,24 @@ pub fn verify_jwt(token: &str, secret: &str) -> Result<JwtClaims, String> {
         .and_then(|key| decode::<JwtClaims>(token, &key, &validation))
         .map(|data| data.claims)
         .map_err(|e| format!("invalid token: {}", e))
+}
+
+pub const API_TOKEN_PREFIX: &str = "rcp_";
+
+/// Generates a high-entropy `rcp_`-prefixed API token, returning `(raw_token, display_prefix, sha256_hex)`.
+pub fn generate_api_token() -> (String, String, String) {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let raw = format!("{}{}", API_TOKEN_PREFIX, hex::encode(bytes));
+    let prefix = mask_secret(Some(&raw)).unwrap_or_else(|| "rcp_••••••••".to_string());
+    let hash = hash_api_token(&raw);
+    (raw, prefix, hash)
+}
+
+pub fn hash_api_token(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    hex::encode(hasher.finalize())
 }
 
 pub fn mask_secret(raw: Option<&str>) -> Option<String> {

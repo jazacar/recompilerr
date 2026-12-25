@@ -1,3 +1,4 @@
+pub mod api_token;
 pub mod app_settings;
 pub mod blackout_window;
 pub mod build_activity;
@@ -14,6 +15,8 @@ pub mod cloud_provider_info;
 pub mod coded_error;
 pub mod console_id;
 pub mod console_info;
+pub mod create_api_token_request;
+pub mod create_api_token_response;
 pub mod error_code;
 pub mod error_param;
 pub mod game;

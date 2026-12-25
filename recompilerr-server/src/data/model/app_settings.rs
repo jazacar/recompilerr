@@ -8,6 +8,10 @@ use crate::util::crypto::mask_secret;
 
 pub const DEFAULT_OPENCODE_MODEL: &str = "opencode/big-pickle";
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AppSettings {
     pub opencode_connected: bool,
@@ -26,6 +30,18 @@ pub struct AppSettings {
     pub target_os: TargetOsFlags,
     #[serde(default)]
     pub cloud: CloudConfig,
+    /// When true (default), every REST and MCP request requires a valid JWT or API token.
+    #[serde(default = "default_true")]
+    pub api_auth_required: bool,
+    /// Admin user ID on whose behalf tokenless API/MCP requests execute when `api_auth_required == false`.
+    #[serde(default)]
+    pub api_unauthenticated_admin_user_id: Option<String>,
+    /// Read-only display username of the bound unauthenticated admin account.
+    #[serde(default)]
+    pub api_unauthenticated_admin_username: Option<String>,
+    /// True when `RECOMPILERR_FORCE_AUTH=true` locks `api_auth_required` to `true`.
+    #[serde(default)]
+    pub api_auth_forced_by_env: bool,
     #[serde(skip_serializing, skip_deserializing, default)]
     #[schema(ignore)]
     pub opencode_token_raw: Option<String>,
@@ -56,6 +72,10 @@ impl Default for AppSettings {
             quiet_rules: Vec::new(),
             target_os: TargetOsFlags::default(),
             cloud: CloudConfig::default(),
+            api_auth_required: true,
+            api_unauthenticated_admin_user_id: None,
+            api_unauthenticated_admin_username: None,
+            api_auth_forced_by_env: false,
             opencode_token_raw: None,
             github_token_raw: None,
         }

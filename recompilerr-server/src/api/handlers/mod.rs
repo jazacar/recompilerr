@@ -1,3 +1,4 @@
+pub mod api_tokens_handler;
 pub mod auth_handler;
 pub mod build_logs_handler;
 pub mod cloud_handler;

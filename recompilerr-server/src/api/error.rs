@@ -109,6 +109,8 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::RetentionInvalid
         | ErrorCode::TargetOsRequired
         | ErrorCode::ZipPasswordTooShort
+        | ErrorCode::ApiTokenNameEmpty
+        | ErrorCode::ApiTokenExpirationInvalid
         | ErrorCode::CloudProviderUnavailable
         | ErrorCode::CloudProviderNotEnabled
         | ErrorCode::CloudProviderError
@@ -136,7 +138,8 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::BuildNotFound
         | ErrorCode::BuildFileMissing
         | ErrorCode::BuildLogNotFound
-        | ErrorCode::UploadNotFound => StatusCode::NOT_FOUND,
+        | ErrorCode::UploadNotFound
+        | ErrorCode::ApiTokenNotFound => StatusCode::NOT_FOUND,
 
         ErrorCode::AlreadyExists
         | ErrorCode::SetupAlreadyDone
@@ -147,7 +150,8 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::CloudStorageInactive
         | ErrorCode::StorageBusyBuilds
         | ErrorCode::StorageBusyUpload
-        | ErrorCode::StorageBusyWork => StatusCode::CONFLICT,
+        | ErrorCode::StorageBusyWork
+        | ErrorCode::ApiAuthLockedByConfig => StatusCode::CONFLICT,
 
         ErrorCode::RequestTooLarge | ErrorCode::CoverTooLarge | ErrorCode::ChunkTooLarge => {
             StatusCode::PAYLOAD_TOO_LARGE

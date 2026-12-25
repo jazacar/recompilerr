@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ApiToken } from '../../../data/model/ApiToken';
 import type { AppSettings } from '../../../data/model/AppSettings';
+import type { CreateApiTokenRequest } from '../../../data/model/CreateApiTokenRequest';
 import type { CreateUserRequest } from '../../../data/model/CreateUserRequest';
 import type { StorageBackendMode } from '../../../data/model/StorageBackendMode';
 import type { UpdateSettingsRequest } from '../../../data/model/UpdateSettingsRequest';
@@ -20,7 +22,8 @@ import type { UserAction } from './UserAction';
 const TAG = 'useSettingsViewModel';
 
 export function useSettingsViewModel(isAdmin: boolean) {
-  const { authRepository, gameRepository, settingsRepository, userRepository } = useAppContainer();
+  const { authRepository, apiTokenRepository, gameRepository, settingsRepository, userRepository } =
+    useAppContainer();
   const { state: sessionState, refreshServerStatus } = useSession();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -36,6 +39,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
     serverStatus: null,
     consoles: [],
     users: [],
+    apiTokens: [],
+    createApiTokenModalOpen: false,
+    createdApiToken: null,
     isChangingPassword: false,
     aiTestLoading: false,
     aiTestResult: null,
@@ -65,12 +71,13 @@ export function useSettingsViewModel(isAdmin: boolean) {
     const isCurrent = startRequest('settings');
     setState((prev) => ({ ...prev, isLoading: true, loadError: null }));
     try {
-      const [settings, serverStatus, consoles, users, cloudStatus] = await Promise.all([
+      const [settings, serverStatus, consoles, users, cloudStatus, apiTokens] = await Promise.all([
         settingsRepository.getSettings(),
         settingsRepository.getServerStatus(),
         gameRepository.listConsoles(),
         userRepository.listUsers(),
         settingsRepository.getCloudStatus().catch(() => null),
+        apiTokenRepository.listApiTokens().catch(() => [] as ApiToken[]),
       ]);
       if (!isCurrent()) return;
       setState((prev) => ({
@@ -81,6 +88,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
         consoles,
         users,
         cloudStatus,
+        apiTokens,
       }));
     } catch (err) {
       if (!isCurrent()) return;
@@ -90,6 +98,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
       showToast(loadError, 'error');
     }
   }, [
+    apiTokenRepository,
     errorMessage,
     gameRepository,
     isAdmin,
@@ -546,6 +555,51 @@ export function useSettingsViewModel(isAdmin: boolean) {
     }
   }, [errorMessage, showToast, state.pendingDeleteUser, t, userRepository]);
 
+  const openCreateApiTokenModal = useCallback(() => {
+    setState((prev) => ({ ...prev, createApiTokenModalOpen: true, createdApiToken: null }));
+  }, []);
+
+  const closeCreateApiTokenModal = useCallback(() => {
+    setState((prev) => ({ ...prev, createApiTokenModalOpen: false, createdApiToken: null }));
+  }, []);
+
+  const createApiToken = useCallback(
+    async (req: CreateApiTokenRequest) => {
+      AppLogger.debug(TAG, `createApiToken - name=${req.name}`);
+      try {
+        const res = await apiTokenRepository.createApiToken(req);
+        setState((prev) => ({
+          ...prev,
+          apiTokens: [res.api_token, ...prev.apiTokens],
+          createdApiToken: res,
+        }));
+        showToast(t('main_settings_api_token_toast_created'), 'success');
+      } catch (err) {
+        AppLogger.error(TAG, 'createApiToken - failed', err);
+        showToast(errorMessage(err), 'error');
+      }
+    },
+    [apiTokenRepository, errorMessage, showToast, t],
+  );
+
+  const revokeApiToken = useCallback(
+    async (token: ApiToken) => {
+      AppLogger.debug(TAG, `revokeApiToken - id=${token.id}`);
+      try {
+        await apiTokenRepository.revokeApiToken(token.id);
+        setState((prev) => ({
+          ...prev,
+          apiTokens: prev.apiTokens.filter((item) => item.id !== token.id),
+        }));
+        showToast(t('main_settings_api_token_toast_revoked', { name: token.name }), 'warning');
+      } catch (err) {
+        AppLogger.error(TAG, 'revokeApiToken - failed', err);
+        showToast(errorMessage(err), 'error');
+      }
+    },
+    [apiTokenRepository, errorMessage, showToast, t],
+  );
+
   const settings = useMemo(
     () => state.settings && { ...state.settings, ...state.draft },
     [state.settings, state.draft],
@@ -558,6 +612,8 @@ export function useSettingsViewModel(isAdmin: boolean) {
     isPending: (target: SettingsTarget) => pendingAction(target) !== undefined,
     userAction: (userId: string) => pendingAction(`user:${userId}`) as UserAction | undefined,
     isUploadingKeys: (consoleId: string) => pendingAction(`keys:${consoleId}`) !== undefined,
+    isCreatingApiToken: pendingAction('api-token-create') !== undefined,
+    isRevokingApiToken: (tokenId: string) => pendingAction(`api-token-revoke:${tokenId}`) !== undefined,
     isDeletingUser: pendingAction(`delete:${state.pendingDeleteUser?.id}`) !== undefined,
     reload: loadAdminData,
     changePassword: async (currentPassword: string, newPassword: string) =>
@@ -600,5 +656,13 @@ export function useSettingsViewModel(isAdmin: boolean) {
     dismissDeleteUser,
     confirmDeleteUser: () =>
       run(`delete:${state.pendingDeleteUser?.id}`, 'delete', confirmDeleteUser),
+    openCreateApiTokenModal,
+    closeCreateApiTokenModal,
+    createApiToken: async (req: CreateApiTokenRequest) => {
+      await run('api-token-create', 'create', () => createApiToken(req));
+    },
+    revokeApiToken: async (token: ApiToken) => {
+      await run(`api-token-revoke:${token.id}`, 'revoke', () => revokeApiToken(token));
+    },
   };
 }
