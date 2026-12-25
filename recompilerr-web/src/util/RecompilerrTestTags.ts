@@ -148,6 +148,7 @@ export const RecompilerrTestTags = {
 
   // Modals
   MODAL_UPLOAD_DIALOG: 'modal_upload_dialog',
+  MODAL_UPLOAD_CONSOLE_SELECT: 'modal_upload_console_select',
   MODAL_UPLOAD_FILE_INPUT: 'modal_upload_file_input',
   MODAL_UPLOAD_SOURCE_LOCAL: 'modal_upload_source_local',
   MODAL_UPLOAD_SOURCE_CLOUD: 'modal_upload_source_cloud',

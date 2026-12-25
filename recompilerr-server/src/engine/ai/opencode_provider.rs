@@ -10,6 +10,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::{normalize_repo_identity, Game};
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::job_log::JobLog;
@@ -311,7 +312,9 @@ impl OpenCodeProvider {
                 in_table = false;
             }
 
-            let kw_hit = text_matches_game(&game.title, &game.title_id, line);
+            let kw_hit = text_matches_game(&game.title, &game.title_id, line)
+                && (game.console_id != ConsoleId::Switch2
+                    || line_mentions_switch2(&line.to_ascii_lowercase()));
             if in_table || kw_hit {
                 if matched_lines.len() < 80 {
                     matched_lines.push(line.to_string());
@@ -548,6 +551,12 @@ impl OpenCodeProvider {
             ));
         }
 
+        let console_name = game.console_id.display_name();
+        let console_rule = match game.console_id {
+            ConsoleId::Switch2 => "3. The user uploaded a Nintendo Switch 2 dump. Prefer open-source Nintendo Switch 2 decompilation or static recompilation projects (or multi-generation projects that explicitly support Switch 2). Do NOT falsely match Switch 1-only repositories that do not support the Switch 2 edition.",
+            ConsoleId::Switch => "3. The user uploaded a Nintendo Switch (Switch 1) dump. Do NOT falsely match Nintendo Switch 2-only projects unless the repository explicitly supports Switch 1 dumps; if a repo targets a specific game update or edition, note the requirement clearly in compatibility_note.",
+            _ => "3. Only match repositories that explicitly target this game's console platform.",
+        };
         let platform_criteria = match target_os {
             TargetOs::Windows => "Target OS: Windows x64 portable (cross-compiled from Linux with mingw-w64 / x86_64-pc-windows-gnu or official Windows portable binaries). Reject projects that have zero Windows/PC support.",
             TargetOs::Linux => "Target OS: Native Linux x86_64 portable (CMake/Ninja/Cargo/Make with SDL/Vulkan/OpenGL, no Win32/DirectX/MSVC lock-in). Prefer repos or active forks with explicit Linux support.",
@@ -556,9 +565,10 @@ impl OpenCodeProvider {
         };
 
         let prompt = format!(
-            "You are Recompilerr's discovery analyst. Evaluate whether ANY candidate repository below is a GENUINE static recompilation or native port project specifically for the user's game AND compatible with the specific target platform below.\n\
+            "You are Recompilerr's discovery analyst. Evaluate whether ANY candidate repository below is a GENUINE static recompilation, decompilation, or native port project specifically for the user's {console_name} game AND compatible with the specific target platform below.\n\
              \n\
              USER GAME:\n\
+             - Console: {console_name} ({console_id})\n\
              - Title: {title}\n\
              - TitleID: {title_id}\n\
              - Uploaded Archive: {rom_name}\n\
@@ -571,13 +581,16 @@ impl OpenCodeProvider {
              {candidates}\n\
              \n\
              RULES:\n\
-             1. Only set \"found\": true if a candidate is a real static recompilation / native port for THIS EXACT game AND viable on {target_display} (do NOT match Mario Kart World for Mario Kart 8 Deluxe, do NOT match emulators or unrelated libraries, do NOT pick a Windows-only Win32/DirectX repo for Linux/Steam Deck if it cannot build on Linux).\n\
+             1. Only set \"found\": true if a candidate is a real static recompilation / decompilation / native port for THIS EXACT game AND viable on {target_display} (do NOT match Mario Kart World for Mario Kart 8 Deluxe, do NOT match emulators or unrelated libraries, do NOT pick a Windows-only Win32/DirectX repo for Linux/Steam Deck if it cannot build on Linux).\n\
              2. If multiple candidates match the game, pick the BEST candidate specifically for {target_display} (e.g., an active Linux/Steam Deck fork over a Windows-only upstream, or the canonical repo if it supports all targets well).\n\
-             3. If a repo targets a specific game update or Switch 2 Edition while the user's dump might be Switch 1, still match if it's the same game title and note the requirement clearly in compatibility_note.\n\
+             {console_rule}\n\
              4. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust. In \"command\", keep the project's own build flags: never raise its optimization level or add LTO.\n\
              5. Provide a concise English \"selection_reason\" explaining why this repo was chosen (or why none matched) for {target_display}.\n\
              6. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
              {{\"found\":bool,\"repo_full_name\":string|null,\"repo_url\":string|null,\"version\":string|null,\"commit_hash\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"selection_reason\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}",
+            console_name = console_name,
+            console_id = game.console_id.as_str(),
+            console_rule = console_rule,
             title = game.title,
             title_id = game.title_id,
             rom_name = game.rom_file_name.as_deref().unwrap_or("unknown.zip"),
@@ -746,6 +759,22 @@ pub fn build_search_queries_for_targets(game: &Game, targets: &[TargetOs]) -> Ve
         .join(" ");
     let lower = clean.to_ascii_lowercase();
 
+    if game.console_id == ConsoleId::Switch2 {
+        let mut queries = vec![
+            format!("\"{}\" recomp OR decomp", game.title_id),
+            format!("{} \"switch 2\" OR switch2 recomp OR decomp", clean),
+            format!("\"{}\" switch2 OR ns2 recompilation OR decompilation", clean),
+        ];
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        if words.len() >= 2 {
+            let acro: String = words.iter().filter_map(|w| w.chars().next()).collect();
+            if acro.len() >= 3 {
+                queries.push(format!("{} switch2 recomp OR decomp", acro));
+            }
+        }
+        return queries;
+    }
+
     let mut queries = vec![
         format!("\"{}\" recomp OR recompilation", game.title_id),
         format!("{} switch recomp", clean),
@@ -902,6 +931,41 @@ pub fn text_matches_game(title: &str, title_id: &str, haystack: &str) -> bool {
     sig_words.iter().all(|w| hay_tokens.contains(*w))
 }
 
+fn line_mentions_switch2(hay_low: &str) -> bool {
+    hay_low.contains("switch 2")
+        || hay_low.contains("switch2")
+        || hay_low.contains("switch-2")
+        || hay_low.contains("switch_2")
+        || hay_low
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "ns2" | "sw2" | "nx2"))
+}
+
+/// Checks that a candidate repository matches the game's console generation, preventing
+/// cross-generation false positives between Nintendo Switch (Switch 1) and Nintendo Switch 2.
+pub fn candidate_matches_console(console_id: ConsoleId, title_id: &str, hay_low: &str) -> bool {
+    let tid_low = title_id.trim().to_ascii_lowercase();
+    let mentions_tid = tid_low.len() >= 8 && hay_low.contains(&tid_low);
+    let mentions_sw2 = line_mentions_switch2(hay_low);
+
+    match console_id {
+        ConsoleId::Switch2 => mentions_sw2 || mentions_tid,
+        ConsoleId::Switch => {
+            if !mentions_sw2 {
+                return true;
+            }
+            // Allow multi-gen repos that explicitly support Switch 1 or match the Switch 1 TitleID.
+            mentions_tid
+                || hay_low.contains("switch 1")
+                || hay_low.contains("switch1")
+                || hay_low.contains("original switch")
+                || hay_low.contains("switch 1 & 2")
+                || hay_low.contains("switch 1/2")
+        }
+        _ => true,
+    }
+}
+
 fn candidate_matches_target(c: &CandidateDossier, target_os: TargetOs) -> bool {
     let full_hay_low = format!(
         "{} {} {} {:?}",
@@ -992,11 +1056,14 @@ fn deterministic_pick_candidate_for_target<'a>(
             let identity_hay = format!("{} {} {}", c.full_name, c.description, readme_head);
             let full_hay_low = format!("{} {}", identity_hay, c.readme_excerpt).to_ascii_lowercase();
             let is_recomp = full_hay_low.contains("recomp")
+                || full_hay_low.contains("decomp")
                 || full_hay_low.contains("native pc")
                 || full_hay_low.contains("native port")
                 || full_hay_low.contains("static recompilation");
             let matches_game = text_matches_game(&game.title, &game.title_id, &identity_hay);
-            is_recomp && matches_game && candidate_matches_target(c, target_os)
+            let matches_console =
+                candidate_matches_console(game.console_id, &game.title_id, &full_hay_low);
+            is_recomp && matches_game && matches_console && candidate_matches_target(c, target_os)
         })
         .max_by_key(|c| candidate_platform_score(c, target_os))
 }
@@ -1435,7 +1502,8 @@ impl AiProvider for OpenCodeProvider {
         let mut logs = vec![JobLog::now(
             "info",
             format!(
-                "[OpenCode] Starting per-platform search for {} (TitleID {}) across [{}]...",
+                "[OpenCode] Starting per-platform {} search for {} (TitleID {}) across [{}]...",
+                game.console_id.display_name(),
                 game.title,
                 game.title_id,
                 target_labels.join(", ")
@@ -1447,7 +1515,12 @@ impl AiProvider for OpenCodeProvider {
             let slug = Game::slugify(&game.title);
             let now = Utc::now();
             let next_check = (now + chrono::Duration::days(7)).to_rfc3339();
-            let repo_name = format!("nx-static/{}-recomp", slug);
+            let repo_org = if game.console_id == ConsoleId::Switch2 {
+                "ns2-static"
+            } else {
+                "nx-static"
+            };
+            let repo_name = format!("{}/{}-recomp", repo_org, slug);
             let repo_url = format!("https://github.com/{}", repo_name);
             let commit_hash = format!("{:07x}", (now.timestamp_millis() as u64) & 0x0fff_ffff);
             let version = game

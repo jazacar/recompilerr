@@ -177,6 +177,7 @@ impl WorkerRunner {
     ) -> Result<BuildOutput, String> {
         let build = WorkerBuild {
             game_id: req.game_id.clone(),
+            console_id: req.console_id,
             game_title: req.game_title.clone(),
             title_id: req.title_id.clone(),
             repo_url: req.repo_url.clone(),

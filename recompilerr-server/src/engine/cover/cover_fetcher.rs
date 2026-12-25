@@ -163,7 +163,7 @@ impl CoverFetcher {
         console_id: ConsoleId,
         title: &str,
     ) -> Option<(Vec<u8>, &'static str, &'static str)> {
-        if console_id == ConsoleId::Switch {
+        if matches!(console_id, ConsoleId::Switch | ConsoleId::Switch2) {
             // 1. Official Nintendo Europe Search API (prefer vertical 500x809 PEGI packshots, then 500x500 official art)
             if let Some((url, is_packshot)) = self.search_nintendo_eu_cover_url(title).await {
                 if is_packshot {
@@ -176,7 +176,7 @@ impl CoverFetcher {
             }
         }
 
-        // 2. Universal fallback across consoles (Switch / N64 / Xbox 360): Wikipedia REST summary image
+        // 2. Universal fallback across consoles (Switch / Switch 2 / N64 / Xbox 360): Wikipedia REST summary image
         if let Some(url) = self.search_wikipedia_cover_url(title).await {
             if let Some((bytes, ext)) = self.download_verified_image(&url).await {
                 return Some((bytes, ext, "wikipedia"));

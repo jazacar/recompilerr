@@ -7,6 +7,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::builder::build_runner::{
     verify_staged_portable_output, BuildRequest, BuildRunner, LocalSubprocessRunner,
@@ -291,6 +292,7 @@ async fn test_real_builds_check_their_links() {
 fn request(dir: &Path) -> BuildRequest {
     BuildRequest {
         game_id: "game".to_string(),
+        console_id: ConsoleId::Switch,
         game_title: "Game".to_string(),
         title_id: "0100152000022000".to_string(),
         repo_url: None,

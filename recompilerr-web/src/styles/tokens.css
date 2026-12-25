@@ -75,8 +75,13 @@
   --console-switch: light-dark(#E11D3D, #FF2E4C);
   --console-switch-text: light-dark(#C81432, #FF667C);
   --console-switch-soft: light-dark(rgba(225, 29, 61, 0.10), rgba(255, 46, 76, 0.15));
+  --console-switch2: light-dark(#D9480F, #FF6B35);
+  --console-switch2-text: light-dark(#B5380A, #FF8A5C);
+  --console-switch2-soft: light-dark(rgba(217, 72, 15, 0.10), rgba(255, 107, 53, 0.16));
   --console-n64: light-dark(#0284C7, #38BDF8);
+  --console-n64-soft: light-dark(rgba(2, 132, 199, 0.10), rgba(56, 189, 248, 0.15));
   --console-xbox360: light-dark(#15803D, #22C55E);
+  --console-xbox360-soft: light-dark(rgba(21, 128, 61, 0.10), rgba(34, 197, 94, 0.15));
 
   /* Semantic Statuses */
   --status-ready: #10B981;
@@ -120,6 +125,7 @@
   );
   --glow-brand: light-dark(rgba(67, 82, 232, 0.14), rgba(91, 108, 255, 0.24));
   --glow-switch: light-dark(rgba(225, 29, 61, 0.12), rgba(255, 46, 76, 0.20));
+  --glow-switch2: light-dark(rgba(217, 72, 15, 0.12), rgba(255, 107, 53, 0.22));
 }
 
 /* Fallback for engines without light-dark() support */
@@ -146,6 +152,13 @@
     --console-switch: #FF2E4C;
     --console-switch-text: #FF667C;
     --console-switch-soft: rgba(255, 46, 76, 0.15);
+    --console-switch2: #FF6B35;
+    --console-switch2-text: #FF8A5C;
+    --console-switch2-soft: rgba(255, 107, 53, 0.16);
+    --console-n64: #38BDF8;
+    --console-n64-soft: rgba(56, 189, 248, 0.15);
+    --console-xbox360: #22C55E;
+    --console-xbox360-soft: rgba(34, 197, 94, 0.15);
     --status-ready-text: #34D399;
     --status-ready-bg: rgba(16, 185, 129, 0.15);
     --status-ready-border: rgba(16, 185, 129, 0.32);
@@ -168,6 +181,7 @@
     --status-idle-border: rgba(100, 116, 139, 0.30);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 28px -12px rgba(0, 0, 0, 0.55);
     --shadow-elevated: 0 24px 56px -14px rgba(0, 0, 0, 0.72);
+    --glow-switch2: rgba(255, 107, 53, 0.22);
   }
   :root[data-theme="light"] {
     --bg-canvas: #F4F6FA;
@@ -191,6 +205,13 @@
     --console-switch: #E11D3D;
     --console-switch-text: #C81432;
     --console-switch-soft: rgba(225, 29, 61, 0.10);
+    --console-switch2: #D9480F;
+    --console-switch2-text: #B5380A;
+    --console-switch2-soft: rgba(217, 72, 15, 0.10);
+    --console-n64: #0284C7;
+    --console-n64-soft: rgba(2, 132, 199, 0.10);
+    --console-xbox360: #15803D;
+    --console-xbox360-soft: rgba(21, 128, 61, 0.10);
     --status-ready-text: #047857;
     --status-ready-bg: rgba(16, 185, 129, 0.12);
     --status-ready-border: rgba(16, 185, 129, 0.30);
@@ -213,6 +234,7 @@
     --status-idle-border: rgba(100, 116, 139, 0.26);
     --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -10px rgba(15, 23, 42, 0.10);
     --shadow-elevated: 0 16px 40px -12px rgba(15, 23, 42, 0.18);
+    --glow-switch2: rgba(217, 72, 15, 0.12);
   }
 }
 

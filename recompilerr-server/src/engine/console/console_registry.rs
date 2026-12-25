@@ -8,6 +8,7 @@ use crate::data::model::error_code::ErrorCode;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
+use crate::engine::console::switch2_adapter::Switch2Adapter;
 use crate::engine::console::switch_adapter::SwitchAdapter;
 use crate::engine::storage::active_games::ActiveGames;
 
@@ -76,6 +77,7 @@ impl ConsoleRegistry {
     pub fn new_default() -> Self {
         let adapters: Vec<Arc<dyn ConsoleAdapter>> = vec![
             Arc::new(SwitchAdapter),
+            Arc::new(Switch2Adapter),
             Arc::new(FutureConsoleAdapter {
                 id: ConsoleId::N64,
                 name: "Nintendo 64",

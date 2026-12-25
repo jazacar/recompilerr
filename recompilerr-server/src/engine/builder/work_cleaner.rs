@@ -437,11 +437,14 @@ fn is_game_file(path: &Path) -> bool {
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if matches!(name.as_str(), "prod.keys" | "title.keys") {
+    if matches!(name.as_str(), "prod.keys" | "title.keys" | "switch2.keys")
+        || name.ends_with(".keys")
+    {
         return true;
     }
     match extension(path).as_str() {
-        "nsp" | "nsz" | "xci" | "xcz" | "nca" | "ncz" | "nso" | "npdm" | "tik" => true,
+        "nsp" | "nsz" | "nsp2" | "xci" | "xcz" | "xci2" | "nca" | "ncz" | "nso" | "nro"
+        | "npdm" | "tik" | "nax" => true,
         "o" | "obj" | "d" | "c" | "cc" | "cpp" | "h" | "hpp" | "rs" | "py" => false,
         _ => has_game_header(path).unwrap_or(false),
     }

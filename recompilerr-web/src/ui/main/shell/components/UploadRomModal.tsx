@@ -305,6 +305,7 @@ export function UploadRomModal() {
         <select
           id="upload-console-select"
           className="form-select"
+          data-testid={RecompilerrTestTags.MODAL_UPLOAD_CONSOLE_SELECT}
           value={selectedConsole}
           onChange={(e) => setSelectedConsole(e.target.value)}
         >
@@ -315,7 +316,10 @@ export function UploadRomModal() {
               </option>
             ))
           ) : (
-            <option value="switch">{t('common_console_switch')}</option>
+            <>
+              <option value="switch">{t('common_console_switch')}</option>
+              <option value="switch2">{t('common_console_switch2')}</option>
+            </>
           )}
         </select>
       </div>

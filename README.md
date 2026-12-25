@@ -79,6 +79,7 @@ Built for homelabs, self-hosters, and open-source game preservation enthusiasts,
 | Console | Status | Notes |
 | :--- | :---: | :--- |
 | **Nintendo Switch (V1)** | Active | `SwitchAdapter` — `.zip` backup inspection, TitleID detection, `prod.keys` validation, automatic cover lookup |
+| **Nintendo Switch 2** | Active | `Switch2Adapter` — `.zip` backup inspection, Switch 2 TitleID normalization (`0400...`), `switch2.keys` / `prod.keys` validation, automatic cover lookup |
 | **Nintendo 64** | Planned | Extensible via `ConsoleAdapter` for open-source `N64Recomp` projects |
 | **Xbox 360** | Planned | Extensible via `ConsoleAdapter` for open-source `XenonRecomp` projects |
 
