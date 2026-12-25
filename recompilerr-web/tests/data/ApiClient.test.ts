@@ -54,6 +54,18 @@ describe('ApiClient errors', () => {
     });
   });
 
+  it.each([
+    ['5', 5],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', undefined],
+    [undefined, undefined],
+  ])('reads the seconds of Retry-After: %s', async (header, seconds) => {
+    const headers: Record<string, string> = header ? { 'Retry-After': header } : {};
+    answer = () => json(429, { error: 'raw', code: 'too_many_login_attempts' }, headers);
+    expect(await failure()).toHaveProperty('retryAfterSeconds', seconds);
+    answer = () => new Response('busy', { status: 503, headers });
+    expect(await failure()).toHaveProperty('retryAfterSeconds', seconds);
+  });
+
   it('does not take the page of a proxy for a message', async () => {
     const html = { 'Content-Type': 'text/html' };
     answer = () => new Response('<html>413</html>', { status: 413, headers: html });

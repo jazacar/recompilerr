@@ -37,6 +37,11 @@ impl PasswordWorker {
         .await
     }
 
+    /// Every later call fails, for tests
+    pub fn close(&self) {
+        self.slots.close();
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,

@@ -229,11 +229,13 @@ pub async fn login(
     // Always verify one hash and check the password before anything else about the account, so
     // the response does not reveal whether a username exists.
     let password_hash = found.as_ref().map(|user| user.password_hash.clone());
-    let password_ok = state
-        .password_worker
-        .verify(req.password, password_hash)
-        .await
-        .map_err(ApiError::internal)?;
+    let password_ok = match state.password_worker.verify(req.password, password_hash).await {
+        Ok(password_ok) => password_ok,
+        Err(err) => {
+            state.login_throttle.abandon(attempt);
+            return Err(ApiError::internal(err));
+        }
+    };
     let Some(mut user) = found.filter(|_| password_ok) else {
         log_refused_login(&username, address, "invalid username or password");
         return Err(ApiError::new(
