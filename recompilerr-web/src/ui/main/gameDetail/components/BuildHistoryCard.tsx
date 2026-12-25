@@ -6,13 +6,13 @@ import { AppButton } from '../../../components/AppButton';
 
 export function BuildHistoryCard({
   builds,
-  cloudConnected = false,
+  canExportCloud = false,
   exportingArtifactId = null,
   onDownloadArtifact,
   onExportArtifactToCloud,
 }: {
   builds: GameBuildArtifact[];
-  cloudConnected?: boolean;
+  canExportCloud?: boolean;
   exportingArtifactId?: string | null;
   onDownloadArtifact: (artifactId: string) => void;
   onExportArtifactToCloud?: (artifactId: string) => void;
@@ -73,7 +73,7 @@ export function BuildHistoryCard({
                 >
                   <span>{t('common_download')}</span>
                 </AppButton>
-                {cloudConnected && onExportArtifactToCloud ? (
+                {canExportCloud && onExportArtifactToCloud ? (
                   <AppButton
                     variant="secondary"
                     size="sm"

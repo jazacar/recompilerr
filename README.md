@@ -61,7 +61,7 @@ Built for homelabs, self-hosters, and open-source game preservation enthusiasts,
 - **OpenCode AI Discovery & Build Intelligence** — Automatically searches open-source static recompilation repositories, tracks upstream commits and releases, analyzes build recipes, diagnoses failures, and monitors live **OpenCode Zen / OpenCode Go** 5-hour, weekly, and monthly quotas.
 - **Native Multi-OS Portable Builds** — Compiles real, standalone executables for **Windows x64**, **Linux x86_64**, and **Steam Deck (SteamOS · Zen 2)** from a single self-contained Docker container with preinstalled Clang, LLD, CMake, Ninja, MinGW-w64, `patchelf`, and Rust toolchains.
 - **Save-Safe Portable Standard (`recompilerr-saves/`)** — Redirects saves and configuration next to the executable and always excludes `recompilerr-saves/` from generated `.zip` archives so extracting a newer build never overwrites your progress.
-- **Modular AES-256 Cloud & Local Storage** — Store backups and portable builds on local disks (with multi-disk HDD/SSD/NVMe volume support) or use **Google Drive** with mandatory streaming **WinZip AES-256** encryption for direct transfers or primary cloud storage.
+- **Modular AES-256 Cloud & Local Storage** — Store backups and portable builds on local disks (with multi-disk HDD/SSD/NVMe volume support) or in **Google Drive** with mandatory streaming **WinZip AES-256** encryption. One mode is active at a time, and the library only shows its games.
 - **24/7 Homelab Resource Control** — Configure CPU core affinity (`taskset` + `nice`), concurrent build limits, visual **24-hour quiet-hours schedules** (pausing builds during busy household/server hours), incremental Git/CMake/Cargo build caches, and per-OS build retention.
 - **Multi-User RBAC & Live SSE UI** — Separate `ADMIN` and `USER` roles, real-time Server-Sent Events (SSE) progress and terminal logs, resumable chunked multi-GB uploads, automatic online cover art, bilingual **English / Spanish** UI, and **Dark / Light / Auto** themes.
 
@@ -87,7 +87,7 @@ Built for homelabs, self-hosters, and open-source game preservation enthusiasts,
 | Backend | Status | Modes & Security |
 | :--- | :---: | :--- |
 | **Local Disk** | Active | Single `/data` volume or split `/data/roms`, `/data/builds`, and `/data/work` mounts with live disk usage telemetry |
-| **Google Drive** | Active | Direct encrypted import/export **and** Primary Cloud Storage mode with mandatory streaming WinZip AES-256 encryption |
+| **Google Drive** | Active | Cloud Storage mode for ROMs and builds, with encrypted import/export and mandatory streaming WinZip AES-256 encryption |
 | **Dropbox** | Planned | Modular provider architecture ready in `recompilerr-server/src/engine/cloud/` |
 | **OneDrive** | Planned | Modular provider architecture ready in `recompilerr-server/src/engine/cloud/` |
 
@@ -111,9 +111,9 @@ Switch seamlessly between **OpenCode Zen**, **OpenCode Go**, and custom CLI mode
 
 ### Performance, CPU Limits & 24-Hour Quiet Hours
 
-Cap CPU cores allocated to compilation, define visual 24-hour blackout windows by day of week so builds never interrupt daytime workloads, and monitor local disk usage across ROMs, portable builds, and incremental caches.
+Cap CPU cores allocated to compilation, define visual 24-hour blackout windows by day of week so builds never interrupt daytime workloads.
 
-<img src="docs/screenshots/settings-performance-quiet.webp" alt="Recompilerr Performance and Scheduling settings showing the CPU core slider, concurrency pill, visual 24-hour quiet-hours blackout schedule editor, storage breakdown bar, and volume directory paths" width="100%" />
+<img src="docs/screenshots/settings-performance-quiet.webp" alt="Recompilerr Performance and Scheduling settings showing the CPU core slider, concurrency pill, visual 24-hour quiet-hours blackout schedule editor" width="100%" />
 
 ### Target Operating Systems & Console Adapters
 
@@ -121,11 +121,11 @@ Enable any combination of **Windows**, **Linux**, and **Steam Deck** targets per
 
 <img src="docs/screenshots/settings-consoles-targets.webp" alt="Recompilerr Consoles and Target OS settings showing switches for Windows portable exe, Linux x86_64, and Steam Deck SteamOS Zen 2 builds alongside Nintendo Switch configured keys and planned N64 and Xbox 360 adapters" width="100%" />
 
-### Cloud Storage & Mandatory AES-256 Encryption
+### Local or Cloud Storage & Mandatory AES-256 Encryption
 
-Connect Google Drive via OAuth2, enforce a global AES-256 ZIP encryption password on every cloud archive, and choose between **Local Disk + Drive Transfers** or **Google Drive as Primary Storage**.
+Choose between **Local Storage** and **Cloud Storage** in **Settings → Storage**, which also shows the disk usage of ROMs, portable builds and caches in local mode. To activate the cloud, connect Google Drive via OAuth2 and set the global AES-256 ZIP password that encrypts every cloud archive. Changing the mode never deletes the games of the other one: they come back when you activate it again.
 
-<img src="docs/screenshots/settings-storage-cloud.webp" alt="Recompilerr Cloud and Drive settings displaying modular storage providers with Google Drive connected, OAuth2 configuration, mandatory AES-256 ZIP encryption password status, and local versus primary cloud storage mode cards" width="100%" />
+<img src="docs/screenshots/settings-storage-cloud.webp" alt="Recompilerr Storage settings with the Local Storage and Cloud Storage mode cards, Cloud Storage active, Google Drive connected, OAuth2 configuration, AES-256 ZIP password and cloud folders" width="100%" />
 
 ### Light Theme & Responsive Mobile Experience
 

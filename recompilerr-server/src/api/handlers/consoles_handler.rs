@@ -29,8 +29,8 @@ pub async fn list_consoles(
 ) -> Result<Json<Vec<ConsoleInfo>>, ApiError> {
     let infos = state
         .console_registry
-        .list_console_infos(state.game_repo.as_ref(), state.settings_repo.as_ref())
-        .await;
+        .list_console_infos(&state.active_games, state.settings_repo.as_ref())
+        .await?;
     Ok(Json(infos))
 }
 
@@ -144,10 +144,10 @@ pub async fn upload_console_keys(
         .console_registry
         .info_for(
             console_id,
-            state.game_repo.as_ref(),
+            &state.active_games,
             state.settings_repo.as_ref(),
         )
-        .await
+        .await?
         .ok_or_else(|| ApiError::Internal("console info unavailable".to_string()))?;
 
     Ok(Json(info))

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use crate::data::model::build_activity::BuildActivity;
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::check_frequency::CheckFrequency;
+use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
@@ -21,7 +22,6 @@ use crate::data::model::job_log::JobLog;
 use crate::data::model::recomp_job::merge_targets;
 use crate::data::model::server_status::ServerStatus;
 use crate::data::model::sse_event::SseEvent;
-use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::artifact_repository::ArtifactRepository;
@@ -40,6 +40,10 @@ use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::running_job::RunningJob;
 use crate::engine::scheduler::work_locks::WorkLocks;
+use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::cloud_folder::CloudFolder;
+use crate::engine::storage::storage_gate::StorageGate;
+use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
 use crate::util::file_storage::compute_storage_stats;
@@ -77,6 +81,8 @@ pub struct RecompScheduler {
     pub(super) game_repo: Arc<dyn GameRepository>,
     pub(super) artifact_repo: Arc<dyn ArtifactRepository>,
     settings_repo: Arc<dyn SettingsRepository>,
+    pub(super) active_games: Arc<ActiveGames>,
+    pub(super) storage_gate: Arc<StorageGate>,
     cloud_registry: Arc<CloudStorageRegistry>,
     ai_provider: Arc<dyn AiProvider>,
     pub(super) discovery_service: Arc<DiscoveryService>,
@@ -89,6 +95,8 @@ pub struct RecompScheduler {
     pub(super) running: std::sync::Mutex<HashMap<String, RunningJob>>,
     /// Wakes `worker_loop`, its only consumer. Use `notify_one`: it is kept if the worker is busy.
     notify: Notify,
+    /// Held while a server status is read and sent, so that clients never end with an old one.
+    sending_status: Mutex<()>,
 }
 
 impl RecompScheduler {
@@ -98,6 +106,8 @@ impl RecompScheduler {
         game_repo: Arc<dyn GameRepository>,
         artifact_repo: Arc<dyn ArtifactRepository>,
         settings_repo: Arc<dyn SettingsRepository>,
+        active_games: Arc<ActiveGames>,
+        storage_gate: Arc<StorageGate>,
         cloud_registry: Arc<CloudStorageRegistry>,
         ai_provider: Arc<dyn AiProvider>,
         discovery_service: Arc<DiscoveryService>,
@@ -109,6 +119,8 @@ impl RecompScheduler {
             game_repo,
             artifact_repo,
             settings_repo,
+            active_games,
+            storage_gate,
             cloud_registry,
             ai_provider,
             discovery_service,
@@ -119,6 +131,7 @@ impl RecompScheduler {
             work_locks: Default::default(),
             running: std::sync::Mutex::default(),
             notify: Notify::new(),
+            sending_status: Mutex::new(()),
         }
     }
 
@@ -146,12 +159,20 @@ impl RecompScheduler {
         self.active_jobs.load(Ordering::SeqCst)
     }
 
-    pub async fn server_status(&self) -> ServerStatus {
-        let settings = self
-            .settings_repo
-            .get_settings()
-            .await
-            .unwrap_or_default();
+    /// Builds in the queue or running. A job is always in one of them, because the worker moves it
+    /// while holding the queue.
+    pub async fn pending_jobs(&self) -> usize {
+        let queue = self.queue.lock().await;
+        queue.len() + self.running.lock().unwrap().len()
+    }
+
+    pub async fn server_status(&self) -> Result<ServerStatus, RepoError> {
+        let settings = self.settings_repo.get_settings().await?;
+        Ok(self.status_with(&settings).await)
+    }
+
+    async fn status_with(&self, settings: &AppSettings) -> ServerStatus {
+        let scope = StorageScope::active(&settings.cloud);
         let cpu_total = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(4);
@@ -161,7 +182,7 @@ impl RecompScheduler {
             .game_repo
             .list(None, Some("queued"), None, None)
             .await
-            .map(|v| v.len())
+            .map(|games| games.iter().filter(|g| scope.contains(g)).count())
             .unwrap_or(0);
         let queue_count = runtime_queue.max(queued_in_db);
 
@@ -187,13 +208,31 @@ impl RecompScheduler {
             quiet_active,
             quiet_resume_time,
             runner_mode: self.build_runner.mode_name().to_string(),
-            target_os: settings.target_os,
+            target_os: settings.target_os.clone(),
             storage: compute_storage_stats(&self.config),
+            storage_backend: settings.cloud.storage_backend,
+            active_cloud_provider: scope.cloud_provider(),
+            cloud_connected: settings.cloud.connected,
         }
     }
 
     pub async fn broadcast_server_status(&self) {
-        let status = self.server_status().await;
+        let _sending = self.sending_status.lock().await;
+        match self.server_status().await {
+            Ok(status) => {
+                let _ = self.sse_tx.send(SseEvent::ServerStatus(Box::new(status)));
+            }
+            Err(err) => app_logger::warn(
+                "RecompScheduler::broadcast_server_status",
+                &format!("status not sent: {}", err),
+            ),
+        }
+    }
+
+    /// The same with settings that were just saved.
+    pub async fn broadcast_status_with(&self, settings: &AppSettings) {
+        let _sending = self.sending_status.lock().await;
+        let status = self.status_with(settings).await;
         let _ = self.sse_tx.send(SseEvent::ServerStatus(Box::new(status)));
     }
 
@@ -207,6 +246,11 @@ impl RecompScheduler {
         } else {
             DiscoveryFollowUp::None
         };
+        let entry = self.storage_gate.enter().await;
+        self.active_games
+            .require(&game_id)
+            .await
+            .map_err(|e| e.to_string())?;
         let (saved, run) = self.discovery_service.begin(&game_id, follow_up).await?;
         let Some(run) = run else {
             return Ok(saved); // already being worked on
@@ -220,9 +264,12 @@ impl RecompScheduler {
             })
             .await;
         }
+        let work = entry.start_work();
+        drop(entry);
 
         let sched = Arc::clone(self);
         tokio::spawn(async move {
+            let _work = work; // until the build is in the queue
             let result = sched.discovery_service.finish(run).await;
             if auto_compile_after {
                 sched.forget_job_unless_working(&game_id).await;
@@ -330,16 +377,26 @@ impl RecompScheduler {
     }
 
     /// Puts the jobs that a restart interrupted back in the queue, in their order, and takes the
-    /// other games out of working statuses. Call it before the loops start and requests come in.
+    /// other games out of working statuses. Only for the active storage mode: the games of the others
+    /// stay as they are until the mode changes to theirs. Call it before the loops start and requests
+    /// come in, or with the storage gate closed.
     pub async fn recover_interrupted_jobs(self: &Arc<Self>) -> Result<(), String> {
         let mut games = self
             .game_repo
             .list(None, Some("working"), None, None)
             .await
             .map_err(|e| e.to_string())?;
+        let scope = self.active_games.scope().await.map_err(|e| e.to_string())?;
+        let waiting_for_mode: HashSet<String> = games
+            .extract_if(.., |game| !scope.contains(game))
+            .map(|game| game.id)
+            .collect();
         let jobs = self.game_repo.list_jobs().await.map_err(|e| e.to_string())?;
 
         for job in jobs {
+            if waiting_for_mode.contains(&job.game_id) {
+                continue;
+            }
             let Some(idx) = games.iter().position(|g| g.id == job.game_id) else {
                 // It ended, but the server stopped before deleting it
                 self.forget_job(&job.game_id).await;
@@ -407,7 +464,7 @@ impl RecompScheduler {
             "RecompScheduler::requeue_interrupted",
             &format!("game={} {}", game_id, note),
         );
-        if let Err(err) = self.push_job(job, JobOrigin::Restart(note)).await {
+        if let Err(err) = self.push_entered(job, JobOrigin::Restart(note)).await {
             app_logger::error(
                 "RecompScheduler::requeue_interrupted",
                 &format!("game={} was queued with errors: {}", game_id, err),
@@ -468,6 +525,20 @@ impl RecompScheduler {
     /// Queues a job, or adds it to the one that the game has in the queue. If the game is being
     /// built, the new job waits for that build to end.
     async fn push_job(
+        self: &Arc<Self>,
+        job: QueuedJob,
+        origin: JobOrigin,
+    ) -> Result<Game, String> {
+        let _entry = self.storage_gate.enter().await;
+        self.active_games
+            .require(&job.game_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.push_entered(job, origin).await
+    }
+
+    /// Needs a game of the active storage mode, which must not change meanwhile.
+    async fn push_entered(
         self: &Arc<Self>,
         mut job: QueuedJob,
         origin: JobOrigin,
@@ -767,6 +838,7 @@ impl RecompScheduler {
     /// Removes what an interrupted run left behind. Call it before the loops start and requests
     /// come in.
     pub async fn clean_leftovers(&self) {
+        // Of every storage mode: these are only temporary files
         let games = match self.game_repo.list(None, None, None, None).await {
             Ok(games) => games,
             Err(err) => {
@@ -862,7 +934,7 @@ impl RecompScheduler {
             }
         }
 
-        let mut settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let settings = self.settings_repo.get_settings().await.unwrap_or_default();
         let requested = self.running_job(&game_id).and_then(|job| job.request.targets);
         let mut target_oses = settings.target_os.enabled_targets();
         if let Some(requested) = &requested {
@@ -963,7 +1035,7 @@ impl RecompScheduler {
                     }
                     self.mark_job_failed(
                         &mut game,
-                        "The ROM is password-encrypted, but no ZIP password is configured in Settings → Cloud & Drive."
+                        "The ROM is password-encrypted, but no ZIP password is configured in Settings → Storage."
                             .to_string(),
                     )
                     .await;
@@ -1175,8 +1247,7 @@ impl RecompScheduler {
                 }
             };
 
-            let use_cloud_primary = settings.cloud.storage_backend == StorageBackendMode::Cloud
-                && settings.cloud.connected;
+            let cloud_provider = StorageScope::of(&game).cloud_provider();
 
             let source = PackageSource {
                 game_id: game.id.clone(),
@@ -1192,7 +1263,7 @@ impl RecompScheduler {
             let mut unregistered_file = None;
 
             let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
-                if use_cloud_primary {
+                if let Some(provider_id) = cloud_provider {
                     let Some(zip_pw) = settings
                         .cloud
                         .zip_password_raw
@@ -1206,7 +1277,7 @@ impl RecompScheduler {
                         }
                         self.mark_job_failed(
                             &mut game,
-                            "Primary storage is set to Cloud, but the ZIP password (AES-256) is missing in Settings → Cloud & Drive."
+                            "The game is stored in the cloud, but the ZIP password (AES-256) is missing in Settings → Storage."
                                 .to_string(),
                         )
                         .await;
@@ -1233,7 +1304,6 @@ impl RecompScheduler {
                         }
                     };
 
-                    let provider_id = settings.cloud.active_provider;
                     let Some(provider) = self.cloud_registry.get(provider_id) else {
                         let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
                         for f in &temp_rom_cleanup {
@@ -1259,26 +1329,22 @@ impl RecompScheduler {
                         }
                     };
 
-                    let builds_folder_id = match settings.cloud.builds_folder_id.clone() {
-                        Some(fid) if !fid.is_empty() => fid,
-                        _ => match provider
-                            .ensure_folder_path(&creds, &settings.cloud.builds_folder_name)
-                            .await
-                        {
-                            Ok(fid) => {
-                                settings.cloud.builds_folder_id = Some(fid.clone());
-                                let _ = self.settings_repo.save_settings(&settings).await;
-                                fid
+                    let folder = CloudFolder::Builds.ensure(
+                        provider.as_ref(),
+                        &creds,
+                        &settings.cloud,
+                        self.settings_repo.as_ref(),
+                    );
+                    let builds_folder_id = match folder.await {
+                        Ok(fid) => fid,
+                        Err(err) => {
+                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
                             }
-                            Err(err) => {
-                                let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                                for f in &temp_rom_cleanup {
-                                    let _ = std::fs::remove_file(f);
-                                }
-                                self.mark_job_failed(&mut game, err).await;
-                                return;
-                            }
-                        },
+                            self.mark_job_failed(&mut game, err).await;
+                            return;
+                        }
                     };
 
                     let uploaded = match provider
@@ -1407,7 +1473,7 @@ impl RecompScheduler {
                     target_os.short_label(),
                     final_file_name,
                     final_size_bytes,
-                    if use_cloud_primary {
+                    if cloud_provider.is_some() {
                         ", AES-256 -> Cloud"
                     } else {
                         ""
@@ -1609,17 +1675,20 @@ impl RecompScheduler {
     }
 
     /// Looks for project updates in the games whose last check is older than `interval_days`, and
-    /// for a project in the ones that still have none.
+    /// for a project in the ones that still have none. Only in the active storage mode.
     pub async fn run_periodic_check(self: &Arc<Self>, interval_days: i64) {
-        let Ok(games) = self.game_repo.list(None, None, None, None).await else {
+        let Ok(games) = self.active_games.list(None, None, None, None).await else {
             return;
         };
         let cutoff = Utc::now() - chrono::Duration::days(interval_days);
         for listed in games {
-            // Each discovery can take minutes, so the list may be out of date
-            let Ok(Some(game)) = self.game_repo.find_by_id(&listed.id).await else {
+            // Each discovery can take minutes, so the list and the storage mode may be out of date
+            let entry = self.storage_gate.enter().await;
+            let Ok(game) = self.active_games.require(&listed.id).await else {
                 continue;
             };
+            let _work = entry.start_work();
+            drop(entry);
             let settings = self.settings_repo.get_settings().await.unwrap_or_default();
             let checked = match game.status {
                 GameStatus::Ready | GameStatus::NoProjectFound => true,

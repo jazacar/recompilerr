@@ -1,7 +1,10 @@
+import { Link } from 'react-router-dom';
 import type { ServerStatus } from '../../../../data/model/ServerStatus';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { useStorageMode } from '../../../app/useStorageMode';
 import { AppIcon } from '../../../components/AppIcon';
+import { MainRoute } from '../../route/MainRoute';
 
 export function ServerStatusPill({
   serverStatus,
@@ -11,6 +14,7 @@ export function ServerStatusPill({
   isAdmin: boolean;
 }) {
   const { t } = useI18n();
+  const storage = useStorageMode();
   const mode = serverStatus?.mode ?? 'idle';
   const cpuAssigned = serverStatus?.cpu_assigned ?? 0;
   const cpuTotal = serverStatus?.cpu_total ?? 0;
@@ -38,6 +42,9 @@ export function ServerStatusPill({
     );
   }
 
+  const storageLabel = storage.isCloud
+    ? t('main_shell_storage_cloud', { provider: storage.providerShortName })
+    : t('main_shell_storage_local');
   const adminLabel =
     mode === 'compiling'
       ? t('main_shell_server_compiling', { concurrency })
@@ -65,6 +72,16 @@ export function ServerStatusPill({
         </span>
         <span className="od-nowrap">{`${queueCount} ${t('common_in_queue')}`}</span>
       </div>
+      <Link
+        to={MainRoute.settingsTabPath('storage')}
+        className="server-pill__storage"
+        aria-label={t('main_shell_storage_aria', { mode: storageLabel })}
+        data-testid={RecompilerrTestTags.MAIN_SHELL_STORAGE_LINK}
+      >
+        <AppIcon name={storage.isCloud ? 'cloud' : 'hardDrive'} size="14px" />
+        <span className="od-truncate od-fill">{storageLabel}</span>
+        <AppIcon name="chevronRight" size="13px" />
+      </Link>
     </div>
   );
 }

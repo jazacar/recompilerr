@@ -61,7 +61,7 @@ recompilerr-web/
 │   │   └── app.css                   # Screen layouts (auth, shell, library, detail, settings)
 │   ├── ui/
 │   │   ├── theme/                    # Theme system in 5 files (Palette, Colors, Dimens, ThemeTokens, Theme + hook)
-│   │   ├── app/                      # Global session state (SessionProvider, SessionState, useSession)
+│   │   ├── app/                      # Global session state (SessionProvider, SessionState, useSession, useStorageMode)
 │   │   ├── components/               # Reusable UI components (AppButton, AppDialog, AppIcon, CoverVisual, StatusBadge, OsBadge, ProgressBar, ConfirmDialog, Toast...)
 │   │   ├── auth/
 │   │   │   ├── route/AuthRoute.ts    # /setup and /login routes
@@ -72,7 +72,7 @@ recompilerr-web/
 │   │       ├── shell/                # AppShell + Sidebar + MobileTopbar + MobileBottomNav + ServerStatusPill + UploadRomModal + UploadFloatingWidget
 │   │       ├── library/              # LibraryScreen + LibraryState + useLibraryViewModel + components/
 │   │       ├── gameDetail/           # GameDetailScreen + GameDetailState + useGameDetailViewModel + components/
-│   │       └── settings/             # SettingsScreen + SettingsState + useSettingsViewModel + components/ (Account, Ai, OpenCodeUsageCard, Performance, BlackoutScheduleEditor, Consoles, Users, NewUserModal)
+│   │       └── settings/             # SettingsScreen + SettingsState + useSettingsViewModel + components/ (Account, Ai, OpenCodeUsageCard, Storage and its mode, activation, local and cloud cards, Performance, BlackoutScheduleEditor, Consoles, Users, NewUserModal)
 │   └── util/
 │       ├── AppLogger.ts              # Structured logger with levels and a TAG per module
 │       ├── ConsoleVisualMap.ts       # Visual metadata per console (extensible to N64, Xbox 360...)
@@ -97,7 +97,7 @@ recompilerr-web/
 - **Responsive:** always test desktop (`1440px`), tablet and mobile (`360px`); avoid horizontal overflow and use the `od-stack` / `od-row` / `od-cluster` classes with `flexWrap` where appropriate.
 
 ### 4.2 RBAC in the Interface (`ADMIN` vs `USER`)
-- **`ADMIN`:** full access to upload ROMs (`+`), search for projects, recompile, edit/delete games, search for cover art online, view the OpenCode strategy and the technical log console, and all 6 Settings tabs (`account`, `ai`, `cloud`, `perf`, `consoles`, `users`).
+- **`ADMIN`:** full access to upload ROMs (`+`), search for projects, recompile, edit/delete games, search for cover art online, view the OpenCode strategy and the technical log console, and all 6 Settings tabs (`account`, `ai`, `storage`, `perf`, `consoles`, `users`).
 - **`USER`:** access to the library, a simplified game page (no strategy or technical logs), portable build downloads, and only the `account` tab in Settings (theme, language, password change and sign-out).
 
 ### 4.3 Internationalization (`src/i18n/`)
@@ -111,6 +111,7 @@ recompilerr-web/
 
 ### 4.5 Real Time (SSE) and Large Uploads
 - `SessionProvider` keeps the `/api/v1/events` (SSE) subscription and forwards `game_updated`, `game_deleted` and `server_status` to the active screens.
+- The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.
 

@@ -1,1 +1,1 @@
-export type SettingsTabId = 'account' | 'ai' | 'cloud' | 'perf' | 'consoles' | 'users';
+export type SettingsTabId = 'account' | 'ai' | 'storage' | 'perf' | 'consoles' | 'users';

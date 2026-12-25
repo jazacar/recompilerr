@@ -12,7 +12,7 @@ import { GameCardActionButton } from './GameCardActionButton';
 export function GameCardGrid({
   game,
   isAdmin,
-  cloudConnected = false,
+  canExportCloud = false,
   isExportingCloud = false,
   onOpen,
   onDownload,
@@ -23,7 +23,7 @@ export function GameCardGrid({
 }: {
   game: Game;
   isAdmin: boolean;
-  cloudConnected?: boolean;
+  canExportCloud?: boolean;
   isExportingCloud?: boolean;
   onOpen: (gameId: string) => void;
   onDownload: (game: Game) => void;
@@ -104,7 +104,7 @@ export function GameCardGrid({
           <GameCardActionButton
             game={game}
             isAdmin={isAdmin}
-            cloudConnected={cloudConnected}
+            canExportCloud={canExportCloud}
             isExportingCloud={isExportingCloud}
             onOpen={onOpen}
             onDownload={onDownload}

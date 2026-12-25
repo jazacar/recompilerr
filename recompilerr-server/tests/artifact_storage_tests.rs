@@ -338,6 +338,10 @@ async fn test_cloud_rebuilds_keep_every_recorded_file() {
     };
     cloud.refresh_masked_secrets();
     let h = Harness::new("last2", cloud, u32::MAX).await;
+    h.drive.seed_file("rom", "rom.zip", "", b"rom".to_vec());
+    let mut game = sample_game();
+    game.rom_path = Some("cloud://google_drive/rom".to_string());
+    h.games.upsert(&game).await.unwrap();
 
     for n in 1..=4usize {
         assert_eq!(h.build().await, GameStatus::Ready);
@@ -349,7 +353,7 @@ async fn test_cloud_rebuilds_keep_every_recorded_file() {
             std::fs::write(&copy, h.drive.get_bytes(&file_id).unwrap()).unwrap();
             assert_eq!(sha256_file(&copy).unwrap(), build.sha256);
         }
-        assert_eq!(h.drive.files.lock().unwrap().len(), history.len());
+        assert_eq!(h.drive.uploaded_count(), history.len());
         assert!(h.files_on_disk().is_empty());
     }
 }

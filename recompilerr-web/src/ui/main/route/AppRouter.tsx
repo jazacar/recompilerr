@@ -10,6 +10,7 @@ import { GameDetailScreen } from '../gameDetail/GameDetailScreen';
 import { LibraryScreen } from '../library/LibraryScreen';
 import { SettingsScreen } from '../settings/SettingsScreen';
 import { AppShell } from '../shell/AppShell';
+import { CloudSettingsRedirect } from './CloudSettingsRedirect';
 import { MainRoute } from './MainRoute';
 
 const TAG = 'AppRouter';
@@ -64,6 +65,7 @@ export function AppRouter() {
         <Route path={MainRoute.Library} element={<LibraryScreen />} />
         <Route path={MainRoute.GameDetail} element={<GameDetailScreen />} />
         <Route path={MainRoute.Settings} element={<SettingsScreen />} />
+        <Route path={MainRoute.LegacyCloudSettings} element={<CloudSettingsRedirect />} />
         <Route path={MainRoute.SettingsTab} element={<SettingsScreen />} />
       </Route>
       <Route path="*" element={<Navigate to={MainRoute.Library} replace />} />

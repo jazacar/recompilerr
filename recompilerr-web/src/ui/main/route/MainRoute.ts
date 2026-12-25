@@ -4,6 +4,7 @@ export const MainRoute = {
   Library: '/library',
   GameDetail: '/games/:id',
   Settings: '/settings',
+  LegacyCloudSettings: '/settings/cloud',
   SettingsTab: '/settings/:tab',
   gameDetailPath(id: string): string {
     return `/games/${encodeURIComponent(id)}`;

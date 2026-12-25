@@ -478,6 +478,10 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     assert!(openapi["paths"]["/api/v1/uploads"].is_object());
     assert!(openapi["paths"]["/api/v1/cloud/providers"].is_object());
     assert!(openapi["paths"]["/api/v1/events"].is_object());
+    let status_fields = &openapi["components"]["schemas"]["ServerStatus"]["properties"];
+    for field in ["storage_backend", "active_cloud_provider", "cloud_connected"] {
+        assert!(status_fields[field].is_object(), "{field}");
+    }
 }
 
 #[tokio::test]

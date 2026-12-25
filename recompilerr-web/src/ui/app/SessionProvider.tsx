@@ -158,13 +158,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!state.currentUser) return undefined;
     AppLogger.debug(TAG, 'useEffect - subscribing to SSE server events');
+    let knownStorage: string | null = null;
     return gameRepository.subscribeEvents((event) => {
       if (event.type === 'server_status') {
+        const { storage_backend, active_cloud_provider, cloud_connected } = event.payload;
         setState((prev) => ({ ...prev, serverStatus: event.payload }));
+        const storage = `${storage_backend}:${active_cloud_provider}:${cloud_connected}`;
+        if (knownStorage !== null && knownStorage !== storage) {
+          settingsRepository
+            .getCloudStatus()
+            .then((cloudStatus) => setState((prev) => ({ ...prev, cloudStatus })))
+            .catch((err) => AppLogger.warn(TAG, `getCloudStatus - failed: ${String(err)}`));
+        }
+        knownStorage = storage;
       }
       eventListenersRef.current.forEach((listener) => listener(event));
     });
-  }, [state.currentUser, gameRepository]);
+  }, [state.currentUser, gameRepository, settingsRepository]);
 
   const subscribeEvents = useCallback((listener: (event: ServerEvent) => void) => {
     eventListenersRef.current.add(listener);

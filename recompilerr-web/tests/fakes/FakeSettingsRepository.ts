@@ -8,6 +8,7 @@ import type { CloudTestResponse } from '../../src/data/model/CloudTestResponse';
 import type { OpenCodeModelsResponse } from '../../src/data/model/OpenCodeModelsResponse';
 import type { OpenCodeUsageResponse } from '../../src/data/model/OpenCodeUsageResponse';
 import type { ServerStatus } from '../../src/data/model/ServerStatus';
+import type { StorageBackendMode } from '../../src/data/model/StorageBackendMode';
 import type { TestOpenCodeResult } from '../../src/data/model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../../src/data/model/UpdateSettingsRequest';
 import type { SettingsRepository } from '../../src/data/repo/SettingsRepository';
@@ -16,11 +17,15 @@ export class FakeSettingsRepository implements SettingsRepository {
   serverStatus: ServerStatus;
   settings: AppSettings & { cloud: CloudConfig };
   cloudFiles: CloudFileEntry[];
+  /** Message of the server when it rejects a change of storage mode. */
+  switchError: string | null = null;
+  exchangeCalls: { code: string; redirect_uri?: string }[] = [];
 
   constructor(options?: {
     serverStatus?: ServerStatus;
     settings?: AppSettings;
     cloudConnected?: boolean;
+    storageBackend?: StorageBackendMode;
     cloudFiles?: CloudFileEntry[];
   }) {
     this.serverStatus = options?.serverStatus ?? {
@@ -48,7 +53,7 @@ export class FakeSettingsRepository implements SettingsRepository {
     };
     const connected = options?.cloudConnected ?? false;
     const defaultCloud: CloudConfig = {
-      storage_backend: 'local',
+      storage_backend: options?.storageBackend ?? 'local',
       active_provider: 'google_drive',
       connected,
       account_email: connected ? 'gamer@gmail.com' : null,
@@ -120,7 +125,14 @@ export class FakeSettingsRepository implements SettingsRepository {
   }
 
   async getServerStatus(): Promise<ServerStatus> {
-    return { ...this.serverStatus, storage: { ...this.serverStatus.storage } };
+    const { storage_backend, active_provider, connected } = this.settings.cloud;
+    return {
+      ...this.serverStatus,
+      storage: { ...this.serverStatus.storage },
+      storage_backend,
+      active_cloud_provider: storage_backend === 'cloud' ? active_provider : null,
+      cloud_connected: connected,
+    };
   }
 
   async getSettings(): Promise<AppSettings> {
@@ -135,6 +147,7 @@ export class FakeSettingsRepository implements SettingsRepository {
   async updateSettings(req: UpdateSettingsRequest): Promise<AppSettings> {
     const nextCloud = { ...this.settings.cloud };
     if (req.cloud_storage_backend !== undefined) {
+      if (this.switchError) throw new Error(this.switchError);
       nextCloud.storage_backend = req.cloud_storage_backend;
     }
     if (req.cloud_active_provider !== undefined) {
@@ -314,11 +327,12 @@ export class FakeSettingsRepository implements SettingsRepository {
     };
   }
 
-  async exchangeCloudOAuth(_params: {
+  async exchangeCloudOAuth(params: {
     provider_id?: CloudProviderId;
     code: string;
     redirect_uri?: string;
   }): Promise<AppSettings> {
+    this.exchangeCalls.push({ code: params.code, redirect_uri: params.redirect_uri });
     this.settings.cloud.connected = true;
     this.settings.cloud.refresh_token_set = true;
     this.settings.cloud.account_email = 'gamer@gmail.com';

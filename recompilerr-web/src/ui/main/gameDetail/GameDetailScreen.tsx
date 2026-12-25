@@ -4,6 +4,7 @@ import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
+import { useStorageMode } from '../../app/useStorageMode';
 import { AppButton } from '../../components/AppButton';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { EmptyState } from '../../components/EmptyState';
@@ -23,6 +24,7 @@ export function GameDetailScreen() {
 
   const navigate = useNavigate();
   const { state: sessionState, isAdmin } = useSession();
+  const { isCloud } = useStorageMode();
   const { t } = useI18n();
 
   const handleBackToLibrary = useCallback(() => {
@@ -55,14 +57,13 @@ export function GameDetailScreen() {
   }
 
   const game = vm.state.game;
-  const cloudConnected = Boolean(sessionState.cloudStatus?.connected);
 
   return (
     <div data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN}>
       <GameDetailHero
         game={game}
         isAdmin={isAdmin}
-        cloudConnected={cloudConnected}
+        canExportCloud={isCloud}
         isExportingCloud={vm.state.isExportingCloud}
         isRequestingBuild={vm.state.isRequestingBuild}
         enabledOs={sessionState.serverStatus?.target_os}
@@ -101,7 +102,7 @@ export function GameDetailScreen() {
 
         <BuildHistoryCard
           builds={game.builds ?? []}
-          cloudConnected={cloudConnected}
+          canExportCloud={isCloud}
           exportingArtifactId={vm.state.exportingArtifactId}
           onDownloadArtifact={(artifactId) => vm.downloadBuild(artifactId)}
           onExportArtifactToCloud={(artifactId) => void vm.exportToCloud(artifactId)}

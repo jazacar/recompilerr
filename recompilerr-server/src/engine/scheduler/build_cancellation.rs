@@ -41,7 +41,12 @@ impl RecompScheduler {
         let sched = Arc::clone(self);
         let id = game_id.to_string();
         // In its own task, so that it reaches its end even if the client goes away
-        let cancelling = tokio::spawn(async move { sched.cancel_all(&id).await });
+        let cancelling = tokio::spawn(async move {
+            let _work = sched.storage_gate.enter().await.start_work();
+            let game = sched.active_games.require(&id).await;
+            game.map_err(|e| e.to_string())?;
+            sched.cancel_all(&id).await
+        });
         let has_cancelled = tokio::time::timeout(CANCEL_WAIT, cancelling)
             .await
             .map_err(|_| {

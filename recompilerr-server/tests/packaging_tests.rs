@@ -104,6 +104,11 @@ impl Lab {
         let games = Arc::new(FakeGameRepository::new());
         let artifacts = Arc::new(FakeArtifactRepository::new());
         let drive = Arc::new(FakeCloudStorageProvider::new());
+        let mut game = sample_game(GAME_ID);
+        if cloud.storage_backend == StorageBackendMode::Cloud {
+            drive.seed_file("rom", "rom.zip", "", b"rom".to_vec());
+            game.rom_path = Some("cloud://google_drive/rom".to_string());
+        }
         let state = AppState::from_parts_with_cloud(
             Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
             Arc::new(FakeUserRepository::new()),
@@ -117,7 +122,7 @@ impl Lab {
             Arc::new(FakeAiProvider::found()),
             Arc::new(RandomFileRunner { size_mib }),
         );
-        games.upsert(&sample_game(GAME_ID)).await.unwrap();
+        games.upsert(&game).await.unwrap();
         Self { tmp, state, games, artifacts, drive }
     }
 
@@ -224,7 +229,7 @@ async fn assert_cancelling_while_packaging_leaves_no_files(cloud: CloudConfig) {
     let uploads = std::fs::read_dir(lab.state.config.uploads_dir()).unwrap();
     assert_eq!(uploads.count(), 0);
     assert!(lab.recorded_files().await.is_empty());
-    assert!(lab.drive.files.lock().unwrap().is_empty());
+    assert_eq!(lab.drive.uploaded_count(), 0);
     assert_eq!(lab.status().await, GameStatus::Uncompiled);
 }
 

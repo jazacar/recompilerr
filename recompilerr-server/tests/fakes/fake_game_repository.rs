@@ -125,16 +125,6 @@ impl GameRepository for FakeGameRepository {
         Ok(self.games.lock().unwrap().get(id).cloned())
     }
 
-    async fn count_by_console(&self, console: ConsoleId) -> Result<usize, RepoError> {
-        Ok(self
-            .games
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|g| g.console_id == console)
-            .count())
-    }
-
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
         self.games
             .lock()

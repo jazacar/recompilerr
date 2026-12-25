@@ -3,6 +3,7 @@ import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
+import { useStorageMode } from '../../app/useStorageMode';
 import { useUpload } from '../../app/useUpload';
 import { AppButton } from '../../components/AppButton';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -20,12 +21,12 @@ const TAG = 'LibraryScreen';
 
 export function LibraryScreen() {
   AppLogger.trace(TAG, 'LibraryScreen - rendering library');
-  const { state: sessionState, isAdmin } = useSession();
+  const { isAdmin } = useSession();
+  const { isCloud } = useStorageMode();
   const { openModal } = useUpload();
   const { t } = useI18n();
   const navigate = useNavigate();
   const vm = useLibraryViewModel();
-  const cloudConnected = Boolean(sessionState.cloudStatus?.connected);
 
   const selectedConsoleName =
     vm.state.consoles.find((c) => c.id === vm.state.selectedConsole)?.name ||
@@ -111,7 +112,7 @@ export function LibraryScreen() {
               key={game.id}
               game={game}
               isAdmin={isAdmin}
-              cloudConnected={cloudConnected}
+              canExportCloud={isCloud}
               isExportingCloud={vm.state.exportingCloudGameId === game.id}
               onOpen={handleOpenGame}
               onDownload={vm.downloadGame}
@@ -130,7 +131,7 @@ export function LibraryScreen() {
               game={game}
               consoleName={selectedConsoleName}
               isAdmin={isAdmin}
-              cloudConnected={cloudConnected}
+              canExportCloud={isCloud}
               isExportingCloud={vm.state.exportingCloudGameId === game.id}
               onOpen={handleOpenGame}
               onDownload={vm.downloadGame}
