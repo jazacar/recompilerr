@@ -5,10 +5,12 @@ use reqwest::Client;
 use tokio::sync::broadcast;
 
 use crate::config::ServerConfig;
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::repo_error::RepoError;
 use crate::engine::cover::cover_store::{has_cover_file, save_cover, CoverSave};
 use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::storage_gate::StorageGate;
@@ -90,12 +92,11 @@ impl CoverFetcher {
         &self,
         game_id: &str,
         overwrite_existing: bool,
-    ) -> Result<Option<Game>, String> {
+    ) -> Result<Option<Game>, CodedError> {
         let game = self
             .active_games
             .require(game_id)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
         if !overwrite_existing && has_cover_file(&game) {
             return Ok(Some(game));
@@ -117,12 +118,11 @@ impl CoverFetcher {
         game_id: &str,
         (bytes, ext, source): (Vec<u8>, &'static str, &'static str),
         overwrite_existing: bool,
-    ) -> Result<Game, String> {
+    ) -> Result<Game, CodedError> {
         let _entry = self.storage_gate.enter().await;
         self.active_games
             .require(game_id)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
         let result = save_cover(
             self.game_repo.as_ref(),
             &self.config.covers_dir(),
@@ -135,7 +135,9 @@ impl CoverFetcher {
         let game = match result {
             CoverSave::Saved(game) => game,
             CoverSave::Kept(game) => return Ok(game),
-            CoverSave::NoGame => return Err(format!("game '{}' not found", game_id)),
+            CoverSave::NoGame => {
+                return Err(RepoError::GameNotFound(format!("game '{}' not found", game_id)).into());
+            }
         };
 
         let _ = self

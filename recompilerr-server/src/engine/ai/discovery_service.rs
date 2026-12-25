@@ -7,12 +7,14 @@ use chrono::Utc;
 use tokio::sync::{broadcast, Mutex, MutexGuard};
 
 use crate::config::ServerConfig;
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::{AiProvider, DiscoveryResult};
 use crate::util::app_logger;
@@ -107,7 +109,7 @@ impl DiscoveryService {
         &self,
         game_id: &str,
         follow_up: DiscoveryFollowUp,
-    ) -> Result<(Game, Option<DiscoveryRun>), String> {
+    ) -> Result<(Game, Option<DiscoveryRun>), CodedError> {
         let mut owners = self.owners.lock().await;
         let mut previous = None;
         let saved = self
@@ -134,9 +136,8 @@ impl DiscoveryService {
                 ));
                 true
             })
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("game {} not found", game_id))?;
+            .await?
+            .ok_or_else(|| RepoError::GameNotFound(format!("game {} not found", game_id)))?;
         let Some(previous) = previous else {
             return Ok((saved, None));
         };

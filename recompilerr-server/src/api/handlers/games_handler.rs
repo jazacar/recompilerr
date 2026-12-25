@@ -10,6 +10,7 @@ use utoipa::{IntoParams, ToSchema};
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os::TargetOs;
@@ -19,6 +20,8 @@ use crate::engine::cloud::cloud_path::parse_cloud_uri;
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
 use crate::util::app_logger;
+
+const MAX_COVER_MIB: usize = 15;
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct ListGamesQuery {
@@ -123,7 +126,7 @@ pub async fn update_game(
 ) -> Result<Json<Game>, ApiError> {
     let title = req.title.as_deref().map(str::trim);
     if title == Some("") {
-        return Err(ApiError::BadRequest("title cannot be empty".to_string()));
+        return Err(ApiError::new(ErrorCode::GameTitleEmpty, "title cannot be empty"));
     }
     let clear_cover = req.clear_cover == Some(true);
     let entry = state.storage_gate.enter().await;
@@ -145,7 +148,7 @@ pub async fn update_game(
             true
         })
         .await?
-        .ok_or_else(|| ApiError::NotFound(format!("game '{}' not found", id)))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::GameNotFound, format!("game '{}' not found", id)))?;
     remove_cover_file(removed_cover.as_deref());
     let _ = state
         .sse_tx
@@ -176,7 +179,7 @@ pub async fn upload_cover(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|e| ApiError::BadRequest(format!("invalid multipart form: {}", e)))?
+        .map_err(|e| ApiError::from_multipart("invalid multipart form", e))?
     {
         let fname = field
             .file_name()
@@ -186,7 +189,7 @@ pub async fn upload_cover(
         let data = field
             .bytes()
             .await
-            .map_err(|e| ApiError::BadRequest(format!("failed reading image bytes: {}", e)))?;
+            .map_err(|e| ApiError::from_multipart("failed reading image bytes", e))?;
         if !data.is_empty() {
             image_payload = Some((fname, content_type, data.to_vec()));
             break;
@@ -194,16 +197,23 @@ pub async fn upload_cover(
     }
 
     let (fname, content_type, data) =
-        image_payload.ok_or_else(|| ApiError::BadRequest("no cover image file provided".to_string()))?;
+        image_payload.ok_or_else(|| ApiError::new(ErrorCode::CoverMissing, "no cover image file provided"))?;
 
-    if data.len() > 15 * 1024 * 1024 {
-        return Err(ApiError::PayloadTooLarge(
-            "cover image exceeds 15 MiB limit".to_string(),
-        ));
+    if data.len() > MAX_COVER_MIB * 1024 * 1024 {
+        return Err(ApiError::new(
+            ErrorCode::CoverTooLarge,
+            format!("cover image exceeds {} MiB limit", MAX_COVER_MIB),
+        )
+        .with("max_mib", MAX_COVER_MIB));
     }
 
     let ext = detect_image_extension(&fname, content_type.as_deref(), &data)
-        .ok_or_else(|| ApiError::BadRequest("unsupported image format (use jpg, png, or webp)".to_string()))?;
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::CoverFormatUnsupported,
+                "unsupported image format (use jpg, png, or webp)",
+            )
+        })?;
 
     // Only now, so that a slow client does not delay a change of storage mode
     let _entry = state.storage_gate.enter().await;
@@ -216,12 +226,11 @@ pub async fn upload_cover(
         &data,
         true,
     )
-    .await
-    .map_err(ApiError::from_engine_error)?;
+    .await?;
     let updated = match result {
         CoverSave::Saved(game) | CoverSave::Kept(game) => game,
         CoverSave::NoGame => {
-            return Err(ApiError::NotFound(format!("game '{}' not found", id)));
+            return Err(ApiError::new(ErrorCode::GameNotFound, format!("game '{}' not found", id)));
         }
     };
     let _ = state
@@ -248,10 +257,11 @@ pub async fn fetch_online_cover(
     let _work = state.storage_gate.enter().await.start_work();
     match state.cover_fetcher.fetch_and_save_cover(&id, true).await {
         Ok(Some(updated)) => Ok(Json(updated)),
-        Ok(None) => Err(ApiError::NotFound(
-            "No online cover art was found for this title.".to_string(),
+        Ok(None) => Err(ApiError::new(
+            ErrorCode::CoverNotFoundOnline,
+            "No online cover art was found for this title.",
         )),
-        Err(err) => Err(ApiError::from_engine_error(err)),
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -275,11 +285,11 @@ pub async fn get_cover(
         .cover_path
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| ApiError::NotFound("game has no cover image".to_string()))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::CoverNotFound, "game has no cover image"))?;
 
     let bytes = tokio::fs::read(cover_path)
         .await
-        .map_err(|_| ApiError::NotFound("cover image file missing".to_string()))?;
+        .map_err(|_| ApiError::new(ErrorCode::CoverNotFound, "cover image file missing"))?;
 
     let mime = match std::path::Path::new(cover_path)
         .extension()
@@ -376,8 +386,7 @@ pub async fn search_game_projects(
     let updated = state
         .scheduler
         .trigger_discovery(id, false)
-        .await
-        .map_err(ApiError::from_engine_error)?;
+        .await?;
     Ok(Json(updated))
 }
 
@@ -404,7 +413,7 @@ pub async fn recompile_game(
         RecompileRequest::default()
     } else {
         serde_json::from_slice(&body)
-            .map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {}", e)))?
+            .map_err(|e| ApiError::invalid_request(format!("invalid JSON body: {}", e)))?
     };
 
     let force = req.force.unwrap_or(false);
@@ -412,8 +421,7 @@ pub async fn recompile_game(
     let updated = match targets {
         Some(targets) => state.scheduler.enqueue_targets(id, force, targets).await,
         None => state.scheduler.enqueue_recompile(id, force).await,
-    }
-    .map_err(ApiError::from_engine_error)?;
+    }?;
 
     Ok(Json(updated))
 }
@@ -433,23 +441,26 @@ async fn requested_targets(
 
     if let Some(requested) = &req.targets {
         if requested.is_empty() {
-            return Err(ApiError::BadRequest(
-                "targets must name at least one platform".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::TargetsEmpty,
+                "targets must name at least one platform",
             ));
         }
         if let Some(disabled) = requested.iter().find(|os| !enabled.get_os(**os)) {
-            return Err(ApiError::BadRequest(format!(
-                "{} is not enabled in Settings",
-                disabled.display_name()
-            )));
+            return Err(ApiError::new(
+                ErrorCode::TargetNotEnabled,
+                format!("{} is not enabled in Settings", disabled.display_name()),
+            )
+            .with("target", disabled.display_name()));
         }
         targets.retain(|os| requested.contains(os));
     } else {
         let game = state.active_games.require(game_id).await?;
         targets.retain(|os| !game.os_ready.get_os(*os));
         if targets.is_empty() {
-            return Err(ApiError::Conflict(
-                "every enabled platform is already built".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::TargetsAlreadyBuilt,
+                "every enabled platform is already built",
             ));
         }
     }
@@ -476,10 +487,9 @@ pub async fn cancel_game_build(
     let cancelled = state
         .scheduler
         .cancel_build(&id)
-        .await
-        .map_err(ApiError::from_engine_error)?
+        .await?
         .ok_or_else(|| {
-            ApiError::Conflict("the game has no queued or running build".to_string())
+            ApiError::new(ErrorCode::NoActiveBuild, "the game has no queued or running build")
         })?;
     Ok(Json(cancelled))
 }

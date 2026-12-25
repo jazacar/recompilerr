@@ -10,6 +10,7 @@ import type { SettingsDraft } from './SettingsDraft';
 
 export interface SettingsState {
   isLoading: boolean;
+  loadError: string | null;
   settings: AppSettings | null;
   draft: SettingsDraft;
   serverStatus: ServerStatus | null;

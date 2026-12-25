@@ -51,9 +51,9 @@ recompilerr-web/
 │   ├── di/                           # Single DI container (appContainer, AppContainerContext, AppContainerType, useAppContainer)
 │   ├── data/
 │   │   ├── model/                    # 1 interface/type per file (snake_case, 1:1 with the backend)
-│   │   ├── remote/                   # ApiClient (HTTP + uploads/downloads), RequestActivity (requests in flight), EventStreamClient (SSE), TokenStore, ApiError
+│   │   ├── remote/                   # ApiClient (HTTP + uploads/downloads), RequestActivity (requests in flight), EventStreamClient (SSE), TokenStore, and the errors: ApiError, HttpError (answer of a proxy), NetworkError (no answer)
 │   │   └── repo/                     # Auth, Game, Settings and User Repository (Interface + Impl)
-│   ├── i18n/                         # en.json, es.json, I18nContext, useI18n (keys prefixed by route)
+│   ├── i18n/                         # en.json, es.json, I18nContext, useI18n (keys prefixed by route), describeError + useErrorMessage
 │   ├── styles/
 │   │   ├── tokens.css                # Semantic CSS tokens (colors, surfaces, states, radii, typography, dark/light)
 │   │   ├── od-layout.css             # Layout primitives (od-stack, od-row, od-cluster, od-field, od-fill)
@@ -83,7 +83,8 @@ recompilerr-web/
 └── tests/
     ├── setup.ts                      # Vitest + Testing Library + jsdom setup
     ├── fakes/                        # FakeAuth/Game/Settings/UserRepository, Slow* variants answered by the test (Deferred) + renderWithProviders
-    ├── data/                         # ApiClient tests
+    ├── data/                         # ApiClient tests (requests in flight, errors)
+    ├── i18n/                         # Translations of the API errors
     └── ui/                           # UI flow tests per screen (Auth, Library, GameDetail, Settings, loading states, ThemeAndI18n)
 ```
 
@@ -104,6 +105,8 @@ recompilerr-web/
 ### 4.3 Internationalization (`src/i18n/`)
 - **No hardcoded visible text** in `.tsx` components: all text must be added to `src/i18n/en.json` and `src/i18n/es.json` at the same time. English is the default and fallback language.
 - **Mandatory route prefix:** `common_*`, `auth_setup_*`, `auth_login_*`, `main_shell_*`, `main_library_*`, `main_game_detail_*`, `main_settings_*`.
+
+- **Errors:** never show `err.message`. Get the text from `useErrorMessage()`, which translates the `code` of an API error with the key `common_error_<code>` and its `params`, and explains network failures and answers of a proxy. Codes without a translation keep the English text of the server. To translate a new one, add it to `src/data/model/ApiErrorCode.ts` and to both JSON files; `tests/i18n/describeError.test.ts` checks the keys and placeholders. The category of an error is its HTTP `status`, not its `code`.
 
 ### 4.4 Modern Web Standards
 - Prefer accessible native elements: `<dialog>` (`AppDialog`), `<progress>` with separate `::-webkit-progress-value` / `::-moz-progress-bar` styles (never group both pseudo-elements in the same CSS rule), `<select>` with `<optgroup>`, and ARIA attributes (`aria-label`, `aria-describedby`, `role="status"`).

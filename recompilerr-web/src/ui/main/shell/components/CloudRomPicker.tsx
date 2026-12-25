@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { CloudFileEntry } from '../../../../data/model/CloudFileEntry';
 import { useAppContainer } from '../../../../di/useAppContainer';
+import { useErrorMessage } from '../../../../i18n/useErrorMessage';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
@@ -23,6 +24,7 @@ export function CloudRomPicker({
 }) {
   const { settingsRepository } = useAppContainer();
   const { t } = useI18n();
+  const describeError = useErrorMessage();
   const startRequest = useRequestOrder();
 
   const [breadcrumbs, setBreadcrumbs] = useState<FolderCrumb[]>([
@@ -50,11 +52,11 @@ export function CloudRomPicker({
       setIsLoading(false);
     } catch (err) {
       if (!isCurrent()) return;
-      setErrorMessage(err instanceof Error ? err.message : t('common_unknown_error'));
+      setErrorMessage(describeError(err));
       setEntries([]);
       setIsLoading(false);
     }
-  }, [appliedQuery, currentFolder?.id, settingsRepository, startRequest, t]);
+  }, [appliedQuery, currentFolder?.id, describeError, settingsRepository, startRequest]);
 
   useEffect(() => {
     void loadFiles();

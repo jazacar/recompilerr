@@ -84,7 +84,7 @@ export function SettingsScreen() {
             <EmptyState
               icon="alertCircle"
               title={t('main_settings_error_load')}
-              description={t('common_unknown_error')}
+              description={vm.state.loadError ?? t('common_unknown_error')}
               testId={RecompilerrTestTags.MAIN_SETTINGS_LOAD_ERROR}
               action={
                 <AppButton variant="secondary" icon="refresh" onClick={() => void vm.reload()}>

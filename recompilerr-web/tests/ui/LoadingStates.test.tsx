@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuthStatus } from '../../src/data/model/AuthStatus';
 import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
 import type { Game } from '../../src/data/model/Game';
+import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { User } from '../../src/data/model/User';
+import { ApiError } from '../../src/data/remote/ApiError';
+import { NetworkError } from '../../src/data/remote/NetworkError';
 import { RequestActivity } from '../../src/data/remote/RequestActivity';
 import { RecompilerrTestTags as T } from '../../src/util/RecompilerrTestTags';
 import { Deferred } from '../fakes/Deferred';
@@ -43,6 +46,7 @@ function open(
   path: string,
   gameRepository: FakeGameRepository = new FakeGameRepository(),
   authRepository: FakeAuthRepository = new FakeAuthRepository({ initialUser: ADMIN }),
+  lang?: LanguageCode,
 ) {
   const requestActivity = new RequestActivity();
   const view = renderWithProviders({
@@ -54,6 +58,7 @@ function open(
       requestActivity,
     },
     initialEntries: [path],
+    lang,
   });
   return { requestActivity, view };
 }
@@ -191,6 +196,20 @@ describe('Pending game actions', () => {
     expect(button('b')).toBeDisabled();
   });
 
+  it.each([
+    ['/library', 'en', /could not connect to the server/i],
+    ['/library', 'es', /no se ha podido conectar con el servidor/i],
+    ['/games/a', 'en', /could not connect to the server/i],
+    ['/games/a', 'es', /no se ha podido conectar con el servidor/i],
+  ] as const)('says why %s could not be loaded in %s', async (path, lang, message) => {
+    const games = new FakeGameRepository({ games: [game('a')] });
+    const offline = () => Promise.reject(new NetworkError('offline'));
+    games.listGames = offline;
+    games.getGame = offline;
+    open(path, games, undefined, lang);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
   it('lets the action be tried again after an error', async () => {
     const games = new FakeGameRepository({ games: [game('a')] });
     const answer = new Deferred<Game>();
@@ -200,7 +219,7 @@ describe('Pending game actions', () => {
 
     fireEvent.click(a);
     expect(a).toBeDisabled();
-    await act(async () => answer.reject(new Error('Server is busy')));
+    await act(async () => answer.reject(new ApiError(503, 'Server is busy')));
     expect(await screen.findByText('Server is busy')).toBeInTheDocument();
     expect(a).toBeEnabled();
   });

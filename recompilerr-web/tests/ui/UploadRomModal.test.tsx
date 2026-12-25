@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { User } from '../../src/data/model/User';
+import { ApiError } from '../../src/data/remote/ApiError';
+import { NetworkError } from '../../src/data/remote/NetworkError';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
 import { FakeGameRepository } from '../fakes/FakeGameRepository';
@@ -142,5 +144,24 @@ describe('UploadRomModal', () => {
 
     await waitFor(() => expect(gameRepository.importedCloudRequests).toHaveLength(1));
     expect(gameRepository.importedCloudRequests[0].game_name).toBe('My Title');
+  });
+
+  const RAW = 'English text of the server';
+  it.each([
+    ['en', new ApiError(400, RAW, 'cloud_zip_password_missing'), /the ZIP password \(AES-256\) is missing/i],
+    ['es', new ApiError(400, RAW, 'cloud_zip_password_missing'), /falta la contraseña ZIP/i],
+    ['es', new ApiError(400, RAW, 'code_of_a_newer_server'), RAW],
+    ['es', new NetworkError(new TypeError('Failed to fetch')), /no se ha podido conectar/i],
+  ] as const)('explains in %s why an import failed (%s)', async (lang, error, message) => {
+    const { user, gameRepository, dialog } = await openUploadDialog(lang);
+    gameRepository.importError = error;
+
+    await user.click(dialog.getByTestId(RecompilerrTestTags.MODAL_UPLOAD_SOURCE_CLOUD));
+    await user.click(
+      await dialog.findByTestId(`${RecompilerrTestTags.MODAL_UPLOAD_CLOUD_FILE_PREFIX}drive-file-1`),
+    );
+    await user.click(dialog.getByTestId(RecompilerrTestTags.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
+
+    expect(await dialog.findByRole('alert')).toHaveTextContent(message);
   });
 });

@@ -10,6 +10,8 @@ use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::build_activity::BuildActivity;
+use recompilerr_server::data::model::coded_error::CodedError;
+use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::job_log::{JobLog, MAX_GAME_LOGS};
@@ -307,7 +309,7 @@ struct WaitingRequest {
     state: AppState,
     games: Arc<FakeGameRepository>,
     gate: Arc<Semaphore>,
-    request: JoinHandle<Result<Game, String>>,
+    request: JoinHandle<Result<Game, CodedError>>,
 }
 
 impl WaitingRequest {
@@ -345,7 +347,7 @@ async fn a_game_deleted_while_it_is_queued_leaves_no_job() {
     gate.add_permits(1);
 
     let error = request.await.unwrap().unwrap_err();
-    assert!(error.contains("not found"), "{error}");
+    assert_eq!(error.code, ErrorCode::GameNotFound, "{error}");
     assert!(games.find_by_id(GAME_ID).await.unwrap().is_none());
     assert_eq!(state.scheduler.queue_len().await, 0);
     assert!(games.list_jobs().await.unwrap().is_empty());

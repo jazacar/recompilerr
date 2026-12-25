@@ -42,8 +42,8 @@ export function GameDetailScreen() {
     return (
       <EmptyState
         icon="alertCircle"
-        title={vm.state.errorMessage ?? t('main_game_detail_not_found')}
-        description={t('common_unknown_error')}
+        title={t('main_game_detail_error_load')}
+        description={vm.state.errorMessage ?? t('common_unknown_error')}
         action={
           <AppButton variant="secondary" icon="arrowLeft" onClick={handleBackToLibrary}>
             <span>{t('main_game_detail_back')}</span>

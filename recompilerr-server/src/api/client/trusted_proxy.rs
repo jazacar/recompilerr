@@ -1,5 +1,8 @@
 use std::net::IpAddr;
 
+/// Bits before the IPv4 address in an IPv4-mapped IPv6 address (`::ffff:10.0.0.1`)
+const MAPPED_PREFIX: u8 = 96;
+
 /// A proxy whose `X-Real-IP` header is believed
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustedProxy {
@@ -22,7 +25,16 @@ impl TrustedProxy {
         if let Some((address, prefix)) = item.split_once('/') {
             let address: IpAddr = address.parse().ok()?;
             let prefix: u8 = prefix.parse().ok()?;
-            return (prefix <= max_prefix(address)).then_some(Self::Network { address, prefix });
+            if prefix > max_prefix(address) {
+                return None;
+            }
+            // Client addresses are compared in their canonical form
+            return Some(match address.to_canonical() {
+                IpAddr::V4(v4) if address.is_ipv6() && prefix >= MAPPED_PREFIX => {
+                    Self::Network { address: v4.into(), prefix: prefix - MAPPED_PREFIX }
+                }
+                _ => Self::Network { address, prefix },
+            });
         }
         if let Ok(address) = item.parse::<IpAddr>() {
             let address = address.to_canonical();

@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
-import { ApiError } from '../../../data/remote/ApiError';
 import { useAppContainer } from '../../../di/useAppContainer';
+import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { usePendingActions } from '../../app/usePendingActions';
@@ -16,6 +16,7 @@ export function useSetupViewModel(onSuccess: () => void) {
   const { showToast } = useToast();
   const { run } = usePendingActions();
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
 
   const [state, setState] = useState<SetupState>({
     step: 1,
@@ -91,12 +92,11 @@ export function useSetupViewModel(onSuccess: () => void) {
         onSuccess();
       } catch (err) {
         AppLogger.error(TAG, 'submitSetup - failed', err);
-        const msg =
-          err instanceof ApiError && err.message ? err.message : t('auth_setup_error_failed');
+        const msg = errorMessage(err, 'auth_setup_error_failed');
         setState((prev) => ({ ...prev, isSubmitting: false, errorMessage: msg }));
       }
     },
-    [authRepository, completeAuth, onSuccess, showToast, state, t],
+    [authRepository, completeAuth, errorMessage, onSuccess, showToast, state, t],
   );
 
   return {

@@ -2,7 +2,11 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { AppSettings } from '../../src/data/model/AppSettings';
+import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { User } from '../../src/data/model/User';
+import { ApiError } from '../../src/data/remote/ApiError';
+import { HttpError } from '../../src/data/remote/HttpError';
+import { NetworkError } from '../../src/data/remote/NetworkError';
 import { RecompilerrTestTags as T } from '../../src/util/RecompilerrTestTags';
 import { Deferred } from '../fakes/Deferred';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
@@ -21,7 +25,7 @@ const user = (id: string, role: User['role']): User => ({
 });
 const ADMIN = user('admin', 'ADMIN');
 
-function open(path: string, cloud = false) {
+function open(path: string, cloud = false, lang?: LanguageCode) {
   const settings = new SlowSettingsRepository({
     cloudConnected: cloud,
     storageBackend: cloud ? 'cloud' : 'local',
@@ -35,6 +39,7 @@ function open(path: string, cloud = false) {
       userRepository: users,
     },
     initialEntries: [path],
+    lang,
   });
   return { settings, users, view, ui: userEvent.setup() };
 }
@@ -77,6 +82,18 @@ describe('Settings while OpenCode is slow', () => {
     expect(screen.getByTestId(T.MAIN_SETTINGS_AI_QUOTA_5H)).toHaveTextContent('52%');
   });
 
+  it.each([
+    ['en', /could not connect to the server/i],
+    ['es', /no se ha podido conectar con el servidor/i],
+  ] as const)('says why a refresh of a card failed in %s', async (lang, message) => {
+    const { settings, ui } = open('/settings/ai', false, lang);
+    await waitFor(() => expect(settings.usages).toHaveLength(1));
+    await act(async () => settings.usages[0].resolve(await settings.usage(52)));
+    await ui.click(screen.getByTestId(T.MAIN_SETTINGS_AI_USAGE_REFRESH_BTN));
+    await act(async () => settings.usages[1].reject(new NetworkError('offline')));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
   it('ignores the answers for the previous token, and keeps the text being typed', async () => {
     const { settings, ui } = open('/settings/ai');
     const input = await screen.findByTestId(T.MAIN_SETTINGS_AI_TOKEN_INPUT);
@@ -115,7 +132,7 @@ describe('Settings while OpenCode is slow', () => {
     await ui.type(input, 'synthetic-1');
     await ui.click(screen.getByTestId(T.MAIN_SETTINGS_AI_TOKEN_SAVE));
     await waitFor(() => expect(settings.updates).toHaveLength(1));
-    await act(async () => settings.updates[0].answer.reject(new Error('Not saved')));
+    await act(async () => settings.updates[0].answer.reject(new ApiError(400, 'Not saved')));
     expect(await screen.findByText('Not saved')).toBeInTheDocument();
     expect(input).toHaveValue('synthetic-1');
     expect(screen.getByTestId(T.MAIN_SETTINGS_AI_TOKEN_SAVE)).toBeEnabled();
@@ -166,8 +183,9 @@ describe('Settings load', () => {
     await ui.click(screen.getByTestId(T.MAIN_SHELL_NAV_USERS));
     const skeleton = await screen.findByTestId(T.MAIN_SETTINGS_SKELETON);
     expect(within(skeleton).getByRole('status')).toHaveTextContent('Loading settings');
-    await act(async () => answers[0].reject(new Error('Server is down')));
+    await act(async () => answers[0].reject(new HttpError(502)));
     const error = await screen.findByTestId(T.MAIN_SETTINGS_LOAD_ERROR);
+    expect(error).toHaveTextContent('The server is not responding');
     await ui.click(within(error).getByRole('button', { name: 'Retry' }));
     await act(async () => answers[1].resolve(saved));
     expect(await screen.findByTestId(T.MAIN_SETTINGS_USERS_LIST)).toBeInTheDocument();
@@ -181,7 +199,7 @@ describe('Pending changes in Settings', () => {
     fireEvent.change(select, { target: { value: 'last3' } });
     expect(select).toHaveValue('last3');
     await waitFor(() => expect(settings.updates).toHaveLength(1));
-    await act(async () => settings.updates[0].answer.reject(new Error('Not saved')));
+    await act(async () => settings.updates[0].answer.reject(new ApiError(400, 'Not saved')));
     await waitFor(() => expect(select).toHaveValue('last2'));
     expect(await screen.findByText('Not saved')).toBeInTheDocument();
   });
@@ -289,5 +307,18 @@ describe('Cloud file picker', () => {
     expect(row(folder.id)).not.toBeInTheDocument();
     expect(screen.queryByTestId(T.MODAL_UPLOAD_CLOUD_SKELETON)).not.toBeInTheDocument();
     expect(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_SEARCH_BTN)).toBeEnabled();
+  });
+
+  it.each([
+    ['en', /cloud provider is not connected/i],
+    ['es', /proveedor de nube no está conectado/i],
+  ] as const)('says why the files cannot be listed in %s', async (lang, message) => {
+    const { settings, ui } = open('/library', true, lang);
+    await ui.click(await screen.findByTestId(T.MAIN_LIBRARY_BTN_ADD_GAME));
+    await ui.click(screen.getByTestId(T.MODAL_UPLOAD_SOURCE_CLOUD));
+    await act(async () =>
+      settings.files[0].reject(new ApiError(400, 'raw', 'cloud_not_connected')),
+    );
+    expect(await screen.findByText(message)).toBeInTheDocument();
   });
 });

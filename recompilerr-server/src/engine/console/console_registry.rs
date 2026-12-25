@@ -1,8 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
@@ -14,6 +16,13 @@ struct FutureConsoleAdapter {
     name: &'static str,
     short_name: &'static str,
     aux_summary: &'static str,
+}
+
+impl FutureConsoleAdapter {
+    fn not_enabled(&self) -> CodedError {
+        let message = format!("{} support is planned for a future release", self.name);
+        CodedError::new(ErrorCode::ConsoleNotEnabled, message).with("console", self.name)
+    }
 }
 
 impl ConsoleAdapter for FutureConsoleAdapter {
@@ -50,12 +59,12 @@ impl ConsoleAdapter for FutureConsoleAdapter {
         _zip_path: &Path,
         _name: &str,
         _password: Option<&str>,
-    ) -> Result<RomInspection, String> {
-        Err(format!("{} support is planned for a future release", self.name))
+    ) -> Result<RomInspection, CodedError> {
+        Err(self.not_enabled())
     }
 
-    fn validate_aux_key_file(&self, _file_name: &str, _bytes: &[u8]) -> Result<String, String> {
-        Err(format!("{} support is planned for a future release", self.name))
+    fn validate_aux_key_file(&self, _file_name: &str, _bytes: &[u8]) -> Result<String, CodedError> {
+        Err(self.not_enabled())
     }
 }
 

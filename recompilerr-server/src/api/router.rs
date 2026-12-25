@@ -7,6 +7,7 @@ use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 
 use crate::api::error::ErrorBody;
+use crate::api::error_responses::ErrorResponses;
 use crate::api::handlers::{
     auth_handler, build_logs_handler, cloud_handler, consoles_handler, downloads_handler,
     events_handler, games_handler, settings_handler, upload_handler, users_handler,
@@ -24,6 +25,8 @@ use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
+use crate::data::model::error_code::ErrorCode;
+use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
@@ -97,6 +100,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
     ),
     components(schemas(
         ErrorBody,
+        ErrorCode,
+        ErrorParam,
         User,
         UserRole,
         ConsoleId,
@@ -163,7 +168,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         (name = "Settings", description = "OpenCode AI, performance, quiet hours, and targets"),
         (name = "Cloud", description = "Modular cloud storage (Google Drive, future Dropbox/OneDrive) with AES-256 ZIP"),
         (name = "Events", description = "Real-time Server-Sent Events stream")
-    )
+    ),
+    modifiers(&ErrorResponses)
 )]
 pub struct ApiDoc;
 

@@ -13,6 +13,7 @@ use recompilerr_server::data::model::check_frequency::CheckFrequency;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::console_id::ConsoleId;
+use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::game::{is_same_commit, Game};
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
@@ -1011,6 +1012,7 @@ fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
     assert!(
         encrypt_zip_aes256_streaming(&encrypted, &out, Some("WrongPass"), &new_password)
             .unwrap_err()
+            .message
             .contains("Incorrect ZIP password")
     );
 
@@ -1043,8 +1045,10 @@ fn test_zip_reads_legacy_aes256_and_zipcrypto_archives() {
 
         assert!(is_zip_encrypted(&src).unwrap(), "{}", label);
         let missing = inspect_zip_archive(&src, None).unwrap_err();
-        assert!(missing.contains("password-protected"), "{}: {}", label, missing);
-        assert!(inspect_zip_archive(&src, Some("WrongPass")).is_err(), "{}", label);
+        assert!(missing.message.contains("password-protected"), "{}: {}", label, missing);
+        assert_eq!(missing.code, ErrorCode::ZipPasswordRequired, "{}", label);
+        let wrong = inspect_zip_archive(&src, Some("WrongPass")).unwrap_err();
+        assert_eq!(wrong.code, ErrorCode::ZipPasswordIncorrect, "{}", label);
         let summary = inspect_zip_archive(&src, Some(&fixtures.password)).unwrap();
         assert_eq!(summary.entry_names, vec!["game/main.nso"], "{}", label);
 

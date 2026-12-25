@@ -9,6 +9,7 @@ use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::cloud_provider_id::CloudProviderId;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use crate::data::model::server_status::ServerStatus;
@@ -106,6 +107,9 @@ pub async fn update_settings(
     Ok(Json(saved))
 }
 
+const MIN_ZIP_PASSWORD_LEN: usize = 4;
+const RETENTION_VALUES: [&str; 4] = ["last1", "last2", "last3", "all"];
+
 fn apply_update(
     settings: &mut AppSettings,
     req: UpdateSettingsRequest,
@@ -132,9 +136,9 @@ fn apply_update(
             || trimmed.len() > 120
             || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err(ApiError::BadRequest(
-                "opencode_model must be a valid provider/model identifier without spaces"
-                    .to_string(),
+            return Err(ApiError::new(
+                ErrorCode::OpencodeModelInvalid,
+                "opencode_model must be a valid provider/model identifier without spaces",
             ));
         }
         settings.opencode_model = trimmed;
@@ -157,10 +161,12 @@ fn apply_update(
     }
     if let Some(freq) = req.check_frequency {
         let Some(parsed) = CheckFrequency::from_value(&freq) else {
-            return Err(ApiError::BadRequest(format!(
-                "check_frequency must be one of: {}",
-                CheckFrequency::ALL.map(|f| f.as_str()).join(", ")
-            )));
+            let allowed = CheckFrequency::ALL.map(|f| f.as_str()).join(", ");
+            return Err(ApiError::new(
+                ErrorCode::CheckFrequencyInvalid,
+                format!("check_frequency must be one of: {}", allowed),
+            )
+            .with("allowed", allowed.as_str()));
         };
         settings.check_frequency = parsed.as_str().to_string();
     }
@@ -169,10 +175,13 @@ fn apply_update(
     }
     if let Some(ret) = req.retention {
         let low = ret.trim().to_lowercase();
-        if !matches!(low.as_str(), "last1" | "last2" | "last3" | "all") {
-            return Err(ApiError::BadRequest(
-                "retention must be one of: last1, last2, last3, all".to_string(),
-            ));
+        if !RETENTION_VALUES.contains(&low.as_str()) {
+            let allowed = RETENTION_VALUES.join(", ");
+            return Err(ApiError::new(
+                ErrorCode::RetentionInvalid,
+                format!("retention must be one of: {}", allowed),
+            )
+            .with("allowed", allowed.as_str()));
         }
         settings.retention = low;
     }
@@ -184,8 +193,9 @@ fn apply_update(
     }
     if let Some(os) = req.target_os {
         if !os.any_enabled() {
-            return Err(ApiError::BadRequest(
-                "Enable at least one target operating system.".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::TargetOsRequired,
+                "Enable at least one target operating system.",
             ));
         }
         settings.target_os = os;
@@ -194,10 +204,11 @@ fn apply_update(
     if let Some(provider_id) = req.cloud_active_provider {
         if let Some(prov) = cloud_registry.get(provider_id) {
             if !prov.enabled() {
-                return Err(ApiError::BadRequest(format!(
-                    "{} is not enabled yet",
-                    prov.name()
-                )));
+                return Err(ApiError::new(
+                    ErrorCode::CloudProviderNotEnabled,
+                    format!("{} is not enabled yet", prov.name()),
+                )
+                .with("provider", prov.name()));
             }
             settings.cloud.active_provider = provider_id;
         }
@@ -212,10 +223,15 @@ fn apply_update(
     }
     if let Some(pw) = req.cloud_zip_password {
         let trimmed = pw.trim().to_string();
-        if !trimmed.is_empty() && trimmed.len() < 4 {
-            return Err(ApiError::BadRequest(
-                "The ZIP password must be at least 4 characters long.".to_string(),
-            ));
+        if !trimmed.is_empty() && trimmed.len() < MIN_ZIP_PASSWORD_LEN {
+            return Err(ApiError::new(
+                ErrorCode::ZipPasswordTooShort,
+                format!(
+                    "The ZIP password must be at least {} characters long.",
+                    MIN_ZIP_PASSWORD_LEN
+                ),
+            )
+            .with("min", MIN_ZIP_PASSWORD_LEN));
         }
         settings.cloud.zip_password_raw = if trimmed.is_empty() { None } else { Some(trimmed) };
     }
@@ -244,15 +260,15 @@ fn apply_update(
     if let Some(mode) = req.cloud_storage_backend {
         if mode == StorageBackendMode::Cloud {
             if !settings.cloud.connected {
-                return Err(ApiError::BadRequest(
-                    "Connect a cloud provider before enabling cloud storage."
-                        .to_string(),
+                return Err(ApiError::new(
+                    ErrorCode::CloudNotConnected,
+                    "Connect a cloud provider before enabling cloud storage.",
                 ));
             }
             if !settings.cloud.zip_password_set {
-                return Err(ApiError::BadRequest(
-                    "Set the ZIP password (AES-256) before enabling cloud storage."
-                        .to_string(),
+                return Err(ApiError::new(
+                    ErrorCode::CloudZipPasswordMissing,
+                    "Set the ZIP password (AES-256) before enabling cloud storage.",
                 ));
             }
         }

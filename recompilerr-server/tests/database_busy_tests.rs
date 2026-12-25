@@ -209,19 +209,6 @@ async fn test_many_logins_during_a_long_lock_do_not_use_up_the_connections() {
     drop(lock);
 }
 
-#[tokio::test]
-async fn test_scheduler_errors_keep_their_busy_and_not_found_status() {
-    use axum::response::IntoResponse;
-    use recompilerr_server::api::error::ApiError;
-    use recompilerr_server::data::repo::repo_error::RepoError;
-
-    let status = |msg: String| ApiError::from_engine_error(msg).into_response().status();
-    let busy = RepoError::Busy("database is locked".to_string()).to_string();
-    assert_eq!(status(busy), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(status("game x not found".to_string()), StatusCode::NOT_FOUND);
-    assert_eq!(status("other".to_string()), StatusCode::INTERNAL_SERVER_ERROR);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_concurrent_logins_while_a_build_prints_thousands_of_lines() {
     let tmp = TempDir::new().unwrap();

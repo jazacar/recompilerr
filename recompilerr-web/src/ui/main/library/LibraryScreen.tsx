@@ -63,8 +63,8 @@ export function LibraryScreen() {
       {vm.state.errorMessage ? (
         <EmptyState
           icon="alertCircle"
-          title={vm.state.errorMessage}
-          description={t('common_unknown_error')}
+          title={t('main_library_error_load')}
+          description={vm.state.errorMessage}
           testId={RecompilerrTestTags.MAIN_LIBRARY_EMPTY_STATE}
           action={
             <AppButton variant="secondary" icon="refresh" onClick={() => void vm.reload()}>

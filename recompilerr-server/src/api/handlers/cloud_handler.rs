@@ -8,12 +8,14 @@ use uuid::Uuid;
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::api::handlers::upload_handler::unsupported_console;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -142,13 +144,19 @@ pub async fn start_cloud_oauth(
     let provider = state
         .cloud_registry
         .get(provider_id)
-        .ok_or_else(|| ApiError::BadRequest(format!("cloud provider '{}' is not supported", provider_id)))?;
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::CloudProviderUnavailable,
+                format!("cloud provider '{}' is not supported", provider_id),
+            )
+        })?;
 
     if !provider.enabled() {
-        return Err(ApiError::BadRequest(format!(
-            "{} is not enabled yet",
-            provider.name()
-        )));
+        return Err(ApiError::new(
+            ErrorCode::CloudProviderNotEnabled,
+            format!("{} is not enabled yet", provider.name()),
+        )
+        .with("provider", provider.name()));
     }
 
     let saved = state
@@ -175,7 +183,7 @@ pub async fn start_cloud_oauth(
         .client_id
         .as_deref()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::BadRequest("Enter the OAuth Client ID first.".to_string()))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::CloudClientIdMissing, "Enter the OAuth Client ID first."))?;
 
     let redirect_uri = req
         .redirect_uri
@@ -188,7 +196,7 @@ pub async fn start_cloud_oauth(
     let state_token = format!("rc-{}", Uuid::new_v4().simple());
     let auth_url = provider
         .build_oauth_url(client_id, &redirect_uri, &state_token)
-        .map_err(ApiError::BadRequest)?;
+        .map_err(ApiError::cloud_provider)?;
 
     Ok(Json(CloudOAuthStartResponse {
         auth_url,
@@ -214,20 +222,32 @@ pub async fn exchange_cloud_oauth(
     let provider = state
         .cloud_registry
         .get(provider_id)
-        .ok_or_else(|| ApiError::BadRequest(format!("cloud provider '{}' is not supported", provider_id)))?;
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::CloudProviderUnavailable,
+                format!("cloud provider '{}' is not supported", provider_id),
+            )
+        })?;
 
     let client_id = settings
         .cloud
         .client_id
         .clone()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| ApiError::BadRequest("No saved OAuth Client ID was found.".to_string()))?;
+        .ok_or_else(|| {
+            ApiError::new(ErrorCode::CloudClientIdMissing, "No saved OAuth Client ID was found.")
+        })?;
     let client_secret = settings
         .cloud
         .client_secret_raw
         .clone()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| ApiError::BadRequest("No saved OAuth Client Secret was found.".to_string()))?;
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::CloudClientSecretMissing,
+                "No saved OAuth Client Secret was found.",
+            )
+        })?;
 
     let redirect_uri = req
         .redirect_uri
@@ -239,27 +259,26 @@ pub async fn exchange_cloud_oauth(
     let tokens = provider
         .exchange_auth_code(&client_id, &client_secret, &req.code, redirect_uri)
         .await
-        .map_err(ApiError::BadRequest)?;
+        .map_err(ApiError::cloud_provider)?;
 
     let refresh_token = tokens
         .refresh_token
         .or_else(|| settings.cloud.refresh_token_raw.clone())
         .ok_or_else(|| {
-            ApiError::BadRequest(
-                "The cloud provider did not return a refresh token. Revoke the previous access of this app in your account, then authorize it again."
-                    .to_string(),
+            ApiError::new(
+                ErrorCode::CloudRefreshTokenMissing,
+                "The cloud provider did not return a refresh token. Revoke the previous access of this app in your account, then authorize it again.",
             )
         })?;
 
     let mut cloud = settings.cloud;
     cloud.refresh_token_raw = Some(refresh_token);
 
-    let creds = CloudStorageRegistry::credentials_from_config(&cloud)
-        .map_err(ApiError::BadRequest)?;
+    let creds = CloudStorageRegistry::credentials_from_config(&cloud)?;
     let account = provider
         .test_connection(&creds)
         .await
-        .map_err(ApiError::BadRequest)?;
+        .map_err(ApiError::cloud_provider)?;
 
     // Ensure default Recompilerr folders exist in the provider
     let roms = provider.ensure_folder_path(&creds, &cloud.roms_folder_name).await;
@@ -307,18 +326,18 @@ pub async fn test_cloud_connection(
     let provider = state
         .cloud_registry
         .get(settings.cloud.active_provider)
-        .ok_or_else(|| ApiError::BadRequest("cloud provider is not available".to_string()))?;
+        .ok_or_else(cloud_provider_unavailable)?;
 
     let creds = match CloudStorageRegistry::credentials_from_config(&settings.cloud) {
         Ok(c) => c,
-        Err(msg) => {
+        Err(err) => {
             return Ok(Json(CloudTestResponse {
                 ok: false,
                 email: None,
                 display_name: None,
                 storage_used_bytes: None,
                 storage_limit_bytes: None,
-                message: msg,
+                message: err.message,
             }));
         }
     };
@@ -407,15 +426,14 @@ pub async fn list_cloud_files(
     let provider = state
         .cloud_registry
         .get(provider_id)
-        .ok_or_else(|| ApiError::BadRequest("cloud provider is not available".to_string()))?;
+        .ok_or_else(cloud_provider_unavailable)?;
 
-    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
-        .map_err(ApiError::BadRequest)?;
+    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
 
     let files = provider
         .list_files(&creds, query.folder_id.as_deref(), query.q.as_deref())
         .await
-        .map_err(ApiError::BadRequest)?;
+        .map_err(ApiError::cloud_provider)?;
 
     Ok(Json(files))
 }
@@ -438,18 +456,20 @@ pub async fn import_rom_from_cloud(
     let adapter = state
         .console_registry
         .get(req.console_id)
-        .ok_or_else(|| ApiError::BadRequest(format!("unsupported console {}", req.console_id)))?;
+        .ok_or_else(|| unsupported_console(req.console_id))?;
     if !adapter.enabled() {
-        return Err(ApiError::BadRequest(format!(
-            "{} is not enabled yet",
-            adapter.name()
-        )));
+        return Err(ApiError::new(
+            ErrorCode::ConsoleNotEnabled,
+            format!("{} is not enabled yet", adapter.name()),
+        )
+        .with("console", adapter.name()));
     }
 
     let file_name = req.file_name.trim().to_string();
     if file_name.is_empty() || !file_name.to_ascii_lowercase().ends_with(".zip") {
-        return Err(ApiError::BadRequest(
-            "the selected cloud file must be a .zip archive".to_string(),
+        return Err(ApiError::new(
+            ErrorCode::FileNotZip,
+            "the selected cloud file must be a .zip archive",
         ));
     }
 
@@ -458,9 +478,8 @@ pub async fn import_rom_from_cloud(
     let provider = state
         .cloud_registry
         .get(provider_id)
-        .ok_or_else(|| ApiError::BadRequest("cloud provider is not available".to_string()))?;
-    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
-        .map_err(ApiError::BadRequest)?;
+        .ok_or_else(cloud_provider_unavailable)?;
+    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
 
     let zip_pw = settings
         .cloud
@@ -471,15 +490,15 @@ pub async fn import_rom_from_cloud(
         .map(String::from);
 
     if zip_pw.is_none() {
-        return Err(ApiError::BadRequest(
-            "Set the ZIP password (AES-256) in Settings → Storage before importing from the cloud."
-                .to_string(),
+        return Err(ApiError::new(
+            ErrorCode::CloudZipPasswordMissing,
+            "Set the ZIP password (AES-256) in Settings → Storage before importing from the cloud.",
         ));
     }
 
     let temp_dir = state.config.uploads_dir();
     std::fs::create_dir_all(&temp_dir)
-        .map_err(|e| ApiError::Internal(format!("failed to create temp uploads dir: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("failed to create temp uploads dir: {}", e)))?;
     let temp_path = temp_dir.join(format!("cloud_import_{}.zip", Uuid::new_v4().simple()));
 
     let downloaded_bytes = match provider
@@ -489,7 +508,7 @@ pub async fn import_rom_from_cloud(
         Ok(n) => n,
         Err(e) => {
             let _ = std::fs::remove_file(&temp_path);
-            return Err(ApiError::BadRequest(e));
+            return Err(ApiError::cloud_provider(e));
         }
     };
 
@@ -501,7 +520,7 @@ pub async fn import_rom_from_cloud(
         Ok(i) => i,
         Err(e) => {
             let _ = std::fs::remove_file(&temp_path);
-            return Err(ApiError::BadRequest(e));
+            return Err(e.into());
         }
     };
 
@@ -538,7 +557,7 @@ pub async fn import_rom_from_cloud(
     if let Err(err) = encrypt_zip_aes256_streaming(&temp_path, &enc_tmp, Some(pw), pw) {
         let _ = std::fs::remove_file(&temp_path);
         let _ = std::fs::remove_file(&enc_tmp);
-        return Err(ApiError::BadRequest(err));
+        return Err(err.into());
     }
     let _ = std::fs::remove_file(&temp_path);
 
@@ -558,7 +577,7 @@ pub async fn import_rom_from_cloud(
     }
     .await;
     let _ = std::fs::remove_file(&enc_tmp);
-    let uploaded = uploaded.map_err(ApiError::BadRequest)?;
+    let uploaded = uploaded.map_err(ApiError::cloud_provider)?;
 
     let stored_rom_path = format_cloud_uri(provider_id, &uploaded.file_id);
     let storage_log = format!(
@@ -660,7 +679,7 @@ pub async fn export_build_to_cloud(
         CloudExportBuildRequest::default()
     } else {
         serde_json::from_slice(&body)
-            .map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {}", e)))?
+            .map_err(|e| ApiError::invalid_request(format!("invalid JSON body: {}", e)))?
     };
 
     let (settings, _work) = start_cloud_work(&state).await?;
@@ -676,10 +695,11 @@ pub async fn export_build_to_cloud(
             .artifact_repo
             .find_by_id(art_id)
             .await?
-            .ok_or_else(|| ApiError::NotFound(format!("artifact '{}' not found", art_id)))?;
+            .ok_or_else(|| ApiError::new(ErrorCode::BuildNotFound, format!("artifact '{}' not found", art_id)))?;
         if found.game_id != id {
-            return Err(ApiError::NotFound(
-                "artifact does not belong to requested game".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::BuildNotFound,
+                "artifact does not belong to requested game",
             ));
         }
         found
@@ -694,18 +714,17 @@ pub async fn export_build_to_cloud(
             .find_current_for_game_os(&id, target_os)
             .await?
             .ok_or_else(|| {
-                ApiError::NotFound(format!(
-                    "there is no compiled build for {} in '{}'",
-                    target_os.as_str(),
-                    id
-                ))
+                ApiError::new(
+                    ErrorCode::BuildNotFound,
+                    format!("there is no compiled build for {} in '{}'", target_os.as_str(), id),
+                )
             })?
     };
 
     if !settings.cloud.connected {
-        return Err(ApiError::BadRequest(
-            "The cloud provider is not connected. Ask the administrator to connect it in Settings → Storage."
-                .to_string(),
+        return Err(ApiError::new(
+            ErrorCode::CloudNotConnected,
+            "The cloud provider is not connected. Ask the administrator to connect it in Settings → Storage.",
         ));
     }
     let zip_pw = settings
@@ -716,18 +735,17 @@ pub async fn export_build_to_cloud(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .ok_or_else(|| {
-            ApiError::BadRequest(
-                "No ZIP password is configured in Settings → Storage. It is required to upload encrypted builds to the cloud."
-                    .to_string(),
+            ApiError::new(
+                ErrorCode::CloudZipPasswordMissing,
+                "No ZIP password is configured in Settings → Storage. It is required to upload encrypted builds to the cloud.",
             )
         })?;
 
     let provider = state
         .cloud_registry
         .get(provider_id)
-        .ok_or_else(|| ApiError::BadRequest("cloud provider is not available".to_string()))?;
-    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
-        .map_err(ApiError::BadRequest)?;
+        .ok_or_else(cloud_provider_unavailable)?;
+    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
 
     let exports_folder_id = CloudFolder::Exports
         .ensure(
@@ -737,7 +755,7 @@ pub async fn export_build_to_cloud(
             state.settings_repo.as_ref(),
         )
         .await
-        .map_err(ApiError::BadRequest)?;
+        .map_err(ApiError::cloud_provider)?;
 
     // If artifact already lives in the same cloud provider (already AES-256 encrypted!), copy server-side!
     let uploaded = if let Some((art_provider, art_file_id)) = parse_cloud_uri(&artifact.file_path) {
@@ -745,22 +763,24 @@ pub async fn export_build_to_cloud(
             provider
                 .copy_file(&creds, &art_file_id, &artifact.file_name, &exports_folder_id)
                 .await
-                .map_err(ApiError::BadRequest)?
+                .map_err(ApiError::cloud_provider)?
         } else {
-            return Err(ApiError::BadRequest(
-                "the artifact belongs to a cloud provider other than the active one".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::BuildInOtherCloud,
+                "the artifact belongs to a cloud provider other than the active one",
             ));
         }
     } else {
         let local_src = std::path::PathBuf::from(&artifact.file_path);
         if !local_src.exists() {
-            return Err(ApiError::NotFound(
-                "the local build file no longer exists on the server".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::BuildFileMissing,
+                "the local build file no longer exists on the server",
             ));
         }
         let temp_dir = state.config.uploads_dir();
         std::fs::create_dir_all(&temp_dir)
-            .map_err(|e| ApiError::Internal(format!("failed creating temp dir: {}", e)))?;
+            .map_err(|e| ApiError::internal(format!("failed creating temp dir: {}", e)))?;
         let enc_tmp = temp_dir.join(format!("cloud_export_{}.zip", Uuid::new_v4().simple()));
 
         let encrypt_res = tokio::task::spawn_blocking({
@@ -770,18 +790,18 @@ pub async fn export_build_to_cloud(
             move || encrypt_zip_aes256_streaming(&src, &dst, Some(&pw), &pw)
         })
         .await
-        .map_err(|e| ApiError::Internal(format!("zip encryption task failed: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("zip encryption task failed: {}", e)))?;
 
         if let Err(err) = encrypt_res {
             let _ = std::fs::remove_file(&enc_tmp);
-            return Err(ApiError::Internal(err));
+            return Err(err.into());
         }
 
         let res = provider
             .upload_file_streaming(&creds, &enc_tmp, &artifact.file_name, &exports_folder_id)
             .await;
         let _ = std::fs::remove_file(&enc_tmp);
-        res.map_err(ApiError::BadRequest)?
+        res.map_err(ApiError::cloud_provider)?
     };
 
     app_logger::info(
@@ -802,14 +822,18 @@ pub async fn export_build_to_cloud(
     }))
 }
 
+pub(super) fn cloud_provider_unavailable() -> ApiError {
+    ApiError::new(ErrorCode::CloudProviderUnavailable, "cloud provider is not available")
+}
+
 /// The active provider, if the server works in cloud mode.
 fn require_cloud_mode(settings: &AppSettings) -> Result<CloudProviderId, ApiError> {
     StorageScope::active(&settings.cloud)
         .cloud_provider()
         .ok_or_else(|| {
-            ApiError::Conflict(
-                "Cloud storage is not active. An administrator can activate it in Settings → Storage."
-                    .to_string(),
+            ApiError::new(
+                ErrorCode::CloudStorageInactive,
+                "Cloud storage is not active. An administrator can activate it in Settings → Storage.",
             )
         })
 }

@@ -7,6 +7,9 @@ use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
+
 #[derive(Debug, Clone)]
 pub struct ZipInspectSummary {
     pub entry_count: usize,
@@ -15,11 +18,19 @@ pub struct ZipInspectSummary {
     pub entry_names: Vec<String>,
 }
 
-fn entry_name<R: Read>(entry: &ZipFile<'_, R>) -> Result<String, String> {
+fn invalid_zip(message: String) -> CodedError {
+    CodedError::new(ErrorCode::ZipInvalid, message)
+}
+
+fn cannot_decrypt(message: &str) -> CodedError {
+    CodedError::new(ErrorCode::ZipPasswordIncorrect, message)
+}
+
+fn entry_name<R: Read>(entry: &ZipFile<'_, R>) -> Result<String, CodedError> {
     entry
         .name()
         .map(|name| name.into_owned())
-        .map_err(|e| format!("invalid zip entry name: {}", e))
+        .map_err(|e| invalid_zip(format!("invalid zip entry name: {}", e)))
 }
 
 /// Inspects a `.zip` archive supporting both plain and password-encrypted archives
@@ -28,14 +39,14 @@ fn entry_name<R: Read>(entry: &ZipFile<'_, R>) -> Result<String, String> {
 pub fn inspect_zip_archive(
     zip_path: &Path,
     password: Option<&str>,
-) -> Result<ZipInspectSummary, String> {
+) -> Result<ZipInspectSummary, CodedError> {
     let file = File::open(zip_path)
-        .map_err(|e| format!("unable to open zip archive {:?}: {}", zip_path, e))?;
+        .map_err(|e| CodedError::internal(format!("unable to open zip archive {:?}: {}", zip_path, e)))?;
     let mut archive =
-        ZipArchive::new(file).map_err(|e| format!("invalid .zip archive: {}", e))?;
+        ZipArchive::new(file).map_err(|e| invalid_zip(format!("invalid .zip archive: {}", e)))?;
 
     if archive.is_empty() {
-        return Err("uploaded .zip archive is empty".to_string());
+        return Err(CodedError::new(ErrorCode::ZipEmpty, "uploaded .zip archive is empty"));
     }
 
     let mut total_uncompressed = 0u64;
@@ -49,7 +60,7 @@ pub fn inspect_zip_archive(
             Err(ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) => {
                 None
             }
-            Err(e) => return Err(format!("corrupt zip entry #{}: {}", i, e)),
+            Err(e) => return Err(invalid_zip(format!("corrupt zip entry #{}: {}", i, e))),
         };
 
         let (name, size) = if let Some(m) = plain_meta {
@@ -57,12 +68,15 @@ pub fn inspect_zip_archive(
         } else {
             encrypted = true;
             let pw = password.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-                "The .zip file is password-protected. Configure the ZIP password in Settings → Storage."
-                    .to_string()
+                CodedError::new(
+                    ErrorCode::ZipPasswordRequired,
+                    "The .zip file is password-protected. Configure the ZIP password in Settings → Storage.",
+                )
             })?;
             let mut entry = archive.by_index_decrypt(i, pw.as_bytes()).map_err(|_| {
-                "Incorrect ZIP password for the encrypted file. Check the password in Settings → Storage."
-                    .to_string()
+                cannot_decrypt(
+                    "Incorrect ZIP password for the encrypted file. Check the password in Settings → Storage.",
+                )
             })?;
             let name = entry_name(&entry)?;
             let size = entry.size();
@@ -70,7 +84,7 @@ pub fn inspect_zip_archive(
             if !is_dir && !validated_decrypt {
                 let mut probe = [0u8; 256];
                 let _ = entry.read(&mut probe).map_err(|_| {
-                    "Incorrect ZIP password or corrupted encrypted file.".to_string()
+                    cannot_decrypt("Incorrect ZIP password or corrupted encrypted file.")
                 })?;
                 validated_decrypt = true;
             }
@@ -90,11 +104,11 @@ pub fn inspect_zip_archive(
 }
 
 /// Checks whether a `.zip` archive contains any password-protected entries.
-pub fn is_zip_encrypted(zip_path: &Path) -> Result<bool, String> {
+pub fn is_zip_encrypted(zip_path: &Path) -> Result<bool, CodedError> {
     let file = File::open(zip_path)
-        .map_err(|e| format!("unable to open zip archive {:?}: {}", zip_path, e))?;
+        .map_err(|e| CodedError::internal(format!("unable to open zip archive {:?}: {}", zip_path, e)))?;
     let mut archive =
-        ZipArchive::new(file).map_err(|e| format!("invalid .zip archive: {}", e))?;
+        ZipArchive::new(file).map_err(|e| invalid_zip(format!("invalid .zip archive: {}", e)))?;
 
     for i in 0..archive.len() {
         match archive.by_index(i) {
@@ -102,7 +116,7 @@ pub fn is_zip_encrypted(zip_path: &Path) -> Result<bool, String> {
             Err(ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) => {
                 return Ok(true);
             }
-            Err(e) => return Err(format!("corrupt zip entry #{}: {}", i, e)),
+            Err(e) => return Err(invalid_zip(format!("corrupt zip entry #{}: {}", i, e))),
         }
     }
     Ok(false)
@@ -116,38 +130,38 @@ pub fn encrypt_zip_aes256_streaming(
     dst_zip: &Path,
     src_password: Option<&str>,
     dst_password: &str,
-) -> Result<(), String> {
+) -> Result<(), CodedError> {
     let dst_pw = dst_password.trim();
     if dst_pw.is_empty() {
-        return Err(
-            "You must set a ZIP password in Settings → Storage before uploading files to the cloud."
-                .to_string(),
-        );
+        return Err(CodedError::new(
+            ErrorCode::CloudZipPasswordMissing,
+            "You must set a ZIP password in Settings → Storage before uploading files to the cloud.",
+        ));
     }
 
     // Fast path: already encrypted and verified with the target password -> copy directly
     if is_zip_encrypted(src_zip)? && inspect_zip_archive(src_zip, Some(dst_pw)).is_ok() {
         if src_zip != dst_zip {
             if let Some(parent) = dst_zip.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(parent).map_err(|e| CodedError::internal(e.to_string()))?;
             }
             std::fs::copy(src_zip, dst_zip)
-                .map_err(|e| format!("failed copying encrypted zip: {}", e))?;
+                .map_err(|e| CodedError::internal(format!("failed copying encrypted zip: {}", e)))?;
         }
         return Ok(());
     }
 
     if let Some(parent) = dst_zip.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(parent).map_err(|e| CodedError::internal(e.to_string()))?;
     }
 
     let in_file = File::open(src_zip)
-        .map_err(|e| format!("unable to open source zip {:?}: {}", src_zip, e))?;
+        .map_err(|e| CodedError::internal(format!("unable to open source zip {:?}: {}", src_zip, e)))?;
     let mut in_archive =
-        ZipArchive::new(in_file).map_err(|e| format!("invalid source zip: {}", e))?;
+        ZipArchive::new(in_file).map_err(|e| invalid_zip(format!("invalid source zip: {}", e)))?;
 
     let out_file = File::create(dst_zip)
-        .map_err(|e| format!("unable to create encrypted zip {:?}: {}", dst_zip, e))?;
+        .map_err(|e| CodedError::internal(format!("unable to create encrypted zip {:?}: {}", dst_zip, e)))?;
     let mut out_zip = ZipWriter::new(out_file);
 
     let enc_opts = SimpleFileOptions::default()
@@ -166,38 +180,46 @@ pub fn encrypt_zip_aes256_streaming(
             Err(ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) => {
                 true
             }
-            Err(e) => return Err(format!("zip read error on entry #{}: {}", i, e)),
+            Err(e) => return Err(invalid_zip(format!("zip read error on entry #{}: {}", i, e))),
         };
 
         let mut entry = if needs_decrypt {
             in_archive
                 .by_index_decrypt(i, read_pw.as_bytes())
                 .map_err(|_| {
-                    "Incorrect ZIP password while decrypting the source file.".to_string()
+                    cannot_decrypt("Incorrect ZIP password while decrypting the source file.")
                 })?
         } else {
             in_archive
                 .by_index(i)
-                .map_err(|e| format!("zip read error on entry #{}: {}", i, e))?
+                .map_err(|e| invalid_zip(format!("zip read error on entry #{}: {}", i, e)))?
         };
 
         let name = entry_name(&entry)?;
         if entry.is_dir() {
             out_zip
                 .add_directory(&name, enc_opts)
-                .map_err(|e| format!("zip add_directory error: {}", e))?;
+                .map_err(|e| CodedError::internal(format!("zip add_directory error: {}", e)))?;
         } else {
             out_zip
                 .start_file(&name, enc_opts)
-                .map_err(|e| format!("zip start_file error: {}", e))?;
+                .map_err(|e| CodedError::internal(format!("zip start_file error: {}", e)))?;
             std::io::copy(&mut entry, &mut out_zip)
-                .map_err(|e| format!("zip stream encrypt copy error: {}", e))?;
+                .map_err(|e| {
+                    let message = format!("zip stream encrypt copy error: {}", e);
+                    // Without a system error, what is wrong is the data of the entry
+                    if e.raw_os_error().is_some() {
+                        CodedError::internal(message)
+                    } else {
+                        invalid_zip(message)
+                    }
+                })?;
         }
     }
 
     out_zip
         .finish()
-        .map_err(|e| format!("failed finalizing AES-256 zip: {}", e))?;
+        .map_err(|e| CodedError::internal(format!("failed finalizing AES-256 zip: {}", e)))?;
     Ok(())
 }
 

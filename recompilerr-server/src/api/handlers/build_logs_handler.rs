@@ -9,6 +9,7 @@ use tokio_util::io::ReaderStream;
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::data::model::build_log_info::BuildLogInfo;
+use crate::data::model::error_code::ErrorCode;
 use crate::di::app_state::AppState;
 use crate::util::app_logger;
 
@@ -60,7 +61,10 @@ pub async fn download_build_log(
         }
     }
     if parts.is_empty() {
-        return Err(ApiError::NotFound(format!("build log '{}' not found", log_id)));
+        return Err(ApiError::new(
+            ErrorCode::BuildLogNotFound,
+            format!("build log '{}' not found", log_id),
+        ));
     }
 
     app_logger::info(
@@ -76,5 +80,5 @@ pub async fn download_build_log(
         .header(CONTENT_DISPOSITION, format!("attachment; filename=\"{}-{}.log\"", name, log_id))
         .header(CACHE_CONTROL, "no-store")
         .body(Body::from_stream(stream::iter(parts).flatten()))
-        .map_err(|e| ApiError::Internal(format!("failed to build log response: {}", e)))
+        .map_err(|e| ApiError::internal(format!("failed to build log response: {}", e)))
 }
