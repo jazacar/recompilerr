@@ -4,6 +4,7 @@ export type SettingsTarget =
   | 'ai-transport'
   | 'opencode-token'
   | 'opencode-model'
+  | 'opencode-fallback-model'
   | 'github-token'
   | 'cloud-zip-password'
   | 'cloud-folders'

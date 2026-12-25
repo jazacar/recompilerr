@@ -1,0 +1,354 @@
+//! Integration tests for configurable OpenCode fallback behavior in discovery,
+//! error diagnosis, and local subprocess builds.
+#![cfg(unix)]
+
+#[allow(dead_code)]
+mod fakes;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use recompilerr_server::config::ServerConfig;
+use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::console_id::ConsoleId;
+use recompilerr_server::data::model::job_log::JobLog;
+use recompilerr_server::data::model::target_os::TargetOs;
+use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::upstream_metadata_repository_impl::InMemoryUpstreamMetadataRepository;
+use recompilerr_server::engine::ai::ai_provider::AiProvider;
+use recompilerr_server::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
+use recompilerr_server::engine::ai::opencode_fallback::format_fallback_log;
+use recompilerr_server::engine::ai::opencode_provider::OpenCodeProvider;
+use recompilerr_server::engine::ai::upstream_enrichment::UpstreamEnrichmentService;
+use recompilerr_server::engine::builder::build_runner::{
+    BuildRequest, LocalSubprocessRunner,
+};
+use tempfile::TempDir;
+use tokio::sync::{broadcast, mpsc};
+
+use fakes::fake_ai_provider::FakeAiProvider;
+use fakes::fake_game_repository::FakeGameRepository;
+use fakes::fake_settings_repository::FakeSettingsRepository;
+use fakes::sample_game::sample_game;
+
+/// Creates an executable fake `opencode` script that records every `--model` argument
+/// into `calls_file` and delegates execution logic to `body`.
+fn write_fake_opencode_script(dir: &Path, calls_file: &Path, body: &str) -> PathBuf {
+    let script_path = dir.join("fake-opencode.sh");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then\n\
+           echo \"opencode 2.0.0-test\"\n\
+           exit 0\n\
+         fi\n\
+         MODEL=\"\"\n\
+         prev=\"\"\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$prev\" = \"--model\" ]; then\n\
+             MODEL=\"$arg\"\n\
+             break\n\
+           fi\n\
+           prev=\"$arg\"\n\
+         done\n\
+         echo \"$MODEL\" >> \"{}\"\n\
+         {}\n",
+        calls_file.display(),
+        body,
+    );
+    std::fs::write(&script_path, script).unwrap();
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script_path
+}
+
+fn read_called_models(calls_file: &Path) -> Vec<String> {
+    std::fs::read_to_string(calls_file)
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// Writes a minimal valid 64-bit x86_64 ELF file (>= 4096 bytes) so `verify_staged_portable_output` accepts it.
+fn fake_elf_writer_snippet() -> &'static str {
+    "printf '\\177ELF\\002\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\002\\000\\076\\000' > \"$RECOMPILERR_OUT_DIR/game\"\n\
+     dd if=/dev/zero bs=4096 count=1 >> \"$RECOMPILERR_OUT_DIR/game\" 2>/dev/null\n"
+}
+
+#[tokio::test]
+async fn discovery_service_passes_fallback_setting_and_records_fallback_log() {
+    let tmp = TempDir::new().unwrap();
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    game_repo.upsert(&sample_game("g1")).await.unwrap();
+    let settings = AppSettings {
+        opencode_model: "opencode/big-pickle".to_string(),
+        opencode_fallback_model: "opencode-go/deepseek-v4-pro".to_string(),
+        ..Default::default()
+    };
+    let settings_repo = Arc::new(FakeSettingsRepository::new(settings));
+    let ai = Arc::new(FakeAiProvider::found());
+    let expected_line = format_fallback_log(
+        "opencode/big-pickle",
+        "opencode-go/deepseek-v4-pro",
+        "quota or rate limit reached",
+    );
+    ai.extra_discovery_logs
+        .lock()
+        .unwrap()
+        .push(JobLog::now("warn", expected_line.clone()));
+
+    let (sse_tx, _) = broadcast::channel(16);
+    let enrichment = Arc::new(UpstreamEnrichmentService::new(Arc::new(
+        InMemoryUpstreamMetadataRepository::default(),
+    )));
+    let service = DiscoveryService::new(
+        config,
+        game_repo.clone(),
+        settings_repo,
+        ai.clone(),
+        enrichment,
+        sse_tx,
+    );
+
+    let outcome = service
+        .run_discovery("g1", DiscoveryFollowUp::None)
+        .await
+        .unwrap();
+    assert!(outcome.found);
+    assert_eq!(
+        *ai.last_discovery_models.lock().unwrap(),
+        Some((
+            Some("opencode/big-pickle".to_string()),
+            Some("opencode-go/deepseek-v4-pro".to_string()),
+        ))
+    );
+
+    let saved = game_repo.find_by_id("g1").await.unwrap().unwrap();
+    assert!(
+        saved.logs.iter().any(|l| l.level == "warn" && l.msg == expected_line),
+        "expected fallback log in game.logs: {:?}",
+        saved.logs
+    );
+}
+
+#[tokio::test]
+async fn diagnosis_with_disabled_fallback_never_calls_another_model() {
+    let tmp = TempDir::new().unwrap();
+    let calls_file = tmp.path().join("calls.txt");
+    let script = write_fake_opencode_script(
+        tmp.path(),
+        &calls_file,
+        "echo 'Error: HTTP 429 Too Many Requests' >&2; exit 1",
+    );
+    let provider = OpenCodeProvider::with_config(
+        tmp.path().join("opencode-home"),
+        "opencode/big-pickle".to_string(),
+        false,
+    )
+    .with_binary(script.to_string_lossy().to_string());
+
+    let game = sample_game("g-diag-none");
+    let res = provider
+        .diagnose_error(
+            &game,
+            &[JobLog::now("error", "link failed")],
+            Some("tok_test_123456"),
+            Some("opencode/big-pickle"),
+            Some("none"),
+        )
+        .await;
+
+    assert_eq!(read_called_models(&calls_file), vec!["opencode/big-pickle"]);
+    assert!(res.logs.is_empty(), "no fallback log expected when disabled");
+}
+
+#[tokio::test]
+async fn diagnosis_with_custom_fallback_retries_and_logs_models_and_reason() {
+    let tmp = TempDir::new().unwrap();
+    let calls_file = tmp.path().join("calls.txt");
+    let script = write_fake_opencode_script(
+        tmp.path(),
+        &calls_file,
+        "if [ \"$MODEL\" = \"opencode/big-pickle\" ]; then\n\
+           echo 'Error: HTTP 429 rate limit exceeded' >&2\n\
+           exit 1\n\
+         fi\n\
+         echo 'Fallback model diagnosed a missing library.'\n\
+         exit 0",
+    );
+    let provider = OpenCodeProvider::with_config(
+        tmp.path().join("opencode-home"),
+        "opencode/big-pickle".to_string(),
+        false,
+    )
+    .with_binary(script.to_string_lossy().to_string());
+
+    let game = sample_game("g-diag-custom");
+    let res = provider
+        .diagnose_error(
+            &game,
+            &[JobLog::now("error", "link failed")],
+            Some("tok_test_123456"),
+            Some("opencode/big-pickle"),
+            Some("opencode-go/deepseek-v4-pro"),
+        )
+        .await;
+
+    assert_eq!(
+        read_called_models(&calls_file),
+        vec!["opencode/big-pickle", "opencode-go/deepseek-v4-pro"]
+    );
+    assert_eq!(res.message, "Fallback model diagnosed a missing library.");
+    assert_eq!(res.logs.len(), 1);
+    assert_eq!(res.logs[0].level, "warn");
+    assert!(res.logs[0].msg.contains("opencode/big-pickle"));
+    assert!(res.logs[0].msg.contains("opencode-go/deepseek-v4-pro"));
+    assert!(res.logs[0].msg.contains("quota or rate limit reached"));
+}
+
+#[tokio::test]
+async fn diagnosis_non_model_error_does_not_trigger_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let calls_file = tmp.path().join("calls.txt");
+    let script = write_fake_opencode_script(
+        tmp.path(),
+        &calls_file,
+        "echo 'Error: unexpected local crash' >&2; exit 1",
+    );
+    let provider = OpenCodeProvider::with_config(
+        tmp.path().join("opencode-home"),
+        "opencode/big-pickle".to_string(),
+        false,
+    )
+    .with_binary(script.to_string_lossy().to_string());
+
+    let game = sample_game("g-diag-non-model");
+    let res = provider
+        .diagnose_error(
+            &game,
+            &[JobLog::now("error", "link failed")],
+            Some("tok_test_123456"),
+            Some("opencode/big-pickle"),
+            Some("auto"),
+        )
+        .await;
+
+    assert_eq!(read_called_models(&calls_file), vec!["opencode/big-pickle"]);
+    assert!(res.logs.is_empty());
+}
+
+fn build_request(work_dir: &Path, main_model: &str, fallback_model: &str) -> BuildRequest {
+    BuildRequest {
+        game_id: "g-build".to_string(),
+        console_id: ConsoleId::Switch,
+        game_title: "Sample Game".to_string(),
+        title_id: "0100000000010000".to_string(),
+        repo_url: None,
+        commit_hash: "abc1234".to_string(),
+        version: "v1.0.0".to_string(),
+        strategy: None,
+        rom_path: None,
+        keys_dir: None,
+        work_dir: work_dir.to_path_buf(),
+        opencode_home: work_dir.join("opencode-home"),
+        opencode_token: Some("tok_test_123456".to_string()),
+        opencode_model: main_model.to_string(),
+        opencode_fallback_model: fallback_model.to_string(),
+        ai_provider: Default::default(),
+        ai_transport: Default::default(),
+        target_os: TargetOs::Linux,
+        cpu_cores: 1,
+        simulate: false,
+        cancel: Default::default(),
+        full_log: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn local_build_uses_custom_fallback_on_quota_error_and_logs_reason() {
+    let tmp = TempDir::new().unwrap();
+    let calls_file = tmp.path().join("calls.txt");
+    let body = format!(
+        "if [ \"$MODEL\" = \"opencode/big-pickle\" ]; then\n\
+           echo 'Error: HTTP 429 quota exceeded' >&2\n\
+           exit 1\n\
+         fi\n\
+         {}\n\
+         exit 0",
+        fake_elf_writer_snippet()
+    );
+    let script = write_fake_opencode_script(tmp.path(), &calls_file, &body);
+
+    let (tx, mut rx) = mpsc::channel(128);
+    let req = build_request(
+        &tmp.path().join("work"),
+        "opencode/big-pickle",
+        "opencode-go/deepseek-v4-pro",
+    );
+    let result = LocalSubprocessRunner
+        .run_build_with_opencode_bin(req, tx, script.to_str().unwrap())
+        .await;
+    assert!(result.is_ok(), "build should succeed via fallback: {:?}", result);
+
+    assert_eq!(
+        read_called_models(&calls_file),
+        vec!["opencode/big-pickle", "opencode-go/deepseek-v4-pro"]
+    );
+
+    let mut progress_logs = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Some(log) = ev.log {
+            progress_logs.push(log);
+        }
+    }
+    assert!(
+        progress_logs.iter().any(|l| {
+            l.level == "warn"
+                && !l.detail
+                && l.msg.contains("opencode/big-pickle")
+                && l.msg.contains("opencode-go/deepseek-v4-pro")
+                && l.msg.contains("quota or rate limit reached")
+        }),
+        "expected visible fallback warning in progress logs: {:?}",
+        progress_logs
+    );
+}
+
+#[tokio::test]
+async fn local_build_with_disabled_fallback_never_calls_second_model() {
+    let tmp = TempDir::new().unwrap();
+    let calls_file = tmp.path().join("calls.txt");
+    let script = write_fake_opencode_script(
+        tmp.path(),
+        &calls_file,
+        "echo 'Error: HTTP 429 quota exceeded' >&2; exit 1",
+    );
+
+    let (tx, _rx) = mpsc::channel(128);
+    let req = build_request(&tmp.path().join("work"), "opencode/big-pickle", "none");
+    let result = LocalSubprocessRunner
+        .run_build_with_opencode_bin(req, tx, script.to_str().unwrap())
+        .await;
+    assert!(result.is_err());
+    assert_eq!(read_called_models(&calls_file), vec!["opencode/big-pickle"]);
+}
+
+#[tokio::test]
+async fn local_build_project_error_does_not_trigger_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let calls_file = tmp.path().join("calls.txt");
+    let script = write_fake_opencode_script(
+        tmp.path(),
+        &calls_file,
+        "echo 'CMake Error at CMakeLists.txt:503: Could NOT find SDL3' >&2; exit 1",
+    );
+
+    let (tx, _rx) = mpsc::channel(128);
+    let req = build_request(&tmp.path().join("work"), "opencode/big-pickle", "auto");
+    let result = LocalSubprocessRunner
+        .run_build_with_opencode_bin(req, tx, script.to_str().unwrap())
+        .await;
+    assert!(result.is_err());
+    assert_eq!(read_called_models(&calls_file), vec!["opencode/big-pickle"]);
+}

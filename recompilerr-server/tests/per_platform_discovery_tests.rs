@@ -29,7 +29,9 @@ use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::data::repo::user_repository::UserRepository;
 use recompilerr_server::di::app_state::AppState;
-use recompilerr_server::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
+use recompilerr_server::engine::ai::ai_provider::{
+    AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
+};
 use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
 use recompilerr_server::engine::ai::upstream_enrichment::{
     is_public_ip, parse_funding_yml, parse_public_https_host_port, sanitize_readme_html,
@@ -97,6 +99,7 @@ impl AiProvider for DivergentAiProvider {
         enabled_targets: &[TargetOs],
         _opencode_token: Option<&str>,
         _opencode_model: Option<&str>,
+        _opencode_fallback_model: Option<&str>,
         _github_token: Option<&str>,
         _simulate: bool,
         _progress_tx: Option<mpsc::Sender<String>>,
@@ -180,8 +183,12 @@ impl AiProvider for DivergentAiProvider {
         _error_logs: &[JobLog],
         _opencode_token: Option<&str>,
         _opencode_model: Option<&str>,
-    ) -> String {
-        "fake diagnosis".to_string()
+        _opencode_fallback_model: Option<&str>,
+    ) -> DiagnosisResult {
+        DiagnosisResult {
+            message: "fake diagnosis".to_string(),
+            logs: Vec::new(),
+        }
     }
 }
 

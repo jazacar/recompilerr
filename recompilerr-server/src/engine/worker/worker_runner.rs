@@ -16,9 +16,10 @@ use tokio_util::sync::CancellationToken;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::job_log::JobLog;
+use crate::engine::ai::opencode_fallback::allowed_job_models;
 use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_runner::{
-    configured_build_timeout, fallback_model, run_simulated_pipeline, verify_staged_portable_output,
+    configured_build_timeout, run_simulated_pipeline, verify_staged_portable_output,
     BuildOutput, BuildProgress, BuildRequest, BuildRunner, BUILD_CANCELLED,
 };
 use crate::engine::builder::staged_files::list_staged_files;
@@ -136,8 +137,7 @@ impl WorkerRunner {
         let (mut gateway, mut model_socket) = (None, None);
         if let Some(token) = token {
             let socket = input.join("model.sock");
-            let model = req.opencode_model.clone();
-            let models = vec![fallback_model(&model).to_string(), model];
+            let models = allowed_job_models(&req.opencode_model, &req.opencode_fallback_model);
             let group = inner.layout.group();
             gateway = Some(ModelGateway::start(&socket, group, OPENCODE_MODELS_URL, token, models)?);
             model_socket = Some(socket);
@@ -190,6 +190,7 @@ impl WorkerRunner {
             keys_dir: job.keys_dir.clone(),
             model_socket: job.model_socket.clone(),
             opencode_model: req.opencode_model.clone(),
+            opencode_fallback_model: req.opencode_fallback_model.clone(),
             target_os: req.target_os,
             cpu_cores: req.cpu_cores,
             is_first: !job.has_built,

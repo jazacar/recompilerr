@@ -6,6 +6,7 @@ import type { TargetOsConfig } from './TargetOsConfig';
 export interface AppSettings {
   opencode_connected: boolean;
   opencode_model: string;
+  opencode_fallback_model: string;
   opencode_token_masked: string;
   opencode_token_set: boolean;
   github_token_masked: string;

@@ -6,7 +6,10 @@ use tokio::sync::Mutex;
 use crate::data::model::ai_config::AiConfig;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
-use crate::data::model::app_settings::{AppSettings, DEFAULT_OPENCODE_MODEL};
+use crate::data::model::app_settings::{
+    AppSettings, DEFAULT_OPENCODE_FALLBACK_MODEL, DEFAULT_OPENCODE_MODEL,
+};
+use crate::engine::ai::opencode_fallback::normalize_fallback_setting;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::console_id::ConsoleId;
@@ -77,6 +80,8 @@ impl SettingsRepositoryImpl {
             } else {
                 updated.opencode_model.clone()
             },
+            opencode_fallback_model: normalize_fallback_setting(&updated.opencode_fallback_model)
+                .unwrap_or_else(|_| DEFAULT_OPENCODE_FALLBACK_MODEL.to_string()),
             cpu_assigned: updated.cpu_assigned,
             concurrency: updated.concurrency,
             check_frequency: updated.check_frequency.clone(),
@@ -140,6 +145,10 @@ fn default_opencode_model() -> String {
     DEFAULT_OPENCODE_MODEL.to_string()
 }
 
+fn default_opencode_fallback_model() -> String {
+    DEFAULT_OPENCODE_FALLBACK_MODEL.to_string()
+}
+
 fn default_api_auth_required() -> bool {
     true
 }
@@ -149,6 +158,8 @@ struct PersistedSettings {
     opencode_connected: bool,
     #[serde(default = "default_opencode_model")]
     opencode_model: String,
+    #[serde(default = "default_opencode_fallback_model")]
+    opencode_fallback_model: String,
     cpu_assigned: u32,
     concurrency: u32,
     check_frequency: String,
@@ -188,6 +199,10 @@ impl SettingsRepository for SettingsRepositoryImpl {
                     AppSettings {
                         opencode_connected: p.opencode_connected,
                         opencode_model,
+                        opencode_fallback_model: normalize_fallback_setting(
+                            &p.opencode_fallback_model,
+                        )
+                        .unwrap_or_else(|_| DEFAULT_OPENCODE_FALLBACK_MODEL.to_string()),
                         opencode_token_masked: None,
                         opencode_token_set: false,
                         github_token_masked: None,

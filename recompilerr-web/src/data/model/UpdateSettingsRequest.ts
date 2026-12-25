@@ -8,6 +8,7 @@ import type { TargetOsConfig } from './TargetOsConfig';
 export interface UpdateSettingsRequest {
   opencode_token?: string;
   opencode_model?: string;
+  opencode_fallback_model?: string;
   ai_provider?: AiProviderId;
   ai_transport?: AiTransportMode;
   ai_model?: string;

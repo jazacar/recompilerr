@@ -6,12 +6,14 @@ use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::engine::ai::opencode_fallback::effective_fallback_setting;
 
 #[derive(Debug, Clone)]
 pub struct AiRuntimeConfig {
     pub provider: AiProviderId,
     pub transport: AiTransportMode,
     pub model: String,
+    pub opencode_fallback_model: String,
     pub api_key: Option<String>,
     pub agent_home_dir: PathBuf,
     pub simulate_mode: bool,
@@ -41,6 +43,11 @@ impl AiRuntimeConfig {
                     None
                 }
             });
+        let opencode_fallback_model = effective_fallback_setting(
+            &settings.opencode_fallback_model,
+            &config.opencode_fallback_model,
+        )
+        .to_string();
         let agent_home_dir = if provider == AiProviderId::Opencode {
             config.opencode_home_dir()
         } else {
@@ -50,6 +57,7 @@ impl AiRuntimeConfig {
             provider,
             transport,
             model,
+            opencode_fallback_model,
             api_key,
             agent_home_dir,
             simulate_mode: config.simulate_pipeline,

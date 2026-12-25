@@ -5,6 +5,7 @@ export type SettingsDraft = Partial<
   Pick<
     AppSettings,
     | 'opencode_model'
+    | 'opencode_fallback_model'
     | 'cpu_assigned'
     | 'check_frequency'
     | 'auto_recompile'
