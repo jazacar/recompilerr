@@ -332,6 +332,7 @@ fn make_agent_build_request(
     let (log_tx, _log_rx) = mpsc::channel(16);
     BuildRequest {
         game_id: "agent-test".to_string(),
+        console_id: recompilerr_server::data::model::console_id::ConsoleId::Switch,
         game_title: "Agent Test".to_string(),
         title_id: "0100000000000001".to_string(),
         repo_url: Some("https://github.com/example/agent-test".to_string()),

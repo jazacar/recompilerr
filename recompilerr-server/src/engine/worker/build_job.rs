@@ -86,6 +86,7 @@ fn run_build(
     let (step_tx, step_rx) = mpsc::channel(256);
     let request = BuildRequest {
         game_id: build.game_id,
+        console_id: build.console_id,
         game_title: build.game_title,
         title_id: build.title_id,
         repo_url: build.repo_url,

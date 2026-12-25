@@ -39,6 +39,16 @@ export class FakeGameRepository implements GameRepository {
         game_count: 2,
       },
       {
+        id: 'switch2',
+        name: 'Nintendo Switch 2',
+        short_name: 'Switch 2',
+        enabled: true,
+        future: false,
+        aux_status: 'missing',
+        aux_file_summary: 'switch2.keys / prod.keys not uploaded',
+        game_count: 0,
+      },
+      {
         id: 'n64',
         name: 'Nintendo 64',
         short_name: 'N64',

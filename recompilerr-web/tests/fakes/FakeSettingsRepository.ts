@@ -194,6 +194,10 @@ export class FakeSettingsRepository implements SettingsRepository {
           target_os: { windows: true, linux: false, steamdeck: false, macos: false },
           ai: defaultAi,
           cloud: defaultCloud,
+          api_auth_required: true,
+          api_unauthenticated_admin_user_id: null,
+          api_unauthenticated_admin_username: null,
+          api_auth_forced_by_env: false,
         };
     this.cloudFiles = options?.cloudFiles ?? [
       {
@@ -339,6 +343,19 @@ export class FakeSettingsRepository implements SettingsRepository {
       target_os: req.target_os ?? this.settings.target_os,
       ai: nextAi,
       cloud: nextCloud,
+      api_auth_required: req.api_auth_required ?? this.settings.api_auth_required,
+      api_unauthenticated_admin_user_id:
+        req.api_auth_required === false
+          ? 'u-admin'
+          : req.api_auth_required === true
+            ? null
+            : this.settings.api_unauthenticated_admin_user_id,
+      api_unauthenticated_admin_username:
+        req.api_auth_required === false
+          ? 'admin'
+          : req.api_auth_required === true
+            ? null
+            : this.settings.api_unauthenticated_admin_username,
     };
     if (req.cpu_assigned !== undefined) {
       this.serverStatus.cpu_assigned = req.cpu_assigned;

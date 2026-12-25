@@ -141,13 +141,15 @@ export function GameDetailHero({
                 className="status-badge"
                 style={{
                   color: consoleVisual.accentText,
-                  background: 'var(--console-switch-soft)',
-                  borderColor: 'color-mix(in srgb, var(--console-switch) 35%, transparent)',
+                  background: consoleVisual.soft,
+                  borderColor: `color-mix(in srgb, ${consoleVisual.accent} 35%, transparent)`,
                 }}
               >
                 <AppIcon name={consoleVisual.icon} size="13px" />
                 <span>
-                  {game.console_id === 'switch' ? t('common_console_switch') : game.console_id}
+                  {ConsoleVisualMap[game.console_id]
+                    ? t(ConsoleVisualMap[game.console_id].labelKey)
+                    : game.console_id}
                 </span>
               </span>
               <span className="t-mono" style={{ color: 'var(--text-secondary)' }}>

@@ -29,4 +29,5 @@ export interface UpdateSettingsRequest {
   cloud_roms_folder_name?: string;
   cloud_builds_folder_name?: string;
   cloud_exports_folder_name?: string;
+  api_auth_required?: boolean;
 }

@@ -20,4 +20,8 @@ export interface AppSettings {
   target_os: TargetOsConfig;
   ai?: AiConfig;
   cloud?: CloudConfig;
+  api_auth_required?: boolean;
+  api_unauthenticated_admin_user_id?: string | null;
+  api_unauthenticated_admin_username?: string | null;
+  api_auth_forced_by_env?: boolean;
 }

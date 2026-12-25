@@ -438,11 +438,13 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let arr = consoles.as_array().unwrap();
-    assert_eq!(arr.len(), 3);
+    assert_eq!(arr.len(), 4);
     assert_eq!(arr[0]["id"], "switch");
     assert_eq!(arr[0]["enabled"], true);
-    assert_eq!(arr[1]["id"], "n64");
-    assert_eq!(arr[1]["future"], true);
+    assert_eq!(arr[1]["id"], "switch2");
+    assert_eq!(arr[1]["enabled"], true);
+    assert_eq!(arr[2]["id"], "n64");
+    assert_eq!(arr[2]["future"], true);
 
     let (st, console_updated) = send_json(
         &app,

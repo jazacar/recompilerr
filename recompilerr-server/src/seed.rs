@@ -188,6 +188,10 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             macos: false,
         },
         cloud: CloudConfig::default(),
+        api_auth_required: true,
+        api_unauthenticated_admin_user_id: None,
+        api_unauthenticated_admin_username: None,
+        api_auth_forced_by_env: false,
         opencode_token_raw: Some("oc_live_89f4c21a77e3d0b9a1f24e6c90".to_string()),
         github_token_raw: Some("ghp_recompilerr_94K2mPqX81aZ".to_string()),
     };

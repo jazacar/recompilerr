@@ -51,6 +51,7 @@ pub struct UpdateSettingsRequest {
     pub cloud_roms_folder_name: Option<String>,
     pub cloud_builds_folder_name: Option<String>,
     pub cloud_exports_folder_name: Option<String>,
+    pub api_auth_required: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -93,6 +94,35 @@ pub async fn get_server_status(
     }))
 }
 
+pub async fn enrich_api_access_settings(state: &AppState, settings: &mut AppSettings) {
+    settings.api_auth_forced_by_env = state.config.force_auth;
+    if state.config.force_auth {
+        settings.api_auth_required = true;
+        settings.api_unauthenticated_admin_user_id = None;
+        settings.api_unauthenticated_admin_username = None;
+        return;
+    }
+    if settings.api_auth_required {
+        settings.api_unauthenticated_admin_username = None;
+        return;
+    }
+    settings.api_unauthenticated_admin_username = match settings
+        .api_unauthenticated_admin_user_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(uid) => state
+            .user_repo
+            .find_by_id(uid)
+            .await
+            .ok()
+            .flatten()
+            .filter(|u| u.active && u.role == UserRole::Admin)
+            .map(|u| u.username),
+        None => None,
+    };
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/settings",
@@ -107,6 +137,7 @@ pub async fn get_settings(
     if settings.opencode_model.trim().is_empty() {
         settings.opencode_model = state.config.opencode_model.clone();
     }
+    enrich_api_access_settings(&state, &mut settings).await;
     Ok(Json(settings))
 }
 
@@ -118,18 +149,31 @@ pub async fn get_settings(
     responses(
         (status = 200, description = "Updated server settings", body = AppSettings),
         (status = 400, description = "Invalid value, or cloud storage without a connected provider and a ZIP password"),
-        (status = 409, description = "The storage mode cannot change while builds, uploads, searches, imports or exports are in progress")
+        (status = 409, description = "The storage mode cannot change while builds, uploads, searches, imports or exports are in progress, or API auth is locked by RECOMPILERR_FORCE_AUTH")
     )
 )]
 pub async fn update_settings(
     State(state): State<AppState>,
-    AdminUser(_admin): AdminUser,
+    AdminUser(admin): AdminUser,
     Json(req): Json<UpdateSettingsRequest>,
 ) -> Result<Json<AppSettings>, ApiError> {
-    let saved = state
+    let force_auth = state.config.force_auth;
+    let admin_id = admin.id.clone();
+    let admin_username = admin.username.clone();
+    let mut saved = state
         .storage_switch
-        .update_settings(|settings| apply_update(settings, req, &state.cloud_registry))
+        .update_settings(|settings| {
+            apply_update(
+                settings,
+                req,
+                &state.cloud_registry,
+                force_auth,
+                &admin_id,
+                &admin_username,
+            )
+        })
         .await?;
+    enrich_api_access_settings(&state, &mut saved).await;
     Ok(Json(saved))
 }
 
@@ -140,6 +184,9 @@ fn apply_update(
     settings: &mut AppSettings,
     req: UpdateSettingsRequest,
     cloud_registry: &CloudStorageRegistry,
+    force_auth: bool,
+    admin_id: &str,
+    admin_username: &str,
 ) -> Result<(), ApiError> {
     let cpu_total = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
@@ -355,6 +402,32 @@ fn apply_update(
         if !trimmed.is_empty() && trimmed != settings.cloud.builds_folder_name {
             settings.cloud.builds_folder_name = trimmed;
             settings.cloud.builds_folder_id = None;
+        }
+    }
+    if let Some(required) = req.api_auth_required {
+        if !required && force_auth {
+            return Err(ApiError::new(
+                ErrorCode::ApiAuthLockedByConfig,
+                "API authentication cannot be disabled because RECOMPILERR_FORCE_AUTH is enabled",
+            ));
+        }
+        if !required {
+            if settings.api_auth_required
+                || settings.api_unauthenticated_admin_user_id.as_deref() != Some(admin_id)
+            {
+                crate::util::app_logger::warn(
+                    "settings_handler::update_settings",
+                    &format!(
+                        "admin={} disabled API/MCP authentication; tokenless requests now execute as @{}",
+                        admin_username, admin_username
+                    ),
+                );
+            }
+            settings.api_auth_required = false;
+            settings.api_unauthenticated_admin_user_id = Some(admin_id.to_string());
+        } else {
+            settings.api_auth_required = true;
+            settings.api_unauthenticated_admin_user_id = None;
         }
     }
     if let Some(folder) = req.cloud_exports_folder_name {

@@ -9,9 +9,11 @@ use utoipa::OpenApi;
 use crate::api::error::ErrorBody;
 use crate::api::error_responses::ErrorResponses;
 use crate::api::handlers::{
-    auth_handler, build_logs_handler, cloud_handler, consoles_handler, downloads_handler,
-    events_handler, games_handler, settings_handler, upload_handler, users_handler,
+    api_tokens_handler, auth_handler, build_logs_handler, cloud_handler, consoles_handler,
+    downloads_handler, events_handler, games_handler, settings_handler, upload_handler,
+    users_handler,
 };
+use crate::api::mcp::mcp_handler;
 use crate::config::APP_VERSION;
 use crate::data::model::ai_config::AiConfig;
 use crate::data::model::ai_models_response::AiModelsResponse;
@@ -19,6 +21,7 @@ use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_provider_info::AiProviderInfo;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::ai_usage_response::AiUsageResponse;
+use crate::data::model::api_token::ApiToken;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
@@ -31,6 +34,8 @@ use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
+use crate::data::model::create_api_token_request::CreateApiTokenRequest;
+use crate::data::model::create_api_token_response::CreateApiTokenResponse;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
@@ -76,6 +81,12 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         users_handler::create_user,
         users_handler::update_user,
         users_handler::delete_user,
+        api_tokens_handler::list_api_tokens,
+        api_tokens_handler::create_api_token,
+        api_tokens_handler::revoke_api_token,
+        mcp_handler::mcp_post,
+        mcp_handler::mcp_get,
+        mcp_handler::mcp_delete,
         consoles_handler::list_consoles,
         consoles_handler::upload_console_keys,
         games_handler::list_games,
@@ -148,6 +159,10 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         AiModelsResponse,
         AiUsageResponse,
         AppSettings,
+        ApiToken,
+        CreateApiTokenRequest,
+        CreateApiTokenResponse,
+        api_tokens_handler::ApiTokenRevokedResponse,
         CloudProviderId,
         StorageBackendMode,
         CloudConfig,
@@ -193,6 +208,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         (name = "System", description = "Health, runtime status, and OpenAPI schema"),
         (name = "Auth", description = "Authentication and initial admin setup"),
         (name = "Users", description = "Role-based user account administration"),
+        (name = "API Tokens", description = "Admin-bound API tokens for headless automation and MCP clients"),
+        (name = "MCP", description = "Built-in Model Context Protocol Streamable HTTP server"),
         (name = "Consoles", description = "Console adapters and auxiliary keys"),
         (name = "Games", description = "Game library, covers, discovery, and recompilation"),
         (name = "Uploads", description = "Resumable multi-GB chunked uploads"),
@@ -259,6 +276,21 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/users/{id}",
             patch(users_handler::update_user).delete(users_handler::delete_user),
+        )
+        // Admin API tokens & Streamable HTTP MCP server
+        .route(
+            "/api/v1/api-tokens",
+            get(api_tokens_handler::list_api_tokens).post(api_tokens_handler::create_api_token),
+        )
+        .route(
+            "/api/v1/api-tokens/{id}",
+            delete(api_tokens_handler::revoke_api_token),
+        )
+        .route(
+            "/api/v1/mcp",
+            post(mcp_handler::mcp_post)
+                .get(mcp_handler::mcp_get)
+                .delete(mcp_handler::mcp_delete),
         )
         // Consoles
         .route("/api/v1/consoles", get(consoles_handler::list_consoles))

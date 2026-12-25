@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::data::model::build_strategy::BuildStrategy;
+use crate::data::model::console_id::ConsoleId;
 use crate::data::model::target_os::TargetOs;
 
 /// What the worker needs to know to build one platform. It must not contain secrets.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerBuild {
     pub game_id: String,
+    #[serde(default = "ConsoleId::default_switch")]
+    pub console_id: ConsoleId,
     pub game_title: String,
     pub title_id: String,
     pub repo_url: Option<String>,

@@ -45,7 +45,9 @@ recompilerr-server/
 │   ├── 003_stalled_builds.sql        # Last output of a build that prints nothing
 │   ├── 004_recomp_job_targets.sql    # Platforms requested for each job
 │   ├── 005_build_activity.sql        # Start and last output of a running build
-│   └── 006_last_search.sql           # Date of the last project search of each game
+│   ├── 006_last_search.sql           # Date of the last project search of each game
+│   ├── 007_platform_repos_and_attribution.sql # Per-platform repo assignments and upstream metadata cache
+│   └── 008_api_tokens.sql            # Admin-bound API tokens (SHA-256 hash, expiration, revocation)
 ├── src/
 │   ├── main.rs                       # Entrypoint: server, or the commands build-worker, build-job and egress-proxy
 │   ├── lib.rs                        # Re-exports for integration and unit tests
@@ -59,7 +61,9 @@ recompilerr-server/
 │   │   └── repo/                     # Traits (*_repository.rs) + SQLx implementations (*_repository_impl.rs)
 │   ├── api/
 │   │   ├── router.rs                 # /api/v1/* routing, CORS, body limits and OpenAPI 3.1 (ApiDoc)
-│   │   ├── auth_middleware.rs        # AuthUser and AdminUser extractors (JWT Bearer, or ?token= for downloads/SSE)
+│   │   ├── auth_middleware.rs        # AuthUser and AdminUser extractors (JWT, rcp_ API tokens, optional unauth fallback)
+│   │   ├── mcp/
+│   │   │   └── mcp_handler.rs        # Streamable HTTP MCP JSON-RPC 2.0 server (/api/v1/mcp)
 │   │   ├── client/                   # Client address of a request, behind the trusted proxies
 │   │   │   ├── client_address.rs     # ClientAddress extractor
 │   │   │   ├── trusted_proxies.rs    # Believes X-Real-IP only from the configured proxies
@@ -73,7 +77,7 @@ recompilerr-server/
 │   │   │   └── login_rejection.rs    # Refused login and its wait
 │   │   ├── error.rs                  # ApiError -> uniform JSON { error, code, params }, and the status of each code
 │   │   ├── error_responses.rs        # Adds that answer to every operation of the OpenAPI schema
-│   │   └── handlers/                 # Thin handlers per resource (auth, users, consoles, games, upload, downloads, settings, events)
+│   │   └── handlers/                 # Thin handlers per resource (auth, users, api_tokens, consoles, games, upload, downloads, settings, events)
 │   ├── engine/
 │   │   ├── ai/
 │   │   │   ├── ai_provider.rs        # AiProvider trait (list_models, get_usage, test_connection, discover_project, diagnose_error)

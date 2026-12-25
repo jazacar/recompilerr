@@ -1,6 +1,7 @@
 import { ApiClient } from '../data/remote/ApiClient';
 import { EventStreamClient } from '../data/remote/EventStreamClient';
 import { TokenStore } from '../data/remote/TokenStore';
+import { ApiTokenRepositoryImpl } from '../data/repo/ApiTokenRepositoryImpl';
 import { AuthRepositoryImpl } from '../data/repo/AuthRepositoryImpl';
 import { GameRepositoryImpl } from '../data/repo/GameRepositoryImpl';
 import { SettingsRepositoryImpl } from '../data/repo/SettingsRepositoryImpl';
@@ -13,6 +14,7 @@ const eventStreamClient = new EventStreamClient(apiClient);
 
 export const appContainer: AppContainerType = {
   authRepository: new AuthRepositoryImpl(apiClient, eventStreamClient),
+  apiTokenRepository: new ApiTokenRepositoryImpl(apiClient),
   gameRepository: new GameRepositoryImpl(apiClient, eventStreamClient),
   settingsRepository: new SettingsRepositoryImpl(apiClient),
   userRepository: new UserRepositoryImpl(apiClient),

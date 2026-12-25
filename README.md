@@ -80,6 +80,7 @@ Built for homelabs, self-hosters, and open-source game preservation enthusiasts,
 | Console | Status | Notes |
 | :--- | :---: | :--- |
 | **Nintendo Switch (V1)** | Active | `SwitchAdapter` — `.zip` backup inspection, TitleID detection, `prod.keys` validation, automatic cover lookup |
+| **Nintendo Switch 2** | Active | `Switch2Adapter` — `.zip` backup inspection, Switch 2 TitleID normalization (`0400...`), `switch2.keys` / `prod.keys` validation, automatic cover lookup |
 | **Nintendo 64** | Planned | Extensible via `ConsoleAdapter` for open-source `N64Recomp` projects |
 | **Xbox 360** | Planned | Extensible via `ConsoleAdapter` for open-source `XenonRecomp` projects |
 
@@ -397,6 +398,7 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_BUILDS_DIR` | `<DATA_DIR>/builds` | Directory storing compiled portable `.zip` build artifacts |
 | `RECOMPILERR_WORK_DIR` | `<DATA_DIR>/work` | Staging, incremental build cache, upload temp chunks, and `.opencode/` state |
 | `RECOMPILERR_JWT_SECRET` | Auto-generated | HS256 JWT signing key; auto-generated and persisted to `<DATA_DIR>/jwt.secret` when unset |
+| `RECOMPILERR_FORCE_AUTH` | `false` | Hard lock that keeps `api_auth_required = true` and rejects disabling authentication via Settings (`409 Conflict`). Recommended for shared or internet-reachable deployments |
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | Build execution mode: `auto` (build worker if `RECOMPILERR_WORKER_DIR` is set, else Docker if `/var/run/docker.sock` is mounted, else local subprocess), `worker`, `local`, or `docker`. Only `worker` isolates builds from the server, and it never falls back to another mode |
 | `RECOMPILERR_WORKER_DIR` | — (`/worker` in `docker-compose.yml`) | Folder shared with the build worker. The worker runs one build at a time, whatever the concurrency in Settings |
 | `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | The server stops a build when the disk of `/worker` has less free space than this (`0` = never) |

@@ -1241,6 +1241,7 @@ impl RecompScheduler {
             let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
             let req = BuildRequest {
                 game_id: game.id.clone(),
+                console_id: game.console_id,
                 game_title: game.title.clone(),
                 title_id: game.title_id.clone(),
                 repo_url: target_repo.as_ref().map(|r| r.url.clone()),

@@ -12,6 +12,7 @@ import { ToastProvider } from '../../src/ui/components/ToastProvider';
 import { ToastRegion } from '../../src/ui/components/ToastRegion';
 import { AppRouter } from '../../src/ui/main/route/AppRouter';
 import { RecompilerrTheme } from '../../src/ui/theme/RecompilerrTheme';
+import { FakeApiTokenRepository } from './FakeApiTokenRepository';
 
 export function renderWithProviders({
   container,
@@ -20,12 +21,17 @@ export function renderWithProviders({
   ui,
 }: {
   /** Without an activity, the global loading bar never shows. */
-  container: Omit<AppContainerType, 'requestActivity'> & Partial<AppContainerType>;
+  container: Omit<AppContainerType, 'requestActivity' | 'apiTokenRepository'> &
+    Partial<AppContainerType>;
   initialEntries?: string[];
   lang?: LanguageCode;
   ui?: ReactNode;
 }) {
-  const fullContainer = { requestActivity: new RequestActivity(), ...container };
+  const fullContainer: AppContainerType = {
+    requestActivity: new RequestActivity(),
+    apiTokenRepository: new FakeApiTokenRepository(),
+    ...container,
+  };
   return render(
     <AppContainerContext.Provider value={fullContainer}>
       <RecompilerrTheme>

@@ -96,6 +96,11 @@ pub enum ErrorCode {
     RetentionInvalid,
     TargetOsRequired,
     ZipPasswordTooShort,
+    ApiTokenNameEmpty,
+    ApiTokenExpirationInvalid,
+    ApiTokenNotFound,
+    /// `RECOMPILERR_FORCE_AUTH=true` prevents disabling API authentication
+    ApiAuthLockedByConfig,
 
     // Cloud and storage mode
     CloudProviderUnavailable,

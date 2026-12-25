@@ -9,4 +9,5 @@ export type SettingsTarget =
   | 'cloud-folders'
   | 'cloud-oauth-start'
   | 'cloud-oauth-exchange'
-  | 'cloud-disconnect';
+  | 'cloud-disconnect'
+  | 'api-auth-policy';

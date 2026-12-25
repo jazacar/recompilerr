@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use recompilerr_server::data::model::job_log::JobLog;
+use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::{
@@ -67,6 +68,7 @@ impl Lab {
         std::fs::write(&rom, "rom").unwrap();
         BuildRequest {
             game_id: game_id.to_string(),
+            console_id: ConsoleId::Switch,
             game_title: "Sample Game".to_string(),
             title_id: "0100000000010000".to_string(),
             repo_url: None,
