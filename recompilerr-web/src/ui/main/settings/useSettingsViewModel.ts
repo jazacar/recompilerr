@@ -5,6 +5,7 @@ import type { StorageBackendMode } from '../../../data/model/StorageBackendMode'
 import type { UpdateSettingsRequest } from '../../../data/model/UpdateSettingsRequest';
 import type { User } from '../../../data/model/User';
 import { useAppContainer } from '../../../di/useAppContainer';
+import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { useSession } from '../../app/useSession';
@@ -18,6 +19,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
   const { state: sessionState, refreshServerStatus } = useSession();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
 
   const [state, setState] = useState<SettingsState>({
     isLoading: isAdmin,
@@ -83,9 +85,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
     } catch (err) {
       AppLogger.error(TAG, 'loadAdminData - failed', err);
       setState((prev) => ({ ...prev, isLoading: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [gameRepository, isAdmin, settingsRepository, showToast, t, userRepository]);
+  }, [errorMessage, gameRepository, isAdmin, settingsRepository, showToast, userRepository]);
 
   useEffect(() => {
     void loadAdminData();
@@ -106,11 +108,11 @@ export function useSettingsViewModel(isAdmin: boolean) {
       } catch (err) {
         AppLogger.error(TAG, 'changePassword - failed', err);
         setState((prev) => ({ ...prev, isChangingPassword: false }));
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
         return false;
       }
     },
-    [authRepository, showToast, t],
+    [authRepository, errorMessage, showToast, t],
   );
 
   const saveSettingsPatch = useCallback(
@@ -153,10 +155,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
         }
       } catch (err) {
         AppLogger.error(TAG, 'saveSettingsPatch - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [refreshServerStatus, settingsRepository, showToast, t],
+    [errorMessage, refreshServerStatus, settingsRepository, showToast, t],
   );
 
   const refreshOpenCodeModels = useCallback(async () => {
@@ -173,9 +175,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
     } catch (err) {
       AppLogger.error(TAG, 'refreshOpenCodeModels - failed', err);
       setState((prev) => ({ ...prev, opencodeModelsLoading: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [settingsRepository, showToast, t]);
+  }, [errorMessage, settingsRepository, showToast]);
 
   const refreshOpenCodeUsage = useCallback(async () => {
     AppLogger.debug(TAG, 'refreshOpenCodeUsage - reloading OpenCode quota & local stats');
@@ -190,9 +192,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
     } catch (err) {
       AppLogger.error(TAG, 'refreshOpenCodeUsage - failed', err);
       setState((prev) => ({ ...prev, opencodeUsageLoading: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [settingsRepository, showToast, t]);
+  }, [errorMessage, settingsRepository, showToast]);
 
   const testOpenCode = useCallback(
     async (token?: string, model?: string) => {
@@ -223,14 +225,14 @@ export function useSettingsViewModel(isAdmin: boolean) {
           aiTestResult: {
             ok: false,
             latency_ms: 0,
-            message: err instanceof Error ? err.message : t('main_settings_ai_test_fail'),
+            message: errorMessage(err, 'main_settings_ai_test_fail'),
             cli_detected: false,
           },
         }));
         showToast(t('main_settings_ai_test_fail'), 'error');
       }
     },
-    [settingsRepository, showToast, t],
+    [errorMessage, settingsRepository, showToast, t],
   );
 
   const startCloudOAuth = useCallback(
@@ -253,11 +255,11 @@ export function useSettingsViewModel(isAdmin: boolean) {
       } catch (err) {
         AppLogger.error(TAG, 'startCloudOAuth - failed', err);
         setState((prev) => ({ ...prev, cloudAuthLoading: false }));
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
         return null;
       }
     },
-    [settingsRepository, showToast, t],
+    [errorMessage, settingsRepository, showToast],
   );
 
   const exchangeCloudOAuth = useCallback(
@@ -282,11 +284,11 @@ export function useSettingsViewModel(isAdmin: boolean) {
       } catch (err) {
         AppLogger.error(TAG, 'exchangeCloudOAuth - failed', err);
         setState((prev) => ({ ...prev, cloudAuthLoading: false }));
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
         return false;
       }
     },
-    [refreshServerStatus, settingsRepository, showToast, t],
+    [errorMessage, refreshServerStatus, settingsRepository, showToast, t],
   );
 
   const testCloudConnection = useCallback(async () => {
@@ -299,9 +301,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
     } catch (err) {
       AppLogger.error(TAG, 'testCloudConnection - failed', err);
       setState((prev) => ({ ...prev, cloudTestLoading: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [settingsRepository, showToast, t]);
+  }, [errorMessage, settingsRepository, showToast]);
 
   const disconnectCloud = useCallback(async () => {
     AppLogger.debug(TAG, 'disconnectCloud - disconnecting cloud provider');
@@ -318,9 +320,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
       showToast(t('main_settings_cloud_toast_disconnected'), 'warning');
     } catch (err) {
       AppLogger.error(TAG, 'disconnectCloud - failed', err);
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [refreshServerStatus, settingsRepository, showToast, t]);
+  }, [errorMessage, refreshServerStatus, settingsRepository, showToast, t]);
 
   const switchStorageMode = useCallback(
     async (mode: StorageBackendMode) => {
@@ -336,11 +338,11 @@ export function useSettingsViewModel(isAdmin: boolean) {
         setState((prev) => ({
           ...prev,
           storageSwitchLoading: false,
-          storageSwitchError: err instanceof Error ? err.message : t('common_unknown_error'),
+          storageSwitchError: errorMessage(err),
         }));
       }
     },
-    [refreshServerStatus, settingsRepository, showToast, t],
+    [errorMessage, refreshServerStatus, settingsRepository, showToast, t],
   );
 
   const dismissStorageSwitchError = useCallback(() => {
@@ -386,10 +388,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
       } catch (err) {
         AppLogger.error(TAG, 'uploadConsoleKeys - failed', err);
         setState((prev) => ({ ...prev, uploadingKeysConsoleId: null }));
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [gameRepository, showToast, t],
+    [errorMessage, gameRepository, showToast, t],
   );
 
   const openNewUserModal = useCallback(() => {
@@ -416,10 +418,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
       } catch (err) {
         AppLogger.error(TAG, 'createUser - failed', err);
         setState((prev) => ({ ...prev, isCreatingUser: false }));
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [showToast, t, userRepository],
+    [errorMessage, showToast, t, userRepository],
   );
 
   const toggleUserRole = useCallback(
@@ -435,10 +437,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
         showToast(t('main_settings_users_toast_updated'), 'info');
       } catch (err) {
         AppLogger.error(TAG, 'toggleUserRole - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [showToast, t, userRepository],
+    [errorMessage, showToast, t, userRepository],
   );
 
   const toggleUserActive = useCallback(
@@ -453,10 +455,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
         showToast(t('main_settings_users_toast_updated'), 'info');
       } catch (err) {
         AppLogger.error(TAG, 'toggleUserActive - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [showToast, t, userRepository],
+    [errorMessage, showToast, t, userRepository],
   );
 
   const requestDeleteUser = useCallback((user: User) => {
@@ -484,9 +486,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
     } catch (err) {
       AppLogger.error(TAG, 'confirmDeleteUser - failed', err);
       setState((prev) => ({ ...prev, isDeletingUser: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [showToast, state.pendingDeleteUser, t, userRepository]);
+  }, [errorMessage, showToast, state.pendingDeleteUser, t, userRepository]);
 
   return {
     state,

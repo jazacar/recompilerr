@@ -5,6 +5,7 @@ import type { LibraryFilter } from '../../../data/model/LibraryFilter';
 import type { LibrarySort } from '../../../data/model/LibrarySort';
 import type { LibraryViewMode } from '../../../data/model/LibraryViewMode';
 import { useAppContainer } from '../../../di/useAppContainer';
+import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { useSession } from '../../app/useSession';
@@ -34,6 +35,7 @@ export function useLibraryViewModel() {
   const { subscribeUploadCompleted } = useUpload();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
 
   const [state, setState] = useState<LibraryState>({
     isLoading: true,
@@ -188,12 +190,12 @@ export function useLibraryViewModel() {
         showToast(t('main_game_detail_toast_export_cloud_ok', { file: res.file_name }), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'exportGameToCloud - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       } finally {
         setState((prev) => ({ ...prev, exportingCloudGameId: null }));
       }
     },
-    [gameRepository, showToast, t],
+    [errorMessage, gameRepository, showToast, t],
   );
 
   const searchGame = useCallback(
@@ -208,10 +210,10 @@ export function useLibraryViewModel() {
         showToast(t('main_library_toast_search_started', { title: game.title }), 'info');
       } catch (err) {
         AppLogger.error(TAG, 'searchGame - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [gameRepository, showToast, t],
+    [errorMessage, gameRepository, showToast, t],
   );
 
   const recompileGame = useCallback(
@@ -226,10 +228,10 @@ export function useLibraryViewModel() {
         showToast(t('main_library_toast_recompile_started', { title: game.title }), 'info');
       } catch (err) {
         AppLogger.error(TAG, 'recompileGame - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [gameRepository, showToast, t],
+    [errorMessage, gameRepository, showToast, t],
   );
 
   const requestDeleteGame = useCallback((game: Game) => {
@@ -257,9 +259,9 @@ export function useLibraryViewModel() {
     } catch (err) {
       AppLogger.error(TAG, 'confirmDeleteGame - failed', err);
       setState((prev) => ({ ...prev, isDeleting: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [gameRepository, showToast, state.pendingDeleteGame, t]);
+  }, [errorMessage, gameRepository, showToast, state.pendingDeleteGame, t]);
 
   const gamesInConsole = useMemo(
     () => state.games.filter((g) => g.console_id === state.selectedConsole),

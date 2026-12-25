@@ -11,14 +11,15 @@ import type { ServerStatus } from '../../src/data/model/ServerStatus';
 import type { StorageBackendMode } from '../../src/data/model/StorageBackendMode';
 import type { TestOpenCodeResult } from '../../src/data/model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../../src/data/model/UpdateSettingsRequest';
+import type { ApiError } from '../../src/data/remote/ApiError';
 import type { SettingsRepository } from '../../src/data/repo/SettingsRepository';
 
 export class FakeSettingsRepository implements SettingsRepository {
   serverStatus: ServerStatus;
   settings: AppSettings & { cloud: CloudConfig };
   cloudFiles: CloudFileEntry[];
-  /** Message of the server when it rejects a change of storage mode. */
-  switchError: string | null = null;
+  /** Error of the server when it rejects a change of storage mode. */
+  switchError: ApiError | null = null;
   exchangeCalls: { code: string; redirect_uri?: string }[] = [];
 
   constructor(options?: {
@@ -147,7 +148,7 @@ export class FakeSettingsRepository implements SettingsRepository {
   async updateSettings(req: UpdateSettingsRequest): Promise<AppSettings> {
     const nextCloud = { ...this.settings.cloud };
     if (req.cloud_storage_backend !== undefined) {
-      if (this.switchError) throw new Error(this.switchError);
+      if (this.switchError) throw this.switchError;
       nextCloud.storage_backend = req.cloud_storage_backend;
     }
     if (req.cloud_active_provider !== undefined) {

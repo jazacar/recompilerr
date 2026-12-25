@@ -3,6 +3,7 @@ import type { ChangeEvent, DragEvent } from 'react';
 import type { CloudFileEntry } from '../../../../data/model/CloudFileEntry';
 import type { ConsoleInfo } from '../../../../data/model/ConsoleInfo';
 import { useAppContainer } from '../../../../di/useAppContainer';
+import { useErrorMessage } from '../../../../i18n/useErrorMessage';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
@@ -35,6 +36,7 @@ export function UploadRomModal() {
     notifyGameImported,
   } = useUpload();
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
 
   const [consoles, setConsoles] = useState<ConsoleInfo[]>([]);
   const [selectedConsole, setSelectedConsole] = useState('switch');
@@ -126,7 +128,7 @@ export function UploadRomModal() {
         showToast(t('main_upload_cloud_toast_imported', { title: created.title }), 'success');
         notifyGameImported(created);
       } catch (err) {
-        setStartError(err instanceof Error ? err.message : t('main_upload_error_failed'));
+        setStartError(errorMessage(err, 'main_upload_error_failed'));
       } finally {
         setStarting(false);
       }
@@ -146,7 +148,7 @@ export function UploadRomModal() {
       setSelectedFile(null);
       setGameName('');
     } catch (err) {
-      setStartError(err instanceof Error ? err.message : t('main_upload_error_failed'));
+      setStartError(errorMessage(err, 'main_upload_error_failed'));
     } finally {
       setStarting(false);
     }
