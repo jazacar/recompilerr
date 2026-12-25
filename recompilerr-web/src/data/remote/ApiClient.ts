@@ -1,10 +1,15 @@
 import { AppLogger } from '../../util/AppLogger';
 import { ApiError } from './ApiError';
+import { HttpError } from './HttpError';
+import { NetworkError } from './NetworkError';
+import { RequestActivity } from './RequestActivity';
+import type { RequestOptions } from './RequestOptions';
 import type { TokenStore } from './TokenStore';
 
 const TAG = 'ApiClient';
 
 export class ApiClient {
+  readonly activity = new RequestActivity();
   private readonly baseUrl: string;
   private readonly tokenStore: TokenStore;
   private unauthorizedListeners = new Set<() => void>();
@@ -58,7 +63,7 @@ export class ApiClient {
 
   async requestJson<T>(
     path: string,
-    options?: {
+    options?: RequestOptions & {
       method?: string;
       body?: unknown;
       signal?: AbortSignal;
@@ -80,13 +85,11 @@ export class ApiClient {
     }
 
     AppLogger.trace(TAG, `requestJson - ${method} ${path}`);
-    const response = await fetch(this.buildUrl(path), {
-      method,
-      headers,
-      body: payload,
-      signal: options?.signal,
-    });
-    return this.parseResponse<T>(response, options?.skipAuthRedirect);
+    return this.send<T>(
+      path,
+      { method, headers, body: payload, signal: options?.signal },
+      options,
+    );
   }
 
   async requestFormData<T>(
@@ -104,13 +107,7 @@ export class ApiClient {
     }
 
     AppLogger.trace(TAG, `requestFormData - ${method} ${path}`);
-    const response = await fetch(this.buildUrl(path), {
-      method,
-      headers,
-      body: formData,
-      signal: options?.signal,
-    });
-    return this.parseResponse<T>(response);
+    return this.send<T>(path, { method, headers, body: formData, signal: options?.signal });
   }
 
   async requestBinary<T>(
@@ -131,56 +128,51 @@ export class ApiClient {
     }
 
     AppLogger.trace(TAG, `requestBinary - ${method} ${path} bytes=${chunk.size}`);
-    const response = await fetch(this.buildUrl(path), {
-      method,
-      headers,
-      body: chunk,
-      signal: options?.signal,
-    });
-    return this.parseResponse<T>(response);
+    // The chunks of an upload, which shows its own progress
+    return this.send<T>(
+      path,
+      { method, headers, body: chunk, signal: options?.signal },
+      { background: true },
+    );
+  }
+
+  private async send<T>(
+    path: string,
+    init: RequestInit,
+    options?: RequestOptions & { skipAuthRedirect?: boolean },
+  ): Promise<T> {
+    const endActivity = options?.background ? undefined : this.activity.begin();
+    try {
+      const response = await this.fetchResponse(path, init);
+      return await this.parseResponse<T>(response, options?.skipAuthRedirect);
+    } finally {
+      endActivity?.();
+    }
+  }
+
+  private async fetchResponse(path: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(this.buildUrl(path), init);
+    } catch (err) {
+      if (init.signal?.aborted) throw err;
+      throw new NetworkError(err);
+    }
   }
 
   private async parseResponse<T>(response: Response, skipAuthRedirect = false): Promise<T> {
-    if (response.status === 401 && !skipAuthRedirect && this.tokenStore.getToken()) {
-      AppLogger.warn(TAG, 'parseResponse - received 401 unauthorized, clearing session');
-      this.tokenStore.clear();
-      this.unauthorizedListeners.forEach((fn) => fn());
-    }
-
     const contentType = response.headers.get('content-type') || '';
     const isJson = contentType.includes('application/json');
 
     if (!response.ok) {
-      let message = `HTTP ${response.status}`;
-      let code: string | undefined;
-      if (isJson) {
-        try {
-          const data = (await response.json()) as {
-            error?: string;
-            message?: string;
-            code?: string;
-          };
-          message = data.error || data.message || message;
-          code = data.code;
-        } catch {
-          // Ignore JSON parse error on error response
-        }
-      } else {
-        try {
-          const text = await response.text();
-          if (text.trim()) message = text.trim();
-        } catch {
-          // Ignore
-        }
+      const error = await this.readError(response, isJson);
+      // A wrong current password is a 401 too, but the session is still valid
+      const isSessionOver = response.status === 401 && error.code !== 'current_password_incorrect';
+      if (isSessionOver && !skipAuthRedirect && this.tokenStore.getToken()) {
+        AppLogger.warn(TAG, 'parseResponse - received 401 unauthorized, clearing session');
+        this.tokenStore.clear();
+        this.unauthorizedListeners.forEach((fn) => fn());
       }
-      // Only the form in seconds, which is the one that the server sends
-      const retryAfter = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
-      throw new ApiError(
-        response.status,
-        message,
-        code,
-        Number.isNaN(retryAfter) ? undefined : retryAfter,
-      );
+      throw error;
     }
 
     if (response.status === 204 || !isJson) {
@@ -188,5 +180,25 @@ export class ApiClient {
     }
 
     return (await response.json()) as T;
+  }
+
+  private async readError(response: Response, isJson: boolean): Promise<ApiError> {
+    const { status } = response;
+    // Only the form in seconds, which is the one that the server sends
+    const seconds = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
+    const retryAfter = Number.isNaN(seconds) ? undefined : seconds;
+    if (isJson) {
+      try {
+        const data = (await response.json()) as {
+          error?: string;
+          code?: string;
+          params?: Record<string, string | number>;
+        };
+        if (data.error) return new ApiError(status, data.error, data.code, retryAfter, data.params);
+      } catch {
+        // Not the JSON of the API
+      }
+    }
+    return new HttpError(status, retryAfter);
   }
 }

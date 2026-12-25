@@ -1,19 +1,19 @@
 import type { AppSettings } from '../../../../data/model/AppSettings';
 import type { StorageStatus } from '../../../../data/model/StorageStatus';
-import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import type { SettingsDraft } from '../SettingsDraft';
 import { StorageRetentionSetting } from './StorageRetentionSetting';
 
 export function LocalStoragePanel({
   settings,
   storage,
-  onSavePatch,
+  onAdjust,
 }: {
   settings: AppSettings;
   storage: StorageStatus | undefined;
-  onSavePatch: (patch: UpdateSettingsRequest, toastKey?: string) => void;
+  onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
 }) {
   const { t } = useI18n();
   const totalBytes = Math.max(1, storage?.total_bytes ?? 1);
@@ -107,7 +107,7 @@ export function LocalStoragePanel({
         </div>
       ) : null}
 
-      <StorageRetentionSetting retention={settings.retention} onSavePatch={onSavePatch} />
+      <StorageRetentionSetting retention={settings.retention} onAdjust={onAdjust} />
     </section>
   );
 }

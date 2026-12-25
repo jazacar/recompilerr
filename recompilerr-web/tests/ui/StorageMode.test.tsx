@@ -5,6 +5,7 @@ import type { Game } from '../../src/data/model/Game';
 import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { StorageBackendMode } from '../../src/data/model/StorageBackendMode';
 import type { User } from '../../src/data/model/User';
+import { ApiError } from '../../src/data/remote/ApiError';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
 import { FakeGameRepository } from '../fakes/FakeGameRepository';
@@ -147,15 +148,20 @@ describe('Settings → Storage', () => {
     expect(await screen.findByTestId(T.MAIN_SHELL_STORAGE_LINK)).toHaveTextContent('Cloud · Drive');
   });
 
-  it('keeps the mode and says why when the server rejects the change', async () => {
-    const { settingsRepository, ui } = open('/settings/storage', { mode: 'cloud' });
-    settingsRepository.switchError = 'Builds are running (2).';
+  it.each([
+    ['en', 'while builds are queued or running (2)'],
+    ['es', 'mientras hay compilaciones en cola o en curso (2)'],
+  ] as const)('keeps the mode and says why the server rejects the change in %s', async (lang, reason) => {
+    const { settingsRepository, ui } = open('/settings/storage', { mode: 'cloud', lang });
+    settingsRepository.switchError = new ApiError(409, 'raw', 'storage_busy_builds', undefined, {
+      count: 2,
+    });
 
     await ui.click(await screen.findByTestId(LOCAL_CARD));
     await ui.click(screen.getByTestId(T.MAIN_SETTINGS_STORAGE_ACTIVATE_BTN));
 
     const activation = screen.getByTestId(T.MAIN_SETTINGS_STORAGE_ACTIVATION);
-    expect(await within(activation).findByRole('alert')).toHaveTextContent('Builds are running (2).');
+    expect(await within(activation).findByRole('alert')).toHaveTextContent(reason);
     expect(screen.getByTestId(CLOUD_CARD)).toHaveAttribute('aria-checked', 'true');
   });
 

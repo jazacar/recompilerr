@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
+use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -62,31 +64,33 @@ pub async fn create_upload(
     let adapter = state
         .console_registry
         .get(req.console_id)
-        .ok_or_else(|| ApiError::BadRequest(format!("unsupported console {}", req.console_id)))?;
+        .ok_or_else(|| unsupported_console(req.console_id))?;
 
     if !adapter.enabled() {
-        return Err(ApiError::BadRequest(format!(
-            "{} is not enabled yet",
-            adapter.name()
-        )));
+        return Err(ApiError::new(
+            ErrorCode::ConsoleNotEnabled,
+            format!("{} is not enabled yet", adapter.name()),
+        )
+        .with("console", adapter.name()));
     }
 
     let file_name = req.file_name.trim().to_string();
     if file_name.is_empty() || !file_name.to_ascii_lowercase().ends_with(".zip") {
-        return Err(ApiError::BadRequest(
-            "uploaded game dump must be a .zip archive".to_string(),
+        return Err(ApiError::new(
+            ErrorCode::FileNotZip,
+            "uploaded game dump must be a .zip archive",
         ));
     }
 
     let id = format!("up-{}", Uuid::new_v4().simple());
     let uploads_dir = state.config.uploads_dir();
     std::fs::create_dir_all(&uploads_dir)
-        .map_err(|e| ApiError::Internal(format!("failed to create uploads dir: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("failed to create uploads dir: {}", e)))?;
 
     let temp_path = uploads_dir.join(format!("{}.part", id));
     tokio::fs::File::create(&temp_path)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to create temp upload file: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("failed to create temp upload file: {}", e)))?;
 
     // Until the session is stored, or the storage mode could change without seeing it
     let _entry = state.storage_gate.enter().await;
@@ -144,17 +148,18 @@ pub async fn upload_chunk(
     body: Bytes,
 ) -> Result<Json<UploadSession>, ApiError> {
     if body.len() > MAX_CHUNK_SIZE {
-        return Err(ApiError::PayloadTooLarge(format!(
-            "chunk exceeds maximum allowed size of {} bytes",
-            MAX_CHUNK_SIZE
-        )));
+        return Err(ApiError::new(
+            ErrorCode::ChunkTooLarge,
+            format!("chunk exceeds maximum allowed size of {} bytes", MAX_CHUNK_SIZE),
+        )
+        .with("max_mib", MAX_CHUNK_SIZE / (1024 * 1024)));
     }
 
     let (temp_path, current_uploaded) = {
         let mut sessions = state.upload_sessions.write().await;
         let session = sessions
             .get_mut(&id)
-            .ok_or_else(|| ApiError::NotFound(format!("upload session '{}' not found", id)))?;
+            .ok_or_else(|| upload_not_found(&id))?;
         session.last_activity = Instant::now();
         (PathBuf::from(&session.temp_path), session.uploaded_bytes)
     };
@@ -162,35 +167,40 @@ pub async fn upload_chunk(
     let offset: u64 = match headers.get("x-chunk-offset") {
         Some(val) => val
             .to_str()
-            .map_err(|_| ApiError::BadRequest("invalid X-Chunk-Offset header".to_string()))?
+            .map_err(|_| ApiError::invalid_request("invalid X-Chunk-Offset header"))?
             .trim()
             .parse::<u64>()
-            .map_err(|_| ApiError::BadRequest("X-Chunk-Offset must be a non-negative integer".to_string()))?,
+            .map_err(|_| ApiError::invalid_request("X-Chunk-Offset must be a non-negative integer"))?,
         None => current_uploaded,
     };
 
     if offset > current_uploaded {
-        return Err(ApiError::BadRequest(format!(
-            "chunk offset {} exceeds current uploaded_bytes {}",
-            offset, current_uploaded
-        )));
+        return Err(ApiError::new(
+            ErrorCode::ChunkOffsetInvalid,
+            format!(
+                "chunk offset {} exceeds current uploaded_bytes {}",
+                offset, current_uploaded
+            ),
+        )
+        .with("offset", offset)
+        .with("uploaded_bytes", current_uploaded));
     }
 
     let mut file = OpenOptions::new()
         .write(true)
         .open(&temp_path)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to open temp upload file: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("failed to open temp upload file: {}", e)))?;
 
     file.seek(SeekFrom::Start(offset))
         .await
-        .map_err(|e| ApiError::Internal(format!("seek failed: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("seek failed: {}", e)))?;
     file.write_all(&body)
         .await
-        .map_err(|e| ApiError::Internal(format!("write chunk failed: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("write chunk failed: {}", e)))?;
     file.flush()
         .await
-        .map_err(|e| ApiError::Internal(format!("flush chunk failed: {}", e)))?;
+        .map_err(|e| ApiError::internal(format!("flush chunk failed: {}", e)))?;
 
     let new_end = offset.saturating_add(body.len() as u64);
 
@@ -198,7 +208,7 @@ pub async fn upload_chunk(
         let mut sessions = state.upload_sessions.write().await;
         let session = sessions
             .get_mut(&id)
-            .ok_or_else(|| ApiError::NotFound(format!("upload session '{}' not found", id)))?;
+            .ok_or_else(|| upload_not_found(&id))?;
         session.uploaded_bytes = session.uploaded_bytes.max(new_end);
         session.last_activity = Instant::now();
         session.clone()
@@ -227,34 +237,40 @@ pub async fn complete_upload(
         sessions
             .get(&id)
             .cloned()
-            .ok_or_else(|| ApiError::NotFound(format!("upload session '{}' not found", id)))?
+            .ok_or_else(|| upload_not_found(&id))?
     };
 
     if session.uploaded_bytes == 0 {
-        return Err(ApiError::BadRequest(
-            "cannot complete an empty upload".to_string(),
+        return Err(ApiError::new(
+            ErrorCode::UploadEmpty,
+            "cannot complete an empty upload",
         ));
     }
 
     if session.total_bytes > 0 && session.uploaded_bytes < session.total_bytes {
-        return Err(ApiError::BadRequest(format!(
-            "upload incomplete: received {} of {} bytes",
-            session.uploaded_bytes, session.total_bytes
-        )));
+        return Err(ApiError::new(
+            ErrorCode::UploadIncomplete,
+            format!(
+                "upload incomplete: received {} of {} bytes",
+                session.uploaded_bytes, session.total_bytes
+            ),
+        )
+        .with("uploaded_bytes", session.uploaded_bytes)
+        .with("total_bytes", session.total_bytes));
     }
 
     let adapter = state
         .console_registry
         .get(session.console_id)
-        .ok_or_else(|| ApiError::Internal("console adapter missing".to_string()))?;
+        .ok_or_else(|| ApiError::internal("console adapter missing"))?;
 
     let entry = state.storage_gate.enter().await;
     let settings = state.settings_repo.get_settings().await?;
     if session.storage_scope != StorageScope::active(&settings.cloud) {
-        return Err(ApiError::Conflict(
+        return Err(ApiError::new(
+            ErrorCode::UploadStorageChanged,
             "The storage mode changed since this upload started. Change it back to complete the \
-             upload, or cancel it and upload the file again."
-                .to_string(),
+             upload, or cancel it and upload the file again.",
         ));
     }
     let _work = entry.start_work(); // the mode cannot change until the game is stored
@@ -269,8 +285,7 @@ pub async fn complete_upload(
 
     let temp_path = PathBuf::from(&session.temp_path);
     let inspection = adapter
-        .inspect_rom_archive_with_password(&temp_path, &session.file_name, zip_pw.as_deref())
-        .map_err(ApiError::BadRequest)?;
+        .inspect_rom_archive_with_password(&temp_path, &session.file_name, zip_pw.as_deref())?;
 
     let title = session
         .game_name
@@ -303,17 +318,16 @@ pub async fn complete_upload(
     let (stored_rom_path, storage_log) =
         if let Some(provider_id) = session.storage_scope.cloud_provider() {
             let pw = zip_pw.clone().ok_or_else(|| {
-                ApiError::BadRequest(
-                    "Cloud storage is active, but the ZIP password (AES-256) is missing in Settings → Storage."
-                        .to_string(),
+                ApiError::new(
+                    ErrorCode::CloudZipPasswordMissing,
+                    "Cloud storage is active, but the ZIP password (AES-256) is missing in Settings → Storage.",
                 )
             })?;
             let provider = state
                 .cloud_registry
                 .get(provider_id)
-                .ok_or_else(|| ApiError::BadRequest("cloud provider is not available".to_string()))?;
-            let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)
-                .map_err(ApiError::BadRequest)?;
+                .ok_or_else(cloud_provider_unavailable)?;
+            let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
 
             let enc_tmp = state
                 .config
@@ -326,10 +340,10 @@ pub async fn complete_upload(
                 move || encrypt_zip_aes256_streaming(&src, &dst, Some(&p), &p)
             })
             .await
-            .map_err(|e| ApiError::Internal(format!("encrypt task failed: {}", e)))?;
+            .map_err(|e| ApiError::internal(format!("encrypt task failed: {}", e)))?;
             if let Err(err) = enc_res {
                 let _ = std::fs::remove_file(&enc_tmp);
-                return Err(ApiError::BadRequest(err));
+                return Err(err.into());
             }
 
             let cloud_name = format!("{}_{}", game_id, safe_name);
@@ -349,7 +363,7 @@ pub async fn complete_upload(
             .await;
             let _ = std::fs::remove_file(&enc_tmp);
             // If it failed, the received file stays, so that the client can complete the upload again
-            let uploaded = uploaded.map_err(ApiError::BadRequest)?;
+            let uploaded = uploaded.map_err(ApiError::cloud_provider)?;
             let _ = std::fs::remove_file(&temp_path);
 
             (
@@ -364,13 +378,13 @@ pub async fn complete_upload(
         } else {
             let console_roms_dir = state.config.roms_dir.join(session.console_id.as_str());
             std::fs::create_dir_all(&console_roms_dir)
-                .map_err(|e| ApiError::Internal(format!("failed to create roms dir: {}", e)))?;
+                .map_err(|e| ApiError::internal(format!("failed to create roms dir: {}", e)))?;
 
             let final_rom_path = console_roms_dir.join(format!("{}_{}", game_id, safe_name));
 
             if std::fs::rename(&temp_path, &final_rom_path).is_err() {
                 std::fs::copy(&temp_path, &final_rom_path)
-                    .map_err(|e| ApiError::Internal(format!("failed moving uploaded ROM: {}", e)))?;
+                    .map_err(|e| ApiError::internal(format!("failed moving uploaded ROM: {}", e)))?;
                 let _ = std::fs::remove_file(&temp_path);
             }
             (
@@ -479,9 +493,14 @@ pub async fn cancel_upload(
             );
             Ok(Json(CancelUploadResponse { canceled: true }))
         }
-        None => Err(ApiError::NotFound(format!(
-            "upload session '{}' not found",
-            id
-        ))),
+        None => Err(upload_not_found(&id)),
     }
+}
+
+fn upload_not_found(id: &str) -> ApiError {
+    ApiError::new(ErrorCode::UploadNotFound, format!("upload session '{}' not found", id))
+}
+
+pub(super) fn unsupported_console(id: ConsoleId) -> ApiError {
+    ApiError::new(ErrorCode::ConsoleUnsupported, format!("unsupported console {}", id))
 }

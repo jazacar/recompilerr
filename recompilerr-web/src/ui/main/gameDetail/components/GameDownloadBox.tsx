@@ -7,6 +7,7 @@ import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import type { GameBuildAction } from '../GameBuildAction';
 
 const BUILDABLE_OS = ['windows', 'linux', 'steamdeck'] as const;
 
@@ -28,7 +29,7 @@ export function GameDownloadBox({
   isAdmin,
   canExportCloud,
   isExportingCloud,
-  isRequestingBuild,
+  buildAction,
   enabledOs,
   onDownload,
   onExportCloud,
@@ -40,7 +41,7 @@ export function GameDownloadBox({
   isAdmin: boolean;
   canExportCloud: boolean;
   isExportingCloud: boolean;
-  isRequestingBuild: boolean;
+  buildAction?: GameBuildAction;
   enabledOs?: TargetOsConfig;
   onDownload: (targetOs: TargetOsId) => void;
   onExportCloud: (targetOs: TargetOsId) => void;
@@ -88,7 +89,13 @@ export function GameDownloadBox({
             <span className="t-caption">{t(`common_status_${game.status}`)}</span>
           </div>
           {isAdmin ? (
-            <AppButton variant="primary" icon="sparkles" onClick={onRecompile}>
+            <AppButton
+              variant="primary"
+              icon="sparkles"
+              loading={buildAction === 'recompile'}
+              disabled={buildAction !== undefined}
+              onClick={onRecompile}
+            >
               <span>{t('main_game_detail_recompile_now')}</span>
             </AppButton>
           ) : null}
@@ -127,8 +134,8 @@ export function GameDownloadBox({
             size="lg"
             icon="sparkles"
             iconSize="18px"
-            loading={isRequestingBuild}
-            disabled={isWorking}
+            loading={buildAction === 'target'}
+            disabled={isWorking || buildAction !== undefined}
             data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_COMPILE_TARGET}
             onClick={() => onCompileTarget(selectedOs)}
           >
@@ -157,11 +164,7 @@ export function GameDownloadBox({
             data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_EXPORT_CLOUD}
             onClick={() => onExportCloud(selectedOs)}
           >
-            <span>
-              {isExportingCloud
-                ? t('main_game_detail_export_cloud_loading')
-                : t('main_game_detail_export_cloud')}
-            </span>
+            <span>{t('main_game_detail_export_cloud')}</span>
           </AppButton>
         ) : null}
 
@@ -171,7 +174,8 @@ export function GameDownloadBox({
             size="lg"
             icon="sparkles"
             iconSize="18px"
-            disabled={isWorking || isRequestingBuild}
+            loading={buildAction === 'missing'}
+            disabled={isWorking || buildAction !== undefined}
             data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_COMPILE_MISSING}
             onClick={onCompileMissing}
           >

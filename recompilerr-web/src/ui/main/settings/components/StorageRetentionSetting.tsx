@@ -1,13 +1,13 @@
-import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import type { SettingsDraft } from '../SettingsDraft';
 
 export function StorageRetentionSetting({
   retention,
-  onSavePatch,
+  onAdjust,
 }: {
   retention: string;
-  onSavePatch: (patch: UpdateSettingsRequest, toastKey?: string) => void;
+  onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
 }) {
   const { t } = useI18n();
 
@@ -24,7 +24,7 @@ export function StorageRetentionSetting({
         aria-label={t('main_settings_storage_retention_title')}
         data-testid={RecompilerrTestTags.MAIN_SETTINGS_STORAGE_RETENTION}
         onChange={(e) =>
-          onSavePatch({ retention: e.target.value }, 'main_settings_storage_toast_saved')
+          onAdjust({ retention: e.target.value }, 'main_settings_storage_toast_saved')
         }
       >
         <option value="last1">{t('main_settings_storage_retention_last1')}</option>

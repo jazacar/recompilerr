@@ -5,13 +5,16 @@ import { AppLogger } from '../../../util/AppLogger';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
 import { AuthRoute } from '../../auth/route/AuthRoute';
+import { AppButton } from '../../components/AppButton';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { EmptyState } from '../../components/EmptyState';
 import { MainRoute } from '../route/MainRoute';
 import { AccountSettingsTab } from './components/AccountSettingsTab';
 import { AiSettingsTab } from './components/AiSettingsTab';
 import { ConsolesSettingsTab } from './components/ConsolesSettingsTab';
 import { NewUserModal } from './components/NewUserModal';
 import { PerformanceSettingsTab } from './components/PerformanceSettingsTab';
+import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { SettingsTabsNav } from './components/SettingsTabsNav';
 import { StorageSettingsTab } from './components/StorageSettingsTab';
 import { UsersSettingsTab } from './components/UsersSettingsTab';
@@ -33,6 +36,7 @@ export function SettingsScreen() {
 
   AppLogger.trace(TAG, `SettingsScreen - rendering tab=${activeTab}`);
   const vm = useSettingsViewModel(isAdmin);
+  const { settings } = vm;
 
   const user = sessionState.currentUser;
   if (!user) return null;
@@ -74,25 +78,48 @@ export function SettingsScreen() {
               onChangePassword={vm.changePassword}
               onLogout={handleLogout}
             />
-          ) : vm.state.isLoading || !vm.state.settings ? (
-            <div className="panel-card" aria-busy="true">
-              <p className="t-caption">{t('common_loading')}</p>
-            </div>
+          ) : vm.state.isLoading ? (
+            <SettingsSkeleton />
+          ) : !settings ? (
+            <EmptyState
+              icon="alertCircle"
+              title={t('main_settings_error_load')}
+              description={vm.state.loadError ?? t('common_unknown_error')}
+              testId={RecompilerrTestTags.MAIN_SETTINGS_LOAD_ERROR}
+              action={
+                <AppButton variant="secondary" icon="refresh" onClick={() => void vm.reload()}>
+                  <span>{t('common_retry')}</span>
+                </AppButton>
+              }
+            />
           ) : activeTab === 'ai' ? (
             <AiSettingsTab
-              settings={vm.state.settings}
+              settings={settings}
               opencodeModels={vm.state.opencodeModels}
               opencodeModelsSource={vm.state.opencodeModelsSource}
               opencodeModelsLoading={vm.state.opencodeModelsLoading}
+              opencodeModelsFailed={vm.state.opencodeModelsFailed}
               opencodeUsage={vm.state.opencodeUsage}
               opencodeUsageLoading={vm.state.opencodeUsageLoading}
+              opencodeUsageFailed={vm.state.opencodeUsageFailed}
+              isSavingOpenCodeToken={vm.isPending('opencode-token')}
+              isSavingModel={vm.isPending('opencode-model')}
+              isSavingGithubToken={vm.isPending('github-token')}
               aiTestLoading={vm.state.aiTestLoading}
               aiTestResult={vm.state.aiTestResult}
               onSaveOpenCodeToken={(token) =>
-                void vm.saveSettingsPatch({ opencode_token: token }, 'main_settings_ai_toast_saved')
+                vm.saveSettings(
+                  'opencode-token',
+                  { opencode_token: token },
+                  'main_settings_ai_toast_saved',
+                )
               }
               onSelectOpenCodeModel={(model) =>
-                void vm.saveSettingsPatch(
+                vm.adjustSettings({ opencode_model: model }, 'main_settings_ai_model_toast_saved')
+              }
+              onSaveCustomModel={(model) =>
+                vm.saveSettings(
+                  'opencode-model',
                   { opencode_model: model },
                   'main_settings_ai_model_toast_saved',
                 )
@@ -101,22 +128,27 @@ export function SettingsScreen() {
               onRefreshUsage={() => void vm.refreshOpenCodeUsage()}
               onTestOpenCode={(token, model) => void vm.testOpenCode(token, model)}
               onSaveGithubToken={(token) =>
-                void vm.saveSettingsPatch({ github_token: token }, 'main_settings_ai_toast_saved')
+                vm.saveSettings(
+                  'github-token',
+                  { github_token: token },
+                  'main_settings_ai_toast_saved',
+                )
               }
             />
           ) : activeTab === 'storage' ? (
             <StorageSettingsTab
-              settings={vm.state.settings}
+              settings={settings}
               serverStatus={vm.state.serverStatus ?? sessionState.serverStatus}
               cloudStatus={vm.state.cloudStatus}
               cloudTestLoading={vm.state.cloudTestLoading}
               cloudTestResult={vm.state.cloudTestResult}
-              cloudAuthLoading={vm.state.cloudAuthLoading}
+              isPending={vm.isPending}
               modeSwitchLoading={vm.state.storageSwitchLoading}
               modeSwitchError={vm.state.storageSwitchError}
               onSwitchMode={(mode) => void vm.switchStorageMode(mode)}
               onDismissSwitchError={vm.dismissStorageSwitchError}
-              onSavePatch={(patch, toastKey) => void vm.saveSettingsPatch(patch, toastKey)}
+              onSave={vm.saveSettings}
+              onAdjust={vm.adjustSettings}
               onStartOAuth={vm.startCloudOAuth}
               onExchangeOAuth={vm.exchangeCloudOAuth}
               onTestConnection={() => void vm.testCloudConnection()}
@@ -124,19 +156,19 @@ export function SettingsScreen() {
             />
           ) : activeTab === 'perf' ? (
             <PerformanceSettingsTab
-              settings={vm.state.settings}
+              settings={settings}
               serverStatus={vm.state.serverStatus ?? sessionState.serverStatus}
-              onSavePatch={(patch, toastKey) => void vm.saveSettingsPatch(patch, toastKey)}
-              onQuietRulesChange={vm.updateQuietRules}
+              onAdjust={vm.adjustSettings}
             />
           ) : activeTab === 'consoles' ? (
             <ConsolesSettingsTab
-              settings={vm.state.settings}
+              settings={settings}
               consoles={vm.state.consoles}
-              uploadingKeysConsoleId={vm.state.uploadingKeysConsoleId}
+              savedTargetOs={vm.state.settings?.target_os ?? settings.target_os}
+              isUploadingKeys={vm.isUploadingKeys}
               onToggleTargetOs={(os, enabled) => {
-                const cur = vm.state.settings!.target_os;
-                void vm.saveSettingsPatch(
+                const cur = settings.target_os;
+                vm.adjustSettings(
                   {
                     target_os: {
                       windows: os === 'windows' ? enabled : Boolean(cur.windows),
@@ -156,6 +188,7 @@ export function SettingsScreen() {
             <UsersSettingsTab
               currentUserId={user.id}
               users={vm.state.users}
+              userAction={vm.userAction}
               onOpenNewUser={vm.openNewUserModal}
               onToggleRole={(u) => void vm.toggleUserRole(u)}
               onToggleActive={(u) => void vm.toggleUserActive(u)}
@@ -180,7 +213,7 @@ export function SettingsScreen() {
             })}
             message={t('main_settings_users_delete_confirm_desc')}
             confirmLabel={t('common_delete')}
-            loading={vm.state.isDeletingUser}
+            loading={vm.isDeletingUser}
             onCancel={vm.dismissDeleteUser}
             onConfirm={() => void vm.confirmDeleteUser()}
           />

@@ -3,6 +3,8 @@ use std::sync::Arc;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
 use crate::engine::cloud::cloud_storage_provider::{CloudCredentials, CloudStorageProvider};
 use crate::engine::cloud::future_cloud_provider::FutureCloudProvider;
 use crate::engine::cloud::google_drive_provider::GoogleDriveProvider;
@@ -55,20 +57,30 @@ impl CloudStorageRegistry {
             .collect()
     }
 
-    pub fn credentials_from_config(cloud: &CloudConfig) -> Result<CloudCredentials, String> {
+    pub fn credentials_from_config(cloud: &CloudConfig) -> Result<CloudCredentials, CodedError> {
         let client_id = cloud
             .client_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "The OAuth Client ID of the cloud provider is not configured in Settings → Storage.".to_string())?
+            .ok_or_else(|| {
+                CodedError::new(
+                    ErrorCode::CloudClientIdMissing,
+                    "The OAuth Client ID of the cloud provider is not configured in Settings → Storage.",
+                )
+            })?
             .to_string();
         let client_secret = cloud
             .client_secret_raw
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "The OAuth Client Secret of the cloud provider is not configured in Settings → Storage.".to_string())?
+            .ok_or_else(|| {
+                CodedError::new(
+                    ErrorCode::CloudClientSecretMissing,
+                    "The OAuth Client Secret of the cloud provider is not configured in Settings → Storage.",
+                )
+            })?
             .to_string();
         let refresh_token = cloud
             .refresh_token_raw
@@ -76,8 +88,10 @@ impl CloudStorageRegistry {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                "The cloud provider is not connected yet. Complete the OAuth2 authorization in Settings → Storage."
-                    .to_string()
+                CodedError::new(
+                    ErrorCode::CloudNotConnected,
+                    "The cloud provider is not connected yet. Complete the OAuth2 authorization in Settings → Storage.",
+                )
             })?
             .to_string();
 

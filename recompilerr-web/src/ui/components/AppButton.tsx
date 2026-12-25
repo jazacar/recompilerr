@@ -35,6 +35,8 @@ export function AppButton({
     fullWidth ? 'app-btn--full' : '',
     iconOnly ? 'app-btn--icon' : '',
     loading ? 'app-btn--loading' : '',
+    // The spinner takes the place of the icon, or covers the text without changing the width
+    loading && !icon ? 'app-btn--loading-over' : '',
     className,
   ]
     .filter(Boolean)

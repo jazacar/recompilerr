@@ -12,6 +12,7 @@ import { MainRoute } from '../route/MainRoute';
 import { BuildHistoryCard } from './components/BuildHistoryCard';
 import { EditGameModal } from './components/EditGameModal';
 import { GameDetailHero } from './components/GameDetailHero';
+import { GameDetailSkeleton } from './components/GameDetailSkeleton';
 import { OpenCodeIntelligenceCard } from './components/OpenCodeIntelligenceCard';
 import { PipelineCard } from './components/PipelineCard';
 import { useGameDetailViewModel } from './useGameDetailViewModel';
@@ -34,19 +35,15 @@ export function GameDetailScreen() {
   const vm = useGameDetailViewModel(id, handleBackToLibrary);
 
   if (vm.state.isLoading) {
-    return (
-      <div className="panel-card" aria-busy="true">
-        <p className="t-caption">{t('common_loading')}</p>
-      </div>
-    );
+    return <GameDetailSkeleton isAdmin={isAdmin} />;
   }
 
   if (!vm.state.game) {
     return (
       <EmptyState
         icon="alertCircle"
-        title={vm.state.errorMessage ?? t('main_game_detail_not_found')}
-        description={t('common_unknown_error')}
+        title={t('main_game_detail_error_load')}
+        description={vm.state.errorMessage ?? t('common_unknown_error')}
         action={
           <AppButton variant="secondary" icon="arrowLeft" onClick={handleBackToLibrary}>
             <span>{t('main_game_detail_back')}</span>
@@ -64,8 +61,8 @@ export function GameDetailScreen() {
         game={game}
         isAdmin={isAdmin}
         canExportCloud={isCloud}
-        isExportingCloud={vm.state.isExportingCloud}
-        isRequestingBuild={vm.state.isRequestingBuild}
+        isExportingCloud={vm.isExportingLatest}
+        buildAction={vm.buildAction}
         enabledOs={sessionState.serverStatus?.target_os}
         onBack={handleBackToLibrary}
         onDownload={(targetOs) => vm.downloadBuild(undefined, targetOs)}
@@ -83,11 +80,14 @@ export function GameDetailScreen() {
           <OpenCodeIntelligenceCard
             game={game}
             isAdmin={isAdmin}
+            buildAction={vm.buildAction}
             onRecompile={() => void vm.triggerRecompile()}
           />
           <PipelineCard
             game={game}
             isAdmin={isAdmin}
+            buildAction={vm.buildAction}
+            isOpeningFullLog={vm.isOpeningFullLog}
             quietResumeTime={sessionState.serverStatus?.quiet_resume_time}
             logsExpanded={vm.state.logsExpanded}
             logsErrorsOnly={vm.state.logsErrorsOnly}
@@ -103,7 +103,7 @@ export function GameDetailScreen() {
         <BuildHistoryCard
           builds={game.builds ?? []}
           canExportCloud={isCloud}
-          exportingArtifactId={vm.state.exportingArtifactId}
+          isExportingArtifact={vm.isExportingArtifact}
           onDownloadArtifact={(artifactId) => vm.downloadBuild(artifactId)}
           onExportArtifactToCloud={(artifactId) => void vm.exportToCloud(artifactId)}
         />

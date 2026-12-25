@@ -2,11 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 import type { RecompileRequest } from '../../../data/model/RecompileRequest';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useAppContainer } from '../../../di/useAppContainer';
+import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { usePendingActions } from '../../app/usePendingActions';
+import { useRequestOrder } from '../../app/useRequestOrder';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
 import { useToast } from '../../components/useToast';
+import type { GameBuildAction } from './GameBuildAction';
 import type { GameDetailState } from './GameDetailState';
 
 const TAG = 'useGameDetailViewModel';
@@ -26,6 +30,9 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const { scope: storageScope } = useStorageMode();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
+  const { pendingAction, run } = usePendingActions();
+  const startRequest = useRequestOrder();
 
   const [state, setState] = useState<GameDetailState>({
     isLoading: true,
@@ -36,9 +43,6 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     editModalOpen: false,
     isSavingEdit: false,
     isFetchingOnlineCover: false,
-    isRequestingBuild: false,
-    isExportingCloud: false,
-    exportingArtifactId: null,
     deleteConfirmOpen: false,
     isDeleting: false,
     cancelBuildConfirmOpen: false,
@@ -47,20 +51,23 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
 
   const loadGame = useCallback(async () => {
     AppLogger.debug(TAG, `loadGame - fetching gameId=${gameId}`);
+    const isCurrent = startRequest('game');
     setState((prev) => ({ ...prev, isLoading: true, errorMessage: null }));
     try {
       const game = await gameRepository.getGame(gameId);
+      if (!isCurrent()) return;
       setState((prev) => ({ ...prev, isLoading: false, game }));
     } catch (err) {
+      if (!isCurrent()) return;
       AppLogger.error(TAG, `loadGame - failed gameId=${gameId}`, err);
       setState((prev) => ({
         ...prev,
         isLoading: false,
         game: null,
-        errorMessage: t('main_game_detail_not_found'),
+        errorMessage: errorMessage(err),
       }));
     }
-  }, [gameId, gameRepository, t]);
+  }, [errorMessage, gameId, gameRepository, startRequest]);
 
   // The game is not available while the server works with another storage
   useEffect(() => {
@@ -98,26 +105,15 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
         TAG,
         `exportToCloud - gameId=${state.game.id} os=${targetOs} artifactId=${artifactId ?? 'latest'}`,
       );
-      setState((prev) => ({
-        ...prev,
-        isExportingCloud: !artifactId,
-        exportingArtifactId: artifactId ?? null,
-      }));
       try {
         const res = await gameRepository.exportBuildToCloud(state.game.id, targetOs, artifactId);
         showToast(t('main_game_detail_toast_export_cloud_ok', { file: res.file_name }), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'exportToCloud - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
-      } finally {
-        setState((prev) => ({
-          ...prev,
-          isExportingCloud: false,
-          exportingArtifactId: null,
-        }));
+        showToast(errorMessage(err), 'error');
       }
     },
-    [gameRepository, showToast, state.game, t],
+    [errorMessage, gameRepository, showToast, state.game, t],
   );
 
   const triggerSearch = useCallback(async () => {
@@ -129,9 +125,9 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       showToast(t('main_library_toast_search_started', { title: updated.title }), 'info');
     } catch (err) {
       AppLogger.error(TAG, 'triggerSearch - failed', err);
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [gameRepository, showToast, state.game, t]);
+  }, [errorMessage, gameRepository, showToast, state.game, t]);
 
   const triggerRecompile = useCallback(
     async (request: Omit<RecompileRequest, 'force'> = {}) => {
@@ -140,7 +136,6 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
         TAG,
         `triggerRecompile - gameId=${state.game.id} request=${JSON.stringify(request)}`,
       );
-      setState((prev) => ({ ...prev, isRequestingBuild: true }));
       try {
         const updated = await gameRepository.recompileGame(state.game.id, {
           ...request,
@@ -150,12 +145,10 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
         showToast(t('main_library_toast_recompile_started', { title: updated.title }), 'info');
       } catch (err) {
         AppLogger.error(TAG, 'triggerRecompile - failed', err);
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
-      } finally {
-        setState((prev) => ({ ...prev, isRequestingBuild: false }));
+        showToast(errorMessage(err), 'error');
       }
     },
-    [gameRepository, showToast, state.game, t],
+    [errorMessage, gameRepository, showToast, state.game, t],
   );
 
   const openCancelBuildConfirm = useCallback(() => {
@@ -176,11 +169,11 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       showToast(t('main_game_detail_toast_build_cancelled', { title: updated.title }), 'warning');
     } catch (err) {
       AppLogger.error(TAG, 'confirmCancelBuild - failed', err);
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     } finally {
       setState((prev) => ({ ...prev, isCancellingBuild: false, cancelBuildConfirmOpen: false }));
     }
-  }, [gameRepository, showToast, state.game, t]);
+  }, [errorMessage, gameRepository, showToast, state.game, t]);
 
   const toggleLogsExpanded = useCallback(() => {
     setState((prev) => ({ ...prev, logsExpanded: !prev.logsExpanded }));
@@ -213,9 +206,9 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       }
     } catch (err) {
       AppLogger.error(TAG, 'downloadFullLog - failed', err);
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [gameRepository, showToast, state.game, t]);
+  }, [errorMessage, gameRepository, showToast, state.game, t]);
 
   const openEditModal = useCallback(() => {
     setState((prev) => ({ ...prev, editModalOpen: true }));
@@ -263,10 +256,10 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       } catch (err) {
         AppLogger.error(TAG, 'saveEdit - failed', err);
         setState((prev) => ({ ...prev, isSavingEdit: false }));
-        showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+        showToast(errorMessage(err), 'error');
       }
     },
-    [gameRepository, showToast, state.game, t],
+    [errorMessage, gameRepository, showToast, state.game, t],
   );
 
   const fetchOnlineCover = useCallback(async () => {
@@ -280,9 +273,9 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     } catch (err) {
       AppLogger.error(TAG, 'fetchOnlineCover - failed', err);
       setState((prev) => ({ ...prev, isFetchingOnlineCover: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [gameRepository, showToast, state.game, t]);
+  }, [errorMessage, gameRepository, showToast, state.game, t]);
 
   const openDeleteConfirm = useCallback(() => {
     setState((prev) => ({ ...prev, deleteConfirmOpen: true }));
@@ -304,30 +297,44 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     } catch (err) {
       AppLogger.error(TAG, 'confirmDelete - failed', err);
       setState((prev) => ({ ...prev, isDeleting: false, deleteConfirmOpen: false }));
-      showToast(err instanceof Error ? err.message : t('common_unknown_error'), 'error');
+      showToast(errorMessage(err), 'error');
     }
-  }, [gameRepository, onDeleted, showToast, state.game, t]);
+  }, [errorMessage, gameRepository, onDeleted, showToast, state.game, t]);
 
   return {
     state,
+    buildAction: pendingAction('build') as GameBuildAction | undefined,
+    isExportingLatest: pendingAction('export:latest') !== undefined,
+    isExportingArtifact: (artifactId: string) =>
+      pendingAction(`export:${artifactId}`) !== undefined,
+    isOpeningFullLog: pendingAction('full-log') !== undefined,
     reload: loadGame,
     downloadBuild,
-    exportToCloud,
-    triggerSearch,
-    triggerRecompile,
+    exportToCloud: (artifactId?: string, targetOs?: TargetOsId) =>
+      run(`export:${artifactId ?? 'latest'}`, 'export', () => exportToCloud(artifactId, targetOs)),
+    triggerSearch: () => run('build', 'search' satisfies GameBuildAction, triggerSearch),
+    triggerRecompile: (request: Omit<RecompileRequest, 'force'> = {}) => {
+      const action: GameBuildAction = request.targets
+        ? 'target'
+        : request.only_missing
+          ? 'missing'
+          : 'recompile';
+      return run('build', action, () => triggerRecompile(request));
+    },
     toggleLogsExpanded,
     toggleLogsErrorsOnly,
     copyLogs,
-    downloadFullLog,
+    downloadFullLog: () => run('full-log', 'open', downloadFullLog),
     openEditModal,
     closeEditModal,
-    saveEdit,
-    fetchOnlineCover,
+    saveEdit: (params: Parameters<typeof saveEdit>[0]) =>
+      run('edit', 'save', () => saveEdit(params)),
+    fetchOnlineCover: () => run('cover', 'fetch', fetchOnlineCover),
     openDeleteConfirm,
     closeDeleteConfirm,
-    confirmDelete,
+    confirmDelete: () => run('delete', 'delete', confirmDelete),
     openCancelBuildConfirm,
     closeCancelBuildConfirm,
-    confirmCancelBuild,
+    confirmCancelBuild: () => run('cancel-build', 'cancel', confirmCancelBuild),
   };
 }

@@ -4,6 +4,7 @@ import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
 import { ProgressBar } from '../../../components/ProgressBar';
+import type { GameBuildAction } from '../GameBuildAction';
 import { BuildActivityLine } from './BuildActivityLine';
 import { TerminalLogsConsole } from './TerminalLogsConsole';
 
@@ -19,6 +20,8 @@ const PHASE_KEYS = [
 export function PipelineCard({
   game,
   isAdmin,
+  buildAction,
+  isOpeningFullLog,
   quietResumeTime,
   logsExpanded,
   logsErrorsOnly,
@@ -31,6 +34,8 @@ export function PipelineCard({
 }: {
   game: Game;
   isAdmin: boolean;
+  buildAction?: GameBuildAction;
+  isOpeningFullLog: boolean;
   quietResumeTime?: string | null;
   logsExpanded: boolean;
   logsErrorsOnly: boolean;
@@ -150,7 +155,15 @@ export function PipelineCard({
             </span>
           </div>
           {isAdmin ? (
-            <AppButton variant="primary" size="sm" icon="refresh" iconSize="14px" onClick={onRecompile}>
+            <AppButton
+              variant="primary"
+              size="sm"
+              icon="refresh"
+              iconSize="14px"
+              loading={buildAction === 'recompile'}
+              disabled={buildAction !== undefined}
+              onClick={onRecompile}
+            >
               <span>{t('common_retry')}</span>
             </AppButton>
           ) : null}
@@ -180,6 +193,7 @@ export function PipelineCard({
           onToggleExpanded={onToggleLogsExpanded}
           onToggleErrorsOnly={onToggleLogsErrorsOnly}
           onCopyLogs={onCopyLogs}
+          isOpeningFullLog={isOpeningFullLog}
           onDownloadFullLog={onDownloadFullLog}
         />
       ) : (

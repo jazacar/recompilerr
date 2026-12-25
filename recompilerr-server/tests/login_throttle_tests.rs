@@ -34,6 +34,7 @@ const BOB: &str = "192.168.1.11";
 
 struct Server {
     app: Router,
+    state: AppState,
     /// Password of `admin`
     password: String,
     clock: Arc<FakeClock>,
@@ -75,8 +76,8 @@ async fn server() -> Server {
     let mut state = AppState::from_config(config).await.unwrap();
     state.login_throttle = Arc::new(LoginThrottle::new(LoginLimits::default(), clock.clone()));
     state.trusted_proxies = Arc::new(proxies("recompilerr-web", PROXY, &clock).0);
-    let app = build_router(state);
-    let server = Server { app, password: random_password(), clock, _tmp: tmp };
+    let app = build_router(state.clone());
+    let server = Server { app, state, password: random_password(), clock, _tmp: tmp };
     let body = json!({ "username": "admin", "password": server.password });
     let setup = server.post("/api/v1/auth/setup", ALICE, None, body).await;
     assert_eq!(setup.status, StatusCode::CREATED);
@@ -133,6 +134,20 @@ async fn test_repeated_failures_get_429_until_the_delay_expires() {
 
     server.clock.advance(Duration::from_millis(500));
     assert_eq!(server.login(ALICE, None, "admin", &server.password).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_a_failure_of_the_server_does_not_count_as_a_failed_login() {
+    let mut server = server().await;
+    let worker = PasswordWorker::new();
+    worker.close();
+    server.state.password_worker = worker;
+    let broken = Server { app: build_router(server.state.clone()), ..server };
+    for _ in 0..10 {
+        let reply = broken.login(ALICE, None, "admin", &broken.password).await;
+        assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    assert_eq!(broken.state.login_throttle.tracked_addresses(), 0);
 }
 
 #[tokio::test]
@@ -416,10 +431,14 @@ fn test_trusted_proxy_list() {
     assert!(trusted("10.1.255.1") && trusted("fd12::1") && trusted("192.168.1.5"));
     assert!(!trusted("10.2.0.1") && !trusted("fe80::1") && !trusted("192.168.1.6"));
 
+    let mapped = TrustedProxy::parse_list("::ffff:10.1.0.0/112").unwrap();
+    assert_eq!(mapped, TrustedProxy::parse_list("10.1.0.0/16").unwrap());
+    assert!(mapped[0].contains(ip("10.1.255.1")) && !mapped[0].contains(ip("10.2.0.1")));
+
     let everything = TrustedProxy::parse_list("0.0.0.0/0").unwrap();
     assert!(everything[0].contains(ip("8.8.8.8")) && !everything[0].contains(ip("::1")));
     assert!(TrustedProxy::parse_list("").unwrap().is_empty());
-    for invalid in ["10.0.0.300", "10.0.0.0/33", "10.0.0.0/x", "web/24", "http://web", "a b"] {
+    for invalid in ["10.0.0.300", "10.0.0.0/33", "::ffff:10.0.0.0/129", "10.0.0.0/x", "web/24", "http://web", "a b"] {
         assert!(TrustedProxy::parse_list(invalid).is_err(), "{}", invalid);
     }
 }

@@ -1,0 +1,115 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// Stable identifier of an API error, for clients that react to it or translate it. The HTTP status
+/// gives the category, and each code always has the same one. New codes can appear in any version:
+/// show the `error` text for the ones that you do not know.
+///
+/// Codes with values in `params`:
+/// - `username_too_short`, `password_too_short`, `zip_password_too_short`: `min` (characters)
+/// - `username_taken`: `username`
+/// - `too_many_login_attempts`: `retry_after_secs`
+/// - `console_not_enabled`: `console` (name)
+/// - `cover_too_large`: `max_mib`
+/// - `chunk_too_large`: `max_mib`
+/// - `chunk_offset_invalid`: `offset`, `uploaded_bytes`
+/// - `upload_incomplete`: `uploaded_bytes`, `total_bytes`
+/// - `target_not_enabled`: `target` (name)
+/// - `check_frequency_invalid`, `retention_invalid`: `allowed` (list separated by commas)
+/// - `cloud_provider_not_enabled`: `provider` (name)
+/// - `storage_busy_builds`: `count`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    // General
+    /// The details are only in the `error` text and in the log of the server
+    InternalError,
+    DatabaseBusy,
+    /// Malformed body, form or header
+    InvalidRequest,
+    RequestTooLarge,
+    NotFound,
+    AlreadyExists,
+
+    // Session and accounts
+    SessionMissing,
+    SessionInvalid,
+    AccountDisabled,
+    AdminRequired,
+    InvalidCredentials,
+    TooManyLoginAttempts,
+    CurrentPasswordIncorrect,
+    SetupAlreadyDone,
+    UsernameTooShort,
+    UsernameTaken,
+    PasswordTooShort,
+    UserNotFound,
+    CannotDemoteSelf,
+    CannotDisableSelf,
+    CannotDeleteSelf,
+
+    // Consoles
+    ConsoleNotFound,
+    ConsoleUnsupported,
+    ConsoleNotEnabled,
+    KeysFileMissing,
+    KeysFileInvalid,
+    KeysFileEmpty,
+
+    // Games and builds
+    GameNotFound,
+    GameTitleEmpty,
+    CoverMissing,
+    CoverTooLarge,
+    CoverFormatUnsupported,
+    CoverNotFound,
+    /// The online search found nothing
+    CoverNotFoundOnline,
+    TargetsEmpty,
+    TargetNotEnabled,
+    TargetsAlreadyBuilt,
+    NoActiveBuild,
+    BuildNotFound,
+    BuildFileMissing,
+    BuildLogNotFound,
+
+    // ROM files and uploads
+    FileNotZip,
+    ZipInvalid,
+    ZipEmpty,
+    /// The file is encrypted, and Settings has no password for it
+    ZipPasswordRequired,
+    ZipPasswordIncorrect,
+    UploadNotFound,
+    UploadEmpty,
+    UploadIncomplete,
+    /// The storage mode changed since the upload started
+    UploadStorageChanged,
+    ChunkTooLarge,
+    ChunkOffsetInvalid,
+
+    // Settings
+    OpencodeModelInvalid,
+    CheckFrequencyInvalid,
+    RetentionInvalid,
+    TargetOsRequired,
+    ZipPasswordTooShort,
+
+    // Cloud and storage mode
+    CloudProviderUnavailable,
+    CloudProviderNotEnabled,
+    /// The provider refused the operation or could not be reached. Its answer is in the `error` text
+    CloudProviderError,
+    CloudClientIdMissing,
+    CloudClientSecretMissing,
+    CloudRefreshTokenMissing,
+    CloudNotConnected,
+    /// Files are stored in the cloud only with this password, which is not configured
+    CloudZipPasswordMissing,
+    CloudStorageInactive,
+    BuildInOtherCloud,
+    StorageBusyBuilds,
+    StorageBusyUpload,
+    /// A search, an import, an export or a change to a game is running
+    StorageBusyWork,
+}

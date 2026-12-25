@@ -47,13 +47,13 @@ impl ActiveGames {
         Ok(games)
     }
 
-    /// `RepoError::NotFound` if the game does not exist or belongs to another storage mode.
+    /// `RepoError::GameNotFound` if the game does not exist or belongs to another storage mode.
     pub async fn require(&self, id: &str) -> Result<Game, RepoError> {
         let scope = self.scope().await?;
         self.game_repo
             .find_by_id(id)
             .await?
             .filter(|game| scope.contains(game))
-            .ok_or_else(|| RepoError::NotFound(format!("game '{}' not found", id)))
+            .ok_or_else(|| RepoError::GameNotFound(format!("game '{}' not found", id)))
     }
 }

@@ -18,6 +18,8 @@ export class FakeGameRepository implements GameRepository {
   buildLogs: BuildLogInfo[] = [];
   exportedCloudCalls: { gameId: string; os: string; artifactId?: string }[] = [];
   importedCloudRequests: CloudImportRomRequest[] = [];
+  /** Error of the next imports from the cloud. */
+  importError: Error | null = null;
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
   uploadRequests: UploadSessionInitRequest[] = [];
   private listeners = new Set<(event: ServerEvent) => void>();
@@ -208,6 +210,7 @@ export class FakeGameRepository implements GameRepository {
   }
 
   async importRomFromCloud(req: CloudImportRomRequest): Promise<Game> {
+    if (this.importError) throw this.importError;
     this.importedCloudRequests.push(req);
     const game: Game = {
       id: `cloud-game-${Date.now()}`,

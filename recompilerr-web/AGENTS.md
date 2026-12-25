@@ -33,7 +33,7 @@ This project applies the Android Playbook philosophy directly to React + TypeScr
    - **1 interface / type / enum per `.ts`**: in `src/data/model/` and `src/ui/components/`, each type or model has its own file with the same name (e.g. `AppButton.tsx` + `AppButtonVariant.ts` + `AppButtonSize.ts`).
    - Each repository is split into interface and implementation: `<Entity>Repository.ts` and `<Entity>RepositoryImpl.ts`.
 4. **Single DI container (`src/di/`):**
-   - `appContainer.ts` instantiates `TokenStore`, `ApiClient`, `EventStreamClient` and every `*RepositoryImpl` once, exposing them through `AppContainerContext` and `useAppContainer()`. Tests replace it with a container of `Fake*Repository` instances.
+   - `appContainer.ts` instantiates `TokenStore`, `ApiClient`, `EventStreamClient` and every `*RepositoryImpl` once, exposing the repositories and the `RequestActivity` of the client through `AppContainerContext` and `useAppContainer()`. Tests replace it with a container of `Fake*Repository` instances.
 
 ---
 
@@ -51,9 +51,9 @@ recompilerr-web/
 │   ├── di/                           # Single DI container (appContainer, AppContainerContext, AppContainerType, useAppContainer)
 │   ├── data/
 │   │   ├── model/                    # 1 interface/type per file (snake_case, 1:1 with the backend)
-│   │   ├── remote/                   # ApiClient (HTTP + uploads/downloads), EventStreamClient (SSE), TokenStore, ApiError
+│   │   ├── remote/                   # ApiClient (HTTP + uploads/downloads), RequestActivity (requests in flight), EventStreamClient (SSE), TokenStore, and the errors: ApiError, HttpError (answer of a proxy), NetworkError (no answer)
 │   │   └── repo/                     # Auth, Game, Settings and User Repository (Interface + Impl)
-│   ├── i18n/                         # en.json, es.json, I18nContext, useI18n (keys prefixed by route)
+│   ├── i18n/                         # en.json, es.json, I18nContext, useI18n (keys prefixed by route), describeError + useErrorMessage
 │   ├── styles/
 │   │   ├── tokens.css                # Semantic CSS tokens (colors, surfaces, states, radii, typography, dark/light)
 │   │   ├── od-layout.css             # Layout primitives (od-stack, od-row, od-cluster, od-field, od-fill)
@@ -61,15 +61,15 @@ recompilerr-web/
 │   │   └── app.css                   # Screen layouts (auth, shell, library, detail, settings)
 │   ├── ui/
 │   │   ├── theme/                    # Theme system in 5 files (Palette, Colors, Dimens, ThemeTokens, Theme + hook)
-│   │   ├── app/                      # Global session state (SessionProvider, SessionState, useSession, useStorageMode)
-│   │   ├── components/               # Reusable UI components (AppButton, AppDialog, AppIcon, CoverVisual, StatusBadge, OsBadge, ProgressBar, ConfirmDialog, Toast...)
+│   │   ├── app/                      # Global session state (SessionProvider, SessionState, useSession, useStorageMode) and request hooks (usePendingActions, useRequestOrder, useRequestActivity)
+│   │   ├── components/               # Reusable UI components (AppButton, AppDialog, AppIcon, CoverVisual, StatusBadge, OsBadge, ProgressBar, LoadingRegion, SkeletonBlock, ConfirmDialog, Toast...)
 │   │   ├── auth/
 │   │   │   ├── route/AuthRoute.ts    # /setup and /login routes
 │   │   │   ├── setup/                # SetupScreen + SetupState + useSetupViewModel + components/
 │   │   │   └── login/                # LoginScreen + LoginState + useLoginViewModel
 │   │   └── main/
 │   │       ├── route/                # MainRoute.ts + AppRouter.tsx (setup/auth/RBAC guards)
-│   │       ├── shell/                # AppShell + Sidebar + MobileTopbar + MobileBottomNav + ServerStatusPill + UploadRomModal + UploadFloatingWidget
+│   │       ├── shell/                # AppShell + TopLoadingBar + Sidebar + MobileTopbar + MobileBottomNav + ServerStatusPill + UploadRomModal + UploadFloatingWidget
 │   │       ├── library/              # LibraryScreen + LibraryState + useLibraryViewModel + components/
 │   │       ├── gameDetail/           # GameDetailScreen + GameDetailState + useGameDetailViewModel + components/
 │   │       └── settings/             # SettingsScreen + SettingsState + useSettingsViewModel + components/ (Account, Ai, OpenCodeUsageCard, Storage and its mode, activation, local and cloud cards, Performance, BlackoutScheduleEditor, Consoles, Users, NewUserModal)
@@ -82,8 +82,10 @@ recompilerr-web/
 │       └── RecompilerrTestTags.ts    # Centralized `data-testid` constants grouped by route
 └── tests/
     ├── setup.ts                      # Vitest + Testing Library + jsdom setup
-    ├── fakes/                        # FakeAuth/Game/Settings/UserRepository + renderWithProviders
-    └── ui/                           # UI flow tests per screen (Auth, Library, GameDetail, Settings, ThemeAndI18n)
+    ├── fakes/                        # FakeAuth/Game/Settings/UserRepository, Slow* variants answered by the test (Deferred) + renderWithProviders
+    ├── data/                         # ApiClient tests (requests in flight, errors)
+    ├── i18n/                         # Translations of the API errors
+    └── ui/                           # UI flow tests per screen (Auth, Library, GameDetail, Settings, loading states, ThemeAndI18n)
 ```
 
 ---
@@ -104,6 +106,8 @@ recompilerr-web/
 - **No hardcoded visible text** in `.tsx` components: all text must be added to `src/i18n/en.json` and `src/i18n/es.json` at the same time. English is the default and fallback language.
 - **Mandatory route prefix:** `common_*`, `auth_setup_*`, `auth_login_*`, `main_shell_*`, `main_library_*`, `main_game_detail_*`, `main_settings_*`.
 
+- **Errors:** never show `err.message`. Get the text from `useErrorMessage()`, which translates the `code` of an API error with the key `common_error_<code>` and its `params`, and explains network failures and answers of a proxy. Codes without a translation keep the English text of the server. To translate a new one, add it to `src/data/model/ApiErrorCode.ts` and to both JSON files; `tests/i18n/describeError.test.ts` checks the keys and placeholders. The category of an error is its HTTP `status`, not its `code`.
+
 ### 4.4 Modern Web Standards
 - Prefer accessible native elements: `<dialog>` (`AppDialog`), `<progress>` with separate `::-webkit-progress-value` / `::-moz-progress-bar` styles (never group both pseudo-elements in the same CSS rule), `<select>` with `<optgroup>`, and ARIA attributes (`aria-label`, `aria-describedby`, `role="status"`).
 - Format dates, numbers, currencies and countdowns with standard APIs (`Intl.DateTimeFormat`, `Intl.NumberFormat`, `Temporal` + `Intl.DurationFormat` with a safe fallback for browsers without `Temporal`).
@@ -114,6 +118,13 @@ recompilerr-web/
 - The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.
+
+### 4.6 Loading and Pending States
+- **Global bar:** `ApiClient` counts every request in flight and `TopLoadingBar` shows it after 150 ms. Pass `background: true` for requests that the user did not ask for (reloads caused by an SSE event) or that show their own progress (uploads).
+- **Actions:** a ViewModel runs each action that waits for the server through `run(target, action, task)` of `usePendingActions`, which ignores a second click even before React renders. The target is the item (a game, a user, a form), so that a busy one does not block the others. Buttons use `AppButton[loading]` and keep the same text.
+- **Switches, lists and sliders** of Settings use `adjustSettings`: the new value is shown at once and goes back if it is not saved.
+- **Old answers:** use `useRequestOrder` when a request can be repeated or can end after leaving the screen. Never replace the text that the user is typing with an answer.
+- **Skeletons:** build them with `SkeletonBlock` inside a `LoadingRegion` (it announces the loading and hides the blocks from screen readers), with the CSS classes of the real content so that nothing moves when it arrives. Slow data gets its own skeleton inside its card and never blocks the rest of the screen.
 
 ---
 

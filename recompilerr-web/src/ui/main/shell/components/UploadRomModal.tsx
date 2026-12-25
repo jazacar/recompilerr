@@ -3,9 +3,11 @@ import type { ChangeEvent, DragEvent } from 'react';
 import type { CloudFileEntry } from '../../../../data/model/CloudFileEntry';
 import type { ConsoleInfo } from '../../../../data/model/ConsoleInfo';
 import { useAppContainer } from '../../../../di/useAppContainer';
+import { useErrorMessage } from '../../../../i18n/useErrorMessage';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { usePendingActions } from '../../../app/usePendingActions';
 import { useStorageMode } from '../../../app/useStorageMode';
 import { useUpload } from '../../../app/useUpload';
 import { AppButton } from '../../../components/AppButton';
@@ -35,6 +37,7 @@ export function UploadRomModal() {
     notifyGameImported,
   } = useUpload();
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
 
   const [consoles, setConsoles] = useState<ConsoleInfo[]>([]);
   const [selectedConsole, setSelectedConsole] = useState('switch');
@@ -45,7 +48,8 @@ export function UploadRomModal() {
   const [gameName, setGameName] = useState('');
   const [autoRecompile, setAutoRecompile] = useState(true);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [starting, setStarting] = useState(false);
+  const { pendingAction, run } = usePendingActions();
+  const starting = pendingAction('start') !== undefined;
   const [startError, setStartError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -111,7 +115,6 @@ export function UploadRomModal() {
   const handleStart = async () => {
     if (sourceMode === 'cloud') {
       if (!selectedCloudFile) return;
-      setStarting(true);
       setStartError(null);
       try {
         const created = await gameRepository.importRomFromCloud({
@@ -126,15 +129,12 @@ export function UploadRomModal() {
         showToast(t('main_upload_cloud_toast_imported', { title: created.title }), 'success');
         notifyGameImported(created);
       } catch (err) {
-        setStartError(err instanceof Error ? err.message : t('main_upload_error_failed'));
-      } finally {
-        setStarting(false);
+        setStartError(errorMessage(err, 'main_upload_error_failed'));
       }
       return;
     }
 
     if (!selectedFile) return;
-    setStarting(true);
     setStartError(null);
     try {
       await startUpload({
@@ -146,9 +146,7 @@ export function UploadRomModal() {
       setSelectedFile(null);
       setGameName('');
     } catch (err) {
-      setStartError(err instanceof Error ? err.message : t('main_upload_error_failed'));
-    } finally {
-      setStarting(false);
+      setStartError(errorMessage(err, 'main_upload_error_failed'));
     }
   };
 
@@ -280,13 +278,11 @@ export function UploadRomModal() {
                 ? RecompilerrTestTags.MODAL_UPLOAD_CLOUD_IMPORT_BTN
                 : undefined
             }
-            onClick={() => void handleStart()}
+            onClick={() => void run('start', 'start', handleStart)}
           >
             <span>
               {sourceMode === 'cloud'
-                ? starting
-                  ? t('main_upload_cloud_importing')
-                  : t('main_upload_cloud_btn_import')
+                ? t('main_upload_cloud_btn_import')
                 : t('main_upload_btn_start')}
             </span>
           </AppButton>

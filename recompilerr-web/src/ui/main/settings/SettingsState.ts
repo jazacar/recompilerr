@@ -6,10 +6,13 @@ import type { OpenCodeUsageResponse } from '../../../data/model/OpenCodeUsageRes
 import type { ServerStatus } from '../../../data/model/ServerStatus';
 import type { TestOpenCodeResult } from '../../../data/model/TestOpenCodeResult';
 import type { User } from '../../../data/model/User';
+import type { SettingsDraft } from './SettingsDraft';
 
 export interface SettingsState {
   isLoading: boolean;
+  loadError: string | null;
   settings: AppSettings | null;
+  draft: SettingsDraft;
   serverStatus: ServerStatus | null;
   consoles: ConsoleInfo[];
   users: User[];
@@ -19,17 +22,16 @@ export interface SettingsState {
   opencodeModels: string[];
   opencodeModelsSource: string | null;
   opencodeModelsLoading: boolean;
+  opencodeModelsFailed: boolean;
   opencodeUsage: OpenCodeUsageResponse | null;
   opencodeUsageLoading: boolean;
+  opencodeUsageFailed: boolean;
   cloudStatus: CloudStatusResponse | null;
   cloudTestLoading: boolean;
   cloudTestResult: CloudTestResponse | null;
-  cloudAuthLoading: boolean;
   storageSwitchLoading: boolean;
   storageSwitchError: string | null;
-  uploadingKeysConsoleId: string | null;
   newUserModalOpen: boolean;
   isCreatingUser: boolean;
   pendingDeleteUser: User | null;
-  isDeletingUser: boolean;
 }

@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
+use crate::api::handlers::auth_handler::MIN_USERNAME_LEN;
+use crate::data::model::error_code::ErrorCode;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
@@ -65,17 +67,20 @@ pub async fn create_user(
     Json(req): Json<CreateUserRequest>,
 ) -> Result<(StatusCode, Json<User>), ApiError> {
     let username = req.username.trim().to_string();
-    if username.len() < 3 {
-        return Err(ApiError::BadRequest(
-            "username must be at least 3 characters".to_string(),
-        ));
+    if username.len() < MIN_USERNAME_LEN {
+        return Err(ApiError::new(
+            ErrorCode::UsernameTooShort,
+            format!("username must be at least {} characters", MIN_USERNAME_LEN),
+        )
+        .with("min", MIN_USERNAME_LEN));
     }
-    validate_new_password(&req.password).map_err(ApiError::BadRequest)?;
+    validate_new_password(&req.password)?;
     if state.user_repo.find_by_username(&username).await?.is_some() {
-        return Err(ApiError::Conflict(format!(
-            "username '{}' already exists",
-            username
-        )));
+        return Err(ApiError::new(
+            ErrorCode::UsernameTaken,
+            format!("username '{}' already exists", username),
+        )
+        .with("username", username.as_str()));
     }
 
     let display_name = if req.display_name.trim().is_empty() {
@@ -91,7 +96,7 @@ pub async fn create_user(
         initials: User::compute_initials(&display_name, &username),
         role: req.role,
         active: true,
-        password_hash: state.password_worker.hash(req.password).await.map_err(ApiError::Internal)?,
+        password_hash: state.password_worker.hash(req.password).await.map_err(ApiError::internal)?,
         last_login_at: None,
         created_at: Utc::now().to_rfc3339(),
     };
@@ -122,19 +127,21 @@ pub async fn update_user(
         .user_repo
         .find_by_id(&id)
         .await?
-        .ok_or_else(|| ApiError::NotFound(format!("user {} not found", id)))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::UserNotFound, format!("user {} not found", id)))?;
 
     if target.id == admin.id {
         if let Some(role) = req.role {
             if role != UserRole::Admin {
-                return Err(ApiError::BadRequest(
-                    "cannot demote your own administrator account".to_string(),
+                return Err(ApiError::new(
+                    ErrorCode::CannotDemoteSelf,
+                    "cannot demote your own administrator account",
                 ));
             }
         }
         if req.active == Some(false) {
-            return Err(ApiError::BadRequest(
-                "cannot disable your own account".to_string(),
+            return Err(ApiError::new(
+                ErrorCode::CannotDisableSelf,
+                "cannot disable your own account",
             ));
         }
     }
@@ -153,12 +160,12 @@ pub async fn update_user(
         target.active = active;
     }
     if let Some(password) = req.password {
-        validate_new_password(&password).map_err(ApiError::BadRequest)?;
+        validate_new_password(&password)?;
         target.password_hash = state
             .password_worker
             .hash(password)
             .await
-            .map_err(ApiError::Internal)?;
+            .map_err(ApiError::internal)?;
     }
 
     let updated = state.user_repo.update(&target).await?;
@@ -178,13 +185,14 @@ pub async fn delete_user(
     Path(id): Path<String>,
 ) -> Result<Json<DeletedResponse>, ApiError> {
     if id == admin.id {
-        return Err(ApiError::BadRequest(
-            "cannot delete your own administrator account".to_string(),
+        return Err(ApiError::new(
+            ErrorCode::CannotDeleteSelf,
+            "cannot delete your own administrator account",
         ));
     }
     let deleted = state.user_repo.delete(&id).await?;
     if !deleted {
-        return Err(ApiError::NotFound(format!("user {} not found", id)));
+        return Err(ApiError::new(ErrorCode::UserNotFound, format!("user {} not found", id)));
     }
     Ok(Json(DeletedResponse { deleted: true }))
 }

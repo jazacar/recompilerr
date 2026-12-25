@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { CloudConfig } from '../../../../data/model/CloudConfig';
 import type { CloudTestResponse } from '../../../../data/model/CloudTestResponse';
@@ -7,6 +7,7 @@ import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import type { SettingsTarget } from '../SettingsTarget';
 
 const DEFAULT_REDIRECT_URI = 'http://localhost';
 
@@ -14,7 +15,7 @@ export function CloudConnectionCard({
   cloud,
   testLoading,
   testResult,
-  authLoading,
+  isPending,
   onStartOAuth,
   onExchangeOAuth,
   onTestConnection,
@@ -23,7 +24,7 @@ export function CloudConnectionCard({
   cloud: CloudConfig;
   testLoading: boolean;
   testResult: CloudTestResponse | null;
-  authLoading: boolean;
+  isPending: (target: SettingsTarget) => boolean;
   onStartOAuth: (params: {
     client_id?: string;
     client_secret?: string;
@@ -39,7 +40,9 @@ export function CloudConnectionCard({
   // If Google redirected back to this page with ?code=..., it is already filled in
   const returnedCode = new URLSearchParams(search).get('code') ?? '';
 
-  const [clientIdInput, setClientIdInput] = useState(cloud.client_id ?? '');
+  // Null until the user changes it, so that an answer of the server does not replace it
+  const [clientIdEdit, setClientIdEdit] = useState<string | null>(null);
+  const clientIdInput = clientIdEdit ?? cloud.client_id ?? '';
   const [clientSecretInput, setClientSecretInput] = useState('');
   const [revealSecret, setRevealSecret] = useState(false);
   const [redirectUri, setRedirectUri] = useState(
@@ -50,10 +53,6 @@ export function CloudConnectionCard({
   const [authCodeInput, setAuthCodeInput] = useState(returnedCode);
   const [lastAuthUrl, setLastAuthUrl] = useState<string | null>(null);
 
-  useEffect(() => {
-    setClientIdInput(cloud.client_id ?? '');
-  }, [cloud.client_id]);
-
   const handleOpenGoogleOAuth = async () => {
     const url = await onStartOAuth({
       client_id: clientIdInput.trim() || undefined,
@@ -61,7 +60,9 @@ export function CloudConnectionCard({
       redirect_uri: redirectUri.trim() || DEFAULT_REDIRECT_URI,
     });
     if (url) {
-      setClientSecretInput('');
+      // Keeps what was typed in the meantime
+      setClientIdEdit((current) => (current === clientIdEdit ? null : current));
+      setClientSecretInput((current) => (current === clientSecretInput ? '' : current));
       setLastAuthUrl(url);
       window.open(url, '_blank', 'noopener,noreferrer');
     }
@@ -74,7 +75,7 @@ export function CloudConnectionCard({
       redirectUri.trim() || DEFAULT_REDIRECT_URI,
     );
     if (ok) {
-      setAuthCodeInput('');
+      setAuthCodeInput((current) => (current === authCodeInput ? '' : current));
       setLastAuthUrl(null);
       if (returnedCode) navigate(pathname, { replace: true }); // the code works only once
     }
@@ -98,7 +99,7 @@ export function CloudConnectionCard({
           placeholder="1234567890-xxxx.apps.googleusercontent.com"
           data-testid={RecompilerrTestTags.MAIN_SETTINGS_CLOUD_CLIENT_ID}
           value={clientIdInput}
-          onChange={(e) => setClientIdInput(e.target.value)}
+          onChange={(e) => setClientIdEdit(e.target.value)}
         />
       </div>
 
@@ -153,7 +154,7 @@ export function CloudConnectionCard({
           variant="primary"
           icon="externalLink"
           iconSize="14px"
-          loading={authLoading}
+          loading={isPending('cloud-oauth-start')}
           disabled={!clientIdInput.trim()}
           data-testid={RecompilerrTestTags.MAIN_SETTINGS_CLOUD_OAUTH_START_BTN}
           onClick={() => void handleOpenGoogleOAuth()}
@@ -172,7 +173,13 @@ export function CloudConnectionCard({
             >
               <span>{t('main_settings_cloud_test_btn')}</span>
             </AppButton>
-            <AppButton variant="danger" size="sm" onClick={onDisconnect}>
+            <AppButton
+              variant="danger"
+              size="sm"
+              loading={isPending('cloud-disconnect')}
+              data-testid={RecompilerrTestTags.MAIN_SETTINGS_CLOUD_DISCONNECT_BTN}
+              onClick={onDisconnect}
+            >
               <span>{t('main_settings_cloud_disconnect_btn')}</span>
             </AppButton>
           </>
@@ -216,7 +223,7 @@ export function CloudConnectionCard({
           />
           <AppButton
             variant="secondary"
-            loading={authLoading}
+            loading={isPending('cloud-oauth-exchange')}
             disabled={!authCodeInput.trim()}
             data-testid={RecompilerrTestTags.MAIN_SETTINGS_CLOUD_OAUTH_EXCHANGE_BTN}
             onClick={() => void handleCompleteOAuth()}

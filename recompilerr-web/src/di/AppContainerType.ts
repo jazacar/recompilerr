@@ -1,3 +1,4 @@
+import type { RequestActivity } from '../data/remote/RequestActivity';
 import type { AuthRepository } from '../data/repo/AuthRepository';
 import type { GameRepository } from '../data/repo/GameRepository';
 import type { SettingsRepository } from '../data/repo/SettingsRepository';
@@ -8,4 +9,5 @@ export interface AppContainerType {
   gameRepository: GameRepository;
   settingsRepository: SettingsRepository;
   userRepository: UserRepository;
+  requestActivity: RequestActivity;
 }

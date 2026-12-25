@@ -16,6 +16,7 @@ use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -242,7 +243,7 @@ impl RecompScheduler {
         self: &Arc<Self>,
         game_id: String,
         auto_compile_after: bool,
-    ) -> Result<Game, String> {
+    ) -> Result<Game, CodedError> {
         let follow_up = if auto_compile_after {
             DiscoveryFollowUp::Build
         } else {
@@ -251,8 +252,7 @@ impl RecompScheduler {
         let entry = self.storage_gate.enter().await;
         self.active_games
             .require(&game_id)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
         let (saved, run) = self.discovery_service.begin(&game_id, follow_up).await?;
         let Some(run) = run else {
             return Ok(saved); // already being worked on
@@ -500,7 +500,7 @@ impl RecompScheduler {
         self: &Arc<Self>,
         game_id: String,
         force: bool,
-    ) -> Result<Game, String> {
+    ) -> Result<Game, CodedError> {
         let job = QueuedJob {
             game_id,
             force,
@@ -515,7 +515,7 @@ impl RecompScheduler {
         game_id: String,
         force: bool,
         targets: Vec<TargetOs>,
-    ) -> Result<Game, String> {
+    ) -> Result<Game, CodedError> {
         let job = QueuedJob {
             game_id,
             force,
@@ -530,12 +530,11 @@ impl RecompScheduler {
         self: &Arc<Self>,
         job: QueuedJob,
         origin: JobOrigin,
-    ) -> Result<Game, String> {
+    ) -> Result<Game, CodedError> {
         let _entry = self.storage_gate.enter().await;
         self.active_games
             .require(&job.game_id)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
         self.push_entered(job, origin).await
     }
 
@@ -544,15 +543,14 @@ impl RecompScheduler {
         self: &Arc<Self>,
         mut job: QueuedJob,
         origin: JobOrigin,
-    ) -> Result<Game, String> {
+    ) -> Result<Game, CodedError> {
         let game_id = job.game_id.clone();
         let mut owners = self.discovery_service.lock_owners().await;
         let mut game = self
             .game_repo
             .find_by_id(&game_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("game {} not found", game_id))?;
+            .await?
+            .ok_or_else(|| RepoError::GameNotFound(format!("game {} not found", game_id)))?;
         if matches!(origin, JobOrigin::Search) && !game.status.is_working() {
             return Ok(game);
         }
@@ -644,15 +642,14 @@ impl RecompScheduler {
                 JobLog::append_capped(&mut game.logs, new_logs.iter().cloned());
                 true
             })
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
         if saved.is_none() {
             q.retain(|j| j.game_id != game_id); // deleted meanwhile
         }
         drop(q);
         let Some(saved) = saved else {
             self.forget_job(&game_id).await;
-            return Err(format!("game {} not found", game_id));
+            return Err(RepoError::GameNotFound(format!("game {} not found", game_id)).into());
         };
         drop(owners);
         let _ = self
@@ -1003,7 +1000,7 @@ impl RecompScheduler {
                     {
                         Ok(c) => c,
                         Err(e) => {
-                            self.mark_job_failed(&mut game, e).await;
+                            self.mark_job_failed(&mut game, e.message).await;
                             return;
                         }
                     };
@@ -1336,7 +1333,7 @@ impl RecompScheduler {
                             for f in &temp_rom_cleanup {
                                 let _ = std::fs::remove_file(f);
                             }
-                            self.mark_job_failed(&mut game, err).await;
+                            self.mark_job_failed(&mut game, err.message).await;
                             return;
                         }
                     };

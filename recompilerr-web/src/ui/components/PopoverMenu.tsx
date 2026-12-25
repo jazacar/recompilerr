@@ -8,12 +8,14 @@ export function PopoverMenu({
   triggerClassName,
   triggerAriaLabel,
   triggerTestId,
+  triggerBusy = false,
   triggerContent,
 }: {
   items: PopoverMenuItem[];
   triggerClassName: string;
   triggerAriaLabel?: string;
   triggerTestId?: string;
+  triggerBusy?: boolean;
   triggerContent: ReactNode;
 }) {
   const reactId = useId().replace(/:/g, '');
@@ -249,6 +251,7 @@ export function PopoverMenu({
         aria-expanded={expanded}
         aria-controls={menuId}
         aria-label={triggerAriaLabel}
+        aria-busy={triggerBusy || undefined}
         data-testid={triggerTestId}
         onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}

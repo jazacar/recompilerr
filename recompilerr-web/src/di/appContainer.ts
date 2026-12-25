@@ -16,4 +16,5 @@ export const appContainer: AppContainerType = {
   gameRepository: new GameRepositoryImpl(apiClient, eventStreamClient),
   settingsRepository: new SettingsRepositoryImpl(apiClient),
   userRepository: new UserRepositoryImpl(apiClient),
+  requestActivity: apiClient.activity,
 };

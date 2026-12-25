@@ -14,6 +14,7 @@ export function GameCardGrid({
   isAdmin,
   canExportCloud = false,
   isExportingCloud = false,
+  isBusy = false,
   onOpen,
   onDownload,
   onExportCloud,
@@ -25,6 +26,7 @@ export function GameCardGrid({
   isAdmin: boolean;
   canExportCloud?: boolean;
   isExportingCloud?: boolean;
+  isBusy?: boolean;
   onOpen: (gameId: string) => void;
   onDownload: (game: Game) => void;
   onExportCloud?: (game: Game) => void;
@@ -65,6 +67,7 @@ export function GameCardGrid({
         {isAdmin ? (
           <div className="game-card__menu-wrap">
             <GameAdminMenu
+              isBusy={isBusy}
               game={game}
               onSearch={onSearch}
               onRecompile={onRecompile}
@@ -106,6 +109,7 @@ export function GameCardGrid({
             isAdmin={isAdmin}
             canExportCloud={canExportCloud}
             isExportingCloud={isExportingCloud}
+            isBusy={isBusy}
             onOpen={onOpen}
             onDownload={onDownload}
             onExportCloud={onExportCloud}

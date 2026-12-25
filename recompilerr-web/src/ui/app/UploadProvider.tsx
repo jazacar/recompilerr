@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { ActiveUploadState } from '../../data/model/ActiveUploadState';
 import type { Game } from '../../data/model/Game';
 import { useAppContainer } from '../../di/useAppContainer';
+import { useErrorMessage } from '../../i18n/useErrorMessage';
 import { useI18n } from '../../i18n/useI18n';
 import { AppLogger } from '../../util/AppLogger';
 import { useToast } from '../components/useToast';
@@ -15,6 +16,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const { gameRepository } = useAppContainer();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [activeUpload, setActiveUpload] = useState<ActiveUploadState | null>(null);
@@ -86,7 +88,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           return;
         }
         AppLogger.error(TAG, 'runChunkLoop - chunk upload failed', err);
-        const message = err instanceof Error ? err.message : t('main_upload_error_failed');
+        const message = errorMessage(err, 'main_upload_error_failed');
         if (uploadRef.current && uploadRef.current.id === initial.id) {
           updateUpload({
             ...uploadRef.current,
@@ -116,13 +118,13 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       completionListenersRef.current.forEach((listener) => listener(createdGame));
     } catch (err) {
       AppLogger.error(TAG, 'runChunkLoop - completeUpload failed', err);
-      const message = err instanceof Error ? err.message : t('main_upload_error_failed');
+      const message = errorMessage(err, 'main_upload_error_failed');
       if (uploadRef.current && uploadRef.current.id === initial.id) {
         updateUpload({ ...uploadRef.current, completing: false, paused: true, error: message });
       }
       showToast(message, 'error');
     }
-  }, [gameRepository, showToast, t, updateUpload]);
+  }, [errorMessage, gameRepository, showToast, t, updateUpload]);
 
   const startUpload = useCallback(
     async ({

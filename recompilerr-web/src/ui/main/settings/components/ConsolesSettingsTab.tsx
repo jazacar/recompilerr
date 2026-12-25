@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { AppSettings } from '../../../../data/model/AppSettings';
 import type { ConsoleInfo } from '../../../../data/model/ConsoleInfo';
+import type { TargetOsConfig } from '../../../../data/model/TargetOsConfig';
 import { useI18n } from '../../../../i18n/useI18n';
 import { ConsoleVisualMap } from '../../../../util/ConsoleVisualMap';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
@@ -11,13 +12,15 @@ import { AppIcon } from '../../../components/AppIcon';
 export function ConsolesSettingsTab({
   settings,
   consoles,
-  uploadingKeysConsoleId,
+  savedTargetOs,
+  isUploadingKeys,
   onToggleTargetOs,
   onUploadConsoleKeys,
 }: {
   settings: AppSettings;
   consoles: ConsoleInfo[];
-  uploadingKeysConsoleId: string | null;
+  savedTargetOs: TargetOsConfig;
+  isUploadingKeys: (consoleId: string) => boolean;
   onToggleTargetOs: (os: 'windows' | 'linux' | 'steamdeck', enabled: boolean) => void;
   onUploadConsoleKeys: (consoleId: string, file: File) => void;
 }) {
@@ -31,7 +34,7 @@ export function ConsolesSettingsTab({
 
   // Only while the save has gone through and the platform stays enabled
   const [turnedOn, setTurnedOn] = useState<('windows' | 'linux' | 'steamdeck')[]>([]);
-  const newlyEnabled = turnedOn.filter((os) => settings.target_os[os]);
+  const newlyEnabled = turnedOn.filter((os) => settings.target_os[os] && savedTargetOs[os]);
 
   const handleToggle = (os: 'windows' | 'linux' | 'steamdeck', enabled: boolean) => {
     setTurnedOn((prev) => [...prev.filter((other) => other !== os), ...(enabled ? [os] : [])]);
@@ -204,7 +207,7 @@ export function ConsolesSettingsTab({
                         size="sm"
                         icon="upload"
                         iconSize="14px"
-                        loading={uploadingKeysConsoleId === consoleItem.id}
+                        loading={isUploadingKeys(consoleItem.id)}
                         onClick={() => fileInputsRef.current[consoleItem.id]?.click()}
                       >
                         <span>{t('main_settings_consoles_update_keys')}</span>

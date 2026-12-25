@@ -8,6 +8,7 @@ export function TerminalLogsConsole({
   logs,
   expanded,
   errorsOnly,
+  isOpeningFullLog,
   onToggleExpanded,
   onToggleErrorsOnly,
   onCopyLogs,
@@ -16,6 +17,7 @@ export function TerminalLogsConsole({
   logs: GameLogEntry[];
   expanded: boolean;
   errorsOnly: boolean;
+  isOpeningFullLog: boolean;
   onToggleExpanded: () => void;
   onToggleErrorsOnly: () => void;
   onCopyLogs: () => void;
@@ -68,6 +70,7 @@ export function TerminalLogsConsole({
             icon="download"
             iconSize="14px"
             style={{ color: '#E2E8F0' }}
+            loading={isOpeningFullLog}
             data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_FULL_LOG}
             onClick={onDownloadFullLog}
           >

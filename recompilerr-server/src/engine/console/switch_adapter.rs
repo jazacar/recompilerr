@@ -2,7 +2,9 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::error_code::ErrorCode;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
 use crate::util::zip_crypto::inspect_zip_archive;
 
@@ -138,7 +140,7 @@ impl ConsoleAdapter for SwitchAdapter {
         zip_path: &Path,
         original_file_name: &str,
         password: Option<&str>,
-    ) -> Result<RomInspection, String> {
+    ) -> Result<RomInspection, CodedError> {
         let zip_summary = inspect_zip_archive(zip_path, password)?;
 
         let mut detected_files = Vec::new();
@@ -183,13 +185,16 @@ impl ConsoleAdapter for SwitchAdapter {
         })
     }
 
-    fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, String> {
+    fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError> {
         let lower = file_name.trim().to_ascii_lowercase();
         if !lower.ends_with(".keys") {
-            return Err("expected a Nintendo Switch .keys file (e.g. prod.keys or title.keys)".to_string());
+            return Err(CodedError::new(
+                ErrorCode::KeysFileInvalid,
+                "expected a Nintendo Switch .keys file (e.g. prod.keys or title.keys)",
+            ));
         }
         if bytes.is_empty() {
-            return Err("uploaded .keys file is empty".to_string());
+            return Err(CodedError::new(ErrorCode::KeysFileEmpty, "uploaded .keys file is empty"));
         }
         let text = String::from_utf8_lossy(bytes);
         let key_lines = text

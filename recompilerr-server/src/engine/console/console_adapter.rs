@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 
 #[derive(Debug, Clone)]
@@ -24,7 +25,7 @@ pub trait ConsoleAdapter: Send + Sync {
         &self,
         zip_path: &Path,
         original_file_name: &str,
-    ) -> Result<RomInspection, String> {
+    ) -> Result<RomInspection, CodedError> {
         self.inspect_rom_archive_with_password(zip_path, original_file_name, None)
     }
     fn inspect_rom_archive_with_password(
@@ -32,6 +33,6 @@ pub trait ConsoleAdapter: Send + Sync {
         zip_path: &Path,
         original_file_name: &str,
         password: Option<&str>,
-    ) -> Result<RomInspection, String>;
-    fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, String>;
+    ) -> Result<RomInspection, CodedError>;
+    fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError>;
 }

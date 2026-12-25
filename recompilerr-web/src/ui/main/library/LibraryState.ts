@@ -15,6 +15,4 @@ export interface LibraryState {
   sort: LibrarySort;
   viewMode: LibraryViewMode;
   pendingDeleteGame: Game | null;
-  isDeleting: boolean;
-  exportingCloudGameId: string | null;
 }
