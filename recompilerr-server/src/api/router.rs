@@ -27,6 +27,7 @@ use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::build_log_info::BuildLogInfo;
+use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
@@ -161,6 +162,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         ProjectCandidate,
         JobLog,
         BuildLogInfo,
+        BuildMetrics,
         Game,
         BlackoutWindow,
         AiProviderId,
