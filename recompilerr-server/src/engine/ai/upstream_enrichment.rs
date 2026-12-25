@@ -1,9 +1,10 @@
 use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use reqwest::Client;
+use reqwest::{redirect, Client};
 use serde::Deserialize;
 
 use crate::data::model::game::normalize_repo_identity;
@@ -495,46 +496,47 @@ impl UpstreamEnrichmentService {
     }
 
     async fn check_homepage_embeddable(&self, url: &str) -> bool {
-        if !url.starts_with("https://") {
+        let Some((host, port)) = parse_public_https_host_port(url) else {
             return false;
-        }
-        let host = url
-            .trim_start_matches("https://")
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let blocked_hosts = [
-            "github.com",
-            "gitlab.com",
-            "codeberg.org",
-            "x.com",
-            "twitter.com",
-            "discord.gg",
-            "discord.com",
-            "youtube.com",
-            "youtu.be",
-            "reddit.com",
-        ];
-        if host.is_empty()
-            || blocked_hosts
-                .iter()
-                .any(|b| host == *b || host.ends_with(&format!(".{}", b)))
+        };
+
+        let resolved: Vec<SocketAddr> = match tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::lookup_host((host.as_str(), port)),
+        )
+        .await
         {
+            Ok(Ok(addrs)) => addrs.collect(),
+            _ => return false,
+        };
+
+        if resolved.is_empty() || !resolved.iter().all(|addr| is_public_ip(addr.ip())) {
             return false;
         }
 
-        let resp = match tokio::time::timeout(
-            Duration::from_secs(3),
-            self.http.head(url).send(),
-        )
-        .await
+        // Pin to the validated public IPs and disable automatic redirects to prevent both
+        // DNS rebinding and SSRF via HTTP redirect to internal/loopback/metadata services.
+        let Ok(client) = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .redirect(redirect::Policy::none())
+            .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
+            .resolve_to_addrs(&host, &resolved)
+            .build()
+        else {
+            return false;
+        };
+
+        let resp = match tokio::time::timeout(Duration::from_secs(3), client.head(url).send()).await
         {
             Ok(Ok(r)) if r.status().is_success() => r,
             _ => return false,
         };
 
-        if let Some(xfo) = resp.headers().get("x-frame-options").and_then(|v| v.to_str().ok()) {
+        if let Some(xfo) = resp
+            .headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok())
+        {
             let low = xfo.to_ascii_lowercase();
             if low.contains("deny") || low.contains("sameorigin") {
                 return false;
@@ -558,6 +560,118 @@ impl UpstreamEnrichmentService {
         }
         true
     }
+}
+
+/// Returns `true` only for globally routable public IPv4/IPv6 addresses.
+/// Rejects loopback, RFC1918 private, link-local (including cloud metadata 169.254.169.254),
+/// CGNAT (100.64.0.0/10), IPv6 ULA (`fc00::/7`), multicast, broadcast, and unspecified ranges.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+fn is_public_ipv4(v4: Ipv4Addr) -> bool {
+    let [a, b, _, _] = v4.octets();
+    let is_cgnat = a == 100 && (64..=127).contains(&b);
+    let is_benchmark = a == 198 && (18..=19).contains(&b);
+    let is_reserved = a >= 240;
+    !(v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_multicast()
+        || v4.is_unspecified()
+        || a == 0
+        || is_cgnat
+        || is_benchmark
+        || is_reserved)
+}
+
+fn is_public_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_public_ipv4(mapped);
+    }
+    let seg0 = v6.segments()[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    let is_site_local = (seg0 & 0xffc0) == 0xfec0;
+    let is_doc = seg0 == 0x2001 && v6.segments()[1] == 0x0db8;
+    !(v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || is_ula
+        || is_link_local
+        || is_site_local
+        || is_doc)
+}
+
+/// Validates an external `https://` homepage URL before framing checks, returning `(host, port)`
+/// if it is eligible for public DNS resolution and framing verification.
+pub fn parse_public_https_host_port(url: &str) -> Option<(String, u16)> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+
+    let (raw_host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (addr, tail) = bracketed.split_once(']')?;
+        let port = if let Some(p) = tail.strip_prefix(':') {
+            p.parse::<u16>().ok()?
+        } else if tail.is_empty() {
+            443
+        } else {
+            return None;
+        };
+        (addr, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return None;
+        }
+        (h, p.parse::<u16>().ok()?)
+    } else {
+        (authority, 443)
+    };
+
+    let host = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
+        return None;
+    }
+
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !is_public_ip(ip) {
+            return None;
+        }
+    }
+
+    let blocked_hosts = [
+        "github.com",
+        "gitlab.com",
+        "codeberg.org",
+        "x.com",
+        "twitter.com",
+        "discord.gg",
+        "discord.com",
+        "youtube.com",
+        "youtu.be",
+        "reddit.com",
+    ];
+    if blocked_hosts
+        .iter()
+        .any(|b| host == *b || host.ends_with(&format!(".{}", b)))
+    {
+        return None;
+    }
+
+    Some((host, port))
 }
 
 fn is_cache_fresh(fetched_at: &str) -> bool {

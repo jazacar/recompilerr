@@ -10,6 +10,14 @@ export function UpstreamHomepageFrame({
   projectName: string;
 }) {
   const { t } = useI18n();
+  let isCrossOrigin = false;
+  try {
+    const parsed = new URL(homepageUrl);
+    isCrossOrigin =
+      parsed.protocol === 'https:' && parsed.origin !== window.location.origin;
+  } catch {
+    isCrossOrigin = false;
+  }
 
   return (
     <div
@@ -28,14 +36,16 @@ export function UpstreamHomepageFrame({
           <AppIcon name="externalLink" size="11px" />
         </a>
       </div>
-      <iframe
-        title={t('main_game_detail_upstream_homepage_iframe_title', { project: projectName })}
-        src={homepageUrl}
-        sandbox="allow-scripts allow-same-origin"
-        referrerPolicy="no-referrer"
-        loading="lazy"
-        className="upstream-homepage-frame__iframe"
-      />
+      {isCrossOrigin ? (
+        <iframe
+          title={t('main_game_detail_upstream_homepage_iframe_title', { project: projectName })}
+          src={homepageUrl}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className="upstream-homepage-frame__iframe"
+        />
+      ) : null}
     </div>
   );
 }

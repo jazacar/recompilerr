@@ -31,7 +31,9 @@ use recompilerr_server::data::repo::user_repository::UserRepository;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
 use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
-use recompilerr_server::engine::ai::upstream_enrichment::{parse_funding_yml, sanitize_readme_html};
+use recompilerr_server::engine::ai::upstream_enrichment::{
+    is_public_ip, parse_funding_yml, parse_public_https_host_port, sanitize_readme_html,
+};
 use recompilerr_server::engine::builder::build_runner::{
     repo_checkout_dir, repo_workspace_slug, LocalSubprocessRunner,
 };
@@ -268,6 +270,61 @@ fn test_sanitize_readme_html_strips_xss_and_rewrites_relative_urls() {
     assert!(clean.contains("target=\"_blank\" rel=\"noopener noreferrer\""));
     assert!(clean.contains("src=\"https://raw.githubusercontent.com/alice/my-recomp/main/screenshots/demo.png\""));
     assert!(clean.contains("loading=\"lazy\""));
+}
+
+#[test]
+fn test_homepage_ssrf_guards_reject_private_and_loopback_targets() {
+    use std::net::IpAddr;
+
+    for private_ip in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "::1",
+        "fc00::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+    ] {
+        let ip: IpAddr = private_ip.parse().unwrap();
+        assert!(!is_public_ip(ip), "expected {} to be rejected", private_ip);
+    }
+
+    for public_ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+        let ip: IpAddr = public_ip.parse().unwrap();
+        assert!(is_public_ip(ip), "expected {} to be allowed", public_ip);
+    }
+
+    for blocked_url in [
+        "http://example.org",
+        "https://localhost/admin",
+        "https://127.0.0.1:8080/health",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/",
+        "https://service.internal/",
+        "https://printer.local/",
+        "https://user:pass@example.org/",
+        "https://github.com/owner/repo",
+    ] {
+        assert!(
+            parse_public_https_host_port(blocked_url).is_none(),
+            "expected {} to be rejected",
+            blocked_url
+        );
+    }
+
+    assert_eq!(
+        parse_public_https_host_port("https://project.example.org/docs"),
+        Some(("project.example.org".to_string(), 443))
+    );
+    assert_eq!(
+        parse_public_https_host_port("https://project.example.org:8443/"),
+        Some(("project.example.org".to_string(), 8443))
+    );
 }
 
 #[test]

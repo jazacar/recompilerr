@@ -333,14 +333,11 @@ describe('UpstreamProjectShowcase & per-platform attribution', () => {
     expect(history).toHaveTextContent('linux-crew/zelda-linux-fork');
   });
 
-  it('shows full UpstreamProjectShowcase to non-admin USER while hiding strategy and admin refresh button', async () => {
-    const redactedGame = makeUnifiedGame();
-    redactedGame.strategy = null;
-    redactedGame.platform_repos = redactedGame.platform_repos?.map((p) => ({
-      ...p,
-      strategy: null,
-    }));
-    const gameRepo = new FakeGameRepository({ games: [redactedGame] });
+  it('shows full UpstreamProjectShowcase to non-admin USER while hiding strategy UI and admin refresh button', async () => {
+    // Even if strategy were present on the payload, non-admin UI must not render it
+    // (server-side payload redaction is verified in backend Game::redact_for_user tests).
+    const gameWithStrategy = makeUnifiedGame();
+    const gameRepo = new FakeGameRepository({ games: [gameWithStrategy] });
 
     renderWithProviders({
       initialEntries: ['/games/game-unified'],

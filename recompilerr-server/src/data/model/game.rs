@@ -121,6 +121,10 @@ impl Game {
     ///   discovery), returns `None`.
     /// - If `os` is not listed in `platform_repos` yet (legacy game or newly enabled target),
     ///   falls back to `self.repo`.
+    /// - When a platform assignment shares the exact same normalized repository URL as `self.repo`
+    ///   but `self.repo` carries a different commit hash (for example when legacy code updates
+    ///   `self.repo.commit_hash` directly), `self.repo` is returned so all targets sharing that
+    ///   URL stay aligned on the updated commit.
     pub fn repo_for_target(&self, os: TargetOs) -> Option<&GameRepoInfo> {
         match self.assignment_for_target(os) {
             Some(assignment) => match assignment.repo.as_ref() {
