@@ -20,6 +20,46 @@ const GIB: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_WORKER_MIN_FREE_GB: u64 = 5;
 /// The folder of the worker in `docker-compose.yml`.
 pub const DEFAULT_WORKER_DIR: &str = "/worker";
+/// Official managed Google Drive OAuth broker URL when deployed; `None` until configured.
+/// Operators can override or explicitly disable it with `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL=""`.
+pub const DEFAULT_GDRIVE_OAUTH_BROKER_URL: Option<&str> = None;
+
+/// Parses and validates `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL`.
+/// - `Some("")` / whitespace explicitly disables the broker (`Ok(None)`), overriding any default.
+/// - `None` falls back to `default_url`.
+/// - Any non-empty value must be a valid `http://` or `https://` URL without embedded credentials.
+pub fn parse_gdrive_oauth_broker_url(
+    raw: Option<&str>,
+    default_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    let candidate = match raw {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            trimmed
+        }
+        None => match default_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(url) => url,
+            None => return Ok(None),
+        },
+    };
+
+    let parsed = reqwest::Url::parse(candidate)
+        .map_err(|e| format!("invalid URL '{}': {}", candidate, e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("broker URL must use http:// or https://: '{}'", candidate));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("broker URL must not include embedded credentials".to_string());
+    }
+    if parsed.host_str().is_none() {
+        return Err(format!("broker URL is missing a host: '{}'", candidate));
+    }
+
+    Ok(Some(parsed.as_str().trim_end_matches('/').to_string()))
+}
 
 /// Minimum free space kept on the worker disk before builds stop (`RECOMPILERR_WORKER_MIN_FREE_GB`).
 pub fn worker_min_free_bytes_from_env() -> u64 {
@@ -56,6 +96,12 @@ pub struct ServerConfig {
     pub trusted_proxies: Vec<TrustedProxy>,
     /// Hard-locks `api_auth_required = true` when `RECOMPILERR_FORCE_AUTH=true`.
     pub force_auth: bool,
+    /// Optional stateless Google Drive OAuth broker base URL (`RECOMPILERR_GDRIVE_OAUTH_BROKER_URL`).
+    pub gdrive_oauth_broker_url: Option<String>,
+    /// Optional Google Picker browser API key override (`RECOMPILERR_GDRIVE_PICKER_API_KEY`).
+    pub gdrive_picker_api_key: Option<String>,
+    /// Optional Google Picker numeric Cloud project App ID override (`RECOMPILERR_GDRIVE_PICKER_APP_ID`).
+    pub gdrive_picker_app_id: Option<String>,
 }
 
 impl ServerConfig {
@@ -135,6 +181,22 @@ impl ServerConfig {
             TrustedProxy::parse_list(&std::env::var("RECOMPILERR_TRUSTED_PROXIES").unwrap_or_default())
                 .map_err(|e| format!("RECOMPILERR_TRUSTED_PROXIES: {}", e))?;
 
+        let raw_broker = std::env::var("RECOMPILERR_GDRIVE_OAUTH_BROKER_URL").ok();
+        let gdrive_oauth_broker_url = parse_gdrive_oauth_broker_url(
+            raw_broker.as_deref(),
+            DEFAULT_GDRIVE_OAUTH_BROKER_URL,
+        )
+        .map_err(|e| format!("RECOMPILERR_GDRIVE_OAUTH_BROKER_URL: {}", e))?;
+
+        let gdrive_picker_api_key = std::env::var("RECOMPILERR_GDRIVE_PICKER_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let gdrive_picker_app_id = std::env::var("RECOMPILERR_GDRIVE_PICKER_APP_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("failed to create data_dir {:?}: {}", data_dir, e))?;
 
@@ -161,6 +223,9 @@ impl ServerConfig {
             login_limits: login_limits_from_env(),
             trusted_proxies,
             force_auth,
+            gdrive_oauth_broker_url,
+            gdrive_picker_api_key,
+            gdrive_picker_app_id,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)
@@ -194,6 +259,9 @@ impl ServerConfig {
             login_limits: LoginLimits::default(),
             trusted_proxies: Vec::new(),
             force_auth: false,
+            gdrive_oauth_broker_url: None,
+            gdrive_picker_api_key: None,
+            gdrive_picker_app_id: None,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)

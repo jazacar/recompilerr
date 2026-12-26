@@ -32,6 +32,8 @@ use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
+use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
+use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::console_id::ConsoleId;
@@ -131,6 +133,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         cloud_handler::list_cloud_providers,
         cloud_handler::start_cloud_oauth,
         cloud_handler::exchange_cloud_oauth,
+        cloud_handler::create_cloud_picker_session,
         cloud_handler::test_cloud_connection,
         cloud_handler::disconnect_cloud,
         cloud_handler::list_cloud_files,
@@ -179,6 +182,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         CreateApiTokenResponse,
         api_tokens_handler::ApiTokenRevokedResponse,
         CloudProviderId,
+        CloudOAuthMode,
+        CloudPickerSession,
         StorageBackendMode,
         CloudConfig,
         CloudProviderInfo,
@@ -360,6 +365,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cloud/providers", get(cloud_handler::list_cloud_providers))
         .route("/api/v1/cloud/oauth/start", post(cloud_handler::start_cloud_oauth))
         .route("/api/v1/cloud/oauth/exchange", post(cloud_handler::exchange_cloud_oauth))
+        .route("/api/v1/cloud/picker-session", post(cloud_handler::create_cloud_picker_session))
         .route("/api/v1/cloud/test", post(cloud_handler::test_cloud_connection))
         .route("/api/v1/cloud/disconnect", post(cloud_handler::disconnect_cloud))
         .route("/api/v1/cloud/files", get(cloud_handler::list_cloud_files))

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -12,6 +14,8 @@ use crate::api::handlers::upload_handler::unsupported_console;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
+use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
+use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::console_id::ConsoleId;
@@ -24,19 +28,24 @@ use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::user_role::UserRole;
-use crate::di::app_state::AppState;
+use crate::di::app_state::{AppState, PendingCloudOAuthState};
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
-use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 use crate::util::zip_crypto::encrypt_zip_aes256_streaming;
 
+const OAUTH_STATE_TTL: Duration = Duration::from_secs(15 * 60);
+const MAX_PENDING_OAUTH_STATES: usize = 128;
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CloudStatusResponse {
     pub storage_backend: StorageBackendMode,
     pub active_provider: CloudProviderId,
+    pub oauth_mode: CloudOAuthMode,
+    pub oauth_broker_available: bool,
+    pub picker_available: bool,
     pub connected: bool,
     pub zip_password_set: bool,
     pub account_email: Option<String>,
@@ -49,9 +58,12 @@ pub struct CloudStatusResponse {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CloudOAuthStartRequest {
     pub provider_id: Option<CloudProviderId>,
+    pub mode: Option<CloudOAuthMode>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub redirect_uri: Option<String>,
+    pub return_url: Option<String>,
+    pub handoff_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -59,12 +71,18 @@ pub struct CloudOAuthStartResponse {
     pub auth_url: String,
     pub redirect_uri: String,
     pub state: String,
+    pub mode: CloudOAuthMode,
+    pub broker_origin: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CloudOAuthExchangeRequest {
     pub provider_id: Option<CloudProviderId>,
+    pub mode: Option<CloudOAuthMode>,
+    #[serde(default)]
     pub code: String,
+    pub handoff_token: Option<String>,
+    pub state: Option<String>,
     pub redirect_uri: Option<String>,
 }
 
@@ -114,9 +132,18 @@ pub async fn list_cloud_providers(
         settings.cloud.account_email = None; // of the administrator who connected it
     }
     let providers = state.cloud_registry.list_info(&settings.cloud);
+    let oauth_broker_available = state.cloud_registry.oauth_broker_url().is_some();
+    let picker_available = user.role == UserRole::Admin
+        && settings.cloud.connected
+        && settings.cloud.active_provider == CloudProviderId::GoogleDrive
+        && ((settings.cloud.oauth_mode == CloudOAuthMode::Broker && oauth_broker_available)
+            || state.config.gdrive_picker_api_key.is_some());
     Ok(Json(CloudStatusResponse {
         storage_backend: settings.cloud.storage_backend,
         active_provider: settings.cloud.active_provider,
+        oauth_mode: settings.cloud.oauth_mode,
+        oauth_broker_available,
+        picker_available,
         connected: settings.cloud.connected,
         zip_password_set: settings.cloud.zip_password_set,
         account_email: settings.cloud.account_email,
@@ -157,6 +184,90 @@ pub async fn start_cloud_oauth(
             format!("{} is not enabled yet", provider.name()),
         )
         .with("provider", provider.name()));
+    }
+
+    let has_custom_inputs = req
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || req
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+
+    let mode = req.mode.unwrap_or_else(|| {
+        if has_custom_inputs {
+            CloudOAuthMode::Custom
+        } else if state.cloud_registry.oauth_broker_url().is_some() {
+            CloudOAuthMode::Broker
+        } else {
+            CloudOAuthMode::Custom
+        }
+    });
+
+    if mode == CloudOAuthMode::Broker {
+        let broker_url = state
+            .cloud_registry
+            .oauth_broker_url()
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::CloudOauthBrokerUnavailable,
+                    "The managed Google Drive OAuth broker is not configured on this server.",
+                )
+            })?
+            .to_string();
+
+        let return_url = validate_optional_http_url(req.return_url.as_deref())?;
+        let handoff_mode = match req
+            .handoff_mode
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("popup") => "popup",
+            Some("redirect") => "redirect",
+            Some("manual") => "manual",
+            Some(other) => {
+                return Err(ApiError::invalid_request(format!(
+                    "unsupported handoff_mode '{}': expected popup, redirect, or manual",
+                    other
+                )));
+            }
+            None => {
+                if return_url.is_some() {
+                    "popup"
+                } else {
+                    "manual"
+                }
+            }
+        };
+
+        let state_token = format!("rc-{}", Uuid::new_v4().simple());
+        let auth_url = provider
+            .build_broker_oauth_url(&broker_url, &state_token, return_url.as_deref(), handoff_mode)
+            .map_err(ApiError::cloud_provider)?;
+
+        store_pending_oauth_state(
+            &state,
+            state_token.clone(),
+            PendingCloudOAuthState {
+                provider_id,
+                mode: CloudOAuthMode::Broker,
+                created_at: Instant::now(),
+            },
+        )
+        .await;
+
+        let broker_origin = url_origin(&broker_url);
+        return Ok(Json(CloudOAuthStartResponse {
+            auth_url,
+            redirect_uri: return_url.unwrap_or_default(),
+            state: state_token,
+            mode: CloudOAuthMode::Broker,
+            broker_origin,
+        }));
     }
 
     let saved = state
@@ -202,6 +313,8 @@ pub async fn start_cloud_oauth(
         auth_url,
         redirect_uri,
         state: state_token,
+        mode: CloudOAuthMode::Custom,
+        broker_origin: None,
     }))
 }
 
@@ -229,52 +342,108 @@ pub async fn exchange_cloud_oauth(
             )
         })?;
 
-    let client_id = settings
-        .cloud
-        .client_id
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            ApiError::new(ErrorCode::CloudClientIdMissing, "No saved OAuth Client ID was found.")
-        })?;
-    let client_secret = settings
-        .cloud
-        .client_secret_raw
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::CloudClientSecretMissing,
-                "No saved OAuth Client Secret was found.",
-            )
-        })?;
-
-    let redirect_uri = req
-        .redirect_uri
+    let handoff_token_provided = req
+        .handoff_token
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("http://localhost");
-
-    let tokens = provider
-        .exchange_auth_code(&client_id, &client_secret, &req.code, redirect_uri)
-        .await
-        .map_err(ApiError::cloud_provider)?;
-
-    let refresh_token = tokens
-        .refresh_token
-        .or_else(|| settings.cloud.refresh_token_raw.clone())
-        .ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::CloudRefreshTokenMissing,
-                "The cloud provider did not return a refresh token. Revoke the previous access of this app in your account, then authorize it again.",
-            )
-        })?;
+        .is_some_and(|s| !s.is_empty());
+    let mode = if req.mode == Some(CloudOAuthMode::Broker) || handoff_token_provided {
+        CloudOAuthMode::Broker
+    } else {
+        CloudOAuthMode::Custom
+    };
 
     let mut cloud = settings.cloud;
+    let refresh_token = match mode {
+        CloudOAuthMode::Broker => {
+            let broker_url = state
+                .cloud_registry
+                .oauth_broker_url()
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::CloudOauthBrokerUnavailable,
+                        "The managed Google Drive OAuth broker is not configured on this server.",
+                    )
+                })?
+                .to_string();
+
+            let raw_handoff = req
+                .handoff_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| req.code.trim());
+
+            let redeemed = provider
+                .redeem_broker_handoff(&broker_url, raw_handoff)
+                .await
+                .map_err(ApiError::cloud_provider)?;
+
+            if let Some(expected_state) = req.state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if expected_state != redeemed.state {
+                    return Err(ApiError::new(
+                        ErrorCode::CloudOauthStateInvalid,
+                        "OAuth authorization state mismatch. Start the Google Drive sign-in again.",
+                    ));
+                }
+            }
+
+            consume_pending_oauth_state(&state, &redeemed.state, provider_id, CloudOAuthMode::Broker)
+                .await?;
+
+            cloud.oauth_mode = CloudOAuthMode::Broker;
+            redeemed.refresh_token
+        }
+        CloudOAuthMode::Custom => {
+            let client_id = cloud
+                .client_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::CloudClientIdMissing,
+                        "No saved OAuth Client ID was found.",
+                    )
+                })?;
+            let client_secret = cloud
+                .client_secret_raw
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::CloudClientSecretMissing,
+                        "No saved OAuth Client Secret was found.",
+                    )
+                })?;
+
+            let redirect_uri = req
+                .redirect_uri
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("http://localhost");
+
+            let tokens = provider
+                .exchange_auth_code(&client_id, &client_secret, &req.code, redirect_uri)
+                .await
+                .map_err(ApiError::cloud_provider)?;
+
+            cloud.oauth_mode = CloudOAuthMode::Custom;
+            tokens
+                .refresh_token
+                .or_else(|| cloud.refresh_token_raw.clone())
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::CloudRefreshTokenMissing,
+                        "The cloud provider did not return a refresh token. Revoke the previous access of this app in your account, then authorize it again.",
+                    )
+                })?
+        }
+    };
+
     cloud.refresh_token_raw = Some(refresh_token);
 
-    let creds = CloudStorageRegistry::credentials_from_config(&cloud)?;
+    let creds = state.cloud_registry.credentials_for(&cloud)?;
     let account = provider
         .test_connection(&creds)
         .await
@@ -297,6 +466,7 @@ pub async fn exchange_cloud_oauth(
             stored.exports_folder_id =
                 id_if(stored.exports_folder_name == cloud.exports_folder_name, exports);
             stored.active_provider = provider_id;
+            stored.oauth_mode = mode;
             stored.refresh_token_raw = cloud.refresh_token_raw;
             stored.connected = true;
             stored.account_email = Some(account.email.clone());
@@ -306,10 +476,87 @@ pub async fn exchange_cloud_oauth(
 
     app_logger::info(
         "cloud_handler::exchange_cloud_oauth",
-        &format!("connected provider={} account={}", provider_id, account.email),
+        &format!(
+            "connected provider={} mode={} account={}",
+            provider_id,
+            mode.as_str(),
+            account.email
+        ),
     );
 
     Ok(Json(saved))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/cloud/picker-session",
+    tag = "Cloud",
+    responses(
+        (status = 200, description = "Short-lived access token and public Google Picker metadata for authenticated admins", body = CloudPickerSession),
+        (status = 400, description = "Cloud provider is not connected or Google Picker is not configured")
+    )
+)]
+pub async fn create_cloud_picker_session(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<CloudPickerSession>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    if !settings.cloud.connected {
+        return Err(ApiError::new(
+            ErrorCode::CloudNotConnected,
+            "Connect Google Drive in Settings → Storage before opening Google Picker.",
+        ));
+    }
+    let provider = state
+        .cloud_registry
+        .get(settings.cloud.active_provider)
+        .ok_or_else(cloud_provider_unavailable)?;
+
+    let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
+
+    let mut client_id = settings.cloud.client_id.clone().filter(|s| !s.trim().is_empty());
+    let mut app_id = state.config.gdrive_picker_app_id.clone();
+    let mut api_key = state.config.gdrive_picker_api_key.clone();
+
+    if settings.cloud.oauth_mode == CloudOAuthMode::Broker
+        && (api_key.is_none() || app_id.is_none() || client_id.is_none())
+    {
+        if let Some(broker_url) = state.cloud_registry.oauth_broker_url() {
+            let broker_cfg = provider
+                .fetch_broker_picker_config(broker_url)
+                .await
+                .map_err(ApiError::cloud_provider)?;
+            if client_id.is_none() {
+                client_id = broker_cfg.client_id;
+            }
+            if app_id.is_none() {
+                app_id = broker_cfg.app_id;
+            }
+            if api_key.is_none() {
+                api_key = broker_cfg.api_key;
+            }
+        }
+    }
+
+    let api_key = api_key.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::CloudPickerUnavailable,
+            "Google Picker API key is not configured for the active cloud connection.",
+        )
+    })?;
+
+    let token = provider
+        .get_picker_access_token(&creds)
+        .await
+        .map_err(ApiError::cloud_provider)?;
+
+    Ok(Json(CloudPickerSession {
+        access_token: token.access_token,
+        expires_in_secs: token.expires_in_secs,
+        client_id,
+        app_id,
+        api_key,
+    }))
 }
 
 #[utoipa::path(
@@ -328,7 +575,7 @@ pub async fn test_cloud_connection(
         .get(settings.cloud.active_provider)
         .ok_or_else(cloud_provider_unavailable)?;
 
-    let creds = match CloudStorageRegistry::credentials_from_config(&settings.cloud) {
+    let creds = match state.cloud_registry.credentials_for(&settings.cloud) {
         Ok(c) => c,
         Err(err) => {
             return Ok(Json(CloudTestResponse {
@@ -392,6 +639,7 @@ pub async fn disconnect_cloud(
         .storage_switch
         .update_settings(|settings| {
             settings.cloud.connected = false;
+            settings.cloud.oauth_mode = CloudOAuthMode::Custom;
             settings.cloud.account_email = None;
             settings.cloud.refresh_token_raw = None;
             settings.cloud.roms_folder_id = None;
@@ -428,7 +676,7 @@ pub async fn list_cloud_files(
         .get(provider_id)
         .ok_or_else(cloud_provider_unavailable)?;
 
-    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
+    let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
     let files = provider
         .list_files(&creds, query.folder_id.as_deref(), query.q.as_deref())
@@ -479,7 +727,7 @@ pub async fn import_rom_from_cloud(
         .cloud_registry
         .get(provider_id)
         .ok_or_else(cloud_provider_unavailable)?;
-    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
+    let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
     let zip_pw = settings
         .cloud
@@ -747,7 +995,7 @@ pub async fn export_build_to_cloud(
         .cloud_registry
         .get(provider_id)
         .ok_or_else(cloud_provider_unavailable)?;
-    let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
+    let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
     let exports_folder_id = CloudFolder::Exports
         .ensure(
@@ -845,4 +1093,89 @@ async fn start_cloud_work(state: &AppState) -> Result<(AppSettings, StorageWork)
     let entry = state.storage_gate.enter().await;
     let settings = state.settings_repo.get_settings().await?;
     Ok((settings, entry.start_work()))
+}
+
+fn validate_optional_http_url(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| ApiError::invalid_request("return_url must be a valid HTTP(S) URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ApiError::invalid_request(
+            "return_url must use http:// or https://",
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::invalid_request(
+            "return_url must not include embedded credentials",
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(ApiError::invalid_request("return_url is missing a host"));
+    }
+    parsed.set_fragment(None);
+    Ok(Some(parsed.to_string()))
+}
+
+fn url_origin(raw: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    let host = parsed.host_str()?;
+    match parsed.port() {
+        Some(port) => Some(format!("{}://{}:{}", parsed.scheme(), host, port)),
+        None => Some(format!("{}://{}", parsed.scheme(), host)),
+    }
+}
+
+async fn store_pending_oauth_state(
+    state: &AppState,
+    token: String,
+    entry: PendingCloudOAuthState,
+) {
+    let mut guard = state.cloud_oauth_states.write().await;
+    let now = Instant::now();
+    guard.retain(|_, v| now.saturating_duration_since(v.created_at) <= OAUTH_STATE_TTL);
+    while guard.len() >= MAX_PENDING_OAUTH_STATES {
+        if let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, v)| v.created_at)
+            .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        } else {
+            break;
+        }
+    }
+    guard.insert(token, entry);
+}
+
+async fn consume_pending_oauth_state(
+    state: &AppState,
+    token: &str,
+    expected_provider: CloudProviderId,
+    expected_mode: CloudOAuthMode,
+) -> Result<(), ApiError> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::CloudOauthStateInvalid,
+            "OAuth authorization state is missing. Start the Google Drive sign-in again.",
+        ));
+    }
+    let mut guard = state.cloud_oauth_states.write().await;
+    let now = Instant::now();
+    guard.retain(|_, v| now.saturating_duration_since(v.created_at) <= OAUTH_STATE_TTL);
+    let Some(pending) = guard.remove(trimmed) else {
+        return Err(ApiError::new(
+            ErrorCode::CloudOauthStateInvalid,
+            "OAuth authorization state is invalid, expired, or has already been used. Start the Google Drive sign-in again.",
+        ));
+    };
+    if pending.provider_id != expected_provider || pending.mode != expected_mode {
+        return Err(ApiError::new(
+            ErrorCode::CloudOauthStateInvalid,
+            "OAuth authorization state does not match the requested provider or mode.",
+        ));
+    }
+    Ok(())
 }

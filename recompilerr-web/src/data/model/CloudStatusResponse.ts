@@ -1,3 +1,4 @@
+import type { CloudOAuthMode } from './CloudOAuthMode';
 import type { CloudProviderId } from './CloudProviderId';
 import type { CloudProviderInfo } from './CloudProviderInfo';
 import type { StorageBackendMode } from './StorageBackendMode';
@@ -5,6 +6,9 @@ import type { StorageBackendMode } from './StorageBackendMode';
 export interface CloudStatusResponse {
   storage_backend: StorageBackendMode;
   active_provider: CloudProviderId;
+  oauth_mode?: CloudOAuthMode;
+  oauth_broker_available?: boolean;
+  picker_available?: boolean;
   connected: boolean;
   zip_password_set: boolean;
   account_email?: string | null;

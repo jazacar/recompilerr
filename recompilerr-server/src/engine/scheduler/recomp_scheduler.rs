@@ -1205,7 +1205,7 @@ impl RecompScheduler {
                         .await;
                         return;
                     };
-                    let creds = match CloudStorageRegistry::credentials_from_config(&settings.cloud)
+                    let creds = match self.cloud_registry.credentials_for(&settings.cloud)
                     {
                         Ok(c) => c,
                         Err(e) => {
@@ -1617,7 +1617,7 @@ impl RecompScheduler {
                             return;
                         };
                         let creds =
-                            match CloudStorageRegistry::credentials_from_config(&settings.cloud) {
+                            match self.cloud_registry.credentials_for(&settings.cloud) {
                                 Ok(c) => c,
                                 Err(err) => {
                                     let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
@@ -2305,7 +2305,7 @@ async fn delete_artifact_file(
     if let Some((pid, fid)) = parse_cloud_uri(file_path) {
         if let (Some(prov), Ok(creds)) = (
             cloud_registry.get(pid),
-            CloudStorageRegistry::credentials_from_config(cloud),
+            cloud_registry.credentials_for(cloud),
         ) {
             let _ = prov.delete_file(&creds, &fid).await;
         }

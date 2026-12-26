@@ -8,8 +8,11 @@ import type { AiUsageResponse } from '../../src/data/model/AiUsageResponse';
 import type { AppSettings } from '../../src/data/model/AppSettings';
 import type { CloudConfig } from '../../src/data/model/CloudConfig';
 import type { CloudFileEntry } from '../../src/data/model/CloudFileEntry';
+import type { CloudOAuthExchangeRequest } from '../../src/data/model/CloudOAuthExchangeRequest';
+import type { CloudOAuthMode } from '../../src/data/model/CloudOAuthMode';
+import type { CloudOAuthStartRequest } from '../../src/data/model/CloudOAuthStartRequest';
 import type { CloudOAuthStartResponse } from '../../src/data/model/CloudOAuthStartResponse';
-import type { CloudProviderId } from '../../src/data/model/CloudProviderId';
+import type { CloudPickerSession } from '../../src/data/model/CloudPickerSession';
 import type { CloudStatusResponse } from '../../src/data/model/CloudStatusResponse';
 import type { CloudTestResponse } from '../../src/data/model/CloudTestResponse';
 import type { OpenCodeModelsResponse } from '../../src/data/model/OpenCodeModelsResponse';
@@ -43,9 +46,19 @@ export class FakeSettingsRepository implements SettingsRepository {
   userAi: AiConfig | null;
   aiProviders: AiProviderInfo[];
   cloudFiles: CloudFileEntry[];
+  oauthBrokerAvailable: boolean;
+  oauthBrokerOrigin: string;
+  pickerSession: CloudPickerSession | null;
   /** Error of the server when it rejects a change of storage mode. */
   switchError: ApiError | null = null;
-  exchangeCalls: { code: string; redirect_uri?: string }[] = [];
+  startOAuthCalls: CloudOAuthStartRequest[] = [];
+  exchangeCalls: {
+    code?: string;
+    handoff_token?: string;
+    state?: string;
+    mode?: CloudOAuthMode;
+    redirect_uri?: string;
+  }[] = [];
 
   constructor(options?: {
     serverStatus?: ServerStatus;
@@ -53,6 +66,10 @@ export class FakeSettingsRepository implements SettingsRepository {
     userAi?: AiConfig | null;
     aiConfigMode?: AiConfigMode;
     cloudConnected?: boolean;
+    cloudOAuthMode?: CloudOAuthMode;
+    oauthBrokerAvailable?: boolean;
+    oauthBrokerOrigin?: string;
+    pickerSession?: CloudPickerSession | null;
     storageBackend?: StorageBackendMode;
     cloudFiles?: CloudFileEntry[];
   }) {
@@ -84,14 +101,31 @@ export class FakeSettingsRepository implements SettingsRepository {
       },
     };
     const connected = options?.cloudConnected ?? false;
+    const oauthMode: CloudOAuthMode = options?.cloudOAuthMode ?? 'custom';
+    this.oauthBrokerAvailable = options?.oauthBrokerAvailable ?? false;
+    this.oauthBrokerOrigin = options?.oauthBrokerOrigin ?? 'https://oauth.recompilerr.dev';
+    this.pickerSession =
+      options?.pickerSession !== undefined
+        ? options.pickerSession
+        : oauthMode === 'broker' || this.oauthBrokerAvailable
+          ? {
+              access_token: 'ya29.fake-picker-token',
+              expires_in_secs: 3500,
+              client_id: 'official-client.apps.googleusercontent.com',
+              app_id: '123456789012',
+              api_key: 'AIzaFakePickerKey',
+            }
+          : null;
     const defaultCloud: CloudConfig = {
       storage_backend: options?.storageBackend ?? 'local',
       active_provider: 'google_drive',
+      oauth_mode: oauthMode,
       connected,
       account_email: connected ? 'gamer@gmail.com' : null,
-      client_id: connected ? 'fake-client.apps.googleusercontent.com' : '',
-      client_secret_set: connected,
-      client_secret_masked: connected ? 'GOCS****ret' : null,
+      client_id:
+        connected && oauthMode === 'custom' ? 'fake-client.apps.googleusercontent.com' : '',
+      client_secret_set: connected && oauthMode === 'custom',
+      client_secret_masked: connected && oauthMode === 'custom' ? 'GOCS****ret' : null,
       refresh_token_set: connected,
       zip_password_set: connected,
       zip_password_masked: connected ? '••••••' : null,
@@ -718,9 +752,16 @@ export class FakeSettingsRepository implements SettingsRepository {
   }
 
   async getCloudStatus(): Promise<CloudStatusResponse> {
+    const oauthMode = this.settings.cloud.oauth_mode ?? 'custom';
+    const pickerAvailable =
+      this.settings.cloud.connected &&
+      ((oauthMode === 'broker' && this.oauthBrokerAvailable) || this.pickerSession !== null);
     return {
       active_provider: this.settings.cloud.active_provider,
       storage_backend: this.settings.cloud.storage_backend,
+      oauth_mode: oauthMode,
+      oauth_broker_available: this.oauthBrokerAvailable,
+      picker_available: pickerAvailable,
       connected: this.settings.cloud.connected,
       account_email: this.settings.cloud.account_email,
       zip_password_set: this.settings.cloud.zip_password_set,
@@ -765,12 +806,33 @@ export class FakeSettingsRepository implements SettingsRepository {
     };
   }
 
-  async startCloudOAuth(params: {
-    provider_id?: CloudProviderId;
-    client_id?: string;
-    client_secret?: string;
-    redirect_uri?: string;
-  }): Promise<CloudOAuthStartResponse> {
+  async startCloudOAuth(params: CloudOAuthStartRequest): Promise<CloudOAuthStartResponse> {
+    this.startOAuthCalls.push(params);
+    const hasCustomInputs = Boolean(params.client_id?.trim() || params.client_secret?.trim());
+    const mode: CloudOAuthMode =
+      params.mode ?? (hasCustomInputs ? 'custom' : this.oauthBrokerAvailable ? 'broker' : 'custom');
+
+    if (mode === 'broker') {
+      if (!this.oauthBrokerAvailable) {
+        throw new ApiError(
+          400,
+          'Managed Google Drive OAuth broker is not configured.',
+          'cloud_oauth_broker_unavailable',
+        );
+      }
+      const state = 'rc-fake-broker-state';
+      const returnParam = params.return_url
+        ? `&return_url=${encodeURIComponent(params.return_url)}`
+        : '';
+      return {
+        auth_url: `${this.oauthBrokerOrigin}/google/start?state=${state}&mode=${params.handoff_mode ?? 'popup'}${returnParam}`,
+        redirect_uri: params.return_url ?? '',
+        state,
+        mode: 'broker',
+        broker_origin: this.oauthBrokerOrigin,
+      };
+    }
+
     if (params.client_id) {
       this.settings.cloud.client_id = params.client_id;
     }
@@ -782,19 +844,42 @@ export class FakeSettingsRepository implements SettingsRepository {
       auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=fake',
       redirect_uri: params.redirect_uri ?? 'http://localhost',
       state: 'fake-state',
+      mode: 'custom',
+      broker_origin: null,
     };
   }
 
-  async exchangeCloudOAuth(params: {
-    provider_id?: CloudProviderId;
-    code: string;
-    redirect_uri?: string;
-  }): Promise<AppSettings> {
-    this.exchangeCalls.push({ code: params.code, redirect_uri: params.redirect_uri });
+  async exchangeCloudOAuth(params: CloudOAuthExchangeRequest): Promise<AppSettings> {
+    const mode: CloudOAuthMode =
+      params.mode ?? (params.handoff_token?.trim() ? 'broker' : 'custom');
+    const call: {
+      code?: string;
+      handoff_token?: string;
+      state?: string;
+      mode?: CloudOAuthMode;
+      redirect_uri?: string;
+    } = {};
+    if (params.code !== undefined) call.code = params.code;
+    if (params.handoff_token !== undefined) call.handoff_token = params.handoff_token;
+    if (params.state !== undefined) call.state = params.state;
+    if (params.mode !== undefined) call.mode = params.mode;
+    if (params.redirect_uri !== undefined) call.redirect_uri = params.redirect_uri;
+    this.exchangeCalls.push(call);
     this.settings.cloud.connected = true;
+    this.settings.cloud.oauth_mode = mode;
     this.settings.cloud.refresh_token_set = true;
     this.settings.cloud.account_email = 'gamer@gmail.com';
     return this.getSettings();
+  }
+
+  async createCloudPickerSession(): Promise<CloudPickerSession> {
+    if (!this.settings.cloud.connected) {
+      throw new ApiError(400, 'Google Drive is not connected.', 'cloud_not_connected');
+    }
+    if (!this.pickerSession) {
+      throw new ApiError(400, 'Google Picker is not configured.', 'cloud_picker_unavailable');
+    }
+    return { ...this.pickerSession };
   }
 
   async testCloudConnection(): Promise<CloudTestResponse> {
@@ -812,6 +897,7 @@ export class FakeSettingsRepository implements SettingsRepository {
 
   async disconnectCloud(): Promise<AppSettings> {
     this.settings.cloud.connected = false;
+    this.settings.cloud.oauth_mode = 'custom';
     this.settings.cloud.refresh_token_set = false;
     this.settings.cloud.account_email = null;
     this.settings.cloud.storage_backend = 'local';

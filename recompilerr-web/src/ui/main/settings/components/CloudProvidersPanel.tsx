@@ -1,5 +1,8 @@
 import type { AppSettings } from '../../../../data/model/AppSettings';
 import type { CloudConfig } from '../../../../data/model/CloudConfig';
+import type { CloudOAuthExchangeRequest } from '../../../../data/model/CloudOAuthExchangeRequest';
+import type { CloudOAuthStartRequest } from '../../../../data/model/CloudOAuthStartRequest';
+import type { CloudOAuthStartResponse } from '../../../../data/model/CloudOAuthStartResponse';
 import type { CloudStatusResponse } from '../../../../data/model/CloudStatusResponse';
 import type { CloudTestResponse } from '../../../../data/model/CloudTestResponse';
 import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
@@ -38,12 +41,8 @@ export function CloudProvidersPanel({
     toastKey: string,
   ) => Promise<boolean>;
   onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
-  onStartOAuth: (params: {
-    client_id?: string;
-    client_secret?: string;
-    redirect_uri?: string;
-  }) => Promise<string | null>;
-  onExchangeOAuth: (code: string, redirectUri: string) => Promise<boolean>;
+  onStartOAuth: (params: CloudOAuthStartRequest) => Promise<CloudOAuthStartResponse | null>;
+  onExchangeOAuth: (params: CloudOAuthExchangeRequest) => Promise<boolean>;
   onTestConnection: () => void;
   onDisconnect: () => void;
 }) {
@@ -96,6 +95,7 @@ export function CloudProvidersPanel({
 
       <CloudConnectionCard
         cloud={cloud}
+        oauthBrokerAvailable={cloudStatus?.oauth_broker_available ?? false}
         testLoading={cloudTestLoading}
         testResult={cloudTestResult}
         isPending={isPending}

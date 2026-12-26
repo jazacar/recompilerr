@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::{broadcast, RwLock, Semaphore};
 
@@ -8,6 +9,8 @@ use crate::api::client::trusted_proxies::TrustedProxies;
 use crate::api::login::login_throttle::LoginThrottle;
 use crate::config::ServerConfig;
 use crate::data::local::database::init_database;
+use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
+use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::upload_session::UploadSession;
 use crate::data::repo::api_token_repository::ApiTokenRepository;
@@ -48,6 +51,13 @@ use crate::util::password_worker::PasswordWorker;
 use crate::util::system_clock::SystemClock;
 use crate::util::system_cpu_count::SystemCpuCount;
 
+#[derive(Debug, Clone)]
+pub struct PendingCloudOAuthState {
+    pub provider_id: CloudProviderId,
+    pub mode: CloudOAuthMode,
+    pub created_at: Instant,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ServerConfig>,
@@ -68,6 +78,7 @@ pub struct AppState {
     pub build_runner: Arc<dyn BuildRunner>,
     pub scheduler: Arc<RecompScheduler>,
     pub upload_sessions: Arc<RwLock<HashMap<String, UploadSession>>>,
+    pub cloud_oauth_states: Arc<RwLock<HashMap<String, PendingCloudOAuthState>>>,
     pub storage_gate: Arc<StorageGate>,
     pub storage_switch: Arc<StorageSwitch>,
     pub sse_tx: broadcast::Sender<SseEvent>,
@@ -107,7 +118,9 @@ impl AppState {
             Arc::new(UpstreamMetadataRepositoryImpl::new(pool.clone()));
 
         let console_registry = Arc::new(ConsoleRegistry::new_default());
-        let cloud_registry = Arc::new(CloudStorageRegistry::new_default());
+        let cloud_registry = Arc::new(CloudStorageRegistry::new_default_with_broker(
+            config.gdrive_oauth_broker_url.clone(),
+        ));
         let ai_provider: Arc<dyn AiProvider> = Arc::new(OpenCodeProvider::with_config(
             config.opencode_home_dir(),
             config.opencode_model.clone(),
@@ -379,6 +392,7 @@ impl AppState {
             build_runner,
             scheduler,
             upload_sessions,
+            cloud_oauth_states: Arc::new(RwLock::new(HashMap::new())),
             storage_gate,
             storage_switch,
             sse_tx,

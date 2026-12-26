@@ -18,6 +18,8 @@ pub mod check_frequency;
 pub mod cloud_config;
 pub mod cloud_export_result;
 pub mod cloud_file_entry;
+pub mod cloud_oauth_mode;
+pub mod cloud_picker_session;
 pub mod cloud_provider_id;
 pub mod cloud_provider_info;
 pub mod coded_error;

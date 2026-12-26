@@ -15,7 +15,6 @@ use crate::data::model::error_code::ErrorCode;
 use crate::data::model::target_os::TargetOs;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
-use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::util::app_logger;
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -98,7 +97,7 @@ pub async fn download_build(
             .cloud_registry
             .get(provider_id)
             .ok_or_else(cloud_provider_unavailable)?;
-        let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
+        let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
         let cloud_stream = provider
             .open_download_stream(&creds, &file_id)

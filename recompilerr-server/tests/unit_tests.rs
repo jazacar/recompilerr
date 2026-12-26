@@ -1781,4 +1781,113 @@ async fn persisted_settings_without_fallback_model_deserializes_to_auto() {
     let loaded = repo.get_settings().await.unwrap();
     assert_eq!(loaded.opencode_model, "opencode-go/deepseek-v4-pro");
     assert_eq!(loaded.opencode_fallback_model, "auto");
+    assert_eq!(
+        loaded.cloud.oauth_mode,
+        recompilerr_server::data::model::cloud_oauth_mode::CloudOAuthMode::Custom
+    );
+}
+
+#[test]
+fn test_parse_gdrive_oauth_broker_url_validation_and_opt_out() {
+    use recompilerr_server::config::parse_gdrive_oauth_broker_url;
+
+    assert_eq!(parse_gdrive_oauth_broker_url(None, None).unwrap(), None);
+    assert_eq!(
+        parse_gdrive_oauth_broker_url(None, Some("https://oauth.recompilerr.dev/")).unwrap(),
+        Some("https://oauth.recompilerr.dev".to_string())
+    );
+    // Explicit empty string overrides default to disable broker mode
+    assert_eq!(
+        parse_gdrive_oauth_broker_url(Some(""), Some("https://oauth.recompilerr.dev")).unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_gdrive_oauth_broker_url(Some("   "), Some("https://oauth.recompilerr.dev")).unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_gdrive_oauth_broker_url(Some("https://broker.local/v1/"), None).unwrap(),
+        Some("https://broker.local/v1".to_string())
+    );
+
+    assert!(parse_gdrive_oauth_broker_url(Some("ftp://broker.local"), None).is_err());
+    assert!(parse_gdrive_oauth_broker_url(Some("javascript:alert(1)"), None).is_err());
+    assert!(parse_gdrive_oauth_broker_url(Some("https://user:pass@broker.local"), None).is_err());
+    assert!(parse_gdrive_oauth_broker_url(Some("not a url"), None).is_err());
+}
+
+#[test]
+fn test_extract_broker_handoff_token_from_raw_and_urls() {
+    use recompilerr_server::engine::cloud::google_drive_provider::extract_broker_handoff_token;
+
+    assert_eq!(
+        extract_broker_handoff_token("  rcb1.iv123.ct456  "),
+        "rcb1.iv123.ct456"
+    );
+    assert_eq!(
+        extract_broker_handoff_token(
+            "http://localhost:5173/settings/storage#gdrive_handoff=rcb1.aaa.bbb&gdrive_state=rc-1"
+        ),
+        "rcb1.aaa.bbb"
+    );
+    assert_eq!(
+        extract_broker_handoff_token(
+            "https://recomp.example.com/settings/storage?gdrive_handoff=rcb1.ccc.ddd"
+        ),
+        "rcb1.ccc.ddd"
+    );
+}
+
+#[test]
+fn test_cloud_credentials_for_broker_and_custom_modes() {
+    use recompilerr_server::data::model::cloud_config::CloudConfig;
+    use recompilerr_server::data::model::cloud_oauth_mode::CloudOAuthMode;
+    use recompilerr_server::data::model::error_code::ErrorCode;
+    use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+
+    let broker_cfg = CloudConfig {
+        oauth_mode: CloudOAuthMode::Broker,
+        connected: true,
+        refresh_token_raw: Some("1//broker-refresh".to_string()),
+        ..Default::default()
+    };
+
+    // Works without client_id / client_secret when broker is enabled
+    let reg_with_broker =
+        CloudStorageRegistry::new_default_with_broker(Some("https://oauth.example.com/".to_string()));
+    let creds = reg_with_broker.credentials_for(&broker_cfg).unwrap();
+    assert_eq!(creds.oauth_mode, CloudOAuthMode::Broker);
+    assert_eq!(creds.broker_url.as_deref(), Some("https://oauth.example.com"));
+    assert_eq!(creds.refresh_token, "1//broker-refresh");
+    assert!(creds.client_secret.is_empty());
+
+    // Fails cleanly when broker is disabled on the server
+    let reg_without_broker = CloudStorageRegistry::new_default_with_broker(None);
+    let err = reg_without_broker.credentials_for(&broker_cfg).unwrap_err();
+    assert_eq!(err.code, ErrorCode::CloudOauthBrokerUnavailable);
+
+    // Custom BYOC still requires client_id & client_secret
+    let legacy_json = serde_json::json!({
+        "storage_backend": "local",
+        "active_provider": "google_drive",
+        "connected": true,
+        "client_id": "my-client.apps.googleusercontent.com",
+        "client_secret_set": true,
+        "refresh_token_set": true,
+        "zip_password_set": false,
+        "roms_folder_name": "Recompilerr/roms",
+        "builds_folder_name": "Recompilerr/builds",
+        "exports_folder_name": "Recompilerr/downloads"
+    });
+    let mut custom_cfg: CloudConfig = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(custom_cfg.oauth_mode, CloudOAuthMode::Custom);
+    custom_cfg.refresh_token_raw = Some("1//custom-refresh".to_string());
+    assert_eq!(
+        reg_without_broker.credentials_for(&custom_cfg).unwrap_err().code,
+        ErrorCode::CloudClientSecretMissing
+    );
+    custom_cfg.client_secret_raw = Some("GOCSPX-secret".to_string());
+    let custom_creds = reg_without_broker.credentials_for(&custom_cfg).unwrap();
+    assert_eq!(custom_creds.oauth_mode, CloudOAuthMode::Custom);
+    assert!(custom_creds.broker_url.is_none());
 }

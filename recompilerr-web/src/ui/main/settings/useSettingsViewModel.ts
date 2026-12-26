@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AiProviderId } from '../../../data/model/AiProviderId';
 import type { AiTransportMode } from '../../../data/model/AiTransportMode';
 import type { ApiToken } from '../../../data/model/ApiToken';
+import type { CloudOAuthExchangeRequest } from '../../../data/model/CloudOAuthExchangeRequest';
+import type { CloudOAuthStartRequest } from '../../../data/model/CloudOAuthStartRequest';
+import type { CloudOAuthStartResponse } from '../../../data/model/CloudOAuthStartResponse';
 import type { AppSettings } from '../../../data/model/AppSettings';
 import type { CreateApiTokenRequest } from '../../../data/model/CreateApiTokenRequest';
 import type { CreateUserRequest } from '../../../data/model/CreateUserRequest';
@@ -484,16 +487,14 @@ export function useSettingsViewModel(isAdmin: boolean) {
   );
 
   const startCloudOAuth = useCallback(
-    async (params: {
-      client_id?: string;
-      client_secret?: string;
-      redirect_uri?: string;
-    }): Promise<string | null> => {
+    async (params: CloudOAuthStartRequest): Promise<CloudOAuthStartResponse | null> => {
       AppLogger.debug(TAG, 'startCloudOAuth - requesting auth url');
       try {
         const res = await settingsRepository.startCloudOAuth(params);
-        await reloadSettings();
-        return res.auth_url;
+        if (res.mode !== 'broker') {
+          await reloadSettings();
+        }
+        return res;
       } catch (err) {
         AppLogger.error(TAG, 'startCloudOAuth - failed', err);
         showToast(errorMessage(err), 'error');
@@ -504,12 +505,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
   );
 
   const exchangeCloudOAuth = useCallback(
-    async (code: string, redirectUri: string): Promise<boolean> => {
+    async (params: CloudOAuthExchangeRequest): Promise<boolean> => {
       AppLogger.debug(TAG, 'exchangeCloudOAuth - completing OAuth exchange');
       try {
-        await writeSettings(() =>
-          settingsRepository.exchangeCloudOAuth({ code, redirect_uri: redirectUri }),
-        );
+        await writeSettings(() => settingsRepository.exchangeCloudOAuth(params));
         void reloadStatus();
         showToast(t('main_settings_cloud_toast_connected'), 'success');
         return true;
@@ -910,12 +909,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
     refreshMyAiUsage: () => run('user-ai-usage', 'refresh', () => loadMyAiUsage(true)),
     testMyAiConnection: (token?: string, model?: string) =>
       run('user-ai-test', 'test', () => testMyAiConnection(token, model)),
-    startCloudOAuth: async (params: Parameters<typeof startCloudOAuth>[0]) =>
+    startCloudOAuth: async (params: CloudOAuthStartRequest) =>
       (await run('cloud-oauth-start', 'start', () => startCloudOAuth(params))) ?? null,
-    exchangeCloudOAuth: async (code: string, redirectUri: string) =>
-      (await run('cloud-oauth-exchange', 'exchange', () =>
-        exchangeCloudOAuth(code, redirectUri),
-      )) ?? false,
+    exchangeCloudOAuth: async (params: CloudOAuthExchangeRequest) =>
+      (await run('cloud-oauth-exchange', 'exchange', () => exchangeCloudOAuth(params))) ?? false,
     testCloudConnection: () => run('cloud-test', 'test', testCloudConnection),
     disconnectCloud: () => run('cloud-disconnect', 'disconnect', disconnectCloud),
     switchStorageMode: (mode: StorageBackendMode) =>

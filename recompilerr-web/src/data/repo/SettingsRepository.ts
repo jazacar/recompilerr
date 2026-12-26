@@ -5,8 +5,10 @@ import type { AiTransportMode } from '../model/AiTransportMode';
 import type { AiUsageResponse } from '../model/AiUsageResponse';
 import type { AppSettings } from '../model/AppSettings';
 import type { CloudFileEntry } from '../model/CloudFileEntry';
+import type { CloudOAuthExchangeRequest } from '../model/CloudOAuthExchangeRequest';
+import type { CloudOAuthStartRequest } from '../model/CloudOAuthStartRequest';
 import type { CloudOAuthStartResponse } from '../model/CloudOAuthStartResponse';
-import type { CloudProviderId } from '../model/CloudProviderId';
+import type { CloudPickerSession } from '../model/CloudPickerSession';
 import type { CloudStatusResponse } from '../model/CloudStatusResponse';
 import type { CloudTestResponse } from '../model/CloudTestResponse';
 import type { OpenCodeModelsResponse } from '../model/OpenCodeModelsResponse';
@@ -38,17 +40,9 @@ export interface SettingsRepository {
   getMyAiUsage(provider?: AiProviderId, transport?: AiTransportMode): Promise<AiUsageResponse>;
   testMyAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult>;
   getCloudStatus(options?: RequestOptions): Promise<CloudStatusResponse>;
-  startCloudOAuth(params: {
-    provider_id?: CloudProviderId;
-    client_id?: string;
-    client_secret?: string;
-    redirect_uri?: string;
-  }): Promise<CloudOAuthStartResponse>;
-  exchangeCloudOAuth(params: {
-    provider_id?: CloudProviderId;
-    code: string;
-    redirect_uri?: string;
-  }): Promise<AppSettings>;
+  startCloudOAuth(params: CloudOAuthStartRequest): Promise<CloudOAuthStartResponse>;
+  exchangeCloudOAuth(params: CloudOAuthExchangeRequest): Promise<AppSettings>;
+  createCloudPickerSession(): Promise<CloudPickerSession>;
   testCloudConnection(): Promise<CloudTestResponse>;
   disconnectCloud(): Promise<AppSettings>;
   listCloudFiles(folderId?: string, query?: string): Promise<CloudFileEntry[]>;
