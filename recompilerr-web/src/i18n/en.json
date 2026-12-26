@@ -291,6 +291,7 @@
   "main_game_detail_partial_failure_title": "The last build did not finish for every platform",
   "main_game_detail_logs_toggle": "Technical build console",
   "main_game_detail_logs_errors_only": "Errors only",
+  "main_game_detail_logs_go_to_latest": "Go to latest",
   "main_game_detail_copy_logs": "Copy logs",
   "main_game_detail_logs_empty": "No log entries recorded.",
   "main_game_detail_logs_errors_empty": "No error lines recorded.",
