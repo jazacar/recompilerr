@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import type { Game } from '../../../data/model/Game';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
@@ -23,6 +24,34 @@ import { useGameDetailViewModel } from './useGameDetailViewModel';
 const TAG = 'GameDetailScreen';
 const DETAIL_OS_OPTIONS = ['windows', 'linux', 'steamdeck'] as const;
 
+function resolveDefaultDetailOs(game: Game): TargetOsId {
+  const hasReadyBuild = Boolean(
+    game.os_ready?.windows ||
+      game.os_ready?.linux ||
+      game.os_ready?.steamdeck ||
+      game.builds?.length,
+  );
+  if (hasReadyBuild) {
+    return ClientOsHelper.resolvePreferredOs(game, undefined, DETAIL_OS_OPTIONS);
+  }
+
+  if (game.platform_repos && game.platform_repos.length > 0) {
+    const order = ClientOsHelper.getOsPreferenceOrder(ClientOsHelper.detectClientOs());
+    const preferredWithRepo = order.find((os) =>
+      game.platform_repos?.some((p) => p.target_os === os && Boolean(p.repo)),
+    );
+    if (preferredWithRepo) {
+      return preferredWithRepo;
+    }
+    const preferredEntry = order.find((os) =>
+      game.platform_repos?.some((p) => p.target_os === os),
+    );
+    return preferredEntry ?? game.platform_repos[0].target_os;
+  }
+
+  return ClientOsHelper.resolvePreferredOs(game, undefined, DETAIL_OS_OPTIONS);
+}
+
 export function GameDetailScreen() {
   const { id = '' } = useParams<{ id: string }>();
   AppLogger.trace(TAG, `GameDetailScreen - rendering gameId=${id}`);
@@ -37,51 +66,24 @@ export function GameDetailScreen() {
   }, [navigate]);
 
   const vm = useGameDetailViewModel(id, handleBackToLibrary);
-  const [selectedOs, setSelectedOs] = useState<TargetOsId>(() =>
-    ClientOsHelper.resolvePreferredOs(
-      { os_ready: { windows: false, linux: false, steamdeck: false, macos: false } },
-      undefined,
-      DETAIL_OS_OPTIONS,
-    ),
+  const [manualOsSelection, setManualOsSelection] = useState<{
+    gameId: string;
+    hadBuild: boolean;
+    os: TargetOsId;
+  } | null>(null);
+
+  const handleSelectOs = useCallback(
+    (os: TargetOsId) => {
+      const currentGame = vm.state.game;
+      if (!currentGame) return;
+      setManualOsSelection({
+        gameId: currentGame.id,
+        hadBuild: currentGame.has_build,
+        os,
+      });
+    },
+    [vm.state.game],
   );
-  const prevGameIdRef = useRef<string | undefined>(undefined);
-  const prevHasBuildRef = useRef(false);
-
-  useEffect(() => {
-    const g = vm.state.game;
-    if (!g) return;
-    const gameChanged = prevGameIdRef.current !== g.id;
-    const becameReady = !prevHasBuildRef.current && g.has_build;
-    prevGameIdRef.current = g.id;
-    prevHasBuildRef.current = g.has_build;
-    if (!gameChanged && !becameReady) return;
-
-    const hasReadyBuild = Boolean(
-      g.os_ready?.windows || g.os_ready?.linux || g.os_ready?.steamdeck || g.builds?.length,
-    );
-    if (hasReadyBuild) {
-      setSelectedOs(ClientOsHelper.resolvePreferredOs(g, undefined, DETAIL_OS_OPTIONS));
-      return;
-    }
-
-    if (g.platform_repos && g.platform_repos.length > 0) {
-      const order = ClientOsHelper.getOsPreferenceOrder(ClientOsHelper.detectClientOs());
-      const preferredWithRepo = order.find((os) =>
-        g.platform_repos?.some((p) => p.target_os === os && Boolean(p.repo)),
-      );
-      if (preferredWithRepo) {
-        setSelectedOs(preferredWithRepo);
-        return;
-      }
-      const preferredEntry = order.find((os) =>
-        g.platform_repos?.some((p) => p.target_os === os),
-      );
-      setSelectedOs(preferredEntry ?? g.platform_repos[0].target_os);
-      return;
-    }
-
-    setSelectedOs(ClientOsHelper.resolvePreferredOs(g, undefined, DETAIL_OS_OPTIONS));
-  }, [vm.state.game]);
 
   const scrollToShowcase = useCallback(() => {
     document
@@ -109,6 +111,12 @@ export function GameDetailScreen() {
   }
 
   const game = vm.state.game;
+  const selectedOs: TargetOsId =
+    manualOsSelection &&
+    manualOsSelection.gameId === game.id &&
+    (manualOsSelection.hadBuild || !game.has_build)
+      ? manualOsSelection.os
+      : resolveDefaultDetailOs(game);
 
   return (
     <div data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN}>
@@ -120,7 +128,7 @@ export function GameDetailScreen() {
         buildAction={vm.buildAction}
         enabledOs={sessionState.serverStatus?.target_os}
         selectedOs={selectedOs}
-        onSelectOs={setSelectedOs}
+        onSelectOs={handleSelectOs}
         onScrollToShowcase={scrollToShowcase}
         onBack={handleBackToLibrary}
         onDownload={(targetOs) => vm.downloadBuild(undefined, targetOs)}
@@ -138,7 +146,7 @@ export function GameDetailScreen() {
         isAdmin={isAdmin}
         isRefreshing={vm.isRefreshingProjects}
         selectedOs={selectedOs}
-        onSelectOs={setSelectedOs}
+        onSelectOs={handleSelectOs}
         onRefreshProjects={() => void vm.refreshProjects()}
       />
 

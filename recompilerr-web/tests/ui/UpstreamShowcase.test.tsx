@@ -330,7 +330,9 @@ describe('UpstreamProjectShowcase & per-platform attribution', () => {
     fireEvent.click(
       screen.getByTestId(`${RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_TAB_PREFIX}steamdeck`),
     );
-    expect(screen.getByText('No Steam Deck release yet')).toBeInTheDocument();
+    expect(
+      screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_SHOWCASE),
+    ).toHaveTextContent('No Steam Deck release yet');
 
     // Build history lists both source repositories
     const history = screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_HISTORY);
