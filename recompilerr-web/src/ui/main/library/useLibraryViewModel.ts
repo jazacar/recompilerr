@@ -8,6 +8,7 @@ import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { ClientOsHelper } from '../../../util/ClientOsHelper';
 import { usePendingActions } from '../../app/usePendingActions';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
@@ -157,16 +158,9 @@ export function useLibraryViewModel() {
     setState((prev) => ({ ...prev, filter: 'all', searchQuery: '' }));
   }, []);
 
-  const resolvePreferredOs = (game: Game): string => {
-    if (game.os_ready?.windows) return 'windows';
-    if (game.os_ready?.linux) return 'linux';
-    if (game.os_ready?.steamdeck) return 'steamdeck';
-    return 'windows';
-  };
-
   const downloadGame = useCallback(
     (game: Game) => {
-      const targetOs = resolvePreferredOs(game);
+      const targetOs = ClientOsHelper.resolvePreferredOs(game);
       const url = gameRepository.getDownloadUrl(game.id, targetOs);
       AppLogger.debug(TAG, `downloadGame - gameId=${game.id} os=${targetOs}`);
       const link = document.createElement('a');
@@ -182,7 +176,7 @@ export function useLibraryViewModel() {
 
   const exportGameToCloud = useCallback(
     async (game: Game) => {
-      const targetOs = resolvePreferredOs(game);
+      const targetOs = ClientOsHelper.resolvePreferredOs(game);
       AppLogger.debug(TAG, `exportGameToCloud - gameId=${game.id} os=${targetOs}`);
       try {
         const res = await gameRepository.exportBuildToCloud(game.id, targetOs);

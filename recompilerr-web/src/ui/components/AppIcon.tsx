@@ -141,6 +141,7 @@ export function AppIcon({
         style={style}
         viewBox="0 0 24 24"
         fill="currentColor"
+        data-icon={name}
         {...ariaProps}
         dangerouslySetInnerHTML={{ __html: def.body }}
       />
@@ -157,6 +158,7 @@ export function AppIcon({
       strokeWidth={1.8}
       strokeLinecap="round"
       strokeLinejoin="round"
+      data-icon={name}
       {...ariaProps}
       dangerouslySetInnerHTML={{ __html: def as string }}
     />
