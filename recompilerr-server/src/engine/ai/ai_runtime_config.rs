@@ -47,6 +47,20 @@ pub fn user_agent_home_root(config: &ServerConfig, user_id: &str) -> PathBuf {
         .join(sanitize_user_dir_segment(user_id))
 }
 
+/// Provider-specific isolated CLI/agent home directory for a single user.
+pub fn user_agent_home_dir(
+    config: &ServerConfig,
+    user_id: &str,
+    provider: AiProviderId,
+) -> PathBuf {
+    let root = user_agent_home_root(config, user_id);
+    if provider == AiProviderId::Opencode {
+        root.join(".opencode")
+    } else {
+        root.join(".agents").join(provider.as_str())
+    }
+}
+
 impl AiRuntimeConfig {
     pub fn from_settings(settings: &AppSettings, config: &ServerConfig) -> Self {
         let provider = settings.ai.provider;
@@ -95,12 +109,7 @@ impl AiRuntimeConfig {
             provider.default_model().to_string()
         };
         let api_key = ai.key_for(provider).map(String::from);
-        let root = user_agent_home_root(config, user_id);
-        let agent_home_dir = if provider == AiProviderId::Opencode {
-            root.join(".opencode")
-        } else {
-            root.join(".agents").join(provider.as_str())
-        };
+        let agent_home_dir = user_agent_home_dir(config, user_id, provider);
         Self {
             provider,
             transport,

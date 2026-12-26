@@ -18,7 +18,7 @@ use crate::data::model::user_ai_settings_response::UserAiSettingsResponse;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_provider::AiConnectionTest;
 use crate::engine::ai::ai_runtime_config::{
-    user_agent_home_root, validate_api_key_safety, AiRuntimeConfig,
+    user_agent_home_dir, user_agent_home_root, validate_api_key_safety, AiRuntimeConfig,
 };
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -192,12 +192,16 @@ pub async fn clear_my_ai_settings(
     get,
     path = "/api/v1/me/ai/providers",
     tag = "User AI",
-    responses((status = 200, description = "List supported AI providers and detected CLI binaries", body = [AiProviderInfo]))
+    responses(
+        (status = 200, description = "List supported AI providers and detected CLI binaries", body = [AiProviderInfo]),
+        (status = 403, description = "Per-user AI configuration is disabled by administrator policy")
+    )
 )]
 pub async fn list_my_ai_providers(
     State(state): State<AppState>,
     AuthUser(_user): AuthUser,
 ) -> Result<Json<Vec<AiProviderInfo>>, ApiError> {
+    require_per_user_mode(&state).await?;
     let providers = state.ai_registry.list_providers_info().await;
     Ok(Json(providers))
 }
@@ -227,6 +231,7 @@ pub async fn list_my_ai_models(
     {
         cfg.provider = p;
         cfg.api_key = ai.key_for(p).map(String::from);
+        cfg.agent_home_dir = user_agent_home_dir(&state.config, &user.id, p);
         cfg.model = ai
             .provider_models
             .get(p.as_str())
@@ -276,6 +281,7 @@ pub async fn get_my_ai_usage(
     {
         cfg.provider = p;
         cfg.api_key = ai.key_for(p).map(String::from);
+        cfg.agent_home_dir = user_agent_home_dir(&state.config, &user.id, p);
     }
     if let Some(t) = query
         .transport
@@ -331,6 +337,7 @@ pub async fn test_my_ai_connection(
 
     cfg.provider = provider;
     cfg.transport = transport;
+    cfg.agent_home_dir = user_agent_home_dir(&state.config, &user.id, provider);
     cfg.api_key = provided_key
         .clone()
         .or_else(|| ai.key_for(provider).map(String::from));

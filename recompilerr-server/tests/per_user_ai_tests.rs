@@ -225,6 +225,11 @@ impl BuildRunner for RecordingBuildRunner {
             req.opencode_home.clone(),
             req.opencode_model.clone(),
         ));
+        if let Some(tok) = &req.opencode_token {
+            req.full_log
+                .write("info", &format!("agent output echoed key={}", tok))
+                .await;
+        }
         if self.fail_build {
             return Err("forced build error for diagnosis test".to_string());
         }
@@ -243,7 +248,13 @@ async fn test_per_user_ai_api_policy_isolation_redaction_and_user_deletion() {
     let tmp = TempDir::new().unwrap();
     let cfg = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
     let state = AppState::from_config(cfg).await.unwrap();
-    state.game_repo.upsert(&sample_game("zelda-per-user")).await.unwrap();
+    let mut game = sample_game("zelda-per-user");
+    game.strategy = Some(BuildStrategy {
+        deps: "secret-cmake-deps".to_string(),
+        command: "secret-build-command".to_string(),
+        packaging: "secret-packaging".to_string(),
+    });
+    state.game_repo.upsert(&game).await.unwrap();
     let app = build_router(state.clone());
 
     // Setup admin + global key
@@ -323,6 +334,22 @@ async fn test_per_user_ai_api_policy_isolation_redaction_and_user_deletion() {
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert_eq!(err["code"], "ai_per_user_disabled");
+
+    for (method, uri, payload) in [
+        (Method::DELETE, "/api/v1/me/ai", None),
+        (Method::GET, "/api/v1/me/ai/providers", None),
+        (Method::GET, "/api/v1/me/ai/models", None),
+        (Method::GET, "/api/v1/me/ai/usage", None),
+        (
+            Method::POST,
+            "/api/v1/me/ai/test",
+            Some(json!({ "provider": "claude", "transport": "api" })),
+        ),
+    ] {
+        let (st, err) = send_req(&app, method, uri, Some(&alice_jwt), payload).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 on {}", uri);
+        assert_eq!(err["code"], "ai_per_user_disabled", "expected code on {}", uri);
+    }
 
     // In global mode, USER cannot change global settings OR trigger search/recompile
     let (st, _) = send_req(
@@ -651,6 +678,29 @@ async fn test_two_users_jobs_use_own_keys_and_isolated_homes_while_scheduled_use
         assert_eq!(diagnoses.len(), 2);
         assert_eq!(diagnoses[0].0.as_deref(), Some("ALICE_PERSONAL_KEY"));
         assert_eq!(diagnoses[1].0.as_deref(), Some("BOB_PERSONAL_KEY"));
+    }
+
+    // Verify full build logs redact each user's personal API key via SecretRedactor
+    for (game_id, secret) in [
+        ("game-alice", "ALICE_PERSONAL_KEY"),
+        ("game-bob", "BOB_PERSONAL_KEY"),
+    ] {
+        let logs = cfg.build_logs().list(game_id);
+        assert!(!logs.is_empty(), "expected a full build log for {}", game_id);
+        let mut combined = String::new();
+        for path in cfg.build_logs().files(game_id, &logs[0].id) {
+            combined.push_str(&std::fs::read_to_string(path).unwrap());
+        }
+        assert!(
+            !combined.contains(secret),
+            "full build log for {} leaked personal API key",
+            game_id
+        );
+        assert!(
+            combined.contains("agent output echoed key=[REDACTED]"),
+            "full build log for {} did not contain redacted marker",
+            game_id
+        );
     }
 
     // Verify if a user clears their key before a job starts, it fails cleanly WITHOUT using GLOBAL_SERVER_KEY!
