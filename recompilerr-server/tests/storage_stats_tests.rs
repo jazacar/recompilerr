@@ -384,6 +384,7 @@ fn real_filesystem_compute_storage_stats_and_redaction_invariant() {
         runner_mode: "worker".to_string(),
         builds_isolated: Some(true),
         worker_online: Some(true),
+        ai_config_mode: Default::default(),
         target_os: TargetOsFlags::default(),
         storage: StorageStats {
             total_bytes: 100_000,
@@ -453,6 +454,7 @@ async fn server_status_api_exposes_worker_storage_to_admin_and_redacts_for_user(
         initials: "AD".to_string(),
         role: UserRole::Admin,
         active: true,
+        ai_configured: false,
         password_hash: String::new(),
         last_login_at: None,
         created_at: "2026-01-01T00:00:00Z".to_string(),
@@ -464,6 +466,7 @@ async fn server_status_api_exposes_worker_storage_to_admin_and_redacts_for_user(
         initials: "ME".to_string(),
         role: UserRole::User,
         active: true,
+        ai_configured: false,
         password_hash: String::new(),
         last_login_at: None,
         created_at: "2026-01-01T00:00:00Z".to_string(),
