@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { Game } from '../../../../data/model/Game';
 import type { TargetOsConfig } from '../../../../data/model/TargetOsConfig';
 import type { TargetOsId } from '../../../../data/model/TargetOsId';
@@ -50,43 +50,45 @@ export function GameDownloadBox({
   onCompileMissing: () => void;
 }) {
   const { t, lang } = useI18n();
-  const [uncontrolledOs, setUncontrolledOs] = useState<(typeof BUILDABLE_OS)[number]>(() =>
-    ClientOsHelper.resolvePreferredOs(game, undefined, BUILDABLE_OS),
-  );
-  const resolvedControlled =
-    controlledOs && BUILDABLE_OS.includes(controlledOs as (typeof BUILDABLE_OS)[number])
-      ? (controlledOs as (typeof BUILDABLE_OS)[number])
-      : undefined;
-  const selectedOs = resolvedControlled ?? uncontrolledOs;
-  const setSelectedOs = (os: (typeof BUILDABLE_OS)[number]) => {
-    setUncontrolledOs(os);
-    onSelectOs?.(os);
-  };
-
   const missingOs = isAdmin
     ? BUILDABLE_OS.filter((os) => enabledOs?.[os] && !game.os_ready?.[os])
     : [];
-  const isMissing = missingOs.includes(selectedOs);
-  const isSelectable = isMissing || Boolean(game.os_ready?.[selectedOs]);
-  const isWorking = ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status);
+  const isOsSelectable = (os: (typeof BUILDABLE_OS)[number]) =>
+    missingOs.includes(os) || Boolean(game.os_ready?.[os]);
 
-  const prevGameIdRef = useRef(game.id);
-  const prevHasBuildRef = useRef(game.has_build);
+  const [uncontrolledSelection, setUncontrolledSelection] = useState<{
+    gameId: string;
+    hadBuild: boolean;
+    os: (typeof BUILDABLE_OS)[number];
+  } | null>(null);
 
-  useEffect(() => {
-    const gameChanged = prevGameIdRef.current !== game.id;
-    const becameReady = !prevHasBuildRef.current && game.has_build;
-    prevGameIdRef.current = game.id;
-    prevHasBuildRef.current = game.has_build;
+  const isControlled = controlledOs !== undefined;
+  const preferredOs = ClientOsHelper.resolvePreferredOs(game, undefined, BUILDABLE_OS);
+  const controlledBuildable =
+    controlledOs && BUILDABLE_OS.includes(controlledOs as (typeof BUILDABLE_OS)[number])
+      ? (controlledOs as (typeof BUILDABLE_OS)[number])
+      : undefined;
 
-    if (gameChanged || becameReady || (game.has_build && !isSelectable)) {
-      const preferred = ClientOsHelper.resolvePreferredOs(game, undefined, BUILDABLE_OS);
-      setUncontrolledOs(preferred);
-      if (controlledOs === undefined || (game.has_build && !isSelectable)) {
-        onSelectOs?.(preferred);
-      }
+  const selectedOs: (typeof BUILDABLE_OS)[number] = isControlled
+    ? controlledBuildable && (!game.has_build || isOsSelectable(controlledBuildable))
+      ? controlledBuildable
+      : preferredOs
+    : uncontrolledSelection &&
+        uncontrolledSelection.gameId === game.id &&
+        (uncontrolledSelection.hadBuild || !game.has_build) &&
+        (!game.has_build || isOsSelectable(uncontrolledSelection.os))
+      ? uncontrolledSelection.os
+      : preferredOs;
+
+  const setSelectedOs = (os: (typeof BUILDABLE_OS)[number]) => {
+    if (!isControlled) {
+      setUncontrolledSelection({ gameId: game.id, hadBuild: game.has_build, os });
     }
-  }, [controlledOs, game, isSelectable, onSelectOs]);
+    onSelectOs?.(os);
+  };
+
+  const isMissing = missingOs.includes(selectedOs);
+  const isWorking = ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status);
 
   const activeAssignment = game.platform_repos?.find((p) => p.target_os === selectedOs);
   const creditRepo = activeAssignment?.repo ?? game.repo ?? null;

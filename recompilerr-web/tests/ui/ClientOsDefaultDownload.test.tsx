@@ -219,6 +219,21 @@ describe('Client OS default download platform (Library & Game Detail)', () => {
         { gameId: 'zelda-botw', os: 'linux', artifactId: undefined },
       ]);
     });
+
+    // Manual override stays active after synchronous default derivation
+    await ui.click(screen.getByTestId(`${T.MAIN_GAME_DETAIL_OS_PREFIX}windows`));
+    expect(screen.getByTestId(`${T.MAIN_GAME_DETAIL_OS_PREFIX}windows`)).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByTestId(T.MAIN_GAME_DETAIL_BTN_DOWNLOAD)).toHaveTextContent(
+      'Download for Windows',
+    );
+    await ui.click(screen.getByTestId(T.MAIN_GAME_DETAIL_BTN_DOWNLOAD));
+    await expect.poll(() => downloads).toEqual([
+      '/api/v1/games/zelda-botw/download?os=linux',
+      '/api/v1/games/zelda-botw/download?os=windows',
+    ]);
   });
 
   it('falls back to Windows on Linux when no Linux or Steam Deck build is ready', async () => {
