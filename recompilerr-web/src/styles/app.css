@@ -529,8 +529,12 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.03);
 }
+.terminal-console__body {
+  position: relative;
+}
 .terminal-console__lines {
-  padding: var(--space-3) var(--space-4);
+  position: relative;
+  padding: var(--space-3) var(--space-4) var(--space-4);
   max-height: 220px;
   overflow-y: auto;
   font-family: var(--font-mono);
@@ -540,8 +544,21 @@
   flex-direction: column;
   gap: 4px;
 }
+.terminal-console__latest-btn {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-3);
+  z-index: 2;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  border-color: rgba(255, 255, 255, 0.2);
+  font-size: 0.75rem;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+}
 .log-line { display: flex; gap: var(--space-2); }
 .log-line__ts { color: var(--text-terminal-muted); flex: none; }
+.log-line__msg { min-width: 0; overflow-wrap: anywhere; }
 .log-line--error .log-line__msg { color: #FCA5A5; }
 .log-line--warn  .log-line__msg { color: #FCD34D; }
 .log-line--ok    .log-line__msg { color: #6EE7B7; }
@@ -901,6 +918,11 @@
   .terminal-console__bar .app-btn {
     max-width: 100%;
     white-space: normal;
+  }
+  .terminal-console__latest-btn {
+    right: var(--space-3);
+    bottom: var(--space-2);
+    max-width: calc(100% - 2 * var(--space-3));
   }
   .detail-hero__poster {
     width: 150px;

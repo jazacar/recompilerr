@@ -1,10 +1,13 @@
+import { useMemo } from 'react';
 import type { GameLogEntry } from '../../../../data/model/GameLogEntry';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import { useTerminalAutoScroll } from '../useTerminalAutoScroll';
 
 export function TerminalLogsConsole({
+  gameId,
   logs,
   expanded,
   errorsOnly,
@@ -14,6 +17,7 @@ export function TerminalLogsConsole({
   onCopyLogs,
   onDownloadFullLog,
 }: {
+  gameId?: string;
   logs: GameLogEntry[];
   expanded: boolean;
   errorsOnly: boolean;
@@ -24,9 +28,20 @@ export function TerminalLogsConsole({
   onDownloadFullLog: () => void;
 }) {
   const { t } = useI18n();
-  const filtered = errorsOnly
-    ? logs.filter((entry) => entry.level === 'error' || entry.level === 'warn')
-    : logs;
+  const filtered = useMemo(
+    () =>
+      errorsOnly
+        ? logs.filter((entry) => entry.level === 'error' || entry.level === 'warn')
+        : logs,
+    [errorsOnly, logs],
+  );
+
+  const { containerRef, isFollowing, handleScroll, handleGoToLatest } = useTerminalAutoScroll({
+    gameId,
+    expanded,
+    errorsOnly,
+    filtered,
+  });
 
   return (
     <div
@@ -38,6 +53,8 @@ export function TerminalLogsConsole({
           variant="ghost"
           size="sm"
           style={{ color: '#E2E8F0' }}
+          aria-expanded={expanded}
+          data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_LOGS_TOGGLE_BTN}
           onClick={onToggleExpanded}
         >
           <AppIcon name="terminal" size="14px" />
@@ -50,6 +67,8 @@ export function TerminalLogsConsole({
             variant="ghost"
             size="sm"
             style={{ color: errorsOnly ? '#FCA5A5' : '#94A3B8' }}
+            aria-pressed={errorsOnly}
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_LOGS_ERRORS_BTN}
             onClick={onToggleErrorsOnly}
           >
             <span>{t('main_game_detail_logs_errors_only')}</span>
@@ -80,24 +99,46 @@ export function TerminalLogsConsole({
       </div>
 
       {expanded ? (
-        <div className="terminal-console__lines" role="log">
-          {filtered.length > 0 ? (
-            filtered.map((entry, idx) => (
-              <div key={`${entry.ts}-${idx}`} className={`log-line log-line--${entry.level}`}>
-                <span className="log-line__ts">{entry.ts}</span>
-                <span className="log-line__msg">{entry.msg}</span>
+        <div className="terminal-console__body">
+          <div
+            ref={containerRef}
+            className="terminal-console__lines"
+            role="log"
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_LOGS_BODY}
+            onScroll={handleScroll}
+          >
+            {filtered.length > 0 ? (
+              filtered.map((entry, idx) => (
+                <div key={`${entry.ts}-${idx}`} className={`log-line log-line--${entry.level}`}>
+                  <span className="log-line__ts">{entry.ts}</span>
+                  <span className="log-line__msg">{entry.msg}</span>
+                </div>
+              ))
+            ) : (
+              <div className="log-line">
+                <span className="log-line__ts">—</span>
+                <span className="log-line__msg">
+                  {errorsOnly
+                    ? t('main_game_detail_logs_errors_empty')
+                    : t('main_game_detail_logs_empty')}
+                </span>
               </div>
-            ))
-          ) : (
-            <div className="log-line">
-              <span className="log-line__ts">—</span>
-              <span className="log-line__msg">
-                {errorsOnly
-                  ? t('main_game_detail_logs_errors_empty')
-                  : t('main_game_detail_logs_empty')}
-              </span>
-            </div>
-          )}
+            )}
+          </div>
+
+          {!isFollowing ? (
+            <AppButton
+              variant="primary"
+              size="sm"
+              icon="chevronDown"
+              iconSize="14px"
+              className="terminal-console__latest-btn"
+              data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_LOGS_LATEST_BTN}
+              onClick={handleGoToLatest}
+            >
+              <span>{t('main_game_detail_logs_go_to_latest')}</span>
+            </AppButton>
+          ) : null}
         </div>
       ) : null}
     </div>
