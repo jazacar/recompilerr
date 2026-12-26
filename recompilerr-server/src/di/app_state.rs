@@ -115,7 +115,7 @@ impl AppState {
             config.worker_dir.as_deref(),
         );
 
-        let state = Self::from_parts_full(
+        let state = Self::from_parts_full_with_cpu_count(
             Arc::new(config),
             user_repo,
             user_ai_repo,
@@ -228,7 +228,7 @@ impl AppState {
         build_runner: Arc<dyn BuildRunner>,
         cpu_count: Arc<dyn CpuCountProvider>,
     ) -> Self {
-        Self::from_parts_full(
+        Self::from_parts_full_with_cpu_count(
             config,
             user_repo,
             Arc::new(InMemoryUserAiSettingsRepository::new()),
@@ -247,6 +247,38 @@ impl AppState {
 
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_full(
+        config: Arc<ServerConfig>,
+        user_repo: Arc<dyn UserRepository>,
+        user_ai_repo: Arc<dyn UserAiSettingsRepository>,
+        api_token_repo: Arc<dyn ApiTokenRepository>,
+        game_repo: Arc<dyn GameRepository>,
+        artifact_repo: Arc<dyn ArtifactRepository>,
+        settings_repo: Arc<dyn SettingsRepository>,
+        upstream_repo: Arc<dyn UpstreamMetadataRepository>,
+        console_registry: Arc<ConsoleRegistry>,
+        cloud_registry: Arc<CloudStorageRegistry>,
+        ai_provider: Arc<dyn AiProvider>,
+        build_runner: Arc<dyn BuildRunner>,
+    ) -> Self {
+        Self::from_parts_full_with_cpu_count(
+            config,
+            user_repo,
+            user_ai_repo,
+            api_token_repo,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            upstream_repo,
+            console_registry,
+            cloud_registry,
+            ai_provider,
+            build_runner,
+            Arc::new(SystemCpuCount),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_full_with_cpu_count(
         config: Arc<ServerConfig>,
         user_repo: Arc<dyn UserRepository>,
         user_ai_repo: Arc<dyn UserAiSettingsRepository>,

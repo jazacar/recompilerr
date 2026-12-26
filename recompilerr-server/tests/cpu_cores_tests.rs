@@ -96,6 +96,7 @@ async fn create_admin_token(state: &AppState) -> String {
         initials: "AD".to_string(),
         role: UserRole::Admin,
         active: true,
+        ai_configured: false,
         last_login_at: None,
         password_hash: "not-checked".to_string(),
         created_at: Utc::now().to_rfc3339(),
