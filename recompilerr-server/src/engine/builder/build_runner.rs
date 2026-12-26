@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
+use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
@@ -31,6 +32,7 @@ use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, 
 use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
 use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
+use crate::util::cpu_usage::{compute_cpu_cores_used, read_pids_cpu_usage_usec};
 
 #[derive(Debug, Clone)]
 pub struct BuildRequest {
@@ -56,6 +58,8 @@ pub struct BuildRequest {
     /// Stops the build with all its processes.
     pub cancel: CancellationToken,
     pub full_log: Arc<BuildLog>,
+    /// Optional ephemeral channel for real-time CPU usage telemetry (never persisted to SQLite).
+    pub metrics_tx: Option<mpsc::Sender<BuildMetrics>>,
 }
 
 /// `phase_index` of a running build, after the preparation
@@ -244,6 +248,7 @@ pub async fn run_simulated_pipeline(
         (
             20u8,
             2u8,
+            0.48_f32,
             format!("Preparing {} workspace...", req.target_os.short_label()),
             format!(
                 "[{}] Allocated {} CPU core(s) in isolated workspace for {} ({}) [{}].",
@@ -257,6 +262,7 @@ pub async fn run_simulated_pipeline(
         (
             45u8,
             3u8,
+            0.78_f32,
             format!("Compiling {} · 45%", req.target_os.short_label()),
             format!(
                 "[Recomp] Lifting AArch64 NSO symbols -> C++20 IR ({} threads)...",
@@ -266,6 +272,7 @@ pub async fn run_simulated_pipeline(
         (
             72u8,
             3u8,
+            0.90_f32,
             format!("Compiling {} · 72%", req.target_os.short_label()),
             format!(
                 "[Clang] Compiling static object batches for {} target (project build flags)...",
@@ -275,15 +282,24 @@ pub async fn run_simulated_pipeline(
         (
             90u8,
             4u8,
+            0.62_f32,
             format!("Packaging {} portable .zip...", req.target_os.short_label()),
             "[Linker] Linked portable Vulkan + SDL runtime (0 warnings).".to_string(),
         ),
     ];
 
-    for (pct, phase, label, msg) in steps {
+    for (pct, phase, cpu_fraction, label, msg) in steps {
         tokio::select! {
             _ = req.cancel.cancelled() => return Err(BUILD_CANCELLED.to_string()),
             _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
+        if let Some(metrics_tx) = &req.metrics_tx {
+            let cores_used = req.cpu_cores.max(1) as f32 * cpu_fraction;
+            let _ = metrics_tx.try_send(BuildMetrics::from_cores(
+                &req.game_id,
+                cores_used,
+                req.cpu_cores,
+            ));
         }
         let entry = JobLog::now("info", msg);
         logs.push(entry.clone());
@@ -479,11 +495,65 @@ async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
     normalize_git_url(&actual) == normalize_git_url(expected_url)
 }
 
+const CPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
+
+async fn sample_tree_cpu_usec(tree: &Arc<ProcessTree>) -> Option<u64> {
+    let tree = Arc::clone(tree);
+    tokio::task::spawn_blocking(move || {
+        let pids = tree.pids();
+        read_pids_cpu_usage_usec(&pids)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn spawn_process_tree_cpu_sampler(
+    tree: Arc<ProcessTree>,
+    game_id: String,
+    cpu_cores: u32,
+    metrics_tx: mpsc::Sender<BuildMetrics>,
+    stop: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(CPU_SAMPLE_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut prev = sample_tree_cpu_usec(&tree)
+            .await
+            .map(|usec| (usec, std::time::Instant::now()));
+        // Consume the immediate first tick so the first emitted sample waits one full interval.
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => break,
+                _ = interval.tick() => {
+                    let Some(curr_usec) = sample_tree_cpu_usec(&tree).await else {
+                        continue;
+                    };
+                    if stop.is_cancelled() {
+                        break;
+                    }
+                    let now = std::time::Instant::now();
+                    if let Some((prev_usec, prev_at)) = prev {
+                        let elapsed = now.saturating_duration_since(prev_at).as_secs_f64();
+                        let cores = compute_cpu_cores_used(prev_usec, curr_usec, elapsed);
+                        let metrics = BuildMetrics::from_cores(&game_id, cores, cpu_cores);
+                        let _ = metrics_tx.try_send(metrics);
+                    }
+                    prev = Some((curr_usec, now));
+                }
+            }
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_logged_command(
     mut cmd: Command,
     req: &BuildRequest,
     progress_tx: &mpsc::Sender<BuildProgress>,
+    metrics_tx: Option<&mpsc::Sender<BuildMetrics>>,
     logs: &mut Vec<JobLog>,
     progress_pct: u8,
     phase_index: u8,
@@ -498,6 +568,19 @@ async fn execute_logged_command(
     }
     let (mut child, tree) = ProcessTree::spawn(&mut cmd)
         .map_err(|e| format!("failed to spawn build process: {}", e))?;
+    let tree = Arc::new(tree);
+
+    let sampler_stop = req.cancel.child_token();
+    let _sampler_stop_guard = sampler_stop.clone().drop_guard();
+    let sampler_task = metrics_tx.map(|tx| {
+        spawn_process_tree_cpu_sampler(
+            Arc::clone(&tree),
+            req.game_id.clone(),
+            req.cpu_cores,
+            tx.clone(),
+            sampler_stop.clone(),
+        )
+    });
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -532,6 +615,10 @@ async fn execute_logged_command(
             Err(format!("build process timed out after {}s", timeout_secs.unwrap_or_default()))
         }
     };
+    sampler_stop.cancel();
+    if let Some(task) = sampler_task {
+        let _ = task.await;
+    }
     let status = match result {
         Ok(status) => status,
         Err(reason) => {
@@ -990,6 +1077,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     fetch_cmd,
                     &req,
                     &progress_tx,
+                    req.metrics_tx.as_ref(),
                     &mut logs,
                     27,
                     2,
@@ -1012,6 +1100,7 @@ impl BuildRunner for LocalSubprocessRunner {
                         reset_cmd,
                         &req,
                         &progress_tx,
+                        req.metrics_tx.as_ref(),
                         &mut logs,
                         29,
                         2,
@@ -1066,6 +1155,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     git_cmd,
                     &req,
                     &progress_tx,
+                    req.metrics_tx.as_ref(),
                     &mut logs,
                     28,
                     2,
@@ -1089,6 +1179,7 @@ impl BuildRunner for LocalSubprocessRunner {
                         plain_clone,
                         &req,
                         &progress_tx,
+                        req.metrics_tx.as_ref(),
                         &mut logs,
                         30,
                         2,
@@ -1198,6 +1289,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     cmd,
                     &req,
                     &progress_tx,
+                    req.metrics_tx.as_ref(),
                     &mut logs,
                     40,
                     BUILDING_PHASE,
@@ -1238,6 +1330,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     cmd,
                     &req,
                     &progress_tx,
+                    req.metrics_tx.as_ref(),
                     &mut logs,
                     45,
                     BUILDING_PHASE,
@@ -1287,6 +1380,7 @@ impl BuildRunner for LocalSubprocessRunner {
                         cmd,
                         &req,
                         &progress_tx,
+                        req.metrics_tx.as_ref(),
                         &mut logs,
                         40,
                         BUILDING_PHASE,
@@ -1363,6 +1457,7 @@ impl BuildRunner for LocalSubprocessRunner {
                     cmd,
                     &req,
                     &progress_tx,
+                    req.metrics_tx.as_ref(),
                     &mut logs,
                     45,
                     BUILDING_PHASE,
@@ -1499,6 +1594,7 @@ impl BuildRunner for DockerRunner {
             cmd,
             &req,
             &progress_tx,
+            None,
             &mut logs,
             40,
             BUILDING_PHASE,

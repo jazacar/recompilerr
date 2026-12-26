@@ -41,6 +41,7 @@ fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
         simulate: false,
         cancel: Default::default(),
         full_log: Default::default(),
+        metrics_tx: None,
     }
 }
 

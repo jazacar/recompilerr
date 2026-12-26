@@ -69,6 +69,12 @@ pub async fn sse_events(
                 scope = status_scope(&status);
                 status_event(*status, is_admin)
             }
+            SseEvent::BuildMetrics(metrics) => {
+                if !is_admin {
+                    return None;
+                }
+                json_event("build_metrics", &metrics)
+            }
         })
         .map(Ok);
 

@@ -356,6 +356,7 @@ fn make_agent_build_request(
         simulate: false,
         cancel: Default::default(),
         full_log: Arc::new(BuildLog::forwarding(log_tx)),
+        metrics_tx: None,
     }
 }
 

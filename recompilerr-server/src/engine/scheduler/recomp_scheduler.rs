@@ -12,6 +12,7 @@ use crate::config::{ServerConfig, APP_VERSION};
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_activity::BuildActivity;
 use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::app_settings::AppSettings;
@@ -1183,10 +1184,30 @@ impl RecompScheduler {
             }
 
             let (prog_tx, mut prog_rx) = mpsc::channel::<BuildProgress>(256);
+            let (metrics_tx, mut metrics_rx) = mpsc::channel::<BuildMetrics>(32);
             let game_repo_prog = Arc::clone(&self.game_repo);
             let sse_prog = self.sse_tx.clone();
+            let sse_metrics = self.sse_tx.clone();
+            let cancel_metrics = job.cancel.clone();
             let gid_prog = game.id.clone();
             let target_short = target_os.short_label();
+
+            // Forward ephemeral CPU metrics directly over SSE without touching SQLite or
+            // `BuildProgressWriter` (so telemetry ticks never reset stall detection).
+            let metrics_task = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = cancel_metrics.cancelled() => break,
+                        sample = metrics_rx.recv() => match sample {
+                            Some(metrics) => {
+                                let _ = sse_metrics.send(SseEvent::BuildMetrics(metrics));
+                            }
+                            None => break,
+                        }
+                    }
+                }
+            });
 
             let stall_warning = self.config.build_stall_warning;
             let work = job.hold();
@@ -1261,6 +1282,7 @@ impl RecompScheduler {
                 simulate: self.config.simulate_pipeline,
                 cancel: job.cancel.clone(),
                 full_log: Arc::clone(&full_log),
+                metrics_tx: Some(metrics_tx),
             };
 
             let runner = Arc::clone(&self.build_runner);
@@ -1272,6 +1294,7 @@ impl RecompScheduler {
             let build_res = build_task
                 .await
                 .unwrap_or_else(|e| Err(format!("build task failed: {}", e)));
+            let _ = metrics_task.await;
             let unsaved_logs = progress_task.await.unwrap_or_default();
 
             // Reload latest game after progress updates

@@ -21,9 +21,13 @@ use crate::engine::worker::server_message::ServerMessage;
 use crate::engine::worker::worker_event::WorkerEvent;
 use crate::engine::worker::worker_layout::WorkerLayout;
 use crate::engine::worker::worker_message::{WorkerMessage, PROTOCOL_VERSION};
+use crate::util::cpu_usage::{
+    compute_cpu_cores_used, cores_to_milli_cores, read_container_cpu_usage_usec,
+};
 
 pub const JOB_COMMAND: &str = "build-job";
 const RETRY: Duration = Duration::from_millis(500);
+const METRICS_INTERVAL: Duration = Duration::from_secs(2);
 /// For the processes of a cancelled build to end by themselves
 const TERM_GRACE: Duration = Duration::from_secs(5);
 const KILL_GRACE: Duration = Duration::from_secs(30);
@@ -96,12 +100,12 @@ async fn serve(layout: &WorkerLayout, stream: UnixStream) -> Result<(), String> 
             ServerMessage::Ping => send(&mut server, &WorkerMessage::Pong).await?,
             ServerMessage::Stop => {}
             ServerMessage::Build(_) => {
-                let error = run_job(&message, &mut server, &mut inbox, &mut exits).await?;
+                let error = run_job(&message, &mut server, &mut inbox, &mut exits, true).await?;
                 send(&mut server, &WorkerMessage::Ended { error }).await?;
             }
             ServerMessage::Clean { .. } => {
                 stop_processes(false).await?;
-                let error = run_job(&message, &mut server, &mut inbox, &mut exits).await?;
+                let error = run_job(&message, &mut server, &mut inbox, &mut exits, false).await?;
                 return send(&mut server, &WorkerMessage::Cleaned { error }).await;
             }
         }
@@ -122,6 +126,7 @@ async fn run_job(
     server: &mut OwnedWriteHalf,
     inbox: &mut Inbox,
     exits: &mut Exits,
+    sample_cpu: bool,
 ) -> Result<Option<String>, String> {
     let error = |e: std::io::Error| format!("cannot start the job: {}", e);
     let program = std::env::current_exe().map_err(error)?;
@@ -148,6 +153,18 @@ async fn run_job(
     let stdout = child.stdout.take().ok_or("the job has no output")?;
     let mut events = read_events(ChildStdout::from_std(stdout).map_err(error)?);
 
+    let mut metrics_interval = tokio::time::interval(METRICS_INTERVAL);
+    metrics_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut prev_cpu = if sample_cpu {
+        read_container_cpu_usage_usec().map(|usec| (usec, Instant::now()))
+    } else {
+        None
+    };
+    if sample_cpu {
+        // Consume the immediate first tick so the first metric is emitted after METRICS_INTERVAL.
+        metrics_interval.tick().await;
+    }
+
     let mut result = None;
     let mut stopped = false;
     let mut events_open = true;
@@ -167,6 +184,18 @@ async fn run_job(
                 Some(_) => {}
                 None => return Err("the connection with the server was closed".to_string()),
             },
+            _ = metrics_interval.tick(), if sample_cpu && !stopped => {
+                if let Some(curr_usec) = read_container_cpu_usage_usec() {
+                    let now = Instant::now();
+                    if let Some((prev_usec, prev_at)) = prev_cpu {
+                        let elapsed = now.saturating_duration_since(prev_at).as_secs_f64();
+                        let cores = compute_cpu_cores_used(prev_usec, curr_usec, elapsed);
+                        let cpu_milli_cores = cores_to_milli_cores(cores);
+                        send(server, &WorkerMessage::Metrics { cpu_milli_cores }).await?;
+                    }
+                    prev_cpu = Some((curr_usec, now));
+                }
+            }
             Some((ended, status)) = exits.recv() => if ended == pid {
                 break status;
             },

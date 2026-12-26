@@ -107,6 +107,7 @@ fn run_build(
         simulate: false,
         cancel: Default::default(),
         full_log: Arc::new(BuildLog::forwarding(raw_tx)),
+        metrics_tx: None,
     };
     runtime.block_on(async {
         let printer = tokio::spawn(print_events(raw_rx, step_rx, tokio::io::stdout()));

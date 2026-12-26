@@ -1,3 +1,4 @@
+import type { BuildMetrics } from '../../../../data/model/BuildMetrics';
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
@@ -6,6 +7,7 @@ import { AppIcon } from '../../../components/AppIcon';
 import { ProgressBar } from '../../../components/ProgressBar';
 import type { GameBuildAction } from '../GameBuildAction';
 import { BuildActivityLine } from './BuildActivityLine';
+import { BuildCpuUsageLine } from './BuildCpuUsageLine';
 import { TerminalLogsConsole } from './TerminalLogsConsole';
 
 const PHASE_KEYS = [
@@ -20,6 +22,7 @@ const PHASE_KEYS = [
 export function PipelineCard({
   game,
   isAdmin,
+  buildMetrics = null,
   buildAction,
   isOpeningFullLog,
   quietResumeTime,
@@ -34,6 +37,7 @@ export function PipelineCard({
 }: {
   game: Game;
   isAdmin: boolean;
+  buildMetrics?: BuildMetrics | null;
   buildAction?: GameBuildAction;
   isOpeningFullLog: boolean;
   quietResumeTime?: string | null;
@@ -97,8 +101,13 @@ export function PipelineCard({
         />
       ) : null}
 
-      {game.status === 'recompiling' && game.build_activity ? (
-        <BuildActivityLine activity={game.build_activity} step={game.progress_label} />
+      {game.status === 'recompiling' && (game.build_activity || (isAdmin && buildMetrics)) ? (
+        <div className="build-telemetry-row">
+          {game.build_activity ? (
+            <BuildActivityLine activity={game.build_activity} step={game.progress_label} />
+          ) : null}
+          {isAdmin && buildMetrics ? <BuildCpuUsageLine metrics={buildMetrics} /> : null}
+        </div>
       ) : null}
 
       {game.status === 'recompiling' && game.stalled_since ? (

@@ -168,6 +168,7 @@ fn test_console_aware_discovery_and_build_prompt_for_switch2() {
         simulate: false,
         cancel: Default::default(),
         full_log: Default::default(),
+        metrics_tx: None,
     };
     let prompt = build_opencode_target_prompt(&req, "rom.zip", "keys/switch2", tmp.path());
     assert!(prompt.contains("Nintendo Switch 2 (switch2"));

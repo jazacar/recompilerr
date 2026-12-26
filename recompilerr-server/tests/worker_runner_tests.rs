@@ -88,6 +88,7 @@ impl Lab {
             simulate: false,
             cancel: Default::default(),
             full_log: Default::default(),
+            metrics_tx: None,
         }
     }
 
