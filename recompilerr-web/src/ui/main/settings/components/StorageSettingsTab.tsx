@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { AppSettings } from '../../../../data/model/AppSettings';
 import type { CloudConfig } from '../../../../data/model/CloudConfig';
+import type { CloudOAuthExchangeRequest } from '../../../../data/model/CloudOAuthExchangeRequest';
+import type { CloudOAuthStartRequest } from '../../../../data/model/CloudOAuthStartRequest';
+import type { CloudOAuthStartResponse } from '../../../../data/model/CloudOAuthStartResponse';
 import type { CloudStatusResponse } from '../../../../data/model/CloudStatusResponse';
 import type { CloudTestResponse } from '../../../../data/model/CloudTestResponse';
 import type { ServerStatus } from '../../../../data/model/ServerStatus';
@@ -60,22 +63,24 @@ export function StorageSettingsTab({
     toastKey: string,
   ) => Promise<boolean>;
   onAdjust: (draft: SettingsDraft, toastKey?: string) => void;
-  onStartOAuth: (params: {
-    client_id?: string;
-    client_secret?: string;
-    redirect_uri?: string;
-  }) => Promise<string | null>;
-  onExchangeOAuth: (code: string, redirectUri: string) => Promise<boolean>;
+  onStartOAuth: (params: CloudOAuthStartRequest) => Promise<CloudOAuthStartResponse | null>;
+  onExchangeOAuth: (params: CloudOAuthExchangeRequest) => Promise<boolean>;
   onTestConnection: () => void;
   onDisconnect: () => void;
 }) {
-  const { search } = useLocation();
+  const { search, hash } = useLocation();
   const cloud = settings.cloud ?? DEFAULT_CLOUD;
   const activeMode = cloud.storage_backend;
-  // Null follows the active mode. A provider that returns with a code continues the cloud setup.
-  const [chosenMode, setChosenMode] = useState<StorageBackendMode | null>(() =>
-    new URLSearchParams(search).has('code') ? 'cloud' : null,
-  );
+  // Null follows the active mode. A provider that returns with a code or broker handoff continues the cloud setup.
+  const [chosenMode, setChosenMode] = useState<StorageBackendMode | null>(() => {
+    const searchParams = new URLSearchParams(search);
+    const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+    return searchParams.has('code') ||
+      searchParams.has('gdrive_handoff') ||
+      hashParams.has('gdrive_handoff')
+      ? 'cloud'
+      : null;
+  });
   const shownMode = chosenMode ?? activeMode;
 
   const cloudSteps = [

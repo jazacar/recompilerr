@@ -134,6 +134,7 @@ recompilerr-server/
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
+    ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
     ├── storage_mode_tests.rs         # Isolation and change of the storage mode, over HTTP with a fake cloud
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
     └── api_tests.rs                  # End-to-end HTTP tests against the Axum Router + temporary SQLite
@@ -206,6 +207,7 @@ recompilerr-server/
 - **Change of mode:** save any setting that can change the active storage through `StorageSwitch::update_settings`. It answers 409 while a job is queued or running, a ROM is being uploaded, or a search, import, export, cover search, cancellation or deletion runs. An upload without activity for 10 minutes does not block it, and can be completed only in the mode it started in.
 - An operation that depends on the mode enters `StorageGate`, and only then reads the settings or calls `ActiveGames::require`. This includes every write to a game. Keep the entry until the last write, or a `StorageWork` if it takes long. Read the body of the request before. Take the gate before any other lock and never enter it twice in the same task.
 - Change settings with `SettingsRepository::update_settings`, which reads and writes them in one step. Saving a copy read before can undo the change of another request.
+- **Google Drive OAuth modes (`CloudOAuthMode`):** supports both `broker` (one-click sign-in via stateless `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` requesting the non-restricted `drive.file` scope, with sealed handoff redemption, one-time CSRF `state` consumption in `AppState::cloud_oauth_states`, broker token refresh, and admin-only `POST /api/v1/cloud/picker-session` returning short-lived access tokens for Google Picker without exposing `refresh_token`) and `custom` (BYOC Google Cloud credentials, default for backwards compatibility with existing databases). Setting `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL=""` disables broker mode completely.
 
 ---
 

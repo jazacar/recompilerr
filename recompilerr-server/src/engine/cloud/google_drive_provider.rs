@@ -10,10 +10,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 
 use crate::data::model::cloud_file_entry::CloudFileEntry;
+use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::engine::cloud::cloud_storage_provider::{
-    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
-    CloudUploadedFile, OAuthTokens,
+    BrokerOAuthTokens, BrokerPickerConfig, CloudAccountInfo, CloudCredentials, CloudDownloadStream,
+    CloudStorageProvider, CloudUploadedFile, OAuthTokens,
 };
 use crate::util::app_logger;
 
@@ -22,11 +23,16 @@ const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE: &str = "https://www.googleapis.com/upload/drive/v3";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
+/// Non-restricted Drive scope requested by the stateless one-click OAuth broker.
+pub const DRIVE_FILE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 // Google Drive resumable upload chunks must be multiples of 256 KiB (8 MiB = 32 * 256 KiB)
 const UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
 struct CachedAccessToken {
+    oauth_mode: CloudOAuthMode,
+    broker_url: Option<String>,
+    client_id: String,
     refresh_token: String,
     access_token: String,
     expires_at: Instant,
@@ -35,10 +41,28 @@ struct CachedAccessToken {
 pub struct GoogleDriveProvider {
     http: Client,
     cached_token: RwLock<Option<CachedAccessToken>>,
+    google_auth_url: String,
+    google_token_url: String,
+    drive_api_base: String,
+    drive_upload_base: String,
 }
 
 impl GoogleDriveProvider {
     pub fn new() -> Self {
+        Self::with_endpoints(
+            GOOGLE_AUTH_URL,
+            GOOGLE_TOKEN_URL,
+            DRIVE_API_BASE,
+            DRIVE_UPLOAD_BASE,
+        )
+    }
+
+    pub fn with_endpoints(
+        google_auth_url: impl Into<String>,
+        google_token_url: impl Into<String>,
+        drive_api_base: impl Into<String>,
+        drive_upload_base: impl Into<String>,
+    ) -> Self {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .user_agent("Recompilerr/1.0 (+https://github.com/recompilerr)")
@@ -47,55 +71,122 @@ impl GoogleDriveProvider {
         Self {
             http,
             cached_token: RwLock::new(None),
+            google_auth_url: google_auth_url.into().trim_end_matches('/').to_string(),
+            google_token_url: google_token_url.into().trim_end_matches('/').to_string(),
+            drive_api_base: drive_api_base.into().trim_end_matches('/').to_string(),
+            drive_upload_base: drive_upload_base.into().trim_end_matches('/').to_string(),
         }
     }
 
     async fn get_access_token(&self, creds: &CloudCredentials) -> Result<String, String> {
+        let (token, _) = self.get_access_token_with_ttl(creds).await?;
+        Ok(token)
+    }
+
+    async fn get_access_token_with_ttl(
+        &self,
+        creds: &CloudCredentials,
+    ) -> Result<(String, u64), String> {
         {
             let guard = self.cached_token.read().await;
             if let Some(cached) = guard.as_ref() {
-                if cached.refresh_token == creds.refresh_token
-                    && Instant::now() + Duration::from_secs(60) < cached.expires_at
+                if cached.oauth_mode == creds.oauth_mode
+                    && cached.broker_url == creds.broker_url
+                    && cached.client_id == creds.client_id
+                    && cached.refresh_token == creds.refresh_token
                 {
-                    return Ok(cached.access_token.clone());
+                    let now = Instant::now();
+                    if now + Duration::from_secs(60) < cached.expires_at {
+                        let remaining = cached
+                            .expires_at
+                            .saturating_duration_since(now)
+                            .as_secs()
+                            .max(60);
+                        return Ok((cached.access_token.clone(), remaining));
+                    }
                 }
             }
         }
 
-        let resp = self
-            .http
-            .post(GOOGLE_TOKEN_URL)
-            .form(&[
-                ("client_id", creds.client_id.as_str()),
-                ("client_secret", creds.client_secret.as_str()),
-                ("refresh_token", creds.refresh_token.as_str()),
-                ("grant_type", "refresh_token"),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("failed to connect to Google OAuth2: {}", e))?;
+        let (parsed, ttl) = match creds.oauth_mode {
+            CloudOAuthMode::Broker => {
+                let broker_url = creds
+                    .broker_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Google Drive OAuth broker URL is not configured on this server."
+                            .to_string()
+                    })?
+                    .trim_end_matches('/');
 
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "Google OAuth2 rejected the token refresh (HTTP {}): {}",
-                status.as_u16(),
-                truncate_err(&body)
-            ));
-        }
+                let resp = self
+                    .http
+                    .post(format!("{}/google/refresh", broker_url))
+                    .json(&serde_json::json!({
+                        "refresh_token": creds.refresh_token.as_str(),
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("failed to connect to Google OAuth broker: {}", e))?;
 
-        let parsed: TokenResponse = serde_json::from_str(&body)
-            .map_err(|e| format!("invalid OAuth2 response from Google: {}", e))?;
-        let ttl = parsed.expires_in.unwrap_or(3600).max(120);
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    return Err(format!(
+                        "Google OAuth broker rejected the token refresh (HTTP {}): {}",
+                        status.as_u16(),
+                        truncate_err(&body)
+                    ));
+                }
+
+                let parsed: TokenResponse = serde_json::from_str(&body)
+                    .map_err(|e| format!("invalid token refresh response from broker: {}", e))?;
+                let ttl = parsed.expires_in.unwrap_or(3600).max(120);
+                (parsed, ttl)
+            }
+            CloudOAuthMode::Custom => {
+                let resp = self
+                    .http
+                    .post(&self.google_token_url)
+                    .form(&[
+                        ("client_id", creds.client_id.as_str()),
+                        ("client_secret", creds.client_secret.as_str()),
+                        ("refresh_token", creds.refresh_token.as_str()),
+                        ("grant_type", "refresh_token"),
+                    ])
+                    .send()
+                    .await
+                    .map_err(|e| format!("failed to connect to Google OAuth2: {}", e))?;
+
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    return Err(format!(
+                        "Google OAuth2 rejected the token refresh (HTTP {}): {}",
+                        status.as_u16(),
+                        truncate_err(&body)
+                    ));
+                }
+
+                let parsed: TokenResponse = serde_json::from_str(&body)
+                    .map_err(|e| format!("invalid OAuth2 response from Google: {}", e))?;
+                let ttl = parsed.expires_in.unwrap_or(3600).max(120);
+                (parsed, ttl)
+            }
+        };
 
         let mut guard = self.cached_token.write().await;
         *guard = Some(CachedAccessToken {
+            oauth_mode: creds.oauth_mode,
+            broker_url: creds.broker_url.clone(),
+            client_id: creds.client_id.clone(),
             refresh_token: creds.refresh_token.clone(),
             access_token: parsed.access_token.clone(),
             expires_at: Instant::now() + Duration::from_secs(ttl),
         });
-        Ok(parsed.access_token)
+        Ok((parsed.access_token, ttl))
     }
 
     async fn find_or_create_folder(
@@ -116,7 +207,7 @@ impl GoogleDriveProvider {
 
         let resp = self
             .http
-            .get(format!("{}/files", DRIVE_API_BASE))
+            .get(format!("{}/files", self.drive_api_base))
             .bearer_auth(token)
             .query(&[
                 ("q", q.as_str()),
@@ -147,7 +238,7 @@ impl GoogleDriveProvider {
 
         let create_resp = self
             .http
-            .post(format!("{}/files", DRIVE_API_BASE))
+            .post(format!("{}/files", self.drive_api_base))
             .bearer_auth(token)
             .query(&[("fields", "id"), ("supportsAllDrives", "true")])
             .json(&meta)
@@ -216,7 +307,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
         }
 
         let url = reqwest::Url::parse_with_params(
-            GOOGLE_AUTH_URL,
+            &self.google_auth_url,
             &[
                 ("client_id", cid),
                 ("redirect_uri", ruri),
@@ -246,7 +337,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
 
         let resp = self
             .http
-            .post(GOOGLE_TOKEN_URL)
+            .post(&self.google_token_url)
             .form(&[
                 ("client_id", client_id.trim()),
                 ("client_secret", client_secret.trim()),
@@ -278,11 +369,113 @@ impl CloudStorageProvider for GoogleDriveProvider {
         })
     }
 
+    fn build_broker_oauth_url(
+        &self,
+        broker_url: &str,
+        state: &str,
+        return_url: Option<&str>,
+        handoff_mode: &str,
+    ) -> Result<String, String> {
+        let base = broker_url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return Err("Google Drive OAuth broker URL is not configured.".to_string());
+        }
+        let mut params: Vec<(&str, &str)> = vec![("state", state), ("mode", handoff_mode)];
+        if let Some(ru) = return_url.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("return_url", ru));
+        }
+        let url = reqwest::Url::parse_with_params(&format!("{}/google/start", base), &params)
+            .map_err(|e| format!("failed to build broker OAuth URL: {}", e))?;
+        Ok(url.to_string())
+    }
+
+    async fn redeem_broker_handoff(
+        &self,
+        broker_url: &str,
+        handoff_token: &str,
+    ) -> Result<BrokerOAuthTokens, String> {
+        let clean_token = extract_broker_handoff_token(handoff_token);
+        if clean_token.is_empty() {
+            return Err("The Google Drive connection code is empty.".to_string());
+        }
+        let base = broker_url.trim().trim_end_matches('/');
+        let resp = self
+            .http
+            .post(format!("{}/google/redeem", base))
+            .json(&serde_json::json!({ "handoff_token": clean_token }))
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach Google OAuth broker: {}", e))?;
+
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "Google OAuth broker rejected the connection code (HTTP {}): {}",
+                status.as_u16(),
+                truncate_err(&body)
+            ));
+        }
+
+        let parsed: BrokerRedeemResponse = serde_json::from_str(&body)
+            .map_err(|e| format!("invalid broker redeem response: {}", e))?;
+        if parsed.refresh_token.trim().is_empty() || parsed.access_token.trim().is_empty() {
+            return Err("broker redeem response was missing OAuth tokens".to_string());
+        }
+
+        Ok(BrokerOAuthTokens {
+            access_token: parsed.access_token,
+            refresh_token: parsed.refresh_token,
+            expires_in_secs: parsed.expires_in.unwrap_or(3600),
+            state: parsed.state,
+        })
+    }
+
+    async fn get_picker_access_token(&self, creds: &CloudCredentials) -> Result<OAuthTokens, String> {
+        let (access_token, expires_in_secs) = self.get_access_token_with_ttl(creds).await?;
+        Ok(OAuthTokens {
+            access_token,
+            refresh_token: None,
+            expires_in_secs,
+        })
+    }
+
+    async fn fetch_broker_picker_config(
+        &self,
+        broker_url: &str,
+    ) -> Result<BrokerPickerConfig, String> {
+        let base = broker_url.trim().trim_end_matches('/');
+        let resp = self
+            .http
+            .get(format!("{}/google/picker-config", base))
+            .send()
+            .await
+            .map_err(|e| format!("failed to fetch Google Picker config from broker: {}", e))?;
+
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "Google OAuth broker returned HTTP {} for picker config: {}",
+                status.as_u16(),
+                truncate_err(&body)
+            ));
+        }
+
+        let parsed: BrokerPickerConfigResponse = serde_json::from_str(&body)
+            .map_err(|e| format!("invalid broker picker config response: {}", e))?;
+        Ok(BrokerPickerConfig {
+            client_id: parsed.client_id.filter(|s| !s.trim().is_empty()),
+            app_id: parsed.app_id.filter(|s| !s.trim().is_empty()),
+            api_key: parsed.api_key.filter(|s| !s.trim().is_empty()),
+        })
+    }
+
     async fn test_connection(&self, creds: &CloudCredentials) -> Result<CloudAccountInfo, String> {
         let token = self.get_access_token(creds).await?;
         let resp = self
             .http
-            .get(format!("{}/about", DRIVE_API_BASE))
+            .get(format!("{}/about", self.drive_api_base))
             .bearer_auth(&token)
             .query(&[("fields", "user(emailAddress,displayName),storageQuota(limit,usage)")])
             .send()
@@ -351,7 +544,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
 
         let resp = self
             .http
-            .get(format!("{}/files", DRIVE_API_BASE))
+            .get(format!("{}/files", self.drive_api_base))
             .bearer_auth(&token)
             .query(&[
                 ("q", q.as_str()),
@@ -457,7 +650,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
 
         let init_resp = self
             .http
-            .post(format!("{}/files", DRIVE_UPLOAD_BASE))
+            .post(format!("{}/files", self.drive_upload_base))
             .bearer_auth(&token)
             .query(&[
                 ("uploadType", "resumable"),
@@ -578,7 +771,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
         let token = self.get_access_token(creds).await?;
         let resp = self
             .http
-            .get(format!("{}/files/{}", DRIVE_API_BASE, file_id.trim()))
+            .get(format!("{}/files/{}", self.drive_api_base, file_id.trim()))
             .bearer_auth(&token)
             .query(&[("alt", "media"), ("supportsAllDrives", "true")])
             .send()
@@ -629,7 +822,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
         let token = self.get_access_token(creds).await?;
         let resp = self
             .http
-            .get(format!("{}/files/{}", DRIVE_API_BASE, file_id.trim()))
+            .get(format!("{}/files/{}", self.drive_api_base, file_id.trim()))
             .bearer_auth(&token)
             .query(&[("alt", "media"), ("supportsAllDrives", "true")])
             .send()
@@ -673,7 +866,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
 
         let resp = self
             .http
-            .post(format!("{}/files/{}/copy", DRIVE_API_BASE, source_file_id.trim()))
+            .post(format!("{}/files/{}/copy", self.drive_api_base, source_file_id.trim()))
             .bearer_auth(&token)
             .query(&[
                 ("fields", "id,name,size,webViewLink"),
@@ -712,7 +905,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
         let token = self.get_access_token(creds).await?;
         let resp = self
             .http
-            .delete(format!("{}/files/{}", DRIVE_API_BASE, file_id.trim()))
+            .delete(format!("{}/files/{}", self.drive_api_base, file_id.trim()))
             .bearer_auth(&token)
             .query(&[("supportsAllDrives", "true")])
             .send()
@@ -725,12 +918,43 @@ impl CloudStorageProvider for GoogleDriveProvider {
         let st = resp.status().as_u16();
         let err_body = resp.text().await.unwrap_or_default();
         Err(format!(
-            "Google Drive no pudo eliminar {} (HTTP {}): {}",
+            "Google Drive failed to delete {} (HTTP {}): {}",
             file_id,
             st,
             truncate_err(&err_body)
         ))
     }
+}
+
+/// Extracts a broker handoff token (`rcb1.*`) whether the user pasted the raw token
+/// or a redirect URL containing `#gdrive_handoff=...` or `?gdrive_handoff=...`.
+pub fn extract_broker_handoff_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if let Ok(url) = reqwest::Url::parse(trimmed) {
+            if let Some(frag) = url.fragment() {
+                for (k, v) in reqwest::Url::parse(&format!("https://local/?{}", frag))
+                    .ok()
+                    .map(|u| {
+                        u.query_pairs()
+                            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+                {
+                    if k == "gdrive_handoff" && !v.trim().is_empty() {
+                        return v;
+                    }
+                }
+            }
+            for (k, v) in url.query_pairs() {
+                if k == "gdrive_handoff" && !v.trim().is_empty() {
+                    return v.into_owned();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 /// Extracts an OAuth2 authorization code whether the user pasted the raw code
@@ -758,6 +982,21 @@ struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BrokerRedeemResponse {
+    access_token: String,
+    refresh_token: String,
+    expires_in: Option<u64>,
+    state: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BrokerPickerConfigResponse {
+    client_id: Option<String>,
+    app_id: Option<String>,
+    api_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

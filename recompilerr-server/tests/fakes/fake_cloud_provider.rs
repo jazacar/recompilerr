@@ -9,8 +9,8 @@ use futures::stream;
 use recompilerr_server::data::model::cloud_file_entry::CloudFileEntry;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::engine::cloud::cloud_storage_provider::{
-    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
-    CloudUploadedFile, OAuthTokens,
+    BrokerOAuthTokens, BrokerPickerConfig, CloudAccountInfo, CloudCredentials, CloudDownloadStream,
+    CloudStorageProvider, CloudUploadedFile, OAuthTokens,
 };
 use tokio::sync::Semaphore;
 
@@ -116,6 +116,61 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
             access_token: "fake-access-token".to_string(),
             refresh_token: Some("fake-refresh-token-123".to_string()),
             expires_in_secs: 3600,
+        })
+    }
+
+    fn build_broker_oauth_url(
+        &self,
+        broker_url: &str,
+        state: &str,
+        return_url: Option<&str>,
+        handoff_mode: &str,
+    ) -> Result<String, String> {
+        let mut url = format!(
+            "{}/google/start?state={}&mode={}",
+            broker_url.trim_end_matches('/'),
+            state,
+            handoff_mode
+        );
+        if let Some(ru) = return_url {
+            url.push_str(&format!("&return_url={}", ru));
+        }
+        Ok(url)
+    }
+
+    async fn redeem_broker_handoff(
+        &self,
+        _broker_url: &str,
+        handoff_token: &str,
+    ) -> Result<BrokerOAuthTokens, String> {
+        let trimmed = handoff_token.trim();
+        let state = trimmed
+            .strip_prefix("rcb1.fake.")
+            .ok_or_else(|| "invalid fake handoff token".to_string())?;
+        Ok(BrokerOAuthTokens {
+            access_token: "fake-broker-access-token".to_string(),
+            refresh_token: "fake-broker-refresh-token".to_string(),
+            expires_in_secs: 3600,
+            state: state.to_string(),
+        })
+    }
+
+    async fn get_picker_access_token(&self, _creds: &CloudCredentials) -> Result<OAuthTokens, String> {
+        Ok(OAuthTokens {
+            access_token: "fake-picker-access-token".to_string(),
+            refresh_token: None,
+            expires_in_secs: 3500,
+        })
+    }
+
+    async fn fetch_broker_picker_config(
+        &self,
+        _broker_url: &str,
+    ) -> Result<BrokerPickerConfig, String> {
+        Ok(BrokerPickerConfig {
+            client_id: Some("fake-broker-client.apps.googleusercontent.com".to_string()),
+            app_id: Some("123456789012".to_string()),
+            api_key: Some("AIzaFakeBrokerPickerKey".to_string()),
         })
     }
 

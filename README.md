@@ -407,6 +407,9 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional hard timeout per build in seconds (`0` disables timeout, recommended for long C++/Rust builds) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |
 | `RECOMPILERR_OPENCODE_MODEL` | `opencode/big-pickle` | Initial default OpenCode CLI model (can be changed live in Settings) |
+| `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` | — | Optional stateless Google Drive OAuth broker URL ([`tools/gdrive-oauth-broker/`](tools/gdrive-oauth-broker/README.md)) enabling one-click `drive.file` sign-in. Set to `""` to disable broker mode and require custom Google Cloud credentials (BYOC) |
+| `RECOMPILERR_GDRIVE_PICKER_API_KEY` | — | Optional Google Picker browser API key override (when unset in broker mode, fetched from `<broker>/google/picker-config`) |
+| `RECOMPILERR_GDRIVE_PICKER_APP_ID` | — | Optional Google Picker numeric Google Cloud project App ID override |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [Login Limit and Client Addresses](#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |

@@ -114,6 +114,12 @@ pub enum ErrorCode {
     CloudClientIdMissing,
     CloudClientSecretMissing,
     CloudRefreshTokenMissing,
+    /// Managed one-click OAuth broker is not configured or disabled on this server
+    CloudOauthBrokerUnavailable,
+    /// OAuth authorization state is missing, expired, or has already been consumed
+    CloudOauthStateInvalid,
+    /// Google Picker is not configured for the active cloud connection
+    CloudPickerUnavailable,
     CloudNotConnected,
     /// Files are stored in the cloud only with this password, which is not configured
     CloudZipPasswordMissing,

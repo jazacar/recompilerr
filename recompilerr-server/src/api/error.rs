@@ -123,6 +123,9 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::CloudClientIdMissing
         | ErrorCode::CloudClientSecretMissing
         | ErrorCode::CloudRefreshTokenMissing
+        | ErrorCode::CloudOauthBrokerUnavailable
+        | ErrorCode::CloudOauthStateInvalid
+        | ErrorCode::CloudPickerUnavailable
         | ErrorCode::CloudNotConnected
         | ErrorCode::CloudZipPasswordMissing
         | ErrorCode::BuildInOtherCloud => StatusCode::BAD_REQUEST,

@@ -6,8 +6,10 @@ import type { AiTransportMode } from '../model/AiTransportMode';
 import type { AiUsageResponse } from '../model/AiUsageResponse';
 import type { AppSettings } from '../model/AppSettings';
 import type { CloudFileEntry } from '../model/CloudFileEntry';
+import type { CloudOAuthExchangeRequest } from '../model/CloudOAuthExchangeRequest';
+import type { CloudOAuthStartRequest } from '../model/CloudOAuthStartRequest';
 import type { CloudOAuthStartResponse } from '../model/CloudOAuthStartResponse';
-import type { CloudProviderId } from '../model/CloudProviderId';
+import type { CloudPickerSession } from '../model/CloudPickerSession';
 import type { CloudStatusResponse } from '../model/CloudStatusResponse';
 import type { CloudTestResponse } from '../model/CloudTestResponse';
 import type { OpenCodeModelsResponse } from '../model/OpenCodeModelsResponse';
@@ -163,12 +165,7 @@ export class SettingsRepositoryImpl implements SettingsRepository {
     return this.apiClient.requestJson<CloudStatusResponse>('/api/v1/cloud/providers', options);
   }
 
-  async startCloudOAuth(params: {
-    provider_id?: CloudProviderId;
-    client_id?: string;
-    client_secret?: string;
-    redirect_uri?: string;
-  }): Promise<CloudOAuthStartResponse> {
+  async startCloudOAuth(params: CloudOAuthStartRequest): Promise<CloudOAuthStartResponse> {
     AppLogger.debug(TAG, 'startCloudOAuth - requesting OAuth URL');
     return this.apiClient.requestJson<CloudOAuthStartResponse>('/api/v1/cloud/oauth/start', {
       method: 'POST',
@@ -176,15 +173,19 @@ export class SettingsRepositoryImpl implements SettingsRepository {
     });
   }
 
-  async exchangeCloudOAuth(params: {
-    provider_id?: CloudProviderId;
-    code: string;
-    redirect_uri?: string;
-  }): Promise<AppSettings> {
+  async exchangeCloudOAuth(params: CloudOAuthExchangeRequest): Promise<AppSettings> {
     AppLogger.debug(TAG, 'exchangeCloudOAuth - exchanging authorization code');
     return this.apiClient.requestJson<AppSettings>('/api/v1/cloud/oauth/exchange', {
       method: 'POST',
       body: params,
+    });
+  }
+
+  async createCloudPickerSession(): Promise<CloudPickerSession> {
+    AppLogger.debug(TAG, 'createCloudPickerSession - requesting Google Picker session');
+    return this.apiClient.requestJson<CloudPickerSession>('/api/v1/cloud/picker-session', {
+      method: 'POST',
+      body: {},
     });
   }
 

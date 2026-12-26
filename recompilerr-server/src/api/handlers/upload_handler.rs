@@ -25,7 +25,6 @@ use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::upload_session::UploadSession;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::format_cloud_uri;
-use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
@@ -327,7 +326,7 @@ pub async fn complete_upload(
                 .cloud_registry
                 .get(provider_id)
                 .ok_or_else(cloud_provider_unavailable)?;
-            let creds = CloudStorageRegistry::credentials_from_config(&settings.cloud)?;
+            let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
             let enc_tmp = state
                 .config

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::cloud_oauth_mode::CloudOAuthMode;
 use super::cloud_provider_id::CloudProviderId;
 use super::storage_backend_mode::StorageBackendMode;
 use crate::util::crypto::mask_secret;
@@ -23,6 +24,8 @@ pub struct CloudConfig {
     pub storage_backend: StorageBackendMode,
     #[serde(default)]
     pub active_provider: CloudProviderId,
+    #[serde(default)]
+    pub oauth_mode: CloudOAuthMode,
     #[serde(default)]
     pub connected: bool,
     #[serde(default)]
@@ -67,6 +70,7 @@ impl Default for CloudConfig {
         Self {
             storage_backend: StorageBackendMode::Local,
             active_provider: CloudProviderId::GoogleDrive,
+            oauth_mode: CloudOAuthMode::Custom,
             connected: false,
             account_email: None,
             client_id: None,

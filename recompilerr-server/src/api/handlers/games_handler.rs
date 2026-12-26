@@ -22,7 +22,6 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
-use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
 use crate::util::app_logger;
 
@@ -399,7 +398,7 @@ pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, Api
     let game = state.active_games.require(id).await?;
 
     let settings = state.settings_repo.get_settings().await?;
-    let cloud_creds = CloudStorageRegistry::credentials_from_config(&settings.cloud).ok();
+    let cloud_creds = state.cloud_registry.credentials_for(&settings.cloud).ok();
 
     let artifacts = state.artifact_repo.delete_by_game(id).await?;
     for art in artifacts {

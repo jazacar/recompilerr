@@ -1,9 +1,11 @@
+import type { CloudOAuthMode } from './CloudOAuthMode';
 import type { CloudProviderId } from './CloudProviderId';
 import type { StorageBackendMode } from './StorageBackendMode';
 
 export interface CloudConfig {
   storage_backend: StorageBackendMode;
   active_provider: CloudProviderId;
+  oauth_mode?: CloudOAuthMode;
   connected: boolean;
   account_email?: string | null;
   client_id?: string | null;

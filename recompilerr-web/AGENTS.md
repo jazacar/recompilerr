@@ -80,6 +80,7 @@ recompilerr-web/
 │       ├── ConsoleVisualMap.ts       # Visual metadata per console (extensible to N64, Xbox 360...)
 │       ├── DetectedClientOs.ts       # Detected client OS union type
 │       ├── GameStatusMetaMap.ts      # Tones, icons and labels per game status
+│       ├── GooglePickerHelper.ts     # On-demand Google Picker script loader and file selection helper (with test seam)
 │       ├── FormatHelper.ts           # Formatting of bytes, speed, ETA, dates, compact numbers, currency and countdowns (Temporal / Intl.DurationFormat)
 │       ├── FormValidationHelper.ts   # Native HTML5 validation with accessible feedback
 │       └── RecompilerrTestTags.ts    # Centralized `data-testid` constants grouped by route

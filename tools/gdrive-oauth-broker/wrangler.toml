@@ -1,0 +1,16 @@
+name = "recompilerr-gdrive-oauth-broker"
+main = "src/worker.mjs"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Optional: restrict callback origins (comma-separated). Leave empty to allow any self-hosted HTTP(S) origin.
+ALLOWED_RETURN_ORIGINS = ""
+RATE_LIMIT_PER_MINUTE = "60"
+
+# Set these secrets via `wrangler secret put`:
+# - GOOGLE_CLIENT_ID
+# - GOOGLE_CLIENT_SECRET
+# - BROKER_SECRET (random >= 32 chars used for HMAC state signing and AES-256-GCM handoff sealing)
+# Optional non-secret vars/secrets for Google Picker:
+# - GOOGLE_PICKER_APP_ID (numeric Google Cloud project number)
+# - GOOGLE_PICKER_API_KEY (browser API key restricted by HTTP referrer)

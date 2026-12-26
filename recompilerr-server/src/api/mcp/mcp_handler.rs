@@ -14,7 +14,6 @@ use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::target_os::TargetOs;
 use crate::di::app_state::AppState;
-use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::util::app_logger;
 
@@ -491,7 +490,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             let Some(provider) = state.cloud_registry.get(settings.cloud.active_provider) else {
                 return tool_err("Cloud provider is not available");
             };
-            let creds = match CloudStorageRegistry::credentials_from_config(&settings.cloud) {
+            let creds = match state.cloud_registry.credentials_for(&settings.cloud) {
                 Ok(c) => c,
                 Err(e) => return tool_err(e.message),
             };
