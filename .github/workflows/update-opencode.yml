@@ -1,0 +1,105 @@
+name: Update OpenCode CLI
+
+# Weekly check for new stable OpenCode CLI v2 releases (anomalyco/opencode).
+# Updates the pinned version and verified SHA-256 checksums in recompilerr-server/Dockerfile
+# and opens/updates a PR against develop.
+#
+# Repository prerequisites:
+# - Settings -> Actions -> General -> Workflow permissions:
+#   "Allow GitHub Actions to create and approve pull requests".
+# - PRs opened with the default GITHUB_TOKEN do not automatically trigger pull_request
+#   workflows (a GitHub safeguard against recursive runs); close and reopen the PR or
+#   push a commit so Server CI runs before merging.
+on:
+  schedule:
+    # Every Monday at 08:00 UTC
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: update-opencode-cli
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  update:
+    name: Check & Bump OpenCode CLI v2
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          persist-credentials: false
+
+      - name: Check for latest OpenCode CLI v2 release
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/update-opencode.sh
+
+      - name: Open or update pull request
+        if: steps.check.outputs.updated == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_VERSION: ${{ steps.check.outputs.current_version }}
+          LATEST_VERSION: ${{ steps.check.outputs.latest_version }}
+          SHA256_AMD64: ${{ steps.check.outputs.sha256_amd64 }}
+          SHA256_ARM64: ${{ steps.check.outputs.sha256_arm64 }}
+        run: |
+          set -euo pipefail
+
+          branch="chore/bump-opencode-cli"
+          title="chore(server): bump OpenCode CLI to v${LATEST_VERSION}"
+
+          gh auth setup-git
+
+          # Avoid re-pushing if an open PR branch already has this exact update.
+          if git ls-remote --exit-code --heads origin "${branch}" >/dev/null 2>&1; then
+            git fetch --depth 1 origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"
+            if git diff --quiet "origin/${branch}" -- recompilerr-server/Dockerfile; then
+              existing_open="$(gh pr list --base develop --head "${branch}" --state open --json number --jq '.[0].number // empty')"
+              if [[ -n "${existing_open}" ]]; then
+                echo "Open PR #${existing_open} already targets OpenCode CLI v${LATEST_VERSION}; nothing to do."
+                exit 0
+              fi
+            fi
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "${branch}"
+          git add recompilerr-server/Dockerfile
+          git commit -m "${title}"
+
+          git push --force-with-lease origin "${branch}"
+
+          body="$(cat <<EOF
+          Bumps the pinned OpenCode CLI v2 version in \`recompilerr-server/Dockerfile\` from \`v${CURRENT_VERSION}\` to \`v${LATEST_VERSION}\`.
+
+          - **Release:** https://github.com/anomalyco/opencode/releases/tag/v${LATEST_VERSION}
+          - **Diff:** https://github.com/anomalyco/opencode/compare/v${CURRENT_VERSION}...v${LATEST_VERSION}
+          - **Verified SHA-256 checksums** (cross-checked between \`SHA256SUMS\` and GitHub release asset digests):
+            - \`opencode-linux-x64-baseline.tar.gz\`: \`${SHA256_AMD64}\`
+            - \`opencode-linux-arm64.tar.gz\`: \`${SHA256_ARM64}\`
+
+          > [!NOTE]
+          > PRs created with the default \`GITHUB_TOKEN\` do not trigger \`Server CI\` automatically. Close and reopen this PR (or push a commit) so \`Server CI\` builds the Docker image and runs the isolation suite before merging.
+          EOF
+          )"
+
+          existing_pr="$(gh pr list --base develop --head "${branch}" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "${existing_pr}" ]]; then
+            gh pr edit "${existing_pr}" --title "${title}" --body "${body}"
+            echo "Updated PR #${existing_pr} for OpenCode CLI v${LATEST_VERSION}."
+          else
+            gh pr create --base develop --head "${branch}" --title "${title}" --body "${body}"
+          fi
