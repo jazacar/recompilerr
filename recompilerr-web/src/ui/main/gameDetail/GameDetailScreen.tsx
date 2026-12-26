@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import type { Game } from '../../../data/model/Game';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { ClientOsHelper } from '../../../util/ClientOsHelper';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
@@ -20,6 +22,35 @@ import { UpstreamProjectShowcase } from './components/UpstreamProjectShowcase';
 import { useGameDetailViewModel } from './useGameDetailViewModel';
 
 const TAG = 'GameDetailScreen';
+const DETAIL_OS_OPTIONS = ['windows', 'linux', 'steamdeck'] as const;
+
+function resolveDefaultDetailOs(game: Game): TargetOsId {
+  const hasReadyBuild = Boolean(
+    game.os_ready?.windows ||
+      game.os_ready?.linux ||
+      game.os_ready?.steamdeck ||
+      game.builds?.length,
+  );
+  if (hasReadyBuild) {
+    return ClientOsHelper.resolvePreferredOs(game, undefined, DETAIL_OS_OPTIONS);
+  }
+
+  if (game.platform_repos && game.platform_repos.length > 0) {
+    const order = ClientOsHelper.getOsPreferenceOrder(ClientOsHelper.detectClientOs());
+    const preferredWithRepo = order.find((os) =>
+      game.platform_repos?.some((p) => p.target_os === os && Boolean(p.repo)),
+    );
+    if (preferredWithRepo) {
+      return preferredWithRepo;
+    }
+    const preferredEntry = order.find((os) =>
+      game.platform_repos?.some((p) => p.target_os === os),
+    );
+    return preferredEntry ?? game.platform_repos[0].target_os;
+  }
+
+  return ClientOsHelper.resolvePreferredOs(game, undefined, DETAIL_OS_OPTIONS);
+}
 
 export function GameDetailScreen() {
   const { id = '' } = useParams<{ id: string }>();
@@ -35,21 +66,24 @@ export function GameDetailScreen() {
   }, [navigate]);
 
   const vm = useGameDetailViewModel(id, handleBackToLibrary);
-  const [selectedOs, setSelectedOs] = useState<TargetOsId>('windows');
+  const [manualOsSelection, setManualOsSelection] = useState<{
+    gameId: string;
+    hadBuild: boolean;
+    os: TargetOsId;
+  } | null>(null);
 
-  useEffect(() => {
-    const g = vm.state.game;
-    if (!g) return;
-    if (g.os_ready?.windows) {
-      setSelectedOs('windows');
-    } else if (g.os_ready?.linux) {
-      setSelectedOs('linux');
-    } else if (g.os_ready?.steamdeck) {
-      setSelectedOs('steamdeck');
-    } else if (g.platform_repos && g.platform_repos.length > 0) {
-      setSelectedOs(g.platform_repos[0].target_os);
-    }
-  }, [vm.state.game?.id]);
+  const handleSelectOs = useCallback(
+    (os: TargetOsId) => {
+      const currentGame = vm.state.game;
+      if (!currentGame) return;
+      setManualOsSelection({
+        gameId: currentGame.id,
+        hadBuild: currentGame.has_build,
+        os,
+      });
+    },
+    [vm.state.game],
+  );
 
   const scrollToShowcase = useCallback(() => {
     document
@@ -77,6 +111,12 @@ export function GameDetailScreen() {
   }
 
   const game = vm.state.game;
+  const selectedOs: TargetOsId =
+    manualOsSelection &&
+    manualOsSelection.gameId === game.id &&
+    (manualOsSelection.hadBuild || !game.has_build)
+      ? manualOsSelection.os
+      : resolveDefaultDetailOs(game);
 
   return (
     <div data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN}>
@@ -88,7 +128,7 @@ export function GameDetailScreen() {
         buildAction={vm.buildAction}
         enabledOs={sessionState.serverStatus?.target_os}
         selectedOs={selectedOs}
-        onSelectOs={setSelectedOs}
+        onSelectOs={handleSelectOs}
         onScrollToShowcase={scrollToShowcase}
         onBack={handleBackToLibrary}
         onDownload={(targetOs) => vm.downloadBuild(undefined, targetOs)}
@@ -106,7 +146,7 @@ export function GameDetailScreen() {
         isAdmin={isAdmin}
         isRefreshing={vm.isRefreshingProjects}
         selectedOs={selectedOs}
-        onSelectOs={setSelectedOs}
+        onSelectOs={handleSelectOs}
         onRefreshProjects={() => void vm.refreshProjects()}
       />
 

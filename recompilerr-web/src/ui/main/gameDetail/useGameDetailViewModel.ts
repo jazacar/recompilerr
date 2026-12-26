@@ -5,6 +5,7 @@ import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
+import { ClientOsHelper } from '../../../util/ClientOsHelper';
 import { usePendingActions } from '../../app/usePendingActions';
 import { useRequestOrder } from '../../app/useRequestOrder';
 import { useSession } from '../../app/useSession';
@@ -85,12 +86,13 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   }, [gameId, onDeleted, subscribeEvents]);
 
   const downloadBuild = useCallback(
-    (artifactId?: string, targetOs: TargetOsId = 'windows') => {
+    (artifactId?: string, targetOs?: TargetOsId) => {
       if (!state.game) return;
-      const url = gameRepository.getDownloadUrl(state.game.id, targetOs, artifactId);
+      const resolvedOs = targetOs ?? ClientOsHelper.resolvePreferredOs(state.game);
+      const url = gameRepository.getDownloadUrl(state.game.id, resolvedOs, artifactId);
       AppLogger.debug(
         TAG,
-        `downloadBuild - gameId=${state.game.id} os=${targetOs} artifactId=${artifactId ?? 'latest'}`,
+        `downloadBuild - gameId=${state.game.id} os=${resolvedOs} artifactId=${artifactId ?? 'latest'}`,
       );
       openDownload(url);
       showToast(t('main_library_toast_download_started', { title: state.game.title }), 'success');
@@ -99,14 +101,15 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   );
 
   const exportToCloud = useCallback(
-    async (artifactId?: string, targetOs: TargetOsId = 'windows') => {
+    async (artifactId?: string, targetOs?: TargetOsId) => {
       if (!state.game) return;
+      const resolvedOs = targetOs ?? ClientOsHelper.resolvePreferredOs(state.game);
       AppLogger.debug(
         TAG,
-        `exportToCloud - gameId=${state.game.id} os=${targetOs} artifactId=${artifactId ?? 'latest'}`,
+        `exportToCloud - gameId=${state.game.id} os=${resolvedOs} artifactId=${artifactId ?? 'latest'}`,
       );
       try {
-        const res = await gameRepository.exportBuildToCloud(state.game.id, targetOs, artifactId);
+        const res = await gameRepository.exportBuildToCloud(state.game.id, resolvedOs, artifactId);
         showToast(t('main_game_detail_toast_export_cloud_ok', { file: res.file_name }), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'exportToCloud - failed', err);

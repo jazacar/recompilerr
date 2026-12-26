@@ -75,7 +75,10 @@ recompilerr-web/
 │   │       └── settings/             # SettingsScreen + SettingsState + useSettingsViewModel + components/ (Account, Ai, OpenCodeUsageCard, Storage and its mode, activation, local and cloud cards, Performance, BlackoutScheduleEditor, Consoles, Users, NewUserModal)
 │   └── util/
 │       ├── AppLogger.ts              # Structured logger with levels and a TAG per module
+│       ├── ClientNavigatorInfo.ts    # Subset of Navigator fields inspected for client OS detection
+│       ├── ClientOsHelper.ts         # Client OS detection and preferred ready-build platform resolution
 │       ├── ConsoleVisualMap.ts       # Visual metadata per console (extensible to N64, Xbox 360...)
+│       ├── DetectedClientOs.ts       # Detected client OS union type
 │       ├── GameStatusMetaMap.ts      # Tones, icons and labels per game status
 │       ├── FormatHelper.ts           # Formatting of bytes, speed, ETA, dates, compact numbers, currency and countdowns (Temporal / Intl.DurationFormat)
 │       ├── FormValidationHelper.ts   # Native HTML5 validation with accessible feedback

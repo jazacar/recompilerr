@@ -52,6 +52,7 @@ export const RecompilerrTestTags = {
   MAIN_LIBRARY_GAMES_LIST: 'main_library_games_list',
   MAIN_LIBRARY_GAME_CARD_PREFIX: 'main_library_game_card_',
   MAIN_LIBRARY_GAME_ACTION_PREFIX: 'main_library_game_action_',
+  MAIN_LIBRARY_GAME_EXPORT_PREFIX: 'main_library_game_export_',
   MAIN_LIBRARY_GAME_MENU_PREFIX: 'main_library_game_menu_',
   MAIN_LIBRARY_EMPTY_STATE: 'main_library_empty_state',
 

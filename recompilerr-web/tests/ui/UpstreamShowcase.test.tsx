@@ -306,6 +306,11 @@ describe('UpstreamProjectShowcase & per-platform attribution', () => {
     });
 
     await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_SHOWCASE);
+
+    // Switch to Windows via platform tab -> displays Windows upstream project
+    fireEvent.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_TAB_PREFIX}windows`),
+    );
     expect(screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_AUTHOR)).toHaveTextContent(
       'alice/zelda-recomp',
     );
@@ -325,7 +330,9 @@ describe('UpstreamProjectShowcase & per-platform attribution', () => {
     fireEvent.click(
       screen.getByTestId(`${RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_TAB_PREFIX}steamdeck`),
     );
-    expect(screen.getByText('No Steam Deck release yet')).toBeInTheDocument();
+    expect(
+      screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_UPSTREAM_SHOWCASE),
+    ).toHaveTextContent('No Steam Deck release yet');
 
     // Build history lists both source repositories
     const history = screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_HISTORY);
