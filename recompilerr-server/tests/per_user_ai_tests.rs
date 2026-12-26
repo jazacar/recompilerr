@@ -127,6 +127,7 @@ impl AiProvider for RecordingAiProvider {
         _enabled_targets: &[TargetOs],
         _tok: Option<&str>,
         _model: Option<&str>,
+        _fallback_model: Option<&str>,
         _gh: Option<&str>,
         _sim: bool,
         _progress_tx: Option<mpsc::Sender<String>>,
@@ -173,6 +174,7 @@ impl AiProvider for RecordingAiProvider {
             enabled_targets,
             cfg.api_key.as_deref(),
             Some(&cfg.model),
+            Some(&cfg.opencode_fallback_model),
             github_token,
             simulate,
             progress_tx,
@@ -186,8 +188,12 @@ impl AiProvider for RecordingAiProvider {
         _logs: &[JobLog],
         _tok: Option<&str>,
         _model: Option<&str>,
-    ) -> String {
-        "diagnosed".to_string()
+        _fallback_model: Option<&str>,
+    ) -> recompilerr_server::engine::ai::ai_provider::DiagnosisResult {
+        recompilerr_server::engine::ai::ai_provider::DiagnosisResult {
+            message: "diagnosed".to_string(),
+            logs: Vec::new(),
+        }
     }
 
     async fn diagnose_error_with_config(
@@ -195,13 +201,16 @@ impl AiProvider for RecordingAiProvider {
         _game: &Game,
         _logs: &[JobLog],
         cfg: &AiRuntimeConfig,
-    ) -> String {
+    ) -> recompilerr_server::engine::ai::ai_provider::DiagnosisResult {
         self.recorded.diagnoses.lock().unwrap().push((
             cfg.api_key.clone(),
             cfg.agent_home_dir.clone(),
             cfg.model.clone(),
         ));
-        format!("diagnosed-with-{}", cfg.model)
+        recompilerr_server::engine::ai::ai_provider::DiagnosisResult {
+            message: format!("diagnosed-with-{}", cfg.model),
+            logs: Vec::new(),
+        }
     }
 }
 

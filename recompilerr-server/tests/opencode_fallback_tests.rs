@@ -106,6 +106,9 @@ async fn discovery_service_passes_fallback_setting_and_records_fallback_log() {
         config,
         game_repo.clone(),
         settings_repo,
+        Arc::new(
+            recompilerr_server::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository::new(),
+        ),
         ai.clone(),
         enrichment,
         sse_tx,
