@@ -114,6 +114,9 @@
   --status-idle-bg: light-dark(rgba(100, 116, 139, 0.12), rgba(100, 116, 139, 0.16));
   --status-idle-border: light-dark(rgba(100, 116, 139, 0.26), rgba(100, 116, 139, 0.30));
 
+  /* Storage Breakdown */
+  --storage-other: light-dark(#8899AE, #52627A);
+
   /* Elevation & Shadows */
   --shadow-card: light-dark(
     0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -10px rgba(15, 23, 42, 0.10),
@@ -179,6 +182,7 @@
     --status-idle-text: #94A3B8;
     --status-idle-bg: rgba(100, 116, 139, 0.16);
     --status-idle-border: rgba(100, 116, 139, 0.30);
+    --storage-other: #52627A;
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 28px -12px rgba(0, 0, 0, 0.55);
     --shadow-elevated: 0 24px 56px -14px rgba(0, 0, 0, 0.72);
     --glow-switch2: rgba(255, 107, 53, 0.22);
@@ -232,6 +236,7 @@
     --status-idle-text: #475569;
     --status-idle-bg: rgba(100, 116, 139, 0.12);
     --status-idle-border: rgba(100, 116, 139, 0.26);
+    --storage-other: #8899AE;
     --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -10px rgba(15, 23, 42, 0.10);
     --shadow-elevated: 0 16px 40px -12px rgba(15, 23, 42, 0.18);
     --glow-switch2: rgba(217, 72, 15, 0.12);
