@@ -4,6 +4,8 @@ pub mod fake_build_runner;
 #[allow(dead_code)]
 pub mod fake_clock;
 pub mod fake_cloud_provider;
+#[allow(dead_code)]
+pub mod fake_cpu_count;
 pub mod fake_game_repository;
 pub mod fake_isolated_runner;
 #[allow(dead_code)]
