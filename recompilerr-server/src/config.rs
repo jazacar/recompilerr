@@ -14,6 +14,19 @@ pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
 
 const DEFAULT_BUILD_STALL_WARNING_SECS: u64 = 15 * 60;
 const MAX_LOGIN_DELAY_SECS: u64 = 24 * 60 * 60;
+const GIB: u64 = 1024 * 1024 * 1024;
+pub const DEFAULT_WORKER_MIN_FREE_GB: u64 = 5;
+/// The folder of the worker in `docker-compose.yml`.
+pub const DEFAULT_WORKER_DIR: &str = "/worker";
+
+/// Minimum free space kept on the worker disk before builds stop (`RECOMPILERR_WORKER_MIN_FREE_GB`).
+pub fn worker_min_free_bytes_from_env() -> u64 {
+    std::env::var("RECOMPILERR_WORKER_MIN_FREE_GB")
+        .ok()
+        .and_then(|gb| gb.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_WORKER_MIN_FREE_GB)
+        .saturating_mul(GIB)
+}
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -27,6 +40,8 @@ pub struct ServerConfig {
     pub build_runner: String,
     /// Folder shared with the build worker. Set only if there is one.
     pub worker_dir: Option<PathBuf>,
+    /// Minimum free bytes kept on the worker disk (`RECOMPILERR_WORKER_MIN_FREE_GB`, 0 disables).
+    pub worker_min_free_bytes: u64,
     pub opencode_model: String,
     pub simulate_pipeline: bool,
     pub demo_seed: bool,
@@ -87,6 +102,7 @@ impl ServerConfig {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
+        let worker_min_free_bytes = worker_min_free_bytes_from_env();
 
         let opencode_model = std::env::var("RECOMPILERR_OPENCODE_MODEL")
             .ok()
@@ -127,6 +143,7 @@ impl ServerConfig {
             jwt_secret,
             build_runner,
             worker_dir,
+            worker_min_free_bytes,
             opencode_model,
             simulate_pipeline,
             demo_seed,
@@ -158,6 +175,7 @@ impl ServerConfig {
             jwt_secret,
             build_runner: "local".to_string(),
             worker_dir: None,
+            worker_min_free_bytes: DEFAULT_WORKER_MIN_FREE_GB * GIB,
             opencode_model: "opencode/big-pickle".to_string(),
             simulate_pipeline,
             demo_seed: false,
@@ -216,6 +234,29 @@ impl ServerConfig {
 
     pub fn opencode_home_dir(&self) -> PathBuf {
         self.work_dir.join(".opencode")
+    }
+
+    /// Build worker folder when the configured build runner actually uses the isolated worker
+    /// (mirrors `create_build_runner`: `worker` uses `worker_dir` or `DEFAULT_WORKER_DIR`, `auto`
+    /// uses `worker_dir` when set, `local`/`docker` ignore `worker_dir`, and non-Linux hosts cannot
+    /// run the isolated worker).
+    pub fn effective_worker_dir(&self) -> Option<&Path> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match self.build_runner.trim().to_lowercase().as_str() {
+                "worker" => Some(
+                    self.worker_dir
+                        .as_deref()
+                        .unwrap_or_else(|| Path::new(DEFAULT_WORKER_DIR)),
+                ),
+                "local" | "docker" => None,
+                _ => self.worker_dir.as_deref(),
+            }
+        }
     }
 }
 
