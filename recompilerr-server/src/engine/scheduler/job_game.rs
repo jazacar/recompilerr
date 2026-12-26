@@ -10,6 +10,8 @@ pub struct JobGame {
     game: Game,
     /// Lines that are in `game` but not in the database yet
     unsaved_logs: Vec<JobLog>,
+    /// True when the job changed `repo`, `strategy`, or `candidates` (e.g. candidate fallback).
+    project_dirty: bool,
 }
 
 impl JobGame {
@@ -17,7 +19,12 @@ impl JobGame {
         Self {
             game,
             unsaved_logs: Vec::new(),
+            project_dirty: false,
         }
+    }
+
+    pub fn mark_project_dirty(&mut self) {
+        self.project_dirty = true;
     }
 
     pub fn log(&mut self, level: &str, msg: impl Into<String>) {
@@ -41,6 +48,7 @@ impl JobGame {
     pub fn saved(&mut self, stored: Game) {
         self.game = stored;
         self.unsaved_logs.clear();
+        self.project_dirty = false;
     }
 
     /// Changes only what a build owns.
@@ -59,6 +67,12 @@ impl JobGame {
         stored.os_ready = game.os_ready.clone();
         stored.update_summary = game.update_summary.clone();
         stored.error_diagnosis = game.error_diagnosis.clone();
+        if self.project_dirty {
+            stored.repo = game.repo.clone();
+            stored.strategy = game.strategy.clone();
+            stored.candidates = game.candidates.clone();
+            stored.platform_repos = game.platform_repos.clone();
+        }
         JobLog::append_capped(&mut stored.logs, self.unsaved_logs.iter().cloned());
     }
 }

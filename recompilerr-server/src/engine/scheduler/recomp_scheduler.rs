@@ -20,6 +20,8 @@ use crate::data::model::coded_error::CodedError;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
+use crate::data::model::platform_repo_status::PlatformRepoStatus;
+use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::recomp_job::merge_targets;
 use crate::data::model::server_status::ServerStatus;
 use crate::data::model::sse_event::SseEvent;
@@ -32,7 +34,9 @@ use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::ai::ai_provider::AiProvider;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
-use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
+use crate::engine::builder::build_runner::{
+    extract_build_blocked_reason, BuildProgress, BuildRequest, BuildRunner,
+};
 use crate::engine::builder::portable_packager::{package_portable_zip, PackagedArtifact};
 use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
@@ -53,6 +57,8 @@ use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
 
 /// A build interrupted this many times by a restart is not retried: it may be what stops the server.
 pub const MAX_JOB_INTERRUPTIONS: u32 = 3;
+/// Maximum number of project candidates tried in a single build job before giving up on `BUILD_BLOCKED`.
+pub const MAX_CANDIDATE_FALLBACKS: usize = 3;
 
 #[derive(Debug, Clone)]
 pub(super) struct QueuedJob {
@@ -921,19 +927,24 @@ impl RecompScheduler {
         }
 
         // Ensure discovery/strategy exists before building
-        if !game.has_any_project() || (game.platform_repos.is_empty() && game.strategy.is_none()) {
+        let has_no_viable_candidates =
+            !game.candidates.is_empty() && !game.candidates.iter().any(|c| c.feasible);
+        if !game.has_any_project()
+            || (game.platform_repos.is_empty() && game.strategy.is_none())
+            || (game.strategy.is_none() && has_no_viable_candidates)
+        {
             match self
                 .discovery_service
                 .run_discovery(&game_id, DiscoveryFollowUp::ContinueJob)
                 .await
             {
-                Ok(outcome) if outcome.found => {
+                Ok(outcome) if outcome.found && outcome.viable => {
                     game.reload(outcome.game);
                 }
                 Ok(_) => {
                     app_logger::info(
                         "RecompScheduler::execute_build_job",
-                        &format!("no project found for {}; skipping build", game_id),
+                        &format!("no buildable project found for {}; skipping build", game_id),
                     );
                     return;
                 }
@@ -1105,434 +1116,582 @@ impl RecompScheduler {
         self.save_build_state(&mut game).await;
         self.broadcast_server_status().await;
 
-        let default_commit_hash = game
-            .repo
-            .as_ref()
-            .map(|r| r.commit_hash.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "local01".to_string());
-        let default_version = game
-            .repo
-            .as_ref()
-            .map(|r| r.version.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "v1.0.0".to_string());
-
-        full_log
-            .write("info", &format!("[Scheduler] {} {} ({}), {} CPU cores.", game.title, default_version, default_commit_hash, cpu_cores))
-            .await;
         let total_targets = target_oses.len();
-        let mut succeeded_targets = 0usize;
-        let mut skipped_targets = 0usize;
-        let mut target_failures: Vec<String> = Vec::new();
+        let mut attempts_made = 0usize;
+        let mut discarded_attempts: Vec<(String, String, Option<String>, String)> = Vec::new();
 
-        for (target_idx, target_os) in target_oses.into_iter().enumerate() {
-            let target_repo = game.repo_for_target(target_os).cloned();
-            let target_strategy = game.strategy_for_target(target_os).cloned();
-            let explicitly_unmatched = game
-                .assignment_for_target(target_os)
-                .is_some_and(|a| a.repo.is_none());
-            if explicitly_unmatched {
-                skipped_targets += 1;
-                let msg = format!(
-                    "[Scheduler] Skipping {} — no compatible upstream repository was found for this platform.",
-                    target_os.display_name()
-                );
-                full_log.write("warn", &msg).await;
-                game.log("warn", msg);
-                self.save_build_state(&mut game).await;
-                continue;
-            }
-            let commit_hash = target_repo
+        let (succeeded_targets, skipped_targets, target_failures) = loop {
+            attempts_made += 1;
+            let default_commit_hash = game
+                .repo
                 .as_ref()
                 .map(|r| r.commit_hash.clone())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| default_commit_hash.clone());
-            let version = target_repo
+                .unwrap_or_else(|| "local01".to_string());
+            let default_version = game
+                .repo
                 .as_ref()
                 .map(|r| r.version.clone())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| default_version.clone());
+                .unwrap_or_else(|| "v1.0.0".to_string());
 
             full_log
                 .write(
                     "info",
                     &format!(
-                        "[Scheduler] Starting build for {} (repo: {}, {} @ {}).",
-                        target_os.display_name(),
-                        target_repo
-                            .as_ref()
-                            .map(|r| r.name.as_str())
-                            .unwrap_or("local"),
-                        version,
-                        commit_hash
+                        "[Scheduler] {} {} ({}), {} CPU cores.",
+                        game.title, default_version, default_commit_hash, cpu_cores
                     ),
                 )
                 .await;
-            if total_targets > 1 {
-                game.log(
-                    "info",
-                    format!(
-                        "[Scheduler] [{}/{}] Starting build for {}.",
-                        target_idx + 1,
-                        total_targets,
+
+            let mut succeeded_targets = 0usize;
+            let mut skipped_targets = 0usize;
+            let mut target_failures: Vec<String> = Vec::new();
+            let mut blocked_reasons: Vec<String> = Vec::new();
+
+            for (target_idx, target_os) in target_oses.iter().copied().enumerate() {
+                let target_repo = game.repo_for_target(target_os).cloned();
+                let target_strategy = game.strategy_for_target(target_os).cloned();
+                let explicitly_unmatched = game
+                    .assignment_for_target(target_os)
+                    .is_some_and(|a| a.repo.is_none());
+                if explicitly_unmatched {
+                    skipped_targets += 1;
+                    let msg = format!(
+                        "[Scheduler] Skipping {} — no compatible upstream repository was found for this platform.",
                         target_os.display_name()
-                    ),
-                );
-                self.save_build_state(&mut game).await;
-            }
-
-            let (prog_tx, mut prog_rx) = mpsc::channel::<BuildProgress>(256);
-            let game_repo_prog = Arc::clone(&self.game_repo);
-            let sse_prog = self.sse_tx.clone();
-            let gid_prog = game.id.clone();
-            let target_short = target_os.short_label();
-
-            let stall_warning = self.config.build_stall_warning;
-            let work = job.hold();
-            let step_log = Arc::clone(&full_log);
-            let progress_task = tokio::spawn(async move {
-                let _work = work;
-                let mut writer =
-                    BuildProgressWriter::new(game_repo_prog, sse_prog, gid_prog, stall_warning);
-                // Retries and markers can go back to an earlier step, the progress cannot
-                let (mut progress, mut phase_index) = (0, 0);
-                while let Some(ev) = writer.next_event(&mut prog_rx).await {
-                    // The runner writes the tool output itself, without cutting its lines
-                    if let Some(step) = ev.log.as_ref().filter(|log| !log.detail) {
-                        step_log.write_step(step).await;
-                    }
-                    progress = ev.progress.max(progress);
-                    phase_index = ev.phase_index.max(phase_index);
-                    let scaled_progress = if total_targets > 1 {
-                        let base = (target_idx as u32 * 100) / total_targets as u32;
-                        let span = 100 / total_targets as u32;
-                        (base + (progress as u32 * span) / 100).min(99) as u8
-                    } else {
-                        progress
-                    };
-                    let label = if total_targets > 1 {
-                        format!(
-                            "[{}/{} {}] {}",
-                            target_idx + 1,
-                            total_targets,
-                            target_short,
-                            ev.label
-                        )
-                    } else {
-                        ev.label
-                    };
-                    writer
-                        .record(BuildProgressUpdate {
-                            progress: scaled_progress,
-                            progress_label: Some(label),
-                            phase_index,
-                            indeterminate: ev.indeterminate,
-                            last_activity_at: None,
-                            stalled_since: None,
-                            new_logs: ev.log.into_iter().collect(),
-                        })
-                        .await;
-                }
-                writer.finish().await
-            });
-
-            let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
-            let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
-            let req = BuildRequest {
-                game_id: game.id.clone(),
-                console_id: game.console_id,
-                game_title: game.title.clone(),
-                title_id: game.title_id.clone(),
-                repo_url: target_repo.as_ref().map(|r| r.url.clone()),
-                commit_hash: commit_hash.clone(),
-                version: version.clone(),
-                strategy: target_strategy.clone(),
-                rom_path: resolved_rom_for_build.clone(),
-                keys_dir: keys_dir.exists().then_some(keys_dir),
-                work_dir: self.config.work_dir.clone(),
-                opencode_home: ai_cfg.agent_home_dir,
-                opencode_token: ai_cfg.api_key,
-                opencode_model: ai_cfg.model,
-                ai_provider: ai_cfg.provider,
-                ai_transport: ai_cfg.transport,
-                target_os,
-                cpu_cores,
-                simulate: self.config.simulate_pipeline,
-                cancel: job.cancel.clone(),
-                full_log: Arc::clone(&full_log),
-            };
-
-            let runner = Arc::clone(&self.build_runner);
-            let work = job.hold();
-            let build_task = tokio::spawn(async move {
-                let _work = work;
-                runner.run_build(req, prog_tx).await
-            });
-            let build_res = build_task
-                .await
-                .unwrap_or_else(|e| Err(format!("build task failed: {}", e)));
-            let unsaved_logs = progress_task.await.unwrap_or_default();
-
-            // Reload latest game after progress updates
-            match self.game_repo.find_by_id(&game.id).await {
-                Ok(Some(reloaded)) => game.reload(reloaded),
-                // Deleted meanwhile: saving it again would bring it back
-                Ok(None) => return,
-                Err(_) => {}
-            }
-            game.add_logs(unsaved_logs);
-
-            let output = match build_res {
-                Ok(out) => out,
-                Err(err) => {
-                    full_log.write("error", &format!("[Build] Error: {}", err)).await;
-                    game.log(
-                        "error",
-                        format!("[Build/{}] Error: {}", target_os.short_label(), err),
                     );
-                    target_failures.push(format!("{}: {}", target_os.display_name(), err));
+                    full_log.write("warn", &msg).await;
+                    game.log("warn", msg);
+                    self.save_build_state(&mut game).await;
                     continue;
                 }
-            };
+                let commit_hash = target_repo
+                    .as_ref()
+                    .map(|r| r.commit_hash.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| default_commit_hash.clone());
+                let version = target_repo
+                    .as_ref()
+                    .map(|r| r.version.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| default_version.clone());
 
-            let cloud_provider = StorageScope::of(&game).cloud_provider();
-
-            let source = PackageSource {
-                game_id: game.id.clone(),
-                game_title: game.title.clone(),
-                title_id: game.title_id.clone(),
-                version: version.clone(),
-                commit_hash: commit_hash.clone(),
-                target_os,
-                staged_dir: output.staged_dir.clone(),
-                allow_stub: self.config.simulate_pipeline,
-            };
-            // Only for local storage: the file has no row in the database yet
-            let mut unregistered_file = None;
-
-            let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
-                if let Some(provider_id) = cloud_provider {
-                    let Some(zip_pw) = settings
-                        .cloud
-                        .zip_password_raw
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                    else {
-                        for f in &temp_rom_cleanup {
-                            let _ = std::fs::remove_file(f);
-                        }
-                        self.mark_job_failed(
-                            &mut game,
-                            "The game is stored in the cloud, but the ZIP password (AES-256) is missing in Settings → Storage."
-                                .to_string(),
-                        )
-                        .await;
-                        return;
-                    };
-
-                    // The build has already run: do not write where it could have left a link
-                    let tmp_pkg_dir = self
-                        .config
-                        .uploads_dir()
-                        .join(format!("cloud_pkg_{}", Uuid::new_v4().simple()));
-                    let remove_tmp = RemoveOnDrop::new(Some(tmp_pkg_dir.clone()), job);
-                    let packaging =
-                        package_in_background(source, tmp_pkg_dir.clone(), Some(zip_pw), remove_tmp);
-                    let (packaged, _remove_tmp) = match packaging.await {
-                        Ok(done) => done,
-                        Err(err) => {
-                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                            for f in &temp_rom_cleanup {
-                                let _ = std::fs::remove_file(f);
-                            }
-                            self.mark_job_failed(&mut game, err).await;
-                            return;
-                        }
-                    };
-
-                    let Some(provider) = self.cloud_registry.get(provider_id) else {
-                        let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                        for f in &temp_rom_cleanup {
-                            let _ = std::fs::remove_file(f);
-                        }
-                        self.mark_job_failed(
-                            &mut game,
-                            format!("cloud provider '{}' is not available", provider_id),
-                        )
-                        .await;
-                        return;
-                    };
-                    let creds = match CloudStorageRegistry::credentials_from_config(&settings.cloud)
-                    {
-                        Ok(c) => c,
-                        Err(err) => {
-                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                            for f in &temp_rom_cleanup {
-                                let _ = std::fs::remove_file(f);
-                            }
-                            self.mark_job_failed(&mut game, err.message).await;
-                            return;
-                        }
-                    };
-
-                    let folder = CloudFolder::Builds.ensure(
-                        provider.as_ref(),
-                        &creds,
-                        &settings.cloud,
-                        self.settings_repo.as_ref(),
+                full_log
+                    .write(
+                        "info",
+                        &format!(
+                            "[Scheduler] Starting build for {} (repo: {}, {} @ {}).",
+                            target_os.display_name(),
+                            target_repo
+                                .as_ref()
+                                .map(|r| r.name.as_str())
+                                .unwrap_or("local"),
+                            version,
+                            commit_hash
+                        ),
+                    )
+                    .await;
+                if total_targets > 1 {
+                    game.log(
+                        "info",
+                        format!(
+                            "[Scheduler] [{}/{}] Starting build for {}.",
+                            target_idx + 1,
+                            total_targets,
+                            target_os.display_name()
+                        ),
                     );
-                    let builds_folder_id = match folder.await {
-                        Ok(fid) => fid,
-                        Err(err) => {
-                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                            for f in &temp_rom_cleanup {
-                                let _ = std::fs::remove_file(f);
-                            }
-                            self.mark_job_failed(&mut game, err).await;
-                            return;
-                        }
-                    };
+                    self.save_build_state(&mut game).await;
+                }
 
-                    let uploaded = match provider
-                        .upload_file_streaming(
-                            &creds,
-                            &packaged.file_path,
-                            &packaged.file_name,
-                            &builds_folder_id,
-                        )
-                        .await
-                    {
-                        Ok(u) => u,
-                        Err(err) => {
-                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                            for f in &temp_rom_cleanup {
-                                let _ = std::fs::remove_file(f);
-                            }
-                            self.mark_job_failed(&mut game, err).await;
-                            return;
-                        }
-                    };
+                let (prog_tx, mut prog_rx) = mpsc::channel::<BuildProgress>(256);
+                let game_repo_prog = Arc::clone(&self.game_repo);
+                let sse_prog = self.sse_tx.clone();
+                let gid_prog = game.id.clone();
+                let target_short = target_os.short_label();
 
-                    // Remove temporary packaged zip so nothing stays on local disk!
-                    let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                    if let Some(staged) = output.staged_dir.as_deref() {
-                        let _ = std::fs::remove_dir_all(staged);
+                let stall_warning = self.config.build_stall_warning;
+                let work = job.hold();
+                let step_log = Arc::clone(&full_log);
+                let progress_task = tokio::spawn(async move {
+                    let _work = work;
+                    let mut writer =
+                        BuildProgressWriter::new(game_repo_prog, sse_prog, gid_prog, stall_warning);
+                    // Retries and markers can go back to an earlier step, the progress cannot
+                    let (mut progress, mut phase_index) = (0, 0);
+                    while let Some(ev) = writer.next_event(&mut prog_rx).await {
+                        // The runner writes the tool output itself, without cutting its lines
+                        if let Some(step) = ev.log.as_ref().filter(|log| !log.detail) {
+                            step_log.write_step(step).await;
+                        }
+                        progress = ev.progress.max(progress);
+                        phase_index = ev.phase_index.max(phase_index);
+                        let scaled_progress = if total_targets > 1 {
+                            let base = (target_idx as u32 * 100) / total_targets as u32;
+                            let span = 100 / total_targets as u32;
+                            (base + (progress as u32 * span) / 100).min(99) as u8
+                        } else {
+                            progress
+                        };
+                        let label = if total_targets > 1 {
+                            format!(
+                                "[{}/{} {}] {}",
+                                target_idx + 1,
+                                total_targets,
+                                target_short,
+                                ev.label
+                            )
+                        } else {
+                            ev.label
+                        };
+                        writer
+                            .record(BuildProgressUpdate {
+                                progress: scaled_progress,
+                                progress_label: Some(label),
+                                phase_index,
+                                indeterminate: ev.indeterminate,
+                                last_activity_at: None,
+                                stalled_since: None,
+                                new_logs: ev.log.into_iter().collect(),
+                            })
+                            .await;
                     }
+                    writer.finish().await
+                });
 
-                    (
-                        packaged.file_name,
-                        format_cloud_uri(provider_id, &uploaded.file_id),
-                        packaged.size_bytes,
-                        packaged.sha256,
-                        packaged.skipped,
-                    )
-                } else {
-                    let builds_dir = self.config.builds_dir.clone();
-                    let remove_file = RemoveOnDrop::new(None, job);
-                    let packaging = package_in_background(source, builds_dir, None, remove_file);
-                    let (packaged, remove_file) = match packaging.await {
-                        Ok(done) => done,
-                        Err(err) => {
-                            for f in &temp_rom_cleanup {
-                                let _ = std::fs::remove_file(f);
-                            }
-                            self.mark_job_failed(&mut game, err).await;
-                            return;
-                        }
-                    };
-                    unregistered_file = Some(remove_file);
-                    (
-                        packaged.file_name,
-                        packaged.file_path.to_string_lossy().to_string(),
-                        packaged.size_bytes,
-                        packaged.sha256,
-                        packaged.skipped,
-                    )
+                let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
+                let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
+                let req = BuildRequest {
+                    game_id: game.id.clone(),
+                    console_id: game.console_id,
+                    game_title: game.title.clone(),
+                    title_id: game.title_id.clone(),
+                    repo_url: target_repo.as_ref().map(|r| r.url.clone()),
+                    commit_hash: commit_hash.clone(),
+                    version: version.clone(),
+                    strategy: target_strategy.clone(),
+                    rom_path: resolved_rom_for_build.clone(),
+                    keys_dir: keys_dir.exists().then_some(keys_dir),
+                    work_dir: self.config.work_dir.clone(),
+                    opencode_home: ai_cfg.agent_home_dir,
+                    opencode_token: ai_cfg.api_key,
+                    opencode_model: ai_cfg.model,
+                    ai_provider: ai_cfg.provider,
+                    ai_transport: ai_cfg.transport,
+                    target_os,
+                    cpu_cores,
+                    simulate: self.config.simulate_pipeline,
+                    cancel: job.cancel.clone(),
+                    full_log: Arc::clone(&full_log),
                 };
 
-            if let Some(note) = describe_skipped(&skipped) {
+                let runner = Arc::clone(&self.build_runner);
+                let work = job.hold();
+                let build_task = tokio::spawn(async move {
+                    let _work = work;
+                    runner.run_build(req, prog_tx).await
+                });
+                let build_res = build_task
+                    .await
+                    .unwrap_or_else(|e| Err(format!("build task failed: {}", e)));
+                let unsaved_logs = progress_task.await.unwrap_or_default();
+
+                // Reload latest game after progress updates
+                match self.game_repo.find_by_id(&game.id).await {
+                    Ok(Some(reloaded)) => game.reload(reloaded),
+                    // Deleted meanwhile: saving it again would bring it back
+                    Ok(None) => return,
+                    Err(_) => {}
+                }
+                game.add_logs(unsaved_logs);
+
+                let output = match build_res {
+                    Ok(out) => out,
+                    Err(err) => {
+                        full_log.write("error", &format!("[Build] Error: {}", err)).await;
+                        game.log(
+                            "error",
+                            format!("[Build/{}] Error: {}", target_os.short_label(), err),
+                        );
+                        if let Some(reason) = extract_build_blocked_reason(&err) {
+                            blocked_reasons.push(reason);
+                        }
+                        target_failures.push(format!("{}: {}", target_os.display_name(), err));
+                        continue;
+                    }
+                };
+
+                let cloud_provider = StorageScope::of(&game).cloud_provider();
+
+                let source = PackageSource {
+                    game_id: game.id.clone(),
+                    game_title: game.title.clone(),
+                    title_id: game.title_id.clone(),
+                    version: version.clone(),
+                    commit_hash: commit_hash.clone(),
+                    target_os,
+                    staged_dir: output.staged_dir.clone(),
+                    allow_stub: self.config.simulate_pipeline,
+                };
+                // Only for local storage: the file has no row in the database yet
+                let mut unregistered_file = None;
+
+                let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
+                    if let Some(provider_id) = cloud_provider {
+                        let Some(zip_pw) = settings
+                            .cloud
+                            .zip_password_raw
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                        else {
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            self.mark_job_failed(
+                                &mut game,
+                                "The game is stored in the cloud, but the ZIP password (AES-256) is missing in Settings → Storage."
+                                    .to_string(),
+                            )
+                            .await;
+                            return;
+                        };
+
+                        // The build has already run: do not write where it could have left a link
+                        let tmp_pkg_dir = self
+                            .config
+                            .uploads_dir()
+                            .join(format!("cloud_pkg_{}", Uuid::new_v4().simple()));
+                        let remove_tmp = RemoveOnDrop::new(Some(tmp_pkg_dir.clone()), job);
+                        let packaging = package_in_background(
+                            source,
+                            tmp_pkg_dir.clone(),
+                            Some(zip_pw),
+                            remove_tmp,
+                        );
+                        let (packaged, _remove_tmp) = match packaging.await {
+                            Ok(done) => done,
+                            Err(err) => {
+                                let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                                for f in &temp_rom_cleanup {
+                                    let _ = std::fs::remove_file(f);
+                                }
+                                self.mark_job_failed(&mut game, err).await;
+                                return;
+                            }
+                        };
+
+                        let Some(provider) = self.cloud_registry.get(provider_id) else {
+                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            self.mark_job_failed(
+                                &mut game,
+                                format!("cloud provider '{}' is not available", provider_id),
+                            )
+                            .await;
+                            return;
+                        };
+                        let creds =
+                            match CloudStorageRegistry::credentials_from_config(&settings.cloud) {
+                                Ok(c) => c,
+                                Err(err) => {
+                                    let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                                    for f in &temp_rom_cleanup {
+                                        let _ = std::fs::remove_file(f);
+                                    }
+                                    self.mark_job_failed(&mut game, err.message).await;
+                                    return;
+                                }
+                            };
+
+                        let folder = CloudFolder::Builds.ensure(
+                            provider.as_ref(),
+                            &creds,
+                            &settings.cloud,
+                            self.settings_repo.as_ref(),
+                        );
+                        let builds_folder_id = match folder.await {
+                            Ok(fid) => fid,
+                            Err(err) => {
+                                let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                                for f in &temp_rom_cleanup {
+                                    let _ = std::fs::remove_file(f);
+                                }
+                                self.mark_job_failed(&mut game, err).await;
+                                return;
+                            }
+                        };
+
+                        let uploaded = match provider
+                            .upload_file_streaming(
+                                &creds,
+                                &packaged.file_path,
+                                &packaged.file_name,
+                                &builds_folder_id,
+                            )
+                            .await
+                        {
+                            Ok(u) => u,
+                            Err(err) => {
+                                let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                                for f in &temp_rom_cleanup {
+                                    let _ = std::fs::remove_file(f);
+                                }
+                                self.mark_job_failed(&mut game, err).await;
+                                return;
+                            }
+                        };
+
+                        // Remove temporary packaged zip so nothing stays on local disk!
+                        let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                        if let Some(staged) = output.staged_dir.as_deref() {
+                            let _ = std::fs::remove_dir_all(staged);
+                        }
+
+                        (
+                            packaged.file_name,
+                            format_cloud_uri(provider_id, &uploaded.file_id),
+                            packaged.size_bytes,
+                            packaged.sha256,
+                            packaged.skipped,
+                        )
+                    } else {
+                        let builds_dir = self.config.builds_dir.clone();
+                        let remove_file = RemoveOnDrop::new(None, job);
+                        let packaging =
+                            package_in_background(source, builds_dir, None, remove_file);
+                        let (packaged, remove_file) = match packaging.await {
+                            Ok(done) => done,
+                            Err(err) => {
+                                for f in &temp_rom_cleanup {
+                                    let _ = std::fs::remove_file(f);
+                                }
+                                self.mark_job_failed(&mut game, err).await;
+                                return;
+                            }
+                        };
+                        unregistered_file = Some(remove_file);
+                        (
+                            packaged.file_name,
+                            packaged.file_path.to_string_lossy().to_string(),
+                            packaged.size_bytes,
+                            packaged.sha256,
+                            packaged.skipped,
+                        )
+                    };
+
+                if let Some(note) = describe_skipped(&skipped) {
+                    game.log(
+                        "warn",
+                        format!("[Packager/{}] {}", target_os.short_label(), note),
+                    );
+                }
+
+                let now_iso = Utc::now().to_rfc3339();
+                let artifact = BuildArtifact {
+                    id: format!("art-{}", Uuid::new_v4().simple()),
+                    game_id: game.id.clone(),
+                    version: version.clone(),
+                    commit_hash: commit_hash.clone(),
+                    target_os,
+                    file_name: final_file_name.clone(),
+                    file_path: final_file_path.clone(),
+                    size_bytes: final_size_bytes,
+                    sha256: final_sha256.clone(),
+                    is_current: true,
+                    created_at: now_iso.clone(),
+                    repo_name: target_repo.as_ref().map(|r| r.name.clone()),
+                    repo_url: target_repo.as_ref().map(|r| r.url.clone()),
+                };
+
+                // The package is ready: record it even if the job is cancelled now. From here on, only
+                // this task decides what happens to the file.
+                let artifact_repo = Arc::clone(&self.artifact_repo);
+                let cloud_registry = Arc::clone(&self.cloud_registry);
+                let (to_insert, cloud) = (artifact.clone(), settings.cloud.clone());
+                let work = job.hold();
+                let insert_task = tokio::spawn(async move {
+                    let _work = work;
+                    if let Some(file) = unregistered_file {
+                        file.keep();
+                    }
+                    register_artifact(artifact_repo, &cloud_registry, to_insert, &cloud).await
+                });
+                let inserted = insert_task
+                    .await
+                    .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
+                if let Err(err) = inserted {
+                    for f in &temp_rom_cleanup {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    self.mark_job_failed(&mut game, err.to_string()).await;
+                    return;
+                }
+
+                if let Ok(pruned) = self
+                    .artifact_repo
+                    .enforce_retention(&game.id, &settings.retention)
+                    .await
+                {
+                    self.delete_pruned_files(&game.id, &pruned, &settings.cloud)
+                        .await;
+                    self.delete_old_full_logs(&game.id).await;
+                }
+
+                game.os_ready.set_os(target_os, true);
+                self.mark_target_built(&game.id, target_os);
+                succeeded_targets += 1;
+                game.has_build = true;
+                game.latest_build_size_bytes = final_size_bytes;
+                game.latest_build_at = Some(now_iso);
                 game.log(
-                    "warn",
-                    format!("[Packager/{}] {}", target_os.short_label(), note),
+                    "ok",
+                    format!(
+                        "[Packager/{}] Created {} ({} bytes{}). SHA-256 {}.",
+                        target_os.short_label(),
+                        final_file_name,
+                        final_size_bytes,
+                        if cloud_provider.is_some() {
+                            ", AES-256 -> Cloud"
+                        } else {
+                            ""
+                        },
+                        &final_sha256[..12.min(final_sha256.len())]
+                    ),
                 );
             }
 
-            let now_iso = Utc::now().to_rfc3339();
-            let artifact = BuildArtifact {
-                id: format!("art-{}", Uuid::new_v4().simple()),
-                game_id: game.id.clone(),
-                version: version.clone(),
-                commit_hash: commit_hash.clone(),
-                target_os,
-                file_name: final_file_name.clone(),
-                file_path: final_file_path.clone(),
-                size_bytes: final_size_bytes,
-                sha256: final_sha256.clone(),
-                is_current: true,
-                created_at: now_iso.clone(),
-                repo_name: target_repo.as_ref().map(|r| r.name.clone()),
-                repo_url: target_repo.as_ref().map(|r| r.url.clone()),
+            let all_blocked = succeeded_targets == 0
+                && !blocked_reasons.is_empty()
+                && blocked_reasons.len() == target_failures.len()
+                && !job.cancel.is_cancelled();
+
+            if !all_blocked {
+                break (succeeded_targets, skipped_targets, target_failures);
+            }
+
+            let combined_blocked_reason = dedup_reasons(&blocked_reasons);
+            let current_repo = game.repo.clone();
+            let current_url = current_repo.as_ref().map(|r| r.url.clone());
+            let current_name = current_repo
+                .as_ref()
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| "current project".to_string());
+            let mut current_releases_url = current_url
+                .as_deref()
+                .and_then(ProjectCandidate::default_releases_url);
+
+            if let Some(url) = current_url.as_deref() {
+                if let Some(cand) = game.candidates.iter_mut().find(|c| c.matches_url(url)) {
+                    cand.discarded_reason = Some(combined_blocked_reason.clone());
+                    if cand.releases_url.is_some() {
+                        current_releases_url = cand.releases_url.clone();
+                    }
+                    game.mark_project_dirty();
+                }
+            }
+
+            let discard_log = format!(
+                "[Scheduler] Candidate {} ({}) was discarded due to BUILD_BLOCKED: {}",
+                current_name,
+                current_url.as_deref().unwrap_or("unknown URL"),
+                combined_blocked_reason
+            );
+            full_log.write("warn", &discard_log).await;
+            game.log("warn", discard_log);
+
+            discarded_attempts.push((
+                current_name,
+                current_url.clone().unwrap_or_default(),
+                current_releases_url,
+                combined_blocked_reason,
+            ));
+
+            let next_candidate = if attempts_made < MAX_CANDIDATE_FALLBACKS {
+                game.candidates
+                    .iter()
+                    .find(|c| {
+                        c.is_viable()
+                            && current_url
+                                .as_deref()
+                                .is_none_or(|u| !c.matches_url(u))
+                    })
+                    .cloned()
+            } else {
+                None
             };
 
-            // The package is ready: record it even if the job is cancelled now. From here on, only
-            // this task decides what happens to the file.
-            let artifact_repo = Arc::clone(&self.artifact_repo);
-            let cloud_registry = Arc::clone(&self.cloud_registry);
-            let (to_insert, cloud) = (artifact.clone(), settings.cloud.clone());
-            let work = job.hold();
-            let insert_task = tokio::spawn(async move {
-                let _work = work;
-                if let Some(file) = unregistered_file {
-                    file.keep();
+            if let Some(next) = next_candidate {
+                let switch_log = format!(
+                    "[Scheduler] Falling back to next viable candidate (attempt {}/{}): {} ({}).",
+                    attempts_made + 1,
+                    MAX_CANDIDATE_FALLBACKS,
+                    next.repo.name,
+                    next.repo.url
+                );
+                full_log.write("info", &switch_log).await;
+                game.log("info", switch_log);
+
+                if let Err(err) = self
+                    .with_work_folder(&game.id, work_cleaner::reset_for_candidate_switch)
+                    .await
+                {
+                    let warn_log = format!(
+                        "[Scheduler] Work folder reset warning before switching candidate: {}",
+                        err
+                    );
+                    full_log.write("warn", &warn_log).await;
+                    game.log("warn", warn_log);
                 }
-                register_artifact(artifact_repo, &cloud_registry, to_insert, &cloud).await
-            });
-            let inserted = insert_task
-                .await
-                .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
-            if let Err(err) = inserted {
-                for f in &temp_rom_cleanup {
-                    let _ = std::fs::remove_file(f);
+
+                game.repo = Some(next.repo.clone());
+                game.strategy = next.strategy.clone();
+                if let Some(blocked_url) = current_url.as_deref() {
+                    let blocked_norm = ProjectCandidate::normalize_url(blocked_url);
+                    for assignment in &mut game.platform_repos {
+                        if assignment
+                            .repo
+                            .as_ref()
+                            .is_some_and(|r| ProjectCandidate::normalize_url(&r.url) == blocked_norm)
+                        {
+                            assignment.repo = Some(next.repo.clone());
+                            assignment.strategy = next.strategy.clone();
+                            assignment.status = PlatformRepoStatus::Found;
+                            assignment.upstream = None;
+                        }
+                    }
                 }
-                self.mark_job_failed(&mut game, err.to_string()).await;
-                return;
+                game.progress = 10;
+                game.progress_label = Some("Switching to fallback candidate...".to_string());
+                game.phase_index = 3;
+                game.stalled_since = None;
+                game.mark_project_dirty();
+                self.save_build_state(&mut game).await;
+                continue;
             }
 
-            if let Ok(pruned) = self
-                .artifact_repo
-                .enforce_retention(&game.id, &settings.retention)
-                .await
-            {
-                self.delete_pruned_files(&game.id, &pruned, &settings.cloud)
-                    .await;
-                self.delete_old_full_logs(&game.id).await;
+            for f in &temp_rom_cleanup {
+                let _ = std::fs::remove_file(f);
             }
-
-            game.os_ready.set_os(target_os, true);
-            self.mark_target_built(&game.id, target_os);
-            succeeded_targets += 1;
-            game.has_build = true;
-            game.latest_build_size_bytes = final_size_bytes;
-            game.latest_build_at = Some(now_iso);
-            game.log(
-                "ok",
-                format!(
-                    "[Packager/{}] Created {} ({} bytes{}). SHA-256 {}.",
-                    target_os.short_label(),
-                    final_file_name,
-                    final_size_bytes,
-                    if cloud_provider.is_some() {
-                        ", AES-256 -> Cloud"
-                    } else {
-                        ""
-                    },
-                    &final_sha256[..12.min(final_sha256.len())]
-                ),
+            let hit_limit = attempts_made >= MAX_CANDIDATE_FALLBACKS
+                && game.candidates.iter().any(|c| c.is_viable());
+            let summary = format_blocked_candidates_summary(
+                &discarded_attempts,
+                &game.candidates,
+                hit_limit,
             );
-        }
+            full_log
+                .write("error", &format!("[Scheduler] {}", summary))
+                .await;
+            game.log("error", format!("[Scheduler] {}", summary));
+            self.save_failed(&mut game, summary).await;
+            return;
+        };
 
         // Always remove temporary downloaded/decrypted ROM caches once compilation ends
         for f in &temp_rom_cleanup {
@@ -1891,6 +2050,83 @@ async fn delete_artifact_file(
     } else {
         let _ = std::fs::remove_file(file_path);
     }
+}
+
+fn dedup_reasons(reasons: &[String]) -> String {
+    let mut unique = Vec::new();
+    for r in reasons {
+        let trimmed = r.trim();
+        if !trimmed.is_empty() && !unique.iter().any(|existing: &String| existing == trimmed) {
+            unique.push(trimmed.to_string());
+        }
+    }
+    if unique.is_empty() {
+        "Build blocked in this server container.".to_string()
+    } else {
+        unique.join("; ")
+    }
+}
+
+fn format_blocked_candidates_summary(
+    discarded: &[(String, String, Option<String>, String)],
+    candidates: &[ProjectCandidate],
+    hit_limit: bool,
+) -> String {
+    let mut parts = Vec::new();
+    for (name, url, releases_url, reason) in discarded {
+        let link = releases_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(url.as_str());
+        if link.is_empty() {
+            parts.push(format!("{}: {}", name, reason));
+        } else {
+            parts.push(format!(
+                "{} ({}): {} Releases/instructions: {}",
+                name, url, reason, link
+            ));
+        }
+    }
+    for cand in candidates {
+        if !cand.feasible
+            && !discarded
+                .iter()
+                .any(|(_, url, _, _)| cand.matches_url(url))
+        {
+            let reason = cand
+                .feasibility_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Not buildable in this Debian Linux server container.");
+            let link = cand
+                .releases_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cand.repo.url.as_str());
+            parts.push(format!(
+                "{} ({}, skipped): {} Releases/instructions: {}",
+                cand.repo.name, cand.repo.url, reason, link
+            ));
+        }
+    }
+    let prefix = if hit_limit {
+        format!(
+            "Stopped after trying {} candidate(s) due to BUILD_BLOCKED (fallback limit {} reached).",
+            discarded.len(),
+            MAX_CANDIDATE_FALLBACKS
+        )
+    } else if discarded.len() > 1 {
+        format!(
+            "All {} viable candidate(s) ended in BUILD_BLOCKED.",
+            discarded.len()
+        )
+    } else {
+        "Build blocked in this server container (no other viable candidates available).".to_string()
+    };
+    format!("{} {}", prefix, parts.join(" | "))
 }
 
 fn platform_names(targets: &[TargetOs]) -> String {

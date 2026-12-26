@@ -62,6 +62,22 @@ pub struct BuildRequest {
 const BUILDING_PHASE: u8 = 3;
 
 pub const BUILD_CANCELLED: &str = "build cancelled";
+pub const BUILD_BLOCKED_PREFIX: &str = "BUILD_BLOCKED:";
+
+/// Extracts the blocker reason when a build error ended in `BUILD_BLOCKED:`.
+/// Returns `None` for cancellations, transient build errors, or dump incompatibility (`INCOMPATIBLE:`).
+pub fn extract_build_blocked_reason(err: &str) -> Option<String> {
+    if err.trim() == BUILD_CANCELLED {
+        return None;
+    }
+    let idx = err.find(BUILD_BLOCKED_PREFIX)?;
+    let reason = err[idx + BUILD_BLOCKED_PREFIX.len()..].trim();
+    if reason.is_empty() {
+        Some("Build blocked in this server container.".to_string())
+    } else {
+        Some(reason.to_string())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildProgress {
@@ -670,11 +686,26 @@ pub fn fallback_model(model: &str) -> &'static str {
     }
 }
 
+/// Strips leading bracketed log tags such as `[OpenCode] ` or `[Worker] ` before matching
+/// explicit blocker prefixes, preventing arbitrary mid-sentence prose from triggering a blocker.
+fn strip_leading_tags(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            if let Some(end) = rest.find(']') {
+                s = &rest[end + 1..];
+                continue;
+            }
+        }
+        return trimmed;
+    }
+}
+
 fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
     logs.iter().rev().find_map(|entry| {
-        let trimmed = entry.msg.trim();
-        if trimmed.starts_with("INCOMPATIBLE:") || trimmed.starts_with("BUILD_BLOCKED:") {
-            Some(trimmed.to_string())
+        let content = strip_leading_tags(&entry.msg);
+        if content.starts_with(BUILD_BLOCKED_PREFIX) || content.starts_with("INCOMPATIBLE:") {
+            Some(content.to_string())
         } else {
             None
         }
@@ -1513,9 +1544,19 @@ impl BuildRunner for DockerRunner {
                 .output()
                 .await;
         }
-        result?;
+        if let Err(err) = result {
+            if let Some(explicit) = extract_explicit_blocker(&logs) {
+                return Err(explicit);
+            }
+            return Err(err);
+        }
 
-        verify_staged_portable_output(&staged_dir, req.target_os)?;
+        if let Err(err) = verify_staged_portable_output(&staged_dir, req.target_os) {
+            if let Some(explicit) = extract_explicit_blocker(&logs) {
+                return Err(explicit);
+            }
+            return Err(err);
+        }
 
         Ok(BuildOutput {
             staged_dir: Some(staged_dir),

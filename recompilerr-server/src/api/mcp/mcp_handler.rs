@@ -548,7 +548,18 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
             };
             let title = args.get("title").and_then(|v| v.as_str());
             let clear_cover = args.get("clear_cover").and_then(|v| v.as_bool()) == Some(true);
-            match games_handler::perform_update_game(state, id, title, clear_cover).await {
+            let selected_candidate_url = args
+                .get("selected_candidate_url")
+                .and_then(|v| v.as_str());
+            match games_handler::perform_update_game(
+                state,
+                id,
+                title,
+                clear_cover,
+                selected_candidate_url,
+            )
+            .await
+            {
                 Ok(updated) => tool_ok(serde_json::to_value(updated).unwrap_or_default()),
                 Err(e) => tool_err(e.message()),
             }

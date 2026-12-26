@@ -80,6 +80,7 @@ fn sample_game(status: GameStatus) -> Game {
         error_diagnosis: None,
         improvements: vec![],
         strategy: None,
+        candidates: vec![],
         builds: vec![],
         logs: vec![],
         created_at: now.clone(),

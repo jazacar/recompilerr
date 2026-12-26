@@ -9,13 +9,16 @@ use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
+use recompilerr_server::data::model::build_strategy::BuildStrategy;
 use recompilerr_server::data::model::check_frequency::CheckFrequency;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::game::{is_same_commit, Game};
+use recompilerr_server::data::model::game_repo_info::GameRepoInfo;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::recomp_job::merge_targets;
 use recompilerr_server::data::model::target_os::TargetOs;
@@ -26,10 +29,15 @@ use recompilerr_server::data::repo::artifact_repository::ArtifactRepository;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::opencode_provider::{
-    build_game_keywords, build_search_queries, extract_json_object, parse_opencode_go_usage_json,
-    parse_opencode_models_output, parse_opencode_stats_json, text_matches_game,
+    assess_candidate_feasibility, assess_readme_feasibility, build_candidate_evaluation_prompt,
+    build_game_keywords, build_search_queries, extract_json_object, parse_ai_triage_decision,
+    parse_opencode_go_usage_json, parse_opencode_models_output, parse_opencode_stats_json,
+    rank_candidates, text_matches_game, CandidateDossier, CandidateMeta,
 };
-use recompilerr_server::engine::builder::build_runner::strip_ansi_codes;
+use recompilerr_server::engine::builder::build_runner::{
+    extract_build_blocked_reason, strip_ansi_codes, BUILD_CANCELLED,
+};
+use recompilerr_server::engine::builder::work_cleaner::{reset_for_candidate_switch_in, WorkRoot};
 use recompilerr_server::engine::builder::portable_packager::package_portable_zip;
 use recompilerr_server::engine::cloud::cloud_path::{format_cloud_uri, is_cloud_uri, parse_cloud_uri};
 use recompilerr_server::engine::cloud::cloud_storage_provider::CloudStorageProvider;
@@ -286,6 +294,7 @@ async fn test_scheduler_pipeline_with_fakes_success_and_failure() {
         error_diagnosis: None,
         improvements: vec![],
         strategy: None,
+        candidates: vec![],
         builds: vec![],
         logs: vec![],
         created_at: now.clone(),
@@ -407,6 +416,7 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
         error_diagnosis: None,
         improvements: vec![],
         strategy: None,
+        candidates: vec![],
         builds: vec![],
         logs: vec![],
         created_at: now.clone(),
@@ -678,6 +688,7 @@ async fn test_aes256_zip_crypto_and_cloud_primary_storage_pipeline() {
         error_diagnosis: None,
         improvements: vec![],
         strategy: None,
+        candidates: vec![],
         builds: vec![],
         logs: vec![],
         created_at: now.clone(),
@@ -777,6 +788,7 @@ async fn test_multi_os_windows_linux_steamdeck_pipeline_and_per_os_retention() {
         error_diagnosis: None,
         improvements: vec![],
         strategy: None,
+        candidates: vec![],
         builds: vec![],
         logs: vec![],
         created_at: now.clone(),
@@ -1283,4 +1295,297 @@ fn merged_targets_are_a_union_that_a_full_build_absorbs() {
     );
     assert_eq!(merge_targets(None, Some(vec![Linux])), None);
     assert_eq!(merge_targets(Some(vec![Linux]), None), None);
+}
+
+#[test]
+fn test_assess_candidate_feasibility_catches_container_blockers_and_respects_negations() {
+    let repo = GameRepoInfo {
+        name: "owner/game-recomp".to_string(),
+        url: "https://github.com/owner/game-recomp".to_string(),
+        commit_hash: "1234567".to_string(),
+        version: "v1.0.0".to_string(),
+        last_check_at: None,
+        next_check_at: None,
+    };
+
+    // Even when the model optimistically marks feasible = true, Visual Studio / MSVC / WebView2
+    // in strategy.deps or command must be deterministically flagged as infeasible.
+    for (deps, cmd, expected_fragment) in [
+        ("Visual Studio 2022, Windows 10 SDK", "cmake --build build", "Visual Studio"),
+        ("MSVC, Ninja, SDL2", "cmake -B build", "MSVC"),
+        ("CMake, Microsoft WebView2 SDK", "cmake --build build", "WebView2"),
+        ("C++20, CMake", "msbuild Game.sln /p:Configuration=Release", "Visual Studio"),
+        ("Xbox GDK, DirectX SDK", "devenv Game.sln /build Release", "Xbox GDK"),
+        ("Xcode only, macOS SDK", "xcodebuild -scheme Game", "macOS / Xcode"),
+        ("VS2019, WinRT", "cl.exe main.cpp", "Visual Studio"),
+    ] {
+        let strat = BuildStrategy {
+            deps: deps.to_string(),
+            command: cmd.to_string(),
+            packaging: "Portable zip".to_string(),
+        };
+        let (feasible, reason) = assess_candidate_feasibility(
+            &repo,
+            Some(&strat),
+            Some(true),
+            Some("Looks good"),
+        );
+        assert!(!feasible, "expected blocker for deps='{deps}' cmd='{cmd}'");
+        assert!(
+            reason
+                .as_deref()
+                .unwrap_or("")
+                .contains(expected_fragment),
+            "expected '{expected_fragment}' in reason: {reason:?}"
+        );
+    }
+
+    // Feasible Debian container strategies pass, including prose that negates Visual Studio / MSVC.
+    let linux_strat = BuildStrategy {
+        deps: "Clang 19, CMake, Ninja, mingw-w64, SDL2, Vulkan".to_string(),
+        command: "cmake -B build -G Ninja && ninja -C build".to_string(),
+        packaging: "Portable zip".to_string(),
+    };
+    let (feasible, reason) = assess_candidate_feasibility(
+        &repo,
+        Some(&linux_strat),
+        Some(true),
+        Some("Does not require Visual Studio or MSVC; builds cleanly with mingw-w64."),
+    );
+    assert!(feasible, "negated Visual Studio must not trigger false blocker: {reason:?}");
+
+    // Model marking feasible = false is respected even if strategy.deps has no blocker keywords.
+    let (feasible, reason) = assess_candidate_feasibility(
+        &repo,
+        Some(&linux_strat),
+        Some(false),
+        Some("Depends on proprietary closed Windows binary tools."),
+    );
+    assert!(!feasible);
+    assert!(reason.unwrap().contains("proprietary"));
+
+    // README feasibility check: cross-platform README mentioning Visual Studio + Linux stays viable,
+    // whereas Windows-only VS2022 or WebView2 README is flagged infeasible.
+    let (cross_ok, _) = assess_readme_feasibility(
+        "Build on Windows with Visual Studio 2022, or on Linux with Clang and CMake.",
+        "Native PC port",
+    );
+    assert!(cross_ok);
+    let (vs_only_ok, vs_reason) = assess_readme_feasibility(
+        "Prerequisites: Visual Studio 2022 with Windows 11 SDK. Open Game.sln and press F7.",
+        "Windows port",
+    );
+    assert!(!vs_only_ok);
+    assert!(vs_reason.unwrap().contains("Visual Studio"));
+    let (wv2_ok, wv2_reason) = assess_readme_feasibility(
+        "Uses Microsoft WebView2 launcher (Linux documentation TBD).",
+        "PC port",
+    );
+    assert!(!wv2_ok);
+    assert!(wv2_reason.unwrap().contains("WebView2"));
+    let (not_win_only_ok, _) = assess_readme_feasibility(
+        "This port is not Windows-only, it builds and runs on Linux with CMake.",
+        "Cross-platform PC port",
+    );
+    assert!(not_win_only_ok);
+}
+
+#[test]
+fn test_rank_candidates_always_prefers_feasible_then_releases_stars_and_activity() {
+    let make = |name: &str, feasible: bool, discarded: Option<&str>| ProjectCandidate {
+        repo: GameRepoInfo {
+            name: name.to_string(),
+            url: format!("https://github.com/{}", name),
+            commit_hash: "abc1234".to_string(),
+            version: "v1.0.0".to_string(),
+            last_check_at: None,
+            next_check_at: None,
+        },
+        strategy: None,
+        feasible,
+        feasibility_reason: None,
+        releases_url: ProjectCandidate::default_releases_url(&format!("https://github.com/{}", name)),
+        discarded_reason: discarded.map(String::from),
+    };
+
+    let ranked = rank_candidates(vec![
+        (
+            make("owner/popular-msvc", false, None),
+            CandidateMeta {
+                stars: 5000,
+                has_release: true,
+                pushed_at: Some("2026-04-01T00:00:00Z".to_string()),
+                original_order: 0,
+            },
+        ),
+        (
+            make("owner/viable-old", true, None),
+            CandidateMeta {
+                stars: 80,
+                has_release: false,
+                pushed_at: Some("2025-01-01T00:00:00Z".to_string()),
+                original_order: 1,
+            },
+        ),
+        (
+            make("owner/viable-best", true, None),
+            CandidateMeta {
+                stars: 120,
+                has_release: true,
+                pushed_at: Some("2026-03-20T00:00:00Z".to_string()),
+                original_order: 2,
+            },
+        ),
+        (
+            make("owner/viable-newer-release", true, None),
+            CandidateMeta {
+                stars: 120,
+                has_release: true,
+                pushed_at: Some("2026-04-10T00:00:00Z".to_string()),
+                original_order: 3,
+            },
+        ),
+    ]);
+
+    let names: Vec<&str> = ranked.iter().map(|c| c.repo.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "owner/viable-newer-release",
+            "owner/viable-best",
+            "owner/viable-old",
+            "owner/popular-msvc",
+        ]
+    );
+}
+
+#[test]
+fn test_parse_ai_triage_decision_ranked_list_and_legacy_single_object() {
+    // 1. New ranked list format (wrapped in markdown fence + preamble)
+    let ranked_raw = "Analysis complete:\n```json\n{\
+        \"found\": true,\
+        \"candidates\": [\
+            {\
+                \"repo_full_name\": \"team/win-only\",\
+                \"repo_url\": \"https://github.com/team/win-only\",\
+                \"version\": \"v2.0.0\",\
+                \"commit_hash\": \"aaa1111\",\
+                \"feasible\": false,\
+                \"feasibility_reason\": \"Requires Visual Studio 2022 and WebView2 SDK\",\
+                \"deps\": \"Visual Studio 2022, WebView2\",\
+                \"command\": \"msbuild game.sln\"\
+            },\
+            {\
+                \"repo_full_name\": \"team/rust-recomp\",\
+                \"repo_url\": \"https://github.com/team/rust-recomp\",\
+                \"version\": \"v1.2.0\",\
+                \"commit_hash\": \"bbb2222\",\
+                \"feasible\": true,\
+                \"feasibility_reason\": \"Pure Rust with x86_64-pc-windows-gnu support\",\
+                \"deps\": \"Rust, mingw-w64\",\
+                \"command\": \"cargo build --release --target x86_64-pc-windows-gnu\"\
+            }\
+        ],\
+        \"improvements\": [\"60 FPS\"]\
+    }\n```";
+    let parsed = parse_ai_triage_decision(ranked_raw).unwrap();
+    assert!(parsed.found);
+    assert_eq!(parsed.candidates.len(), 2);
+    assert_eq!(parsed.candidates[0].feasible, Some(false));
+    assert_eq!(parsed.candidates[1].feasible, Some(true));
+
+    // 2. Legacy single-object JSON shape remains backward-compatible
+    let legacy_raw = r#"{"found":true,"repo_full_name":"legacy/port","repo_url":"https://github.com/legacy/port","version":"v0.5","commit_hash":"deadbee","deps":"Clang, CMake, Ninja","command":"cmake --build build","packaging":"Portable zip","compatibility_note":null,"improvements":["Native Vulkan"]}"#;
+    let legacy = parse_ai_triage_decision(legacy_raw).unwrap();
+    assert!(legacy.found);
+    assert_eq!(legacy.candidates.len(), 1);
+    assert_eq!(legacy.candidates[0].repo_full_name.as_deref(), Some("legacy/port"));
+    assert_eq!(legacy.candidates[0].deps.as_deref(), Some("Clang, CMake, Ninja"));
+
+    // 3. Prompt explicitly documents the Debian build container and non-available SDKs
+    let sample = fakes::sample_game::sample_game("g");
+    let prompt = build_candidate_evaluation_prompt(
+        &sample,
+        "",
+        &[CandidateDossier {
+            full_name: "owner/repo".to_string(),
+            html_url: "https://github.com/owner/repo".to_string(),
+            description: "Switch recomp".to_string(),
+            language: "Rust".to_string(),
+            stars: 42,
+            default_branch: "main".to_string(),
+            pushed_at: Some("2026-04-01T00:00:00Z".to_string()),
+            release_tag: Some("v1.0.0".to_string()),
+            release_assets: vec![],
+            commit_sha: "abc1234".to_string(),
+            readme_excerpt: "Build with cargo".to_string(),
+        }],
+    );
+    assert!(prompt.contains("Debian Linux x86_64"));
+    assert!(prompt.contains("mingw-w64") || prompt.contains("MinGW-w64"));
+    assert!(prompt.contains("x86_64-pc-windows-gnu"));
+    assert!(prompt.contains("Visual Studio"));
+    assert!(prompt.contains("WebView2"));
+    assert!(prompt.contains("\"candidates\""));
+}
+
+#[test]
+fn test_extract_build_blocked_reason_and_candidate_work_reset() {
+    assert_eq!(
+        extract_build_blocked_reason("BUILD_BLOCKED: requires MSVC 2022"),
+        Some("requires MSVC 2022".to_string())
+    );
+    assert_eq!(
+        extract_build_blocked_reason("[OpenCode] BUILD_BLOCKED: missing WebView2 SDK"),
+        Some("missing WebView2 SDK".to_string())
+    );
+    assert_eq!(extract_build_blocked_reason(BUILD_CANCELLED), None);
+    assert_eq!(
+        extract_build_blocked_reason("INCOMPATIBLE: requires Switch 2 Edition"),
+        None
+    );
+    assert_eq!(
+        extract_build_blocked_reason("simulated linker error code 2"),
+        None
+    );
+
+    // Work folder reset for candidate switch deletes old repo & staged files while keeping rom/ & cache/.
+    let tmp = TempDir::new().unwrap();
+    let work_dir = tmp.path().join("work");
+    let game_dir = work_dir.join("game-1");
+    std::fs::create_dir_all(game_dir.join("repo")).unwrap();
+    std::fs::create_dir_all(game_dir.join("rom")).unwrap();
+    std::fs::create_dir_all(game_dir.join("cache")).unwrap();
+    std::fs::create_dir_all(game_dir.join("tmp")).unwrap();
+    std::fs::create_dir_all(game_dir.join("staged-windows")).unwrap();
+    std::fs::write(game_dir.join("repo/old.rs"), b"old repo").unwrap();
+    std::fs::write(game_dir.join("rom/rom_build_plain.zip"), b"rom data").unwrap();
+    std::fs::write(game_dir.join("cache/tool.bin"), b"cached tool").unwrap();
+    std::fs::write(game_dir.join("tmp/scratch.txt"), b"scratch").unwrap();
+    std::fs::write(game_dir.join("staged-windows/partial.exe"), b"partial").unwrap();
+
+    let root = WorkRoot {
+        dir: work_dir,
+        protected: vec![],
+    };
+    reset_for_candidate_switch_in(&root, "game-1").unwrap();
+
+    assert!(!game_dir.join("repo").exists(), "old candidate repo must be removed");
+    assert!(
+        !game_dir.join("staged-windows").exists(),
+        "old staged output must be removed"
+    );
+    assert!(
+        !game_dir.join("tmp/scratch.txt").exists(),
+        "old tmp files must be cleared"
+    );
+    assert!(game_dir.join("tmp").is_dir(), "fresh tmp/ must be recreated");
+    assert!(
+        game_dir.join("rom/rom_build_plain.zip").exists(),
+        "prepared ROM copy must survive candidate switch"
+    );
+    assert!(
+        game_dir.join("cache/tool.bin").exists(),
+        "reusable toolchain cache must survive candidate switch"
+    );
 }

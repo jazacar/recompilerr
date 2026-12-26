@@ -12,6 +12,9 @@ use crate::api::error::ApiError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
+use crate::data::model::game_status::GameStatus;
+use crate::data::model::job_log::JobLog;
+use crate::data::model::platform_repo_status::PlatformRepoStatus;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::user_role::UserRole;
@@ -35,6 +38,8 @@ pub struct ListGamesQuery {
 pub struct UpdateGameRequest {
     pub title: Option<String>,
     pub clear_cover: Option<bool>,
+    /// Repository URL of a candidate in `game.candidates` to select as the active project.
+    pub selected_candidate_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -115,6 +120,7 @@ pub async fn perform_update_game(
     id: &str,
     title: Option<&str>,
     clear_cover: bool,
+    selected_candidate_url: Option<&str>,
 ) -> Result<Game, ApiError> {
     let title = title.map(str::trim);
     if title == Some("") {
@@ -123,14 +129,62 @@ pub async fn perform_update_game(
             "title cannot be empty",
         ));
     }
+    let selected_candidate_url = selected_candidate_url.map(str::trim);
+    if selected_candidate_url == Some("") {
+        return Err(ApiError::invalid_request(
+            "selected_candidate_url cannot be empty",
+        ));
+    }
     let entry = state.storage_gate.enter().await;
     state.active_games.require(id).await?;
+    let enabled_targets = if selected_candidate_url.is_some() {
+        Some(state.settings_repo.get_settings().await?.target_os)
+    } else {
+        None
+    };
 
     let mut title_changed = false;
     let mut removed_cover = None;
+    let mut candidate_missing = false;
     let updated = state
         .game_repo
         .update(id, &mut |game| {
+            if let Some(target_url) = selected_candidate_url {
+                let Some(idx) = game
+                    .candidates
+                    .iter()
+                    .position(|c| c.matches_url(target_url))
+                else {
+                    candidate_missing = true;
+                    return false;
+                };
+                game.candidates[idx].discarded_reason = None;
+                let chosen = game.candidates[idx].clone();
+                game.repo = Some(chosen.repo.clone());
+                game.strategy = chosen.strategy.clone();
+                for assignment in &mut game.platform_repos {
+                    assignment.repo = Some(chosen.repo.clone());
+                    assignment.strategy = chosen.strategy.clone();
+                    assignment.status = PlatformRepoStatus::Found;
+                    assignment.upstream = None;
+                }
+                game.error_diagnosis = None;
+                if game.status == GameStatus::Failed {
+                    if let Some(enabled) = &enabled_targets {
+                        game.settle_status(enabled);
+                    }
+                }
+                JobLog::append_capped(
+                    &mut game.logs,
+                    [JobLog::now(
+                        "info",
+                        format!(
+                            "[Admin] Selected project candidate {} ({}).",
+                            chosen.repo.name, chosen.repo.url
+                        ),
+                    )],
+                );
+            }
             if let Some(title) = title {
                 title_changed = title != game.title;
                 game.title = title.to_string();
@@ -143,6 +197,12 @@ pub async fn perform_update_game(
         })
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::GameNotFound, format!("game '{}' not found", id)))?;
+    if candidate_missing {
+        return Err(ApiError::invalid_request(format!(
+            "selected candidate '{}' was not found in this game's candidates",
+            selected_candidate_url.unwrap_or_default()
+        )));
+    }
     remove_cover_file(removed_cover.as_deref());
     let _ = state
         .sse_tx
@@ -175,6 +235,7 @@ pub async fn update_game(
         &id,
         req.title.as_deref(),
         req.clear_cover == Some(true),
+        req.selected_candidate_url.as_deref(),
     )
     .await?;
     Ok(Json(updated))

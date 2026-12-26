@@ -13,6 +13,7 @@ use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::platform_repo_status::PlatformRepoStatus;
+use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
@@ -57,6 +58,8 @@ pub type DiscoveryOwners = HashMap<String, u64>;
 pub struct DiscoveryOutcome {
     pub game: Game,
     pub found: bool,
+    /// True when at least one discovered project can be built in this server container.
+    pub viable: bool,
     /// The game waits in `preparing` for the caller to queue its build.
     pub build_requested: bool,
 }
@@ -109,6 +112,7 @@ impl DiscoveryService {
             (game, None) => Ok(DiscoveryOutcome {
                 game,
                 found: false,
+                viable: false,
                 build_requested: false,
             }),
         }
@@ -234,7 +238,10 @@ impl DiscoveryService {
         let mut discovery = discovery_res?;
 
         // Normalize platform_repos when a legacy/fake provider returned only `repo` + `strategy`
-        if discovery.platform_repos.is_empty() && discovery.found {
+        if discovery.platform_repos.is_empty()
+            && discovery.found
+            && !discovery.has_only_infeasible_candidates()
+        {
             if let Some(ref repo) = discovery.repo {
                 discovery.platform_repos = enabled_targets
                     .iter()
@@ -277,12 +284,14 @@ impl DiscoveryService {
         }
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("game {} not found", game_id))?;
+        let viable = discovery.has_viable_candidate();
         if !is_owner {
             let mut game = final_game;
             apply_discovery(&mut game, &discovery, run.follow_up, &settings.target_os);
             return Ok(DiscoveryOutcome {
                 game,
                 found: discovery.found,
+                viable,
                 build_requested: false,
             });
         }
@@ -293,18 +302,21 @@ impl DiscoveryService {
         app_logger::info(
             "DiscoveryService::run_discovery",
             &format!(
-                "game={} found={} status={}",
+                "game={} found={} viable={} status={}",
                 final_game.id,
                 discovery.found,
+                viable,
                 final_game.status.as_str()
             ),
         );
 
-        let build_requested = final_game.status == GameStatus::Preparing
+        let build_requested = viable
+            && final_game.status == GameStatus::Preparing
             && run.follow_up != DiscoveryFollowUp::ContinueJob;
         Ok(DiscoveryOutcome {
             game: final_game,
             found: discovery.found,
+            viable,
             build_requested,
         })
     }
@@ -470,13 +482,44 @@ impl DiscoveryService {
     }
 }
 
+fn format_infeasible_candidates_summary(
+    game_title: &str,
+    candidates: &[ProjectCandidate],
+) -> String {
+    let mut details = Vec::new();
+    for candidate in candidates {
+        let reason = candidate
+            .feasibility_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Requires tools or an OS not available in this Debian Linux server container.");
+        let link = candidate
+            .releases_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(candidate.repo.url.as_str());
+        details.push(format!(
+            "{} ({}): {} Releases/instructions: {}",
+            candidate.repo.name, candidate.repo.url, reason, link
+        ));
+    }
+    format!(
+        "Found {} matching project(s) for {}, but none can be built in this Debian Linux server container. {}",
+        candidates.len(),
+        game_title,
+        details.join(" | ")
+    )
+}
+
 fn apply_discovery(
     game: &mut Game,
     discovery: &DiscoveryResult,
     follow_up: DiscoveryFollowUp,
     enabled: &TargetOsFlags,
 ) {
-    game.logs.extend(discovery.logs.iter().cloned());
+    JobLog::append_capped(&mut game.logs, discovery.logs.iter().cloned());
     let now = Utc::now().to_rfc3339();
     game.last_search_at = Some(now.clone());
     if !discovery.improvements.is_empty() {
@@ -485,6 +528,41 @@ fn apply_discovery(
 
     let previous_platform_repos = game.platform_repos.clone();
     let previous_legacy_repo = game.repo.clone();
+
+    if discovery.has_only_infeasible_candidates() {
+        game.candidates = discovery.candidates.clone();
+        game.repo = discovery
+            .repo
+            .clone()
+            .or_else(|| discovery.candidates.first().map(|c| c.repo.clone()));
+        // Keep `strategy` unset so a subsequent manual retry re-checks discovery instead of
+        // wasting a full build attempt on a known-infeasible candidate (an admin can still opt in
+        // explicitly via `selected_candidate_url` in `PATCH /api/v1/games/{id}`).
+        game.strategy = None;
+        if !game.has_build {
+            game.platform_repos.clear();
+        }
+        game.update_summary = None;
+        let summary = format_infeasible_candidates_summary(&game.title, &discovery.candidates);
+        JobLog::append_capped(
+            &mut game.logs,
+            [JobLog::now("warn", format!("[Discovery] {}", summary))],
+        );
+        if game.has_build {
+            game.settle_status(enabled);
+            game.error_diagnosis = Some(summary);
+        } else {
+            game.status = GameStatus::Failed;
+            game.progress = 0;
+            game.progress_label = Some("Not buildable in this container".to_string());
+            game.phase_index = 1;
+            game.queue_position = None;
+            game.stalled_since = None;
+            game.build_activity = None;
+            game.error_diagnosis = Some(summary);
+        }
+        return;
+    }
 
     if !discovery.found {
         if !discovery.platform_repos.is_empty() {
@@ -571,6 +649,20 @@ fn apply_discovery(
             .iter()
             .find_map(|p| p.strategy.clone())
     });
+    game.candidates = if !discovery.candidates.is_empty() {
+        discovery.candidates.clone()
+    } else if let Some(repo) = &game.repo {
+        vec![ProjectCandidate {
+            repo: repo.clone(),
+            strategy: game.strategy.clone(),
+            feasible: true,
+            feasibility_reason: None,
+            releases_url: ProjectCandidate::default_releases_url(&repo.url),
+            discarded_reason: None,
+        }]
+    } else {
+        Vec::new()
+    };
     game.update_summary = discovery.update_summary.clone().or_else(|| {
         if updated_notes.is_empty() {
             None
@@ -578,7 +670,7 @@ fn apply_discovery(
             Some(updated_notes.join(" · "))
         }
     });
-
+    game.error_diagnosis = None;
     let will_build = match follow_up {
         DiscoveryFollowUp::None => false,
         DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,

@@ -95,6 +95,7 @@ fn sample_game(id: &str) -> Game {
             command: String::new(),
             packaging: String::new(),
         }),
+        candidates: vec![],
         builds: vec![],
         logs: vec![],
         platform_repos: vec![],
