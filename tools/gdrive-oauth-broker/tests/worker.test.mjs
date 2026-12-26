@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   DRIVE_FILE_SCOPE,
   createBrokerHandler,
+  createRateLimiter,
   sealHandoffToken,
   signBrokerState,
   unsealHandoffToken,
@@ -268,7 +269,40 @@ describe('gdrive-oauth-broker HTTP flow', () => {
     // Must render explicit confirmation page instead of 302 open-redirecting
     assert.equal(cb.status, 200);
     const html = await cb.text();
-    assert.ok(html.includes('https://unlisted.example.com'));
+    const hrefMatch = html.match(/class="btn-link"\s+href="([^"]+)"/);
+    assert.ok(hrefMatch, 'expected explicit confirmation link in callback HTML');
+    const confirmUrl = new URL(hrefMatch[1].replace(/&amp;/g, '&'));
+    assert.equal(confirmUrl.origin, 'https://unlisted.example.com');
+    assert.equal(confirmUrl.pathname, '/settings/storage');
+    assert.ok(new URLSearchParams(confirmUrl.hash.slice(1)).get('gdrive_handoff')?.startsWith('rcb1.'));
     assert.equal(html.includes('1//0g-remote-refresh'), false);
+
+    // Google error callback also refuses auto-postMessage to unlisted remote origins
+    const startPopup = await handler(
+      new Request(
+        'https://broker.example.com/google/start?state=rc-remote456&mode=popup&return_url=https%3A%2F%2Funlisted.example.com%2Fsettings%2Fstorage',
+      ),
+      BASE_ENV,
+    );
+    const popupState = new URL(startPopup.headers.get('location')).searchParams.get('state');
+    const errCb = await handler(
+      new Request(
+        `https://broker.example.com/google/callback?error=access_denied&state=${encodeURIComponent(popupState)}`,
+      ),
+      BASE_ENV,
+    );
+    assert.equal(errCb.status, 200);
+    const errHtml = await errCb.text();
+    assert.equal(errHtml.includes('recompilerr:gdrive-oauth-error'), false);
+  });
+
+  it('strictly bounds in-isolate rate limiter map size when many fresh IPs arrive', () => {
+    const check = createRateLimiter(3);
+    const now = 1_700_000_000_000;
+    for (let i = 0; i < 10; i += 1) {
+      const res = check(`ip-${i}`, 5, now);
+      assert.equal(res.allowed, true);
+      assert.ok(res.bucketCount <= 3);
+    }
   });
 });

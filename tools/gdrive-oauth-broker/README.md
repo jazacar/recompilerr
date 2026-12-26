@@ -7,7 +7,7 @@ A minimal, auditable, strictly **stateless** Cloudflare Worker that enables one-
 - **Zero storage:** no database, no KV store, no Durable Objects.
 - **Zero secret logging:** never logs authorization codes, access tokens, refresh tokens, or handoff tokens.
 - **Non-restricted Drive scope:** requests only `https://www.googleapis.com/auth/drive.file`, avoiding Google's paid CASA Tier 2 audit while keeping full Recompilerr folder management and per-file ROM import via Google Picker.
-- **Encrypted one-time handoff:** raw Google `refresh_token` values never appear in browser URLs, fragments, or `postMessage` payloads. The broker seals tokens into a 5-minute AES-256-GCM `rcb1.*` handoff token that Recompilerr's backend redeems directly over HTTPS while validating and consuming a server-side CSRF `state`.
+- **Encrypted short-lived handoff:** raw Google `refresh_token` values never appear in browser URLs, fragments, or `postMessage` payloads. The broker seals tokens into a 5-minute AES-256-GCM `rcb1.*` handoff token that Recompilerr's backend redeems directly over HTTPS; because the broker itself is strictly stateless, one-time consumption is enforced server-side in Recompilerr by validating and consuming the single-use CSRF `state` in `AppState::cloud_oauth_states`.
 - **Self-hostable & optional:** operators can deploy their own instance or disable the broker completely by setting `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL=""`.
 
 ## Endpoints

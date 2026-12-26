@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'recompilerr-web/**'
+      - 'tools/gdrive-oauth-broker/**'
       - '.github/workflows/ci-web.yml'
   # No "paths" filter: the required check must report on every PR.
   pull_request:
@@ -37,7 +38,7 @@ jobs:
           relevant=true
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
             # HEAD is the PR merge commit; HEAD^1 is the base branch.
-            files="$(git diff --name-only HEAD^1 HEAD -- recompilerr-web .github/workflows/ci-web.yml)"
+            files="$(git diff --name-only HEAD^1 HEAD -- recompilerr-web tools/gdrive-oauth-broker .github/workflows/ci-web.yml)"
             [[ -n "${files}" ]] || relevant=false
           fi
           echo "relevant=${relevant}" >> "$GITHUB_OUTPUT"
@@ -70,6 +71,9 @@ jobs:
 
       - name: Unit & UI Tests
         run: npm test
+
+      - name: Google Drive OAuth Broker Tests
+        run: node --test ../tools/gdrive-oauth-broker/tests/worker.test.mjs
 
       - name: Production Build
         run: npm run build

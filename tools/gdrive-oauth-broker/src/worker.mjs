@@ -339,14 +339,14 @@ function renderMessagePage({
   return htmlResponse(html, 200, script ? nonce : null);
 }
 
-export function createRateLimiter() {
+export function createRateLimiter(maxBuckets = MAX_RATE_BUCKETS) {
   const buckets = new Map();
   return function checkRateLimit(clientKey, limitPerMinute, nowMs = Date.now()) {
     const windowMs = 60_000;
     const cutoff = nowMs - windowMs;
     let timestamps = buckets.get(clientKey);
     if (!timestamps) {
-      if (buckets.size >= MAX_RATE_BUCKETS) {
+      if (buckets.size >= maxBuckets) {
         for (const [key, list] of buckets.entries()) {
           const fresh = list.filter((ts) => ts > cutoff);
           if (fresh.length === 0) {
@@ -354,7 +354,12 @@ export function createRateLimiter() {
           } else {
             buckets.set(key, fresh);
           }
-          if (buckets.size < MAX_RATE_BUCKETS) break;
+          if (buckets.size < maxBuckets) break;
+        }
+        while (buckets.size >= maxBuckets) {
+          const oldestKey = buckets.keys().next().value;
+          if (oldestKey === undefined) break;
+          buckets.delete(oldestKey);
         }
       }
       timestamps = [];
@@ -364,11 +369,11 @@ export function createRateLimiter() {
     if (timestamps.length >= limitPerMinute) {
       buckets.set(clientKey, timestamps);
       const retryAfterSecs = Math.max(1, Math.ceil((timestamps[0] + windowMs - nowMs) / 1000));
-      return { allowed: false, retryAfterSecs };
+      return { allowed: false, retryAfterSecs, bucketCount: buckets.size };
     }
     timestamps.push(nowMs);
     buckets.set(clientKey, timestamps);
-    return { allowed: true, retryAfterSecs: 0 };
+    return { allowed: true, retryAfterSecs: 0, bucketCount: buckets.size };
   };
 }
 
@@ -517,20 +522,24 @@ export function createBrokerHandler({ fetchImpl = fetch, nowMsFn = () => Date.no
       const googleError = url.searchParams.get('error');
       if (googleError) {
         const targetOrigin = statePayload.ru ? new URL(statePayload.ru).origin : null;
+        const canAutoDeliverError =
+          statePayload.m === 'popup' &&
+          targetOrigin &&
+          isAutoDeliveryOrigin(targetOrigin, cfg.allowedReturnOrigins);
         return renderMessagePage({
           title: 'Google authorization cancelled',
           description: `Google declined the request (${googleError}). You can close this window and retry from Recompilerr.`,
-          popupPayload:
-            statePayload.m === 'popup' && targetOrigin
-              ? {
-                  targetOrigin,
-                  message: {
-                    type: 'recompilerr:gdrive-oauth-error',
-                    error: googleError,
-                    state: statePayload.cs,
-                  },
-                }
-              : null,
+          autoDeliverPopup: Boolean(canAutoDeliverError),
+          popupPayload: canAutoDeliverError
+            ? {
+                targetOrigin,
+                message: {
+                  type: 'recompilerr:gdrive-oauth-error',
+                  error: googleError,
+                  state: statePayload.cs,
+                },
+              }
+            : null,
         });
       }
 
