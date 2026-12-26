@@ -751,7 +751,8 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                 .await;
             match res {
                 Ok(mut saved) => {
-                    let _ = state.scheduler.reconcile_cpu_cores().await;
+                    state.scheduler.broadcast_status_with(&saved).await;
+                    state.scheduler.notify_settings_changed();
                     settings_handler::enrich_api_access_settings(state, &mut saved).await;
                     tool_ok(serde_json::to_value(saved).unwrap_or_default())
                 }

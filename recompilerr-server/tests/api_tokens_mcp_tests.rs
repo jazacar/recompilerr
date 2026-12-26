@@ -13,6 +13,7 @@ use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::api_token::ApiToken;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::sse_event::SseEvent;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::util::crypto::hash_api_token;
@@ -672,4 +673,128 @@ async fn test_mcp_delete_game_cleans_artifacts_and_strict_validation() {
     assert!(!rom_path.exists());
     assert!(!cover_path.exists());
     assert!(!builds_dir.exists());
+}
+
+#[tokio::test]
+async fn test_mcp_update_settings_broadcasts_server_status() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    let state = AppState::from_config(cfg).await.unwrap();
+    let mut sse_rx = state.sse_tx.subscribe();
+    let app = build_router(state.clone());
+
+    let admin_password = format!("Pw-{}!", uuid::Uuid::new_v4());
+    let (st, setup) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        Some(json!({ "username": "sseadmin", "password": admin_password })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let admin_jwt = format!("Bearer {}", setup["token"].as_str().unwrap());
+
+    // Drain any events emitted before our MCP update calls.
+    while sse_rx.try_recv().is_ok() {}
+
+    let before = state.scheduler.server_status().await.unwrap();
+    let target_cpus = if before.cpu_total > 1 {
+        if before.cpu_assigned == before.cpu_total {
+            before.cpu_total - 1
+        } else {
+            before.cpu_total
+        }
+    } else {
+        1
+    };
+
+    // Updating cpu_assigned to a valid value on the same core count must emit ServerStatus over SSE.
+    let (st, resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(("authorization", &admin_jwt)),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": { "cpu_assigned": target_cpus }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], false);
+    assert_eq!(resp["result"]["structuredContent"]["cpu_assigned"], target_cpus);
+
+    match sse_rx
+        .try_recv()
+        .expect("MCP update_settings must broadcast ServerStatus when cpu_assigned changes")
+    {
+        SseEvent::ServerStatus(status) => {
+            assert_eq!(status.cpu_assigned, target_cpus);
+            assert_eq!(status.cpu_total, before.cpu_total);
+        }
+        other => panic!("expected ServerStatus SSE event, got {:?}", other),
+    }
+
+    // Updating another operational setting (concurrency) must also broadcast ServerStatus.
+    let next_concurrency = if before.concurrency == 2 { 3 } else { 2 };
+    let (st, resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(("authorization", &admin_jwt)),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": { "concurrency": next_concurrency }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], false);
+    assert_eq!(resp["result"]["structuredContent"]["concurrency"], next_concurrency);
+
+    match sse_rx
+        .try_recv()
+        .expect("MCP update_settings must broadcast ServerStatus when concurrency changes")
+    {
+        SseEvent::ServerStatus(status) => {
+            assert_eq!(status.concurrency, next_concurrency);
+            assert_eq!(status.cpu_assigned, target_cpus);
+        }
+        other => panic!("expected ServerStatus SSE event, got {:?}", other),
+    }
+
+    // Rejected updates must NOT broadcast a ServerStatus event.
+    let (st, bad_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(("authorization", &admin_jwt)),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": { "concurrency": 99 }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bad_resp["result"]["isError"], true);
+    assert!(
+        sse_rx.try_recv().is_err(),
+        "invalid MCP update_settings must not emit ServerStatus SSE events"
+    );
 }
