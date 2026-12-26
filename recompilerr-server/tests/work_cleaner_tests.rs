@@ -712,7 +712,7 @@ async fn test_resumed_job_finds_a_clean_folder_with_its_cache() {
     let mut game = sample_game();
     game.status = GameStatus::Recompiling;
     before.game_repo.upsert(&game).await.unwrap();
-    before.game_repo.save_job(GAME, false, None).await.unwrap();
+    before.game_repo.save_job(GAME, false, None, None).await.unwrap();
     before.game_repo.mark_job_started(GAME).await.unwrap();
     drop(before);
     let folder = tmp.path().join("work").join(GAME);

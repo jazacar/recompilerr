@@ -110,6 +110,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::ChunkOffsetInvalid
         | ErrorCode::OpencodeModelInvalid
         | ErrorCode::AiConsumerOauthTokenProhibited
+        | ErrorCode::UserAiNotConfigured
         | ErrorCode::CheckFrequencyInvalid
         | ErrorCode::RetentionInvalid
         | ErrorCode::TargetOsRequired
@@ -132,7 +133,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::InvalidCredentials
         | ErrorCode::CurrentPasswordIncorrect => StatusCode::UNAUTHORIZED,
 
-        ErrorCode::AdminRequired => StatusCode::FORBIDDEN,
+        ErrorCode::AdminRequired | ErrorCode::AiPerUserDisabled => StatusCode::FORBIDDEN,
 
         ErrorCode::NotFound
         | ErrorCode::UserNotFound

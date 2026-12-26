@@ -1,4 +1,5 @@
 import type { AiConfig } from './AiConfig';
+import type { AiConfigMode } from './AiConfigMode';
 import type { CloudConfig } from './CloudConfig';
 import type { QuietRule } from './QuietRule';
 import type { TargetOsConfig } from './TargetOsConfig';
@@ -19,6 +20,7 @@ export interface AppSettings {
   quiet_rules: QuietRule[];
   target_os: TargetOsConfig;
   ai?: AiConfig;
+  ai_config_mode?: AiConfigMode;
   cloud?: CloudConfig;
   api_auth_required?: boolean;
   api_unauthenticated_admin_user_id?: string | null;

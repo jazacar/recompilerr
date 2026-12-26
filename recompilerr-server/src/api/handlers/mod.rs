@@ -8,4 +8,5 @@ pub mod events_handler;
 pub mod games_handler;
 pub mod settings_handler;
 pub mod upload_handler;
+pub mod user_ai_handler;
 pub mod users_handler;

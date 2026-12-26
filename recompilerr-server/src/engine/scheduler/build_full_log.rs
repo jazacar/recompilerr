@@ -9,11 +9,18 @@ use crate::engine::scheduler::running_job::RunningJob;
 use crate::util::secret_redactor::SecretRedactor;
 
 impl RecompScheduler {
-    pub(super) fn start_full_log(&self, job: &RunningJob, settings: &AppSettings) -> Arc<BuildLog> {
+    pub(super) fn start_full_log(
+        &self,
+        job: &RunningJob,
+        settings: &AppSettings,
+        resolved_ai_key: Option<&str>,
+    ) -> Arc<BuildLog> {
         let cloud = &settings.cloud;
         let mut redactor = SecretRedactor::new([
             Some(self.config.jwt_secret.as_str()),
             settings.opencode_token_raw.as_deref(),
+            settings.ai.api_key_raw.as_deref(),
+            resolved_ai_key,
             settings.github_token_raw.as_deref(),
             cloud.client_secret_raw.as_deref(),
             cloud.refresh_token_raw.as_deref(),

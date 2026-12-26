@@ -29,6 +29,7 @@ impl UserRepositoryImpl {
             password_hash: row.get("password_hash"),
             last_login_at: row.get("last_login_at"),
             created_at: row.get("created_at"),
+            ai_configured: false,
         }
     }
 }

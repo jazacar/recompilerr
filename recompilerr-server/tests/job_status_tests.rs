@@ -564,7 +564,7 @@ async fn restart_recovers_games_in_every_working_status() {
         ("queued", GameStatus::Queued),
     ] {
         lab.add(working_game(id, status, None)).await;
-        lab.games.save_job(id, false, None).await.unwrap();
+        lab.games.save_job(id, false, None, None).await.unwrap();
     }
     // Without one, only builds do: they come from a version without stored jobs
     lab.add(working_game("old-queued-unknown", GameStatus::Queued, None))
@@ -587,7 +587,7 @@ async fn restart_recovers_games_in_every_working_status() {
     lab.add(found).await;
     // A job that ended just before the server stopped
     lab.add(built_game("done", LATEST)).await;
-    lab.games.save_job("done", false, None).await.unwrap();
+    lab.games.save_job("done", false, None, None).await.unwrap();
 
     lab.state.scheduler.recover_interrupted_jobs().await.unwrap();
 
@@ -723,11 +723,11 @@ async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
             game.status = GameStatus::Recompiling;
         }
         before.game_repo.upsert(&game).await.unwrap();
-        before.game_repo.save_job(id, false, None).await.unwrap();
+        before.game_repo.save_job(id, false, None, None).await.unwrap();
     }
     let forced = working_game("forced", GameStatus::Queued, None);
     before.game_repo.upsert(&forced).await.unwrap();
-    before.game_repo.save_job("forced", true, None).await.unwrap();
+    before.game_repo.save_job("forced", true, None, None).await.unwrap();
     before.game_repo.mark_job_started("b").await.unwrap();
     for _ in 0..MAX_JOB_INTERRUPTIONS {
         before.game_repo.mark_job_started("crasher").await.unwrap();
@@ -740,7 +740,7 @@ async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
         before.game_repo.upsert(&game).await.unwrap();
     }
     // Asking again keeps the place in the queue
-    before.game_repo.save_job("a", false, None).await.unwrap();
+    before.game_repo.save_job("a", false, None, None).await.unwrap();
     before.game_repo.delete("deleted").await.unwrap();
     drop(before);
 

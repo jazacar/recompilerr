@@ -47,7 +47,8 @@ recompilerr-server/
 │   ├── 005_build_activity.sql        # Start and last output of a running build
 │   ├── 006_last_search.sql           # Date of the last project search of each game
 │   ├── 007_platform_repos_and_attribution.sql # Per-platform repo assignments and upstream metadata cache
-│   └── 008_api_tokens.sql            # Admin-bound API tokens (SHA-256 hash, expiration, revocation)
+│   ├── 008_api_tokens.sql            # Admin-bound API tokens (SHA-256 hash, expiration, revocation)
+│   └── 009_user_ai_settings.sql      # Per-user AI credentials and job requester tracking
 ├── src/
 │   ├── main.rs                       # Entrypoint: server, or the commands build-worker, build-job and egress-proxy
 │   ├── lib.rs                        # Re-exports for integration and unit tests
@@ -142,7 +143,7 @@ recompilerr-server/
 ### 4.1 API, Security and RBAC (`src/api/`)
 - Every endpoint lives under `/api/v1/*` and must be registered in `ApiDoc` (`src/api/router.rs`) to keep `/api/v1/openapi.json` up to date.
 - **Strict RBAC:**
-  - `AdminUser`: user management, global settings, OpenCode/models/quotas, ROM uploads, console keys, game editing/deletion, search and recompilation.
+  - `AdminUser`: user management, global settings, OpenCode/models/quotas, ROM uploads, console keys, game editing/deletion, build cancellation (`POST /api/v1/games/:id/cancel`), and full build logs (`/api/v1/games/:id/build-logs*`). Game search and recompilation remain `AdminUser` in `global` mode, and are also allowed for `AuthUser` in `per_user` mode using strictly their own configured key (responses stay redacted for `USER`; cancel and full logs intentionally remain `ADMIN`-only because logs contain technical output/server paths and cancel stops the whole game slot including merged or scheduled jobs).
   - `AuthUser`: catalog reads, server status, portable build downloads and SSE.
   - **Mandatory redaction for `USER`:** never expose `strategy`, technical `logs`, tokens, server folders or the cloud account to regular users (use `Game::redact_for_user()` and `ServerStatus::redact_for_user()`).
 - **Errors (`data/model/error_code.rs`):** clients translate errors by their `code`, so each case that a user can tell apart has its own `ErrorCode`. The category is the HTTP status, and `status_of` in `error.rs` gives each code a single one. Never rename or reuse a code. Keep `error` in English, for clients that do not know the code. Values of the message go in `params` with `with(...)`, and their names in the documentation of `ErrorCode`, which the OpenAPI schema shows: never a secret, a token, a path of the server or an internal error. Code outside `src/api/` returns a `CodedError` when its error has a specific code. An `internal_error` is written to the log, because clients can hide its text.

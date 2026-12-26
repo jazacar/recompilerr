@@ -138,6 +138,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             password_hash: hash_password(demo_password)?,
             last_login_at,
             created_at: (now - Duration::days(30)).to_rfc3339(),
+            ai_configured: false,
         };
         state
             .user_repo
@@ -156,6 +157,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
         opencode_token_masked: None,
         opencode_token_set: true,
         ai: Default::default(),
+        ai_config_mode: Default::default(),
         github_token_masked: None,
         github_token_set: true,
         cpu_assigned: 4.min(cpu_total).max(1),

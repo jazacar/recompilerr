@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::ai_config::AiConfig;
+use super::ai_config_mode::AiConfigMode;
 use super::ai_provider_id::AiProviderId;
 use super::blackout_window::BlackoutWindow;
 use super::cloud_config::CloudConfig;
@@ -32,6 +33,10 @@ pub struct AppSettings {
     pub target_os: TargetOsFlags,
     #[serde(default)]
     pub ai: AiConfig,
+    /// Policy controlling whether every user shares the admin's global AI config (`global`)
+    /// or each user manages their own personal AI config (`per_user`).
+    #[serde(default)]
+    pub ai_config_mode: AiConfigMode,
     #[serde(default)]
     pub cloud: CloudConfig,
     /// When true (default), every REST and MCP request requires a valid JWT or API token.
@@ -76,6 +81,7 @@ impl Default for AppSettings {
             quiet_rules: Vec::new(),
             target_os: TargetOsFlags::default(),
             ai: AiConfig::default(),
+            ai_config_mode: AiConfigMode::Global,
             cloud: CloudConfig::default(),
             api_auth_required: true,
             api_unauthenticated_admin_user_id: None,

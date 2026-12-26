@@ -7,6 +7,7 @@ import type { CreateApiTokenRequest } from '../../../data/model/CreateApiTokenRe
 import type { CreateUserRequest } from '../../../data/model/CreateUserRequest';
 import type { StorageBackendMode } from '../../../data/model/StorageBackendMode';
 import type { UpdateSettingsRequest } from '../../../data/model/UpdateSettingsRequest';
+import type { UpdateUserAiRequest } from '../../../data/model/UpdateUserAiRequest';
 import type { User } from '../../../data/model/User';
 import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
@@ -48,6 +49,17 @@ export function useSettingsViewModel(isAdmin: boolean) {
     aiProviders: [],
     aiTestLoading: false,
     aiTestResult: null,
+    userAiSettings: null,
+    userAiLoading: true,
+    userAiModels: [],
+    userAiModelsSource: null,
+    userAiModelsLoading: false,
+    userAiModelsFailed: false,
+    userAiUsage: null,
+    userAiUsageLoading: false,
+    userAiUsageFailed: false,
+    userAiTestLoading: false,
+    userAiTestResult: null,
     opencodeModels: [],
     opencodeModelsSource: null,
     opencodeModelsLoading: isAdmin,
@@ -189,10 +201,97 @@ export function useSettingsViewModel(isAdmin: boolean) {
     [errorMessage, settingsRepository, showToast, startRequest],
   );
 
+  const userAiProviderRef = useRef<AiProviderId>('opencode');
+  const userAiTransportRef = useRef<AiTransportMode>('cli');
+  userAiProviderRef.current = state.userAiSettings?.ai?.provider ?? 'opencode';
+  userAiTransportRef.current = state.userAiSettings?.ai?.transport ?? 'cli';
+
+  const loadMyAiModels = useCallback(
+    async (
+      notifyError: boolean,
+      providerOverride?: AiProviderId,
+      transportOverride?: AiTransportMode,
+    ) => {
+      const provider = providerOverride ?? userAiProviderRef.current;
+      const transport = transportOverride ?? userAiTransportRef.current;
+      const isCurrent = startRequest('user-ai-models');
+      setState((prev) => ({ ...prev, userAiModelsLoading: true, userAiModelsFailed: false }));
+      try {
+        const res = await settingsRepository.listMyAiModels(provider, transport);
+        if (!isCurrent()) return;
+        setState((prev) => ({
+          ...prev,
+          userAiModels: res.models,
+          userAiModelsSource: res.source,
+          userAiModelsLoading: false,
+        }));
+      } catch (err) {
+        if (!isCurrent()) return;
+        AppLogger.error(TAG, 'loadMyAiModels - failed', err);
+        setState((prev) => ({ ...prev, userAiModelsLoading: false, userAiModelsFailed: true }));
+        if (notifyError) showToast(errorMessage(err), 'error');
+      }
+    },
+    [errorMessage, settingsRepository, showToast, startRequest],
+  );
+
+  const loadMyAiUsage = useCallback(
+    async (
+      notifyError: boolean,
+      providerOverride?: AiProviderId,
+      transportOverride?: AiTransportMode,
+    ) => {
+      const provider = providerOverride ?? userAiProviderRef.current;
+      const transport = transportOverride ?? userAiTransportRef.current;
+      const isCurrent = startRequest('user-ai-usage');
+      setState((prev) => ({ ...prev, userAiUsageLoading: true, userAiUsageFailed: false }));
+      try {
+        const res = await settingsRepository.getMyAiUsage(provider, transport);
+        if (!isCurrent()) return;
+        setState((prev) => ({ ...prev, userAiUsage: res, userAiUsageLoading: false }));
+      } catch (err) {
+        if (!isCurrent()) return;
+        AppLogger.error(TAG, 'loadMyAiUsage - failed', err);
+        setState((prev) => ({ ...prev, userAiUsageLoading: false, userAiUsageFailed: true }));
+        if (notifyError) showToast(errorMessage(err), 'error');
+      }
+    },
+    [errorMessage, settingsRepository, showToast, startRequest],
+  );
+
+  const loadUserAiData = useCallback(async () => {
+    const isCurrent = startRequest('user-ai');
+    setState((prev) => ({ ...prev, userAiLoading: true }));
+    try {
+      const [userAiSettings, providers] = await Promise.all([
+        settingsRepository.getMyAiSettings(),
+        isAdmin ? Promise.resolve(null) : settingsRepository.listMyAiProviders().catch(() => []),
+      ]);
+      if (!isCurrent()) return;
+      setState((prev) => ({
+        ...prev,
+        userAiLoading: false,
+        userAiSettings,
+        aiProviders: providers !== null ? providers : prev.aiProviders,
+      }));
+      if (userAiSettings.mode === 'per_user') {
+        const p = userAiSettings.ai?.provider ?? 'opencode';
+        const tr = userAiSettings.ai?.transport ?? 'cli';
+        void loadMyAiModels(false, p, tr);
+        void loadMyAiUsage(false, p, tr);
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      AppLogger.warn(TAG, `loadUserAiData - failed: ${String(err)}`);
+      setState((prev) => ({ ...prev, userAiLoading: false }));
+    }
+  }, [isAdmin, loadMyAiModels, loadMyAiUsage, settingsRepository, startRequest]);
+
   // Through a ref: a change of language gives new functions, but it is no reason to load again
   const loadAllRef = useRef<() => void>(() => undefined);
   loadAllRef.current = () => {
     void loadAdminData();
+    void loadUserAiData();
     if (!isAdmin) return;
     void loadOpenCodeModels(false);
     void loadOpenCodeUsage(false);
@@ -287,6 +386,9 @@ export function useSettingsViewModel(isAdmin: boolean) {
           void loadOpenCodeModels(false, nextProvider, nextTransport);
           void loadOpenCodeUsage(false, nextProvider, nextTransport);
         }
+        if (patch.ai_config_mode !== undefined) {
+          void loadUserAiData();
+        }
         if (toastKey) {
           showToast(t(toastKey), 'success');
         }
@@ -301,6 +403,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
       errorMessage,
       loadOpenCodeModels,
       loadOpenCodeUsage,
+      loadUserAiData,
       reloadStatus,
       settingsRepository,
       showToast,
@@ -655,6 +758,88 @@ export function useSettingsViewModel(isAdmin: boolean) {
     [apiTokenRepository, errorMessage, showToast, t],
   );
 
+  const updateMyAiSettings = useCallback(
+    async (req: UpdateUserAiRequest, toastKey: string): Promise<boolean> => {
+      try {
+        const res = await settingsRepository.updateMyAiSettings(req);
+        setState((prev) => ({ ...prev, userAiSettings: res, userAiTestResult: null }));
+        if (res.mode === 'per_user') {
+          const p = res.ai?.provider ?? 'opencode';
+          const tr = res.ai?.transport ?? 'cli';
+          if (req.provider !== undefined || req.transport !== undefined || req.api_key !== undefined) {
+            void loadMyAiModels(false, p, tr);
+            void loadMyAiUsage(false, p, tr);
+          }
+        }
+        showToast(t(toastKey), 'success');
+        return true;
+      } catch (err) {
+        AppLogger.error(TAG, 'updateMyAiSettings - failed', err);
+        showToast(errorMessage(err), 'error');
+        return false;
+      }
+    },
+    [errorMessage, loadMyAiModels, loadMyAiUsage, settingsRepository, showToast, t],
+  );
+
+  const clearMyAiSettings = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await settingsRepository.clearMyAiSettings();
+      setState((prev) => ({
+        ...prev,
+        userAiSettings: res,
+        userAiTestResult: null,
+        userAiUsage: null,
+      }));
+      showToast(t('main_settings_ai_user_toast_cleared'), 'warning');
+      return true;
+    } catch (err) {
+      AppLogger.error(TAG, 'clearMyAiSettings - failed', err);
+      showToast(errorMessage(err), 'error');
+      return false;
+    }
+  }, [errorMessage, settingsRepository, showToast, t]);
+
+  const testMyAiConnection = useCallback(
+    async (token?: string, model?: string) => {
+      const provider = userAiProviderRef.current;
+      const transport = userAiTransportRef.current;
+      setState((prev) => ({ ...prev, userAiTestLoading: true }));
+      try {
+        const result = await settingsRepository.testMyAiConnection({
+          provider,
+          transport,
+          api_key: token,
+          model,
+          persist: true,
+        });
+        setState((prev) => ({ ...prev, userAiTestLoading: false, userAiTestResult: result }));
+        void loadUserAiData();
+        showToast(
+          result.ok ? t('main_settings_ai_test_ok', { ms: result.latency_ms }) : result.message,
+          result.ok ? 'success' : 'error',
+        );
+      } catch (err) {
+        AppLogger.error(TAG, 'testMyAiConnection - failed', err);
+        const msg = errorMessage(err, 'main_settings_ai_test_fail');
+        setState((prev) => ({
+          ...prev,
+          userAiTestLoading: false,
+          userAiTestResult: {
+            ok: false,
+            latency_ms: 0,
+            message: msg,
+            cli_detected: false,
+            provider,
+            transport,
+          },
+        }));
+        showToast(msg, 'error');
+      }
+    },
+    [errorMessage, loadUserAiData, settingsRepository, showToast, t],
+  );
+
   const settings = useMemo(
     () => state.settings && { ...state.settings, ...state.draft },
     [state.settings, state.draft],
@@ -687,6 +872,18 @@ export function useSettingsViewModel(isAdmin: boolean) {
     refreshOpenCodeUsage: () => run('opencode-usage', 'refresh', () => loadOpenCodeUsage(true)),
     testOpenCode: (token?: string, model?: string) =>
       run('opencode-test', 'test', () => testOpenCode(token, model)),
+    saveMyAiSettings: async (
+      target: SettingsTarget,
+      patch: UpdateUserAiRequest,
+      toastKey: string,
+    ): Promise<boolean> =>
+      (await run(target, 'save', () => updateMyAiSettings(patch, toastKey))) ?? false,
+    clearMyAiSettings: async (): Promise<boolean> =>
+      (await run('user-ai-clear', 'clear', clearMyAiSettings)) ?? false,
+    refreshMyAiModels: () => run('user-ai-models', 'refresh', () => loadMyAiModels(true)),
+    refreshMyAiUsage: () => run('user-ai-usage', 'refresh', () => loadMyAiUsage(true)),
+    testMyAiConnection: (token?: string, model?: string) =>
+      run('user-ai-test', 'test', () => testMyAiConnection(token, model)),
     startCloudOAuth: async (params: Parameters<typeof startCloudOAuth>[0]) =>
       (await run('cloud-oauth-start', 'start', () => startCloudOAuth(params))) ?? null,
     exchangeCloudOAuth: async (code: string, redirectUri: string) =>

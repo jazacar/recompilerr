@@ -28,7 +28,7 @@ const STANDARD_USER: User = {
 };
 
 describe('SettingsScreen (RBAC, Performance & Users)', () => {
-  it('shows only Account tab for standard USER even when navigating to /settings/users', async () => {
+  it('shows only Account and AI tabs for standard USER even when navigating to /settings/users', async () => {
     const container = {
       authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),
       gameRepository: new FakeGameRepository(),
@@ -45,7 +45,10 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}account`),
     ).toBeInTheDocument();
     expect(
-      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}api`),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}storage`),

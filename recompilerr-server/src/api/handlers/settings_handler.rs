@@ -5,6 +5,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::ai_models_response::AiModelsResponse;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_provider_info::AiProviderInfo;
@@ -34,6 +35,7 @@ pub struct UpdateSettingsRequest {
     pub ai_transport: Option<AiTransportMode>,
     pub ai_model: Option<String>,
     pub ai_api_key: Option<String>,
+    pub ai_config_mode: Option<AiConfigMode>,
     pub github_token: Option<String>,
     pub cpu_assigned: Option<u32>,
     pub concurrency: Option<u32>,
@@ -160,6 +162,7 @@ pub async fn update_settings(
     let force_auth = state.config.force_auth;
     let admin_id = admin.id.clone();
     let admin_username = admin.username.clone();
+    let mode_changed = req.ai_config_mode.is_some();
     let mut saved = state
         .storage_switch
         .update_settings(|settings| {
@@ -174,6 +177,9 @@ pub async fn update_settings(
         })
         .await?;
     enrich_api_access_settings(&state, &mut saved).await;
+    if mode_changed {
+        state.scheduler.broadcast_status_with(&saved).await;
+    }
     Ok(Json(saved))
 }
 
@@ -297,6 +303,10 @@ fn apply_update(
         if settings.ai.provider == AiProviderId::Opencode {
             settings.opencode_model = trimmed;
         }
+    }
+
+    if let Some(mode) = req.ai_config_mode {
+        settings.ai_config_mode = mode;
     }
 
     if let Some(tok) = req.github_token {

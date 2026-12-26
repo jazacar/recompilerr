@@ -156,6 +156,7 @@ pub async fn setup(
         password_hash,
         last_login_at: Some(now.clone()),
         created_at: now,
+        ai_configured: false,
     };
 
     let created = state.user_repo.create(&user).await?;

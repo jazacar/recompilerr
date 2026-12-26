@@ -1,3 +1,4 @@
+import type { AiConfigMode } from './AiConfigMode';
 import type { AiProviderId } from './AiProviderId';
 import type { AiTransportMode } from './AiTransportMode';
 import type { CloudProviderId } from './CloudProviderId';
@@ -12,6 +13,7 @@ export interface UpdateSettingsRequest {
   ai_transport?: AiTransportMode;
   ai_model?: string;
   ai_api_key?: string;
+  ai_config_mode?: AiConfigMode;
   github_token?: string;
   cpu_assigned?: number;
   concurrency?: number;

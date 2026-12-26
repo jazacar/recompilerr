@@ -543,6 +543,7 @@ async fn test_divergent_partial_discovery_build_provenance_and_refresh_endpoint(
         active: true,
         last_login_at: None,
         created_at: now.clone(),
+        ai_configured: false,
     };
     let regular = User {
         id: "u-user".to_string(),
@@ -554,6 +555,7 @@ async fn test_divergent_partial_discovery_build_provenance_and_refresh_endpoint(
         active: true,
         last_login_at: None,
         created_at: now,
+        ai_configured: false,
     };
     user_repo.create(&admin).await.unwrap();
     user_repo.create(&regular).await.unwrap();

@@ -15,6 +15,7 @@ import { GameDownloadBox } from './GameDownloadBox';
 export function GameDetailHero({
   game,
   isAdmin,
+  canTriggerJobs,
   canExportCloud,
   isExportingCloud,
   buildAction,
@@ -34,6 +35,7 @@ export function GameDetailHero({
 }: {
   game: Game;
   isAdmin: boolean;
+  canTriggerJobs?: boolean;
   canExportCloud: boolean;
   isExportingCloud: boolean;
   buildAction?: GameBuildAction;
@@ -54,6 +56,7 @@ export function GameDetailHero({
   const { t } = useI18n();
   const coverSrc = FormatHelper.resolveApiUrl(game.cover_url);
   const consoleVisual = ConsoleVisualMap[game.console_id] ?? ConsoleVisualMap.switch;
+  const allowJobActions = isAdmin || Boolean(canTriggerJobs);
 
   return (
     <section className="detail-hero">
@@ -77,7 +80,7 @@ export function GameDetailHero({
             <span>{t('main_game_detail_back')}</span>
           </AppButton>
 
-          {isAdmin ? (
+          {allowJobActions ? (
             <div
               className="od-cluster"
               data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_ADMIN_ACTIONS}
@@ -106,26 +109,30 @@ export function GameDetailHero({
               >
                 <span>{t('main_game_detail_check_updates')}</span>
               </AppButton>
-              <AppButton
-                variant="secondary"
-                size="sm"
-                icon="edit"
-                iconSize="14px"
-                data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_EDIT}
-                onClick={onEdit}
-              >
-                <span>{t('main_game_detail_edit')}</span>
-              </AppButton>
-              <AppButton
-                variant="danger"
-                size="sm"
-                icon="trash"
-                iconSize="14px"
-                data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_DELETE}
-                onClick={onDelete}
-              >
-                <span>{t('common_delete')}</span>
-              </AppButton>
+              {isAdmin ? (
+                <>
+                  <AppButton
+                    variant="secondary"
+                    size="sm"
+                    icon="edit"
+                    iconSize="14px"
+                    data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_EDIT}
+                    onClick={onEdit}
+                  >
+                    <span>{t('main_game_detail_edit')}</span>
+                  </AppButton>
+                  <AppButton
+                    variant="danger"
+                    size="sm"
+                    icon="trash"
+                    iconSize="14px"
+                    data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_DELETE}
+                    onClick={onDelete}
+                  >
+                    <span>{t('common_delete')}</span>
+                  </AppButton>
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>

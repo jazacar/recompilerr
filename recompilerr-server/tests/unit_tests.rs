@@ -208,6 +208,7 @@ fn test_crypto_password_jwt_masking_and_secret_persistence() {
         password_hash: hash,
         last_login_at: None,
         created_at: Utc::now().to_rfc3339(),
+        ai_configured: false,
     };
 
     let token = sign_jwt(&user, "super-secret-key", false).unwrap();
@@ -955,6 +956,7 @@ fn test_jwt_empty_secret_returns_an_error() {
         password_hash: String::new(),
         last_login_at: None,
         created_at: Utc::now().to_rfc3339(),
+        ai_configured: false,
     };
     assert!(sign_jwt(&user, "", false)
         .unwrap_err()

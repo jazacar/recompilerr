@@ -11,11 +11,12 @@ use crate::api::error_responses::ErrorResponses;
 use crate::api::handlers::{
     api_tokens_handler, auth_handler, build_logs_handler, cloud_handler, consoles_handler,
     downloads_handler, events_handler, games_handler, settings_handler, upload_handler,
-    users_handler,
+    user_ai_handler, users_handler,
 };
 use crate::api::mcp::mcp_handler;
 use crate::config::APP_VERSION;
 use crate::data::model::ai_config::AiConfig;
+use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::ai_models_response::AiModelsResponse;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_provider_info::AiProviderInfo;
@@ -60,6 +61,7 @@ use crate::data::model::upstream_funding_link::UpstreamFundingLink;
 use crate::data::model::upstream_project_metadata::UpstreamProjectMetadata;
 use crate::data::model::upstream_social_link::UpstreamSocialLink;
 use crate::data::model::user::User;
+use crate::data::model::user_ai_settings_response::UserAiSettingsResponse;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_provider::AiConnectionTest;
@@ -117,6 +119,13 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         settings_handler::list_ai_models,
         settings_handler::get_ai_usage,
         settings_handler::test_ai_connection,
+        user_ai_handler::get_my_ai_settings,
+        user_ai_handler::update_my_ai_settings,
+        user_ai_handler::clear_my_ai_settings,
+        user_ai_handler::list_my_ai_providers,
+        user_ai_handler::list_my_ai_models,
+        user_ai_handler::get_my_ai_usage,
+        user_ai_handler::test_my_ai_connection,
         cloud_handler::list_cloud_providers,
         cloud_handler::start_cloud_oauth,
         cloud_handler::exchange_cloud_oauth,
@@ -154,8 +163,10 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         BlackoutWindow,
         AiProviderId,
         AiTransportMode,
+        AiConfigMode,
         AiProviderInfo,
         AiConfig,
+        UserAiSettingsResponse,
         AiModelsResponse,
         AiUsageResponse,
         AppSettings,
@@ -196,6 +207,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         settings_handler::UpdateSettingsRequest,
         settings_handler::TestOpenCodeRequest,
         settings_handler::TestAiRequest,
+        user_ai_handler::UpdateUserAiRequest,
         cloud_handler::CloudStatusResponse,
         cloud_handler::CloudOAuthStartRequest,
         cloud_handler::CloudOAuthStartResponse,
@@ -215,6 +227,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         (name = "Uploads", description = "Resumable multi-GB chunked uploads"),
         (name = "Downloads", description = "Portable build archive streaming"),
         (name = "Settings", description = "OpenCode AI, performance, quiet hours, and targets"),
+        (name = "User AI", description = "Per-user personal AI agent configuration, models, usage, and connectivity testing"),
         (name = "Cloud", description = "Modular cloud storage (Google Drive, future Dropbox/OneDrive) with AES-256 ZIP"),
         (name = "Events", description = "Real-time Server-Sent Events stream")
     ),
@@ -386,6 +399,29 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/settings/ai/test",
             post(settings_handler::test_ai_connection),
+        )
+        // Per-user personal AI settings (AuthUser)
+        .route(
+            "/api/v1/me/ai",
+            get(user_ai_handler::get_my_ai_settings)
+                .put(user_ai_handler::update_my_ai_settings)
+                .delete(user_ai_handler::clear_my_ai_settings),
+        )
+        .route(
+            "/api/v1/me/ai/providers",
+            get(user_ai_handler::list_my_ai_providers),
+        )
+        .route(
+            "/api/v1/me/ai/models",
+            get(user_ai_handler::list_my_ai_models),
+        )
+        .route(
+            "/api/v1/me/ai/usage",
+            get(user_ai_handler::get_my_ai_usage),
+        )
+        .route(
+            "/api/v1/me/ai/test",
+            post(user_ai_handler::test_my_ai_connection),
         )
         // Live SSE
         .route("/api/v1/events", get(events_handler::sse_events))

@@ -706,7 +706,7 @@ async fn test_jobs_of_the_other_mode_wait_for_it_after_a_restart() {
             true
         };
         lab.state.game_repo.update(id, queued).await.unwrap();
-        lab.state.game_repo.save_job(id, true, None).await.unwrap();
+        lab.state.game_repo.save_job(id, true, None, None).await.unwrap();
     }
     let hidden = serde_json::to_value(lab.stored(CLOUD).await).unwrap();
     lab.state.scheduler.recover_interrupted_jobs().await.unwrap();

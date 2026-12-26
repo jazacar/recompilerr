@@ -10,6 +10,8 @@ pub struct RecompJob {
     pub targets: Option<Vec<TargetOs>>,
     /// Times it was started. It is deleted when it ends, so after a restart these are interruptions.
     pub starts: u32,
+    /// User who requested the build (`None` for scheduled/system jobs using the global AI config).
+    pub requested_by_user_id: Option<String>,
 }
 
 /// The platforms that satisfy both requests. `None` is every enabled platform.
