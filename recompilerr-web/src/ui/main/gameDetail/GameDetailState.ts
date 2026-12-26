@@ -1,8 +1,10 @@
+import type { BuildMetrics } from '../../../data/model/BuildMetrics';
 import type { Game } from '../../../data/model/Game';
 
 export interface GameDetailState {
   isLoading: boolean;
   game: Game | null;
+  buildMetrics: BuildMetrics | null;
   errorMessage: string | null;
   logsExpanded: boolean;
   logsErrorsOnly: boolean;

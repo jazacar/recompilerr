@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::build_metrics::BuildMetrics;
 use super::game::Game;
 use super::server_status::ServerStatus;
 
@@ -9,4 +10,5 @@ pub enum SseEvent {
     GameUpdated(Box<Game>),
     GameDeleted(Box<Game>),
     ServerStatus(Box<ServerStatus>),
+    BuildMetrics(BuildMetrics),
 }
