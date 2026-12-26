@@ -22,9 +22,16 @@ use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::model::user::User;
 use recompilerr_server::data::model::user_role::UserRole;
+use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::repo::artifact_repository::ArtifactRepository;
 use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::settings_repository::SettingsRepository;
+use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
+use recompilerr_server::engine::ai::opencode_fallback::{
+    allowed_job_models, classify_fallback_reason, format_fallback_log, normalize_fallback_setting,
+    resolve_fallback_model,
+};
 use recompilerr_server::engine::ai::opencode_provider::{
     build_game_keywords, build_search_queries, extract_json_object, parse_opencode_go_usage_json,
     parse_opencode_models_output, parse_opencode_stats_json, text_matches_game,
@@ -1283,4 +1290,188 @@ fn merged_targets_are_a_union_that_a_full_build_absorbs() {
     );
     assert_eq!(merge_targets(None, Some(vec![Linux])), None);
     assert_eq!(merge_targets(Some(vec![Linux]), None), None);
+}
+
+#[test]
+fn opencode_fallback_resolution_and_normalization() {
+    // Normalization
+    assert_eq!(normalize_fallback_setting("").unwrap(), "auto");
+    assert_eq!(normalize_fallback_setting("auto").unwrap(), "auto");
+    assert_eq!(normalize_fallback_setting(" AUTO ").unwrap(), "auto");
+    assert_eq!(normalize_fallback_setting("none").unwrap(), "none");
+    assert_eq!(normalize_fallback_setting(" NONE ").unwrap(), "none");
+    assert_eq!(
+        normalize_fallback_setting("  opencode-go/deepseek-v4-pro  ").unwrap(),
+        "opencode-go/deepseek-v4-pro"
+    );
+    assert!(normalize_fallback_setting("   ").is_err());
+    assert!(normalize_fallback_setting("provider / model").is_err());
+    assert!(normalize_fallback_setting("opencode/bad\nmodel").is_err());
+    assert!(normalize_fallback_setting(&"a".repeat(121)).is_err());
+
+    // Resolution: auto
+    assert_eq!(
+        resolve_fallback_model("opencode/big-pickle", "auto").as_deref(),
+        Some("opencode-go/deepseek-v4.1-flash")
+    );
+    assert_eq!(
+        resolve_fallback_model("opencode/big-pickle", "").as_deref(),
+        Some("opencode-go/deepseek-v4.1-flash")
+    );
+    assert_eq!(
+        resolve_fallback_model("opencode-go/deepseek-v4-pro", "auto").as_deref(),
+        Some("opencode/big-pickle")
+    );
+    assert_eq!(
+        resolve_fallback_model("opencode/deepseek-v4.1-flash-free", "auto").as_deref(),
+        Some("opencode/big-pickle")
+    );
+
+    // Resolution: disabled
+    assert_eq!(resolve_fallback_model("opencode/big-pickle", "none"), None);
+    assert_eq!(resolve_fallback_model("opencode-go/deepseek-v4-pro", "NONE"), None);
+
+    // Resolution: specific model & same-as-main skipped
+    assert_eq!(
+        resolve_fallback_model("opencode/big-pickle", "opencode-go/deepseek-v4-pro").as_deref(),
+        Some("opencode-go/deepseek-v4-pro")
+    );
+    assert_eq!(
+        resolve_fallback_model("opencode/big-pickle", "opencode/big-pickle"),
+        None
+    );
+    assert_eq!(
+        resolve_fallback_model("opencode/big-pickle", "OPENCODE/BIG-PICKLE"),
+        None
+    );
+
+    // Gateway model whitelist
+    assert_eq!(
+        allowed_job_models("opencode/big-pickle", "none"),
+        vec!["opencode/big-pickle"]
+    );
+    assert_eq!(
+        allowed_job_models("opencode/big-pickle", "auto"),
+        vec!["opencode/big-pickle", "opencode-go/deepseek-v4.1-flash"]
+    );
+    assert_eq!(
+        allowed_job_models("opencode/big-pickle", "opencode-go/deepseek-v4-pro"),
+        vec!["opencode/big-pickle", "opencode-go/deepseek-v4-pro"]
+    );
+    assert_eq!(
+        allowed_job_models("opencode/big-pickle", "opencode/big-pickle"),
+        vec!["opencode/big-pickle"]
+    );
+
+    // Log format includes both models and reason
+    let line = format_fallback_log(
+        "opencode/big-pickle",
+        "opencode-go/deepseek-v4-pro",
+        "quota or rate limit reached",
+    );
+    assert!(line.contains("opencode/big-pickle"));
+    assert!(line.contains("opencode-go/deepseek-v4-pro"));
+    assert!(line.contains("quota or rate limit reached"));
+}
+
+#[test]
+fn opencode_fallback_error_classification() {
+    // Should trigger fallback with appropriate reason
+    for (msg, expected) in [
+        ("Error: HTTP 429 Too Many Requests", "quota or rate limit reached"),
+        ("insufficient_quota: monthly limit reached", "quota or rate limit reached"),
+        ("API rate limit exceeded for plan", "quota or rate limit reached"),
+        ("Out of credits for this workspace", "quota or rate limit reached"),
+        ("HTTP 401 Unauthorized: invalid API key", "authentication or API key error"),
+        ("Error: 403 Forbidden - authentication failed", "authentication or API key error"),
+        ("ProviderModelNotFoundError: opencode/ghost", "model unavailable"),
+        ("Error: model 'opencode/ghost' was not found", "model unavailable"),
+        ("invalid model identifier: foo/bar", "model unavailable"),
+        ("unknown model opencode-go/removed", "model unavailable"),
+        ("HTTP/1.1 502 Bad Gateway", "provider error"),
+        ("503 Service Unavailable from upstream", "provider error"),
+        ("Error: provider unavailable", "provider error"),
+        ("The model service did not answer.", "provider error"),
+    ] {
+        assert_eq!(
+            classify_fallback_reason(msg),
+            Some(expected),
+            "expected fallback for: {msg}"
+        );
+    }
+
+    // Must NOT trigger fallback on project build errors, cancellations, or timeouts
+    for non_fallback in [
+        "build failed (exit status: 1): src/main.cpp:401:12: error: expected ';' before '}' token",
+        "build failed (exit status: 1): CMake Error at CMakeLists.txt:503: Could NOT find SDL3 (missing: SDL3_LIBRARY)",
+        "build failed (exit status: 1): cmake: command not found",
+        "build failed (exit status: 1): ld: library not found for -lSDL3",
+        "build failed (exit status: 1): fatal error: SDL3/SDL.h: No such file or directory",
+        "build failed (exit status: 1): error: model.o not found",
+        "build failed (exit status: 1): fatal: repository 'https://github.com/org/repo' not found",
+        "build failed (exit status: 1): error[E0429]: cannot find value in this scope",
+        "build failed (exit status: 1): write error: Disk quota exceeded",
+        "build failed (exit status: 1): cargo test failed: 3 failed, 12 passed",
+        "build failed (exit status: 1): error: 429 bytes overflow at line 502",
+        "build cancelled",
+        "INCOMPATIBLE: requires Switch 2 update files",
+        "BUILD_BLOCKED: missing prod.keys",
+        "build process timed out after 3600s",
+    ] {
+        assert_eq!(
+            classify_fallback_reason(non_fallback),
+            None,
+            "must NOT trigger fallback for: {non_fallback}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn persisted_settings_without_fallback_model_deserializes_to_auto() {
+    // 1. Direct AppSettings JSON without opencode_fallback_model
+    let legacy_app_json = serde_json::json!({
+        "opencode_connected": true,
+        "opencode_model": "opencode-go/deepseek-v4-pro",
+        "opencode_token_masked": null,
+        "opencode_token_set": false,
+        "github_token_masked": null,
+        "github_token_set": false,
+        "cpu_assigned": 4,
+        "concurrency": 1,
+        "check_frequency": "weekly",
+        "auto_recompile": false,
+        "retention": "last2",
+        "quiet_enabled": false,
+        "quiet_rules": [],
+        "target_os": { "windows": true, "linux": false, "steamdeck": false, "macos": false }
+    });
+    let deserialized: AppSettings = serde_json::from_value(legacy_app_json).unwrap();
+    assert_eq!(deserialized.opencode_fallback_model, "auto");
+
+    // 2. Real SQLite settings row from an earlier version without opencode_fallback_model
+    let tmp = TempDir::new().unwrap();
+    let pool = init_database(&tmp.path().join("legacy.db")).await.unwrap();
+    let legacy_persisted = serde_json::json!({
+        "opencode_connected": true,
+        "opencode_model": "opencode-go/deepseek-v4-pro",
+        "cpu_assigned": 4,
+        "concurrency": 1,
+        "check_frequency": "weekly",
+        "auto_recompile": false,
+        "retention": "last2",
+        "quiet_enabled": false,
+        "quiet_rules": [],
+        "target_os": { "windows": true, "linux": false, "steamdeck": false, "macos": false }
+    })
+    .to_string();
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('app_settings', ?)")
+        .bind(legacy_persisted)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let repo = SettingsRepositoryImpl::new(pool);
+    let loaded = repo.get_settings().await.unwrap();
+    assert_eq!(loaded.opencode_model, "opencode-go/deepseek-v4-pro");
+    assert_eq!(loaded.opencode_fallback_model, "auto");
 }

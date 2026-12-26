@@ -106,6 +106,7 @@ export function SettingsScreen() {
               opencodeUsageFailed={vm.state.opencodeUsageFailed}
               isSavingOpenCodeToken={vm.isPending('opencode-token')}
               isSavingModel={vm.isPending('opencode-model')}
+              isSavingFallbackModel={vm.isPending('opencode-fallback-model')}
               isSavingGithubToken={vm.isPending('github-token')}
               aiTestLoading={vm.state.aiTestLoading}
               aiTestResult={vm.state.aiTestResult}
@@ -159,6 +160,19 @@ export function SettingsScreen() {
                   'main_settings_ai_model_toast_saved',
                 );
               }}
+              onSelectFallbackModel={(model) =>
+                vm.adjustSettings(
+                  { opencode_fallback_model: model },
+                  'main_settings_ai_fallback_toast_saved',
+                )
+              }
+              onSaveCustomFallbackModel={(model) =>
+                vm.saveSettings(
+                  'opencode-fallback-model',
+                  { opencode_fallback_model: model },
+                  'main_settings_ai_fallback_toast_saved',
+                )
+              }
               onRefreshModels={() => void vm.refreshOpenCodeModels()}
               onRefreshUsage={() => void vm.refreshOpenCodeUsage()}
               onTestOpenCode={(token, model) => void vm.testOpenCode(token, model)}

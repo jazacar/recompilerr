@@ -219,4 +219,96 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       });
     }
   });
+
+  it('configures OpenCode fallback model (auto, specific model, none, and custom)', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository();
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/ai'], lang: 'en' });
+
+    const fallbackSelect = await screen.findByTestId<HTMLSelectElement>(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_SELECT,
+    );
+    expect(fallbackSelect).toHaveValue('auto');
+    expect(screen.getByLabelText('Fallback model')).toBe(fallbackSelect);
+    expect(fallbackSelect).toHaveAccessibleDescription(/different quota/i);
+    expect(
+      Array.from(fallbackSelect.options, (opt) => [opt.value, opt.textContent]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['auto', 'Automatic'],
+        ['none', 'None (disabled)'],
+        ['opencode-go/deepseek-v4-pro', 'opencode-go/deepseek-v4-pro'],
+        ['__custom__', 'Custom model...'],
+      ]),
+    );
+
+    // Select a specific model from the loaded list
+    await user.selectOptions(fallbackSelect, 'opencode-go/deepseek-v4-pro');
+    await waitFor(() => {
+      expect(settingsRepository.settings.opencode_fallback_model).toBe(
+        'opencode-go/deepseek-v4-pro',
+      );
+      expect(fallbackSelect).toHaveValue('opencode-go/deepseek-v4-pro');
+    });
+
+    // Disable fallback ("none")
+    await user.selectOptions(fallbackSelect, 'none');
+    await waitFor(() => {
+      expect(settingsRepository.settings.opencode_fallback_model).toBe('none');
+      expect(fallbackSelect).toHaveValue('none');
+    });
+
+    // Enter a custom fallback model
+    await user.selectOptions(fallbackSelect, '__custom__');
+    const customInput = await screen.findByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_CUSTOM_INPUT,
+    );
+    await user.type(customInput, 'anthropic/claude-haiku-4-5');
+    await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_CUSTOM_SAVE));
+    await waitFor(() => {
+      expect(settingsRepository.settings.opencode_fallback_model).toBe(
+        'anthropic/claude-haiku-4-5',
+      );
+      expect(fallbackSelect).toHaveValue('anthropic/claude-haiku-4-5');
+    });
+
+    // Return to Automatic
+    await user.selectOptions(fallbackSelect, 'auto');
+    await waitFor(() => {
+      expect(settingsRepository.settings.opencode_fallback_model).toBe('auto');
+      expect(fallbackSelect).toHaveValue('auto');
+    });
+  });
+
+  it('renders Spanish labels and quota explanation for the fallback model selector', async () => {
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/ai'], lang: 'es' });
+
+    const fallbackSelect = await screen.findByTestId<HTMLSelectElement>(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_SELECT,
+    );
+    expect(screen.getByLabelText('Modelo de respaldo')).toBe(fallbackSelect);
+    expect(fallbackSelect).toHaveAccessibleDescription(/cuota distinta/i);
+    expect(
+      Array.from(fallbackSelect.options, (opt) => [opt.value, opt.textContent]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['auto', 'Automático'],
+        ['none', 'Ninguno (desactivado)'],
+      ]),
+    );
+  });
 });

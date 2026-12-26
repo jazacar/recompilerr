@@ -24,12 +24,15 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_provider::AiConnectionTest;
 use crate::engine::ai::ai_runtime_config::{validate_api_key_safety, AiRuntimeConfig};
+use crate::engine::ai::opencode_fallback::normalize_fallback_setting;
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateSettingsRequest {
     pub opencode_token: Option<String>,
     pub opencode_model: Option<String>,
+    /// Fallback model setting: `"auto"` (or `""`), `"none"` (disabled), or a `provider/model` identifier.
+    pub opencode_fallback_model: Option<String>,
     pub ai_provider: Option<AiProviderId>,
     pub ai_transport: Option<AiTransportMode>,
     pub ai_model: Option<String>,
@@ -136,6 +139,9 @@ pub async fn get_settings(
     let mut settings = state.settings_repo.get_settings().await?;
     if settings.opencode_model.trim().is_empty() {
         settings.opencode_model = state.config.opencode_model.clone();
+    }
+    if settings.opencode_fallback_model.trim().is_empty() {
+        settings.opencode_fallback_model = state.config.opencode_fallback_model.clone();
     }
     enrich_api_access_settings(&state, &mut settings).await;
     Ok(Json(settings))
@@ -297,6 +303,13 @@ fn apply_update(
         if settings.ai.provider == AiProviderId::Opencode {
             settings.opencode_model = trimmed;
         }
+    }
+
+    if let Some(fallback_model) = req.opencode_fallback_model {
+        let normalized = normalize_fallback_setting(&fallback_model).map_err(|msg| {
+            ApiError::new(ErrorCode::OpencodeModelInvalid, msg)
+        })?;
+        settings.opencode_fallback_model = normalized;
     }
 
     if let Some(tok) = req.github_token {

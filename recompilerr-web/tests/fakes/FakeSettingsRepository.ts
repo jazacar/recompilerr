@@ -178,6 +178,7 @@ export class FakeSettingsRepository implements SettingsRepository {
       : {
           opencode_connected: true,
           opencode_model: 'opencode/big-pickle',
+          opencode_fallback_model: 'auto',
           opencode_token_masked: 'oc_live_****90',
           opencode_token_set: true,
           github_token_masked: 'ghp_****aZ',
@@ -333,6 +334,8 @@ export class FakeSettingsRepository implements SettingsRepository {
       opencode_model:
         req.opencode_model ??
         (nextAi.provider === 'opencode' ? nextAi.model : this.settings.opencode_model),
+      opencode_fallback_model:
+        req.opencode_fallback_model ?? this.settings.opencode_fallback_model,
       cpu_assigned: req.cpu_assigned ?? this.settings.cpu_assigned,
       concurrency: req.concurrency ?? this.settings.concurrency,
       check_frequency: req.check_frequency ?? this.settings.check_frequency,

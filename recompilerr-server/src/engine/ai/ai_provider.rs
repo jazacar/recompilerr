@@ -37,6 +37,12 @@ pub struct DiscoveryResult {
     pub logs: Vec<JobLog>,
 }
 
+#[derive(Debug, Clone)]
+pub struct DiagnosisResult {
+    pub message: String,
+    pub logs: Vec<JobLog>,
+}
+
 #[async_trait]
 pub trait AiProvider: Send + Sync {
     fn name(&self) -> &'static str;
@@ -58,6 +64,7 @@ pub trait AiProvider: Send + Sync {
         enabled_targets: &[TargetOs],
         opencode_token: Option<&str>,
         opencode_model: Option<&str>,
+        opencode_fallback_model: Option<&str>,
         github_token: Option<&str>,
         simulate: bool,
         progress_tx: Option<mpsc::Sender<String>>,
@@ -69,7 +76,8 @@ pub trait AiProvider: Send + Sync {
         error_logs: &[JobLog],
         opencode_token: Option<&str>,
         opencode_model: Option<&str>,
-    ) -> String;
+        opencode_fallback_model: Option<&str>,
+    ) -> DiagnosisResult;
 
     #[allow(clippy::too_many_arguments)]
     async fn discover_project_with_config(
@@ -86,6 +94,7 @@ pub trait AiProvider: Send + Sync {
             enabled_targets,
             cfg.api_key.as_deref(),
             Some(&cfg.model),
+            Some(&cfg.opencode_fallback_model),
             github_token,
             simulate,
             progress_tx,
@@ -98,8 +107,14 @@ pub trait AiProvider: Send + Sync {
         game: &Game,
         error_logs: &[JobLog],
         cfg: &AiRuntimeConfig,
-    ) -> String {
-        self.diagnose_error(game, error_logs, cfg.api_key.as_deref(), Some(&cfg.model))
-            .await
+    ) -> DiagnosisResult {
+        self.diagnose_error(
+            game,
+            error_logs,
+            cfg.api_key.as_deref(),
+            Some(&cfg.model),
+            Some(&cfg.opencode_fallback_model),
+        )
+        .await
     }
 }

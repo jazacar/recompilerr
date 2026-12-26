@@ -34,6 +34,7 @@ fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
         opencode_home: work_dir.join("opencode"),
         opencode_token: None,
         opencode_model: "sample/model".to_string(),
+        opencode_fallback_model: "auto".to_string(),
         ai_provider: Default::default(),
         ai_transport: Default::default(),
         target_os,

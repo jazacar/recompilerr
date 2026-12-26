@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use crate::api::client::trusted_proxy::TrustedProxy;
 use crate::api::login::login_limits::LoginLimits;
+use crate::data::model::app_settings::{DEFAULT_OPENCODE_FALLBACK_MODEL, DEFAULT_OPENCODE_MODEL};
+use crate::engine::ai::opencode_fallback::normalize_fallback_setting;
 use crate::engine::builder::build_log_store::BuildLogStore;
 use crate::util::crypto::load_or_create_jwt_secret;
 
@@ -28,6 +30,7 @@ pub struct ServerConfig {
     /// Folder shared with the build worker. Set only if there is one.
     pub worker_dir: Option<PathBuf>,
     pub opencode_model: String,
+    pub opencode_fallback_model: String,
     pub simulate_pipeline: bool,
     pub demo_seed: bool,
     pub demo_password: Option<String>,
@@ -91,7 +94,12 @@ impl ServerConfig {
         let opencode_model = std::env::var("RECOMPILERR_OPENCODE_MODEL")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "opencode/big-pickle".to_string());
+            .unwrap_or_else(|| DEFAULT_OPENCODE_MODEL.to_string());
+
+        let opencode_fallback_model = std::env::var("RECOMPILERR_OPENCODE_FALLBACK_MODEL")
+            .ok()
+            .and_then(|s| normalize_fallback_setting(&s).ok())
+            .unwrap_or_else(|| DEFAULT_OPENCODE_FALLBACK_MODEL.to_string());
 
         let simulate_pipeline = parse_env_bool("RECOMPILERR_SIMULATE_PIPELINE", false);
         let demo_seed = parse_env_bool("RECOMPILERR_DEMO_SEED", false);
@@ -128,6 +136,7 @@ impl ServerConfig {
             build_runner,
             worker_dir,
             opencode_model,
+            opencode_fallback_model,
             simulate_pipeline,
             demo_seed,
             demo_password,
@@ -158,7 +167,8 @@ impl ServerConfig {
             jwt_secret,
             build_runner: "local".to_string(),
             worker_dir: None,
-            opencode_model: "opencode/big-pickle".to_string(),
+            opencode_model: DEFAULT_OPENCODE_MODEL.to_string(),
+            opencode_fallback_model: DEFAULT_OPENCODE_FALLBACK_MODEL.to_string(),
             simulate_pipeline,
             demo_seed: false,
             demo_password: None,

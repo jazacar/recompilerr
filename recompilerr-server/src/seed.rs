@@ -153,6 +153,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
     let mut settings = AppSettings {
         opencode_connected: true,
         opencode_model: state.config.opencode_model.clone(),
+        opencode_fallback_model: state.config.opencode_fallback_model.clone(),
         opencode_token_masked: None,
         opencode_token_set: true,
         ai: Default::default(),

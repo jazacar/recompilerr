@@ -19,6 +19,9 @@ use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::ai_provider_registry::{apply_isolated_cli_env, AiProviderRegistry};
+use crate::engine::ai::opencode_fallback::{
+    classify_fallback_reason, format_fallback_log, resolve_fallback_model,
+};
 use crate::engine::ai::opencode_provider::OpenCodeProvider;
 use crate::engine::builder::api_build_agent::run_api_build_agent;
 use crate::engine::builder::build_log::BuildLog;
@@ -48,6 +51,7 @@ pub struct BuildRequest {
     pub opencode_home: PathBuf,
     pub opencode_token: Option<String>,
     pub opencode_model: String,
+    pub opencode_fallback_model: String,
     pub ai_provider: AiProviderId,
     pub ai_transport: AiTransportMode,
     pub target_os: TargetOs,
@@ -543,28 +547,37 @@ async fn execute_logged_command(
 
     let out_logs = out_task.await.unwrap_or_default();
     let err_logs = err_task.await.unwrap_or_default();
+    let detail = if !status.success() {
+        let find_detail = |source: &std::collections::VecDeque<JobLog>| {
+            source
+                .iter()
+                .rev()
+                .find(|l| l.level == "error")
+                .or_else(|| {
+                    // Not a clear error, but better than the last line
+                    source.iter().rev().find(|l| {
+                        let msg = l.msg.to_ascii_lowercase();
+                        msg.contains("error") || msg.contains("fatal")
+                    })
+                })
+                .or_else(|| source.back())
+                .map(|l| l.msg.clone())
+        };
+        find_detail(&err_logs)
+            .or_else(|| find_detail(&out_logs))
+            .unwrap_or_else(|| format!("exit status: {}", status))
+    } else {
+        String::new()
+    };
+
     logs.extend(out_logs);
-    logs.extend(err_logs.iter().cloned());
+    logs.extend(err_logs);
     if logs.len() > 500 {
         let excess = logs.len() - 500;
         logs.drain(0..excess);
     }
 
     if !status.success() {
-        let detail = err_logs
-            .iter()
-            .rev()
-            .find(|l| l.level == "error")
-            .or_else(|| {
-                // Not a clear error, but better than the last line
-                err_logs.iter().rev().find(|l| {
-                    let msg = l.msg.to_ascii_lowercase();
-                    msg.contains("error") || msg.contains("fatal")
-                })
-            })
-            .or_else(|| err_logs.back())
-            .map(|l| l.msg.clone())
-            .unwrap_or_else(|| format!("exit status: {}", status));
         return Err(format!("build failed ({}): {}", status, detail));
     }
 
@@ -659,15 +672,6 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
         &req.opencode_home,
         req.opencode_token.as_deref(),
     );
-}
-
-/// The model of the second try, if the first one is not available.
-pub fn fallback_model(model: &str) -> &'static str {
-    if model == "opencode/big-pickle" {
-        "opencode-go/deepseek-v4.1-flash"
-    } else {
-        "opencode/big-pickle"
-    }
 }
 
 fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
@@ -928,6 +932,18 @@ impl BuildRunner for LocalSubprocessRunner {
         &self,
         req: BuildRequest,
         progress_tx: mpsc::Sender<BuildProgress>,
+    ) -> Result<BuildOutput, String> {
+        self.run_build_with_opencode_bin(req, progress_tx, "opencode")
+            .await
+    }
+}
+
+impl LocalSubprocessRunner {
+    pub async fn run_build_with_opencode_bin(
+        &self,
+        req: BuildRequest,
+        progress_tx: mpsc::Sender<BuildProgress>,
+        opencode_bin: &str,
     ) -> Result<BuildOutput, String> {
         if req.simulate {
             return run_simulated_pipeline("LocalRunner", &req, &progress_tx).await;
@@ -1247,7 +1263,7 @@ impl BuildRunner for LocalSubprocessRunner {
                 .await?;
             }
         } else {
-            let has_opencode_cli = OpenCodeProvider::detect_opencode_cli().await;
+            let has_opencode_cli = OpenCodeProvider::detect_opencode_cli_at(opencode_bin).await;
             if has_opencode_cli && has_api_key {
                 let _ = progress_tx
                     .send(BuildProgress {
@@ -1267,7 +1283,11 @@ impl BuildRunner for LocalSubprocessRunner {
                     .await;
 
                 let mut models_to_try = vec![req.opencode_model.clone()];
-                models_to_try.push(fallback_model(&req.opencode_model).to_string());
+                if let Some(fallback) =
+                    resolve_fallback_model(&req.opencode_model, &req.opencode_fallback_model)
+                {
+                    models_to_try.push(fallback);
+                }
 
                 let mut opencode_err = None;
                 for (idx, model_name) in models_to_try.iter().enumerate() {
@@ -1279,9 +1299,20 @@ impl BuildRunner for LocalSubprocessRunner {
                         model_name.clone(),
                         format!("{}{}", agent_prompt, PHASE_MARKERS_PROMPT),
                     ];
-                    let mut cmd = wrap_cpu_limited_command(req.cpu_cores, "opencode", &args);
+                    let mut cmd = wrap_cpu_limited_command(req.cpu_cores, opencode_bin, &args);
                     cmd.current_dir(work_cwd);
                     apply_build_env(&mut cmd, &req, &staged_dir);
+                    if idx > 0 {
+                        // Inside an isolated worker, keep small_model aligned with the fallback model
+                        if let Ok(raw_cfg) = std::env::var("OPENCODE_CONFIG_CONTENT") {
+                            if let Ok(mut cfg) =
+                                serde_json::from_str::<serde_json::Value>(&raw_cfg)
+                            {
+                                cfg["small_model"] = serde_json::Value::String(model_name.clone());
+                                cmd.env("OPENCODE_CONFIG_CONTENT", cfg.to_string());
+                            }
+                        }
+                    }
 
                     match execute_logged_command(
                         cmd,
@@ -1300,30 +1331,32 @@ impl BuildRunner for LocalSubprocessRunner {
                             break;
                         }
                         Err(err) => {
-                            let low = err.to_ascii_lowercase();
-                            let auth_or_model_err = low.contains("api key")
-                                || low.contains("unauthorized")
-                                || low.contains("not found")
-                                || low.contains("provider");
+                            let fallback_reason = classify_fallback_reason(&err);
                             opencode_err = Some(err);
-                            if idx == 0 && auth_or_model_err {
-                                let _ = progress_tx
-                                    .send(BuildProgress {
-                                        progress: 42,
-                                        phase_index: 3,
-                                        label: "Retrying OpenCode with an alternative model..."
-                                            .to_string(),
-                                        indeterminate: true,
-                                        log: Some(JobLog::now(
-                                            "warn",
-                                            format!(
-                                                "[OpenCode] Retrying with alternative model {}.",
-                                                models_to_try[1]
-                                            ),
-                                        )),
-                                    })
-                                    .await;
-                                continue;
+                            if idx == 0 {
+                                if let (Some(reason), Some(next_model)) =
+                                    (fallback_reason, models_to_try.get(1))
+                                {
+                                    let warn_msg =
+                                        format_fallback_log(model_name, next_model, reason);
+                                    app_logger::warn(
+                                        "LocalSubprocessRunner::run_build",
+                                        &warn_msg,
+                                    );
+                                    let warn_log = JobLog::now("warn", warn_msg);
+                                    logs.push(warn_log.clone());
+                                    let _ = progress_tx
+                                        .send(BuildProgress {
+                                            progress: 42,
+                                            phase_index: 3,
+                                            label: "Retrying OpenCode with fallback model..."
+                                                .to_string(),
+                                            indeterminate: true,
+                                            log: Some(warn_log),
+                                        })
+                                        .await;
+                                    continue;
+                                }
                             }
                             break;
                         }

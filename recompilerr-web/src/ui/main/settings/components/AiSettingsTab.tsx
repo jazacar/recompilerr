@@ -17,6 +17,8 @@ import { AiUsageCard } from './AiUsageCard';
 
 const CUSTOM_OPTION_VALUE = '__custom__';
 const DEFAULT_MODEL = 'opencode/big-pickle';
+const FALLBACK_AUTO = 'auto';
+const FALLBACK_NONE = 'none';
 
 const FALLBACK_PROVIDERS: AiProviderInfo[] = [
   {
@@ -117,6 +119,7 @@ export function AiSettingsTab({
   opencodeUsageFailed,
   isSavingOpenCodeToken,
   isSavingModel,
+  isSavingFallbackModel,
   isSavingGithubToken,
   aiTestLoading,
   aiTestResult,
@@ -125,6 +128,8 @@ export function AiSettingsTab({
   onSaveOpenCodeToken,
   onSelectOpenCodeModel,
   onSaveCustomModel,
+  onSelectFallbackModel,
+  onSaveCustomFallbackModel,
   onRefreshModels,
   onRefreshUsage,
   onTestOpenCode,
@@ -141,6 +146,7 @@ export function AiSettingsTab({
   opencodeUsageFailed: boolean;
   isSavingOpenCodeToken: boolean;
   isSavingModel: boolean;
+  isSavingFallbackModel: boolean;
   isSavingGithubToken: boolean;
   aiTestLoading: boolean;
   aiTestResult: TestOpenCodeResult | null;
@@ -149,6 +155,8 @@ export function AiSettingsTab({
   onSaveOpenCodeToken: (token: string) => Promise<boolean>;
   onSelectOpenCodeModel: (model: string) => void;
   onSaveCustomModel: (model: string) => Promise<boolean>;
+  onSelectFallbackModel: (model: string) => void;
+  onSaveCustomFallbackModel: (model: string) => Promise<boolean>;
   onRefreshModels: () => void;
   onRefreshUsage: () => void;
   onTestOpenCode: (token?: string, model?: string) => void;
@@ -163,6 +171,10 @@ export function AiSettingsTab({
   const [customModelInput, setCustomModelInput] = useState('');
   const customModelRef = useRef(customModelInput);
   customModelRef.current = customModelInput;
+  const [customFallbackMode, setCustomFallbackMode] = useState(false);
+  const [customFallbackInput, setCustomFallbackInput] = useState('');
+  const customFallbackRef = useRef(customFallbackInput);
+  customFallbackRef.current = customFallbackInput;
 
   const providers = aiProviders.length > 0 ? aiProviders : FALLBACK_PROVIDERS;
   const activeProvider: AiProviderId = settings.ai?.provider ?? 'opencode';
@@ -175,6 +187,14 @@ export function AiSettingsTab({
     (activeProvider === 'opencode' ? settings.opencode_model?.trim() : '') ||
     activeProviderInfo.default_model ||
     DEFAULT_MODEL;
+  const rawFallback = settings.opencode_fallback_model?.trim() || FALLBACK_AUTO;
+  const activeFallback =
+    rawFallback.toLowerCase() === FALLBACK_AUTO
+      ? FALLBACK_AUTO
+      : rawFallback.toLowerCase() === FALLBACK_NONE
+        ? FALLBACK_NONE
+        : rawFallback;
+  const showOpenCodeFallback = activeProvider === 'opencode' && activeTransport === 'cli';
   const isConnected =
     activeProvider === 'opencode'
       ? Boolean(settings.ai?.connected ?? settings.opencode_connected)
@@ -212,6 +232,11 @@ export function AiSettingsTab({
   const showModelsSkeleton = opencodeModelsLoading && opencodeModels.length === 0;
   const isActiveInCatalog = groupedModels.all.includes(activeModel);
   const selectValue = customMode ? CUSTOM_OPTION_VALUE : activeModel;
+  const isFallbackPresetOrCatalog =
+    activeFallback === FALLBACK_AUTO ||
+    activeFallback === FALLBACK_NONE ||
+    groupedModels.all.includes(activeFallback);
+  const fallbackSelectValue = customFallbackMode ? CUSTOM_OPTION_VALUE : activeFallback;
   const effectiveModelForTest =
     customMode && customModelInput.trim() ? customModelInput.trim() : activeModel;
 
@@ -232,6 +257,27 @@ export function AiSettingsTab({
     if (!trimmed) return;
     const saved = await onSaveCustomModel(trimmed);
     if (saved && customModelRef.current === customModelInput) setCustomMode(false);
+  };
+
+  const handleFallbackSelectChange = (value: string) => {
+    if (value === CUSTOM_OPTION_VALUE) {
+      setCustomFallbackMode(true);
+      setCustomFallbackInput(
+        activeFallback === FALLBACK_AUTO || activeFallback === FALLBACK_NONE ? '' : activeFallback,
+      );
+      return;
+    }
+    setCustomFallbackMode(false);
+    if (value && value !== activeFallback) {
+      onSelectFallbackModel(value);
+    }
+  };
+
+  const handleSaveCustomFallbackModel = async () => {
+    const trimmed = customFallbackInput.trim();
+    if (!trimmed) return;
+    const saved = await onSaveCustomFallbackModel(trimmed);
+    if (saved && customFallbackRef.current === customFallbackInput) setCustomFallbackMode(false);
   };
 
   const handleSaveApiKey = async () => {
@@ -280,6 +326,7 @@ export function AiSettingsTab({
                 onClick={() => {
                   setTokenInput('');
                   setCustomMode(false);
+                  setCustomFallbackMode(false);
                   onSelectProvider(prov.id);
                 }}
               >
@@ -319,7 +366,10 @@ export function AiSettingsTab({
               className={`ai-transport-card ${activeTransport === 'cli' ? 'ai-transport-card--active' : ''}`}
               aria-pressed={activeTransport === 'cli'}
               data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_AI_TRANSPORT_PREFIX}cli`}
-              onClick={() => onSelectTransport('cli')}
+              onClick={() => {
+                setCustomFallbackMode(false);
+                onSelectTransport('cli');
+              }}
             >
               <div className="od-row" style={{ justifyContent: 'space-between', width: '100%' }}>
                 <span className="od-row" style={{ '--od-gap': '6px' } as React.CSSProperties}>
@@ -345,7 +395,10 @@ export function AiSettingsTab({
               className={`ai-transport-card ${activeTransport === 'api' ? 'ai-transport-card--active' : ''}`}
               aria-pressed={activeTransport === 'api'}
               data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_AI_TRANSPORT_PREFIX}api`}
-              onClick={() => onSelectTransport('api')}
+              onClick={() => {
+                setCustomFallbackMode(false);
+                onSelectTransport('api');
+              }}
             >
               <div className="od-row" style={{ justifyContent: 'space-between', width: '100%' }}>
                 <span className="od-row" style={{ '--od-gap': '6px' } as React.CSSProperties}>
@@ -555,6 +608,101 @@ export function AiSettingsTab({
             </div>
           ) : null}
         </div>
+
+        {showOpenCodeFallback ? (
+          <div className="form-field">
+            <label className="form-label" htmlFor="opencode-fallback-model-select">
+              {t('main_settings_ai_fallback_label')}
+            </label>
+            <span id="opencode-fallback-model-hint" className="form-hint">
+              {t('main_settings_ai_fallback_hint')}
+            </span>
+            {showModelsSkeleton ? (
+              <LoadingRegion
+                label={t('main_settings_ai_fallback_loading_aria')}
+                testId={RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_SKELETON}
+              >
+                <SkeletonBlock height="42px" radius="var(--radius-input)" />
+              </LoadingRegion>
+            ) : (
+              <select
+                id="opencode-fallback-model-select"
+                className="form-select t-mono"
+                aria-describedby="opencode-fallback-model-hint"
+                data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_SELECT}
+                value={fallbackSelectValue}
+                onChange={(e) => handleFallbackSelectChange(e.target.value)}
+              >
+                <option value={FALLBACK_AUTO}>{t('main_settings_ai_fallback_option_auto')}</option>
+                <option value={FALLBACK_NONE}>{t('main_settings_ai_fallback_option_none')}</option>
+                {!isFallbackPresetOrCatalog ? (
+                  <option value={activeFallback}>{activeFallback}</option>
+                ) : null}
+                {groupedModels.zen.length > 0 ? (
+                  <optgroup label={t('main_settings_ai_model_group_zen')}>
+                    {groupedModels.zen.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {groupedModels.go.length > 0 ? (
+                  <optgroup label={t('main_settings_ai_model_group_go')}>
+                    {groupedModels.go.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {groupedModels.other.length > 0 ? (
+                  <optgroup label={t('main_settings_ai_model_group_other')}>
+                    {groupedModels.other.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                <option value={CUSTOM_OPTION_VALUE}>
+                  {t('main_settings_ai_model_custom_option')}
+                </option>
+              </select>
+            )}
+
+            {customFallbackMode ? (
+              <div
+                className="od-row"
+                style={{ '--od-gap': '10px', marginTop: '8px', flexWrap: 'wrap' } as React.CSSProperties}
+              >
+                <input
+                  type="text"
+                  className="form-input t-mono od-fill"
+                  data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_CUSTOM_INPUT}
+                  placeholder={t('main_settings_ai_model_custom_placeholder')}
+                  value={customFallbackInput}
+                  onChange={(e) => setCustomFallbackInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveCustomFallbackModel();
+                    }
+                  }}
+                />
+                <AppButton
+                  variant="secondary"
+                  loading={isSavingFallbackModel}
+                  disabled={!customFallbackInput.trim()}
+                  data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_CUSTOM_SAVE}
+                  onClick={() => void handleSaveCustomFallbackModel()}
+                >
+                  <span>{t('main_settings_ai_fallback_custom_save')}</span>
+                </AppButton>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Actions & Live Connection Test */}
         <div className="od-cluster" style={{ '--od-gap': '12px' } as React.CSSProperties}>

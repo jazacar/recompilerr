@@ -1254,6 +1254,7 @@ impl RecompScheduler {
                 opencode_home: ai_cfg.agent_home_dir,
                 opencode_token: ai_cfg.api_key,
                 opencode_model: ai_cfg.model,
+                opencode_fallback_model: ai_cfg.opencode_fallback_model,
                 ai_provider: ai_cfg.provider,
                 ai_transport: ai_cfg.transport,
                 target_os,
@@ -1632,7 +1633,8 @@ impl RecompScheduler {
             .ai_provider
             .diagnose_error_with_config(game, &game.logs, &ai_cfg)
             .await;
-        self.save_failed(game, diagnosis).await;
+        game.add_logs(diagnosis.logs);
+        self.save_failed(game, diagnosis.message).await;
     }
 
     /// Needs the platforms of the running job, so call it before `close_job`.

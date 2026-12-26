@@ -81,6 +81,7 @@ impl Lab {
             opencode_home: self.tmp.path().join("opencode"),
             opencode_token: None,
             opencode_model: "opencode/big-pickle".to_string(),
+            opencode_fallback_model: "auto".to_string(),
             ai_provider: Default::default(),
             ai_transport: Default::default(),
             target_os: TargetOs::Linux,
@@ -119,9 +120,12 @@ async fn a_job_uses_one_worker_and_leaves_everything_closed() {
     let lab = Lab::started().await;
     let (result, _) = lab.build(lab.request("a")).await;
     assert!(result.unwrap().staged_dir.unwrap().join("game").exists());
-    lab.build(lab.request("a")).await.0.unwrap();
+    let mut req2 = lab.request("a");
+    req2.opencode_fallback_model = "opencode-go/deepseek-v4-pro".to_string();
+    lab.build(req2).await.0.unwrap();
     let build = lab.worker.last_build.lock().unwrap().clone().unwrap();
     assert!(!build.is_first, "the second platform keeps the files of the job");
+    assert_eq!(build.opencode_fallback_model, "opencode-go/deepseek-v4-pro");
     let rom = build.rom_path.unwrap();
     assert!(rom.starts_with(lab.tmp.path().join("worker/input")));
     assert_eq!(std::fs::read(&rom).unwrap(), b"rom");
