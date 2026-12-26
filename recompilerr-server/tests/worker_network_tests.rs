@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Router;
 use recompilerr_server::api::client::host_resolver::HostResolver;
+use recompilerr_server::engine::ai::opencode_fallback::allowed_job_models;
 use recompilerr_server::engine::worker::build_job::opencode_config;
 use recompilerr_server::engine::worker::egress_proxy::EgressProxy;
 use recompilerr_server::engine::worker::message_io::{read_message, MAX_MESSAGE_BYTES};
@@ -146,6 +147,15 @@ struct GatewayLab {
 
 impl GatewayLab {
     async fn new() -> Self {
+        Self::with_models(vec![
+            "opencode/big-pickle".to_string(),
+            "opencode-go/claude".to_string(),
+            "opencode-go/gemini-1".to_string(),
+        ])
+        .await
+    }
+
+    async fn with_models(models: Vec<String>) -> Self {
         let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let record = Arc::clone(&seen);
         let upstream = Router::new().fallback(move |request: Request| {
@@ -166,8 +176,6 @@ impl GatewayLab {
         let tmp = TempDir::new().unwrap();
         let socket = tmp.path().join("model.sock");
         let group = std::os::unix::fs::MetadataExt::gid(&std::fs::metadata(tmp.path()).unwrap());
-        let models = ["opencode/big-pickle", "opencode-go/claude", "opencode-go/gemini-1"];
-        let models = models.map(String::from).to_vec();
         let gateway = ModelGateway::start(&socket, group, &url, TOKEN, models).unwrap();
         Self { _tmp: tmp, socket, seen, gateway }
     }
@@ -248,6 +256,40 @@ async fn the_gateway_only_accepts_the_models_of_the_job() {
     let usage = lab.gateway.usage();
     assert_eq!((usage.answered, usage.failed, usage.refused, usage.reasons.len()), (0, 0, 12, 5));
     assert_eq!(usage.reasons[0], "403 /zen/chat/completions: This model is not the one of the build.");
+}
+
+#[tokio::test]
+async fn the_gateway_honors_disabled_and_custom_fallback_models() {
+    // Fallback disabled ("none"): only the main model is accepted; the automatic fallback is refused.
+    let disabled_lab =
+        GatewayLab::with_models(allowed_job_models("opencode/big-pickle", "none")).await;
+    let ok = disabled_lab
+        .post("/zen/chat/completions", "", r#"{"model":"big-pickle"}"#)
+        .await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    let refused = disabled_lab
+        .post("/go/chat/completions", "", r#"{"model":"deepseek-v4.1-flash"}"#)
+        .await;
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+
+    // Custom fallback model: both main and custom fallback are accepted; automatic fallback is refused.
+    let custom_lab = GatewayLab::with_models(allowed_job_models(
+        "opencode/big-pickle",
+        "opencode-go/deepseek-v4-pro",
+    ))
+    .await;
+    let main_ok = custom_lab
+        .post("/zen/chat/completions", "", r#"{"model":"big-pickle"}"#)
+        .await;
+    assert!(main_ok.starts_with("HTTP/1.1 200"), "{main_ok}");
+    let custom_ok = custom_lab
+        .post("/go/chat/completions", "", r#"{"model":"deepseek-v4-pro"}"#)
+        .await;
+    assert!(custom_ok.starts_with("HTTP/1.1 200"), "{custom_ok}");
+    let auto_refused = custom_lab
+        .post("/go/chat/completions", "", r#"{"model":"deepseek-v4.1-flash"}"#)
+        .await;
+    assert!(auto_refused.starts_with("HTTP/1.1 403"), "{auto_refused}");
 }
 
 #[tokio::test]

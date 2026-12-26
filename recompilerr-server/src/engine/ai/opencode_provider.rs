@@ -23,9 +23,15 @@ use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::platform_repo_status::PlatformRepoStatus;
 use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::target_os::TargetOs;
-use crate::engine::ai::ai_provider::{AiConnectionTest, AiProvider, DiscoveryResult};
+use crate::engine::ai::ai_provider::{
+    AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
+};
 use crate::engine::ai::ai_provider_registry::AiProviderRegistry;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
+use crate::engine::ai::opencode_fallback::{
+    classify_fallback_reason, format_fallback_log, resolve_fallback_model, FALLBACK_AUTO,
+    FALLBACK_NONE,
+};
 use crate::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
 use crate::util::app_logger;
 
@@ -41,6 +47,7 @@ pub struct OpenCodeProvider {
     opencode_home: PathBuf,
     default_model: String,
     simulate_mode: bool,
+    opencode_bin: String,
 }
 
 impl OpenCodeProvider {
@@ -67,13 +74,23 @@ impl OpenCodeProvider {
             opencode_home,
             default_model,
             simulate_mode,
+            opencode_bin: "opencode".to_string(),
         }
     }
 
+    pub fn with_binary(mut self, bin: impl Into<String>) -> Self {
+        self.opencode_bin = bin.into();
+        self
+    }
+
     pub async fn detect_opencode_cli() -> bool {
+        Self::detect_opencode_cli_at("opencode").await
+    }
+
+    pub async fn detect_opencode_cli_at(bin: &str) -> bool {
         match tokio::time::timeout(
             Duration::from_secs(3),
-            Command::new("opencode").arg("--version").output(),
+            Command::new(bin).arg("--version").output(),
         )
         .await
         {
@@ -113,79 +130,89 @@ impl OpenCodeProvider {
         prompt: &str,
         token: &str,
         model_override: Option<&str>,
-        allow_fallback: bool,
+        fallback_setting: Option<&str>,
         timeout_secs: u64,
+        logs: &mut Vec<JobLog>,
     ) -> Result<String, String> {
         self.run_opencode_text_in(
             &self.opencode_home,
             prompt,
             token,
             model_override,
-            allow_fallback,
+            fallback_setting,
             timeout_secs,
+            logs,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_opencode_text_in(
         &self,
         opencode_home: &Path,
         prompt: &str,
         token: &str,
         model_override: Option<&str>,
-        allow_fallback: bool,
+        fallback_setting: Option<&str>,
         timeout_secs: u64,
+        logs: &mut Vec<JobLog>,
     ) -> Result<String, String> {
         let token = token.trim();
         if token.is_empty() {
             return Err("OpenCode API token is empty".to_string());
         }
-        if !Self::detect_opencode_cli().await {
+        if !Self::detect_opencode_cli_at(&self.opencode_bin).await {
             return Err("`opencode` CLI binary not found in PATH".to_string());
         }
 
         let primary = self.resolve_model(model_override);
+        let fallback = fallback_setting.and_then(|s| resolve_fallback_model(&primary, s));
         let mut models_to_try = vec![primary.clone()];
-        if allow_fallback {
-            if primary.starts_with("opencode/") {
-                models_to_try.push("opencode-go/deepseek-v4.1-flash".to_string());
-            } else {
-                models_to_try.push("opencode/big-pickle".to_string());
-            }
+        if let Some(fb) = fallback {
+            models_to_try.push(fb);
         }
 
         let mut last_err = String::from("OpenCode execution failed");
-        for model in models_to_try {
-            let mut cmd = Command::new("opencode");
-            cmd.args(["run", "--standalone", "--auto", "--model", &model, prompt]);
+        for (idx, model) in models_to_try.iter().enumerate() {
+            let mut cmd = Command::new(&self.opencode_bin);
+            cmd.args(["run", "--standalone", "--auto", "--model", model, prompt]);
             cmd.kill_on_drop(true);
             Self::apply_opencode_env(&mut cmd, opencode_home, token);
 
-            match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
-                Ok(Ok(out)) if out.status.success() => {
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !stdout.is_empty() {
-                        return Ok(stdout);
+            let err_detail =
+                match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
+                    Ok(Ok(out)) if out.status.success() => {
+                        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !stdout.is_empty() {
+                            return Ok(stdout);
+                        }
+                        format!("OpenCode model {} returned empty output", model)
                     }
-                    last_err = format!("OpenCode model {} returned empty output", model);
-                }
-                Ok(Ok(out)) => {
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    let detail = if !stderr.is_empty() { stderr } else { stdout };
-                    app_logger::warn(
-                        "OpenCodeProvider::run_opencode_text",
-                        &format!("model={} failed: {}", model, detail),
-                    );
-                    last_err = detail;
-                }
-                Ok(Err(e)) => {
-                    last_err = format!("failed to spawn opencode: {}", e);
-                }
-                Err(_) => {
-                    last_err = format!("opencode timed out after {}s", timeout_secs);
+                    Ok(Ok(out)) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        let detail = if !stderr.is_empty() { stderr } else { stdout };
+                        app_logger::warn(
+                            "OpenCodeProvider::run_opencode_text",
+                            &format!("model={} failed: {}", model, detail),
+                        );
+                        detail
+                    }
+                    Ok(Err(e)) => format!("failed to spawn opencode: {}", e),
+                    Err(_) => format!("opencode timed out after {}s", timeout_secs),
+                };
+
+            let fallback_reason = classify_fallback_reason(&err_detail);
+            last_err = err_detail;
+            if idx == 0 {
+                if let (Some(reason), Some(next_model)) = (fallback_reason, models_to_try.get(1)) {
+                    let warn_msg = format_fallback_log(model, next_model, reason);
+                    app_logger::warn("OpenCodeProvider::run_opencode_text", &warn_msg);
+                    logs.push(JobLog::now("warn", warn_msg));
+                    continue;
                 }
             }
+            break;
         }
 
         Err(last_err)
@@ -278,10 +305,10 @@ impl OpenCodeProvider {
     }
 
     async fn fetch_local_cli_stats(&self, opencode_token: Option<&str>) -> Option<OpenCodeLocalStats> {
-        if !Self::detect_opencode_cli().await {
+        if !Self::detect_opencode_cli_at(&self.opencode_bin).await {
             return None;
         }
-        let mut cmd = Command::new("opencode");
+        let mut cmd = Command::new(&self.opencode_bin);
         cmd.args(["stats", "--standalone", "--all", "--cost", "--json"]);
         let tok = opencode_token.unwrap_or("").trim();
         Self::apply_opencode_env(&mut cmd, &self.opencode_home, tok);
@@ -531,6 +558,7 @@ impl OpenCodeProvider {
         dossiers
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn evaluate_candidates_with_opencode_for_target(
         &self,
         game: &Game,
@@ -539,14 +567,25 @@ impl OpenCodeProvider {
         candidates: &[CandidateDossier],
         opencode_token: &str,
         opencode_model: Option<&str>,
+        opencode_fallback_model: Option<&str>,
+        logs: &mut Vec<JobLog>,
     ) -> Result<ParsedTriageDecision, String> {
         let prompt =
             build_candidate_evaluation_prompt_for_target(game, target_os, catalog_excerpt, candidates);
         let isolated_home = self
             .opencode_home
             .join(format!("discover-{}", target_os.as_str()));
+        let fallback_setting = opencode_fallback_model.unwrap_or(FALLBACK_AUTO);
         let raw = self
-            .run_opencode_text_in(&isolated_home, &prompt, opencode_token, opencode_model, true, 180)
+            .run_opencode_text_in(
+                &isolated_home,
+                &prompt,
+                opencode_token,
+                opencode_model,
+                Some(fallback_setting),
+                180,
+                logs,
+            )
             .await?;
         parse_ai_triage_decision(&raw)
     }
@@ -572,7 +611,7 @@ impl OpenCodeProvider {
         game: &Game,
         enabled_targets: &[TargetOs],
         provider_label: &str,
-        opencode_cli: Option<(&str, Option<&str>)>,
+        opencode_cli: Option<(&str, Option<&str>, Option<&str>)>,
         multi_provider: Option<(&AiRuntimeConfig, &AiProviderRegistry)>,
         github_token: Option<&str>,
         progress_tx: Option<mpsc::Sender<String>>,
@@ -682,7 +721,7 @@ impl OpenCodeProvider {
                         registry,
                     )
                     .await
-                } else if let Some((tok, model)) = opencode_cli {
+                } else if let Some((tok, model, fallback)) = opencode_cli {
                     self.evaluate_candidates_with_opencode_for_target(
                         game,
                         target_os,
@@ -690,6 +729,8 @@ impl OpenCodeProvider {
                         &candidates,
                         tok,
                         model,
+                        fallback,
+                        &mut logs,
                     )
                     .await
                 } else {
@@ -2445,8 +2486,8 @@ impl AiProvider for OpenCodeProvider {
     }
 
     async fn list_models(&self, opencode_token: Option<&str>) -> (Vec<String>, String) {
-        if !self.simulate_mode && Self::detect_opencode_cli().await {
-            let mut cmd = Command::new("opencode");
+        if !self.simulate_mode && Self::detect_opencode_cli_at(&self.opencode_bin).await {
+            let mut cmd = Command::new(&self.opencode_bin);
             cmd.args(["models", "--standalone"]);
             let tok = opencode_token.unwrap_or("").trim();
             Self::apply_opencode_env(&mut cmd, &self.opencode_home, tok);
@@ -2533,7 +2574,7 @@ impl AiProvider for OpenCodeProvider {
         opencode_model: Option<&str>,
     ) -> AiConnectionTest {
         let start = Instant::now();
-        let cli_detected = Self::detect_opencode_cli().await;
+        let cli_detected = Self::detect_opencode_cli_at(&self.opencode_bin).await;
         let token = opencode_token.map(str::trim).unwrap_or("");
         let target_model = self.resolve_model(opencode_model);
 
@@ -2589,13 +2630,15 @@ impl AiProvider for OpenCodeProvider {
             };
         }
 
+        let mut test_logs = Vec::new();
         match self
             .run_opencode_text(
                 "Reply with ONLY valid JSON: {\"ok\": true}",
                 token,
                 Some(&target_model),
-                false,
+                Some(FALLBACK_NONE),
                 45,
+                &mut test_logs,
             )
             .await
         {
@@ -2627,6 +2670,7 @@ impl AiProvider for OpenCodeProvider {
         enabled_targets: &[TargetOs],
         opencode_token: Option<&str>,
         opencode_model: Option<&str>,
+        opencode_fallback_model: Option<&str>,
         github_token: Option<&str>,
         simulate: bool,
         progress_tx: Option<mpsc::Sender<String>>,
@@ -2795,7 +2839,7 @@ impl AiProvider for OpenCodeProvider {
         let opencode_cli = opencode_token
             .map(str::trim)
             .filter(|t| !t.is_empty())
-            .map(|tok| (tok, opencode_model));
+            .map(|tok| (tok, opencode_model, opencode_fallback_model));
 
         self.discover_project_internal(
             game,
@@ -2815,7 +2859,9 @@ impl AiProvider for OpenCodeProvider {
         error_logs: &[JobLog],
         opencode_token: Option<&str>,
         opencode_model: Option<&str>,
-    ) -> String {
+        opencode_fallback_model: Option<&str>,
+    ) -> DiagnosisResult {
+        let mut logs = Vec::new();
         let tail: Vec<String> = error_logs
             .iter()
             .rev()
@@ -2838,8 +2884,16 @@ impl AiProvider for OpenCodeProvider {
                         .unwrap_or("unknown"),
                     tail.join("\n")
                 );
+                let fallback_setting = opencode_fallback_model.unwrap_or(FALLBACK_AUTO);
                 if let Ok(reply) = self
-                    .run_opencode_text(&prompt, tok, opencode_model, true, 120)
+                    .run_opencode_text(
+                        &prompt,
+                        tok,
+                        opencode_model,
+                        Some(fallback_setting),
+                        120,
+                        &mut logs,
+                    )
                     .await
                 {
                     let cleaned: String = reply
@@ -2850,7 +2904,10 @@ impl AiProvider for OpenCodeProvider {
                         .trim()
                         .to_string();
                     if !cleaned.is_empty() {
-                        return cleaned;
+                        return DiagnosisResult {
+                            message: cleaned,
+                            logs,
+                        };
                     }
                 }
             }
@@ -2863,7 +2920,7 @@ impl AiProvider for OpenCodeProvider {
             .map(|l| l.msg.as_str())
             .unwrap_or("Unknown error during the build");
 
-        if game.has_build {
+        let message = if game.has_build {
             format!(
                 "The build stopped with: {}. The previous portable build is still intact and ready to download.",
                 last_err
@@ -2873,7 +2930,8 @@ impl AiProvider for OpenCodeProvider {
                 "The build could not be completed: {}. Check the technical logs and make sure the dump and the project are compatible.",
                 last_err
             )
-        }
+        };
+        DiagnosisResult { message, logs }
     }
 
     async fn discover_project_with_config(
@@ -2892,6 +2950,7 @@ impl AiProvider for OpenCodeProvider {
                     enabled_targets,
                     cfg.api_key.as_deref(),
                     Some(&cfg.model),
+                    Some(&cfg.opencode_fallback_model),
                     github_token,
                     simulate,
                     progress_tx,
@@ -2905,6 +2964,7 @@ impl AiProvider for OpenCodeProvider {
                     enabled_targets,
                     cfg.api_key.as_deref(),
                     Some(&cfg.model),
+                    Some(&cfg.opencode_fallback_model),
                     github_token,
                     true,
                     progress_tx,
@@ -2935,10 +2995,16 @@ impl AiProvider for OpenCodeProvider {
         game: &Game,
         error_logs: &[JobLog],
         cfg: &AiRuntimeConfig,
-    ) -> String {
+    ) -> DiagnosisResult {
         if cfg.provider == AiProviderId::Opencode && cfg.transport == AiTransportMode::Cli {
             return self
-                .diagnose_error(game, error_logs, cfg.api_key.as_deref(), Some(&cfg.model))
+                .diagnose_error(
+                    game,
+                    error_logs,
+                    cfg.api_key.as_deref(),
+                    Some(&cfg.model),
+                    Some(&cfg.opencode_fallback_model),
+                )
                 .await;
         }
         if !self.simulate_mode {
@@ -2965,10 +3031,14 @@ impl AiProvider for OpenCodeProvider {
             if let Ok(reply) = registry.run_text_completion(cfg, &prompt, 90).await {
                 let cleaned = reply.trim().to_string();
                 if !cleaned.is_empty() {
-                    return cleaned;
+                    return DiagnosisResult {
+                        message: cleaned,
+                        logs: Vec::new(),
+                    };
                 }
             }
         }
-        self.diagnose_error(game, error_logs, None, None).await
+        self.diagnose_error(game, error_logs, None, None, None)
+            .await
     }
 }

@@ -272,6 +272,8 @@ async fn test_games_consoles_and_settings() {
         (M::POST, "/api/v1/uploads", upload("rom.nsp", "switch"), 400, "file_not_zip", none.clone()),
         (M::POST, "/api/v1/uploads/unknown/complete", Value::Null, 404, "upload_not_found", none.clone()),
         (M::PUT, settings, json!({ "opencode_model": "a b" }), 400, "opencode_model_invalid", none.clone()),
+        (M::PUT, settings, json!({ "opencode_fallback_model": "a b" }), 400, "opencode_model_invalid", none.clone()),
+        (M::PUT, settings, json!({ "opencode_fallback_model": "   " }), 400, "opencode_model_invalid", none.clone()),
         (M::PUT, settings, json!({ "retention": "last9" }), 400, "retention_invalid", json!({ "allowed": "last1, last2, last3, all" })),
         (M::PUT, settings, json!({ "cloud_zip_password": "abc" }), 400, "zip_password_too_short", json!({ "min": 4 })),
         (M::PUT, settings, json!({ "cloud_storage_backend": "cloud" }), 400, "cloud_not_connected", none.clone()),
