@@ -445,16 +445,24 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
                 Err(e) => tool_err(e.to_string()),
             }
         }
-        "get_settings" => match state.settings_repo.get_settings().await {
-            Ok(mut settings) => {
-                if settings.opencode_model.trim().is_empty() {
-                    settings.opencode_model = state.config.opencode_model.clone();
-                }
-                settings_handler::enrich_api_access_settings(state, &mut settings).await;
-                tool_ok(serde_json::to_value(settings).unwrap_or_default())
+        "get_settings" => {
+            if let Err(err) = state.scheduler.reconcile_cpu_cores().await {
+                crate::util::app_logger::warn(
+                    "mcp::get_settings",
+                    &format!("CPU core reconciliation failed: {}", err),
+                );
             }
-            Err(e) => tool_err(e.to_string()),
-        },
+            match state.settings_repo.get_settings().await {
+                Ok(mut settings) => {
+                    if settings.opencode_model.trim().is_empty() {
+                        settings.opencode_model = state.config.opencode_model.clone();
+                    }
+                    settings_handler::enrich_api_access_settings(state, &mut settings).await;
+                    tool_ok(serde_json::to_value(settings).unwrap_or_default())
+                }
+                Err(e) => tool_err(e.to_string()),
+            }
+        }
         "list_opencode_models" => {
             let settings = state.settings_repo.get_settings().await.unwrap_or_default();
             let (models, source) = state
@@ -574,9 +582,7 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
             }
         }
         "update_settings" => {
-            let cpu_total = std::thread::available_parallelism()
-                .map(|n| n.get() as u32)
-                .unwrap_or(4);
+            let cpu_total = state.scheduler.available_cpus().max(1);
 
             let cpu_assigned = match args.get("cpu_assigned") {
                 Some(v) if !v.is_null() => match v.as_u64() {
@@ -657,6 +663,7 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
                     if let Some(cpus) = cpu_assigned {
                         settings.cpu_assigned = cpus;
                     }
+                    settings.cpu_assigned = settings.cpu_assigned.clamp(1, cpu_total);
                     if let Some(conc) = concurrency {
                         settings.concurrency = conc;
                     }
@@ -680,6 +687,7 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
                 .await;
             match res {
                 Ok(mut saved) => {
+                    let _ = state.scheduler.reconcile_cpu_cores().await;
                     settings_handler::enrich_api_access_settings(state, &mut saved).await;
                     tool_ok(serde_json::to_value(saved).unwrap_or_default())
                 }
