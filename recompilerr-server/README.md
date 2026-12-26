@@ -111,6 +111,30 @@ GitHub Actions runs `cargo clippy` + the tests (with `cargo nextest`) and publis
 
 See [Releases](../CONTRIBUTING.md#releases-maintainers) for the steps.
 
+### OpenCode CLI Pinning & Updates
+
+`recompilerr-server/Dockerfile` pins **OpenCode CLI v2** to an exact `anomalyco/opencode` GitHub Release (`OPENCODE_VERSION`) and verifies the archive's SHA-256 (`OPENCODE_SHA256_AMD64` for `opencode-linux-x64-baseline.tar.gz`, `OPENCODE_SHA256_ARM64` for `opencode-linux-arm64.tar.gz`) as well as `opencode --version` during the image build. Using the `x64-baseline` archive on `amd64` ensures the container also runs on x86-64 hosts and VMs without AVX2.
+
+#### Why updates use a scheduled GitHub Actions workflow
+
+- **Official container image (`ghcr.io/anomalyco/opencode`) — not compatible:** upstream publishes versioned multi-arch images, but they are built on Alpine Linux with the `musl`-linked binary (`cli-linux-x64-baseline-musl`). Copying `/usr/local/bin/opencode` into `debian:bookworm-slim` (glibc) fails at runtime with a missing `libc.musl-x86_64.so.1`.
+- **Renovate custom manager — rejected:** replacing the existing native `.github/dependabot.yml` configuration adds migration churn, and hosted Renovate's regex manager does not automatically update detached `SHA256SUMS` digests without custom `postUpgradeTasks`.
+- **Scheduled GitHub Actions workflow (`.github/workflows/update-opencode.yml`) — chosen:** runs weekly on Mondays (and on manual `workflow_dispatch`), queries `anomalyco/opencode` for the latest stable `v2.x.y` release, cross-checks `SHA256SUMS` against GitHub's release asset digests, updates `recompilerr-server/Dockerfile`, and opens/updates a PR against `develop` while keeping Dependabot unchanged for all other ecosystems. Note that GitHub requires *"Allow GitHub Actions to create and approve pull requests"* in repository Actions settings, and PRs opened with `GITHUB_TOKEN` need a close/reopen (or follow-up push) to trigger `Server CI` before merging.
+
+#### Manual version bump
+
+Run the updater script from the repository root (or trigger **Update OpenCode CLI** in GitHub Actions):
+
+```bash
+# Update to the latest stable OpenCode CLI v2 release
+.github/scripts/update-opencode.sh
+
+# Or pin a specific v2.x.y release
+.github/scripts/update-opencode.sh --version 2.6.7
+```
+
+You can also edit `OPENCODE_VERSION`, `OPENCODE_SHA256_AMD64`, and `OPENCODE_SHA256_ARM64` in `recompilerr-server/Dockerfile` directly using the `SHA256SUMS` asset attached to the corresponding `anomalyco/opencode` GitHub Release.
+
 ### Local export in 1 click / 1 command
 
 - **1 command (terminal):** `./export-docker.sh`

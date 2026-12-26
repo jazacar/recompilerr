@@ -76,11 +76,36 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         *) echo "Rust version mismatch: expected ${RUST_VERSION}, got ${installed_rustc}" >&2; exit 1 ;; \
        esac
 
-# Official OpenCode CLI v2 (for AI discovery, recipe analysis & assisted compilation)
-RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path \
-    && mv /root/.opencode/bin/opencode /usr/local/bin/opencode \
-    && chmod 755 /usr/local/bin/opencode \
-    && opencode --version
+# Official OpenCode CLI v2 (for AI discovery, recipe analysis & assisted compilation).
+# Pinned to an exact release archive + SHA-256 from anomalyco/opencode GitHub Releases
+# (updated by .github/workflows/update-opencode.yml). Uses linux-x64-baseline on amd64
+# so the image also runs on x86-64 hosts and VMs without AVX2.
+ARG TARGETARCH
+ARG OPENCODE_VERSION=2.6.7
+ARG OPENCODE_SHA256_AMD64=528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217
+ARG OPENCODE_SHA256_ARM64=0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184
+
+RUN set -eu; \
+    test -n "${OPENCODE_VERSION}"; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "${arch}" in \
+        amd64) asset="opencode-linux-x64-baseline.tar.gz"; sha256="${OPENCODE_SHA256_AMD64}" ;; \
+        arm64) asset="opencode-linux-arm64.tar.gz"; sha256="${OPENCODE_SHA256_ARM64}" ;; \
+        *) echo "Unsupported target architecture for OpenCode CLI: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    test -n "${sha256}"; \
+    curl --proto '=https' --tlsv1.2 -fsSL \
+        "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/${asset}" \
+        -o /tmp/opencode.tar.gz; \
+    echo "${sha256}  /tmp/opencode.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/opencode.tar.gz -C /tmp opencode; \
+    install -m 755 /tmp/opencode /usr/local/bin/opencode; \
+    rm -f /tmp/opencode /tmp/opencode.tar.gz; \
+    installed="$(opencode --version)"; \
+    echo "${installed}"; \
+    installed="${installed##* }"; \
+    installed="${installed#v}"; \
+    test "${installed}" = "${OPENCODE_VERSION}"
 
 WORKDIR /app
 
