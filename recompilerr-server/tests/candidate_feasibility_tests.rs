@@ -137,6 +137,7 @@ impl AiProvider for ScriptedAiProvider {
         _enabled_targets: &[TargetOs],
         _opencode_token: Option<&str>,
         _opencode_model: Option<&str>,
+        _opencode_fallback_model: Option<&str>,
         _github_token: Option<&str>,
         _simulate: bool,
         _progress_tx: Option<mpsc::Sender<String>>,
@@ -160,8 +161,12 @@ impl AiProvider for ScriptedAiProvider {
         _error_logs: &[JobLog],
         _opencode_token: Option<&str>,
         _opencode_model: Option<&str>,
-    ) -> String {
-        format!("Scripted diagnosis for {}", game.title)
+        _opencode_fallback_model: Option<&str>,
+    ) -> recompilerr_server::engine::ai::ai_provider::DiagnosisResult {
+        recompilerr_server::engine::ai::ai_provider::DiagnosisResult {
+            message: format!("Scripted diagnosis for {}", game.title),
+            logs: Vec::new(),
+        }
     }
 }
 

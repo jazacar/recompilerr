@@ -1058,7 +1058,7 @@ impl BuildRunner for LocalSubprocessRunner {
 
     async fn run_build(
         &self,
-        mut req: BuildRequest,
+        req: BuildRequest,
         progress_tx: mpsc::Sender<BuildProgress>,
     ) -> Result<BuildOutput, String> {
         self.run_build_with_opencode_bin(req, progress_tx, "opencode")
@@ -1069,7 +1069,7 @@ impl BuildRunner for LocalSubprocessRunner {
 impl LocalSubprocessRunner {
     pub async fn run_build_with_opencode_bin(
         &self,
-        req: BuildRequest,
+        mut req: BuildRequest,
         progress_tx: mpsc::Sender<BuildProgress>,
         opencode_bin: &str,
     ) -> Result<BuildOutput, String> {
