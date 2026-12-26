@@ -26,7 +26,7 @@ const TAG = 'useSettingsViewModel';
 export function useSettingsViewModel(isAdmin: boolean) {
   const { authRepository, apiTokenRepository, gameRepository, settingsRepository, userRepository } =
     useAppContainer();
-  const { state: sessionState, refreshServerStatus } = useSession();
+  const { state: sessionState, refreshServerStatus, subscribeEvents } = useSession();
   const { showToast } = useToast();
   const { t } = useI18n();
   const errorMessage = useErrorMessage();
@@ -477,6 +477,32 @@ export function useSettingsViewModel(isAdmin: boolean) {
   const dismissStorageSwitchError = useCallback(() => {
     setState((prev) => ({ ...prev, storageSwitchError: null }));
   }, []);
+
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    return subscribeEvents((event) => {
+      if (event.type !== 'server_status') return;
+      const nextStatus = event.payload;
+      setState((prev) => {
+        const nextTotal = Math.max(1, nextStatus.cpu_total);
+        const nextAssigned = Math.max(1, Math.min(nextStatus.cpu_assigned, nextTotal));
+        const nextSettings =
+          prev.settings && prev.settings.cpu_assigned !== nextAssigned
+            ? { ...prev.settings, cpu_assigned: nextAssigned }
+            : prev.settings;
+        const nextDraft =
+          prev.draft.cpu_assigned !== undefined && prev.draft.cpu_assigned > nextTotal
+            ? { ...prev.draft, cpu_assigned: Math.min(prev.draft.cpu_assigned, nextTotal) }
+            : prev.draft;
+        return {
+          ...prev,
+          serverStatus: nextStatus,
+          settings: nextSettings,
+          draft: nextDraft,
+        };
+      });
+    });
+  }, [isAdmin, subscribeEvents]);
 
   // Another administrator can change the storage while this screen is open
   const storageBackend = sessionState.serverStatus?.storage_backend;

@@ -39,8 +39,11 @@ use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_switch::StorageSwitch;
 use crate::seed::maybe_seed_demo_data;
+use crate::util::app_logger;
+use crate::util::cpu_count::CpuCountProvider;
 use crate::util::password_worker::PasswordWorker;
 use crate::util::system_clock::SystemClock;
+use crate::util::system_cpu_count::SystemCpuCount;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -73,6 +76,13 @@ pub struct AppState {
 
 impl AppState {
     pub async fn from_config(config: ServerConfig) -> Result<Self, String> {
+        Self::from_config_with_cpu_count(config, Arc::new(SystemCpuCount)).await
+    }
+
+    pub async fn from_config_with_cpu_count(
+        config: ServerConfig,
+        cpu_count: Arc<dyn CpuCountProvider>,
+    ) -> Result<Self, String> {
         let pool = init_database(&config.db_path()).await?;
 
         let user_repo: Arc<dyn UserRepository> = Arc::new(UserRepositoryImpl::new(pool.clone()));
@@ -111,6 +121,7 @@ impl AppState {
             cloud_registry,
             ai_provider,
             build_runner,
+            cpu_count,
         );
 
         if let Ok(settings) = state.settings_repo.get_settings().await {
@@ -132,6 +143,14 @@ impl AppState {
 
         if state.config.demo_seed {
             maybe_seed_demo_data(&state).await?;
+        }
+
+        // Clamp persisted cpu_assigned if available cores decreased while the server was stopped.
+        if let Err(err) = state.scheduler.reconcile_cpu_cores().await {
+            app_logger::warn(
+                "AppState::from_config",
+                &format!("initial CPU core reconciliation failed: {}", err),
+            );
         }
 
         state.scheduler.start_background_loops();
@@ -175,6 +194,33 @@ impl AppState {
         ai_provider: Arc<dyn AiProvider>,
         build_runner: Arc<dyn BuildRunner>,
     ) -> Self {
+        Self::from_parts_with_cpu_count(
+            config,
+            user_repo,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            console_registry,
+            cloud_registry,
+            ai_provider,
+            build_runner,
+            Arc::new(SystemCpuCount),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_with_cpu_count(
+        config: Arc<ServerConfig>,
+        user_repo: Arc<dyn UserRepository>,
+        game_repo: Arc<dyn GameRepository>,
+        artifact_repo: Arc<dyn ArtifactRepository>,
+        settings_repo: Arc<dyn SettingsRepository>,
+        console_registry: Arc<ConsoleRegistry>,
+        cloud_registry: Arc<CloudStorageRegistry>,
+        ai_provider: Arc<dyn AiProvider>,
+        build_runner: Arc<dyn BuildRunner>,
+        cpu_count: Arc<dyn CpuCountProvider>,
+    ) -> Self {
         Self::from_parts_full(
             config,
             user_repo,
@@ -187,6 +233,7 @@ impl AppState {
             cloud_registry,
             ai_provider,
             build_runner,
+            cpu_count,
         )
     }
 
@@ -203,6 +250,7 @@ impl AppState {
         cloud_registry: Arc<CloudStorageRegistry>,
         ai_provider: Arc<dyn AiProvider>,
         build_runner: Arc<dyn BuildRunner>,
+        cpu_count: Arc<dyn CpuCountProvider>,
     ) -> Self {
         let (sse_tx, _) = broadcast::channel(256);
         let ai_registry = Arc::new(AiProviderRegistry::new(
@@ -234,7 +282,7 @@ impl AppState {
             sse_tx.clone(),
         ));
 
-        let scheduler = Arc::new(RecompScheduler::new(
+        let scheduler = Arc::new(RecompScheduler::new_with_cpu_count(
             Arc::clone(&config),
             Arc::clone(&game_repo),
             Arc::clone(&artifact_repo),
@@ -245,6 +293,7 @@ impl AppState {
             Arc::clone(&ai_provider),
             Arc::clone(&discovery_service),
             Arc::clone(&build_runner),
+            cpu_count,
             sse_tx.clone(),
         ));
 

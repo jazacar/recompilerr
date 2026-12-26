@@ -122,13 +122,16 @@ recompilerr-server/
 │   └── util/
 │       ├── app_logger.rs             # Structured logging with tracing
 │       ├── clock.rs                  # Clock trait for tests (system_clock.rs: real implementation)
+│       ├── cpu_count.rs              # CpuCountProvider trait for dynamic host/cgroup CPU core detection
 │       ├── password_worker.rs        # Runs Argon2 outside the async threads, two at a time
 │       ├── disk_space.rs             # Free space check before a build
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
-│       └── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
+│       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
+│       └── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
+    ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── storage_mode_tests.rs         # Isolation and change of the storage mode, over HTTP with a fake cloud
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { User } from '../../src/data/model/User';
@@ -218,5 +218,112 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
         expect(select).toHaveValue(value);
       });
     }
+  });
+
+  it('clamps displayed CPU cores, slider, and active preset when settings exceed cpu_total', async () => {
+    const settingsRepository = new FakeSettingsRepository();
+    settingsRepository.settings.cpu_assigned = 8;
+    settingsRepository.serverStatus.cpu_total = 4;
+    settingsRepository.serverStatus.cpu_assigned = 4;
+
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/perf'] });
+
+    const slider = await screen.findByTestId<HTMLInputElement>(
+      RecompilerrTestTags.MAIN_SETTINGS_CPU_SLIDER,
+    );
+    expect(slider).toHaveAttribute('max', '4');
+    expect(slider).toHaveValue('4');
+    expect(screen.getByText('Allocating 4 of 4 detected cores')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '4 cores' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '2 cores' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    expect(screen.queryByRole('button', { name: '6 cores' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '8 cores' })).not.toBeInTheDocument();
+  });
+
+  it('updates CPU limit, slider, presets, and status pill live on server_status SSE core changes', async () => {
+    const settingsRepository = new FakeSettingsRepository();
+    settingsRepository.settings.cpu_assigned = 8;
+    settingsRepository.serverStatus.cpu_total = 8;
+    settingsRepository.serverStatus.cpu_assigned = 8;
+    const gameRepository = new FakeGameRepository();
+
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository,
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/perf'] });
+
+    const slider = await screen.findByTestId<HTMLInputElement>(
+      RecompilerrTestTags.MAIN_SETTINGS_CPU_SLIDER,
+    );
+    expect(slider).toHaveAttribute('max', '8');
+    expect(slider).toHaveValue('8');
+    expect(screen.getByText('Allocating 8 of 8 detected cores')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '8 cores' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SHELL_SERVER_PILL)).toHaveTextContent(
+      '8/8 cores',
+    );
+
+    // Host vCPUs drop from 8 -> 4 while Settings is open.
+    act(() => {
+      gameRepository.emitEvent({
+        type: 'server_status',
+        payload: {
+          ...settingsRepository.serverStatus,
+          cpu_total: 4,
+          cpu_assigned: 4,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(slider).toHaveAttribute('max', '4');
+      expect(slider).toHaveValue('4');
+    });
+    expect(screen.getByText('Allocating 4 of 4 detected cores')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '4 cores' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: '8 cores' })).not.toBeInTheDocument();
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SHELL_SERVER_PILL)).toHaveTextContent(
+      '4/4 cores',
+    );
+
+    // Host vCPUs later grow back from 4 -> 8: assigned stays clamped at 4.
+    act(() => {
+      gameRepository.emitEvent({
+        type: 'server_status',
+        payload: {
+          ...settingsRepository.serverStatus,
+          cpu_total: 8,
+          cpu_assigned: 4,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(slider).toHaveAttribute('max', '8');
+      expect(slider).toHaveValue('4');
+    });
+    expect(screen.getByText('Allocating 4 of 8 detected cores')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '4 cores' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '8 cores' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SHELL_SERVER_PILL)).toHaveTextContent(
+      '4/8 cores',
+    );
   });
 });
