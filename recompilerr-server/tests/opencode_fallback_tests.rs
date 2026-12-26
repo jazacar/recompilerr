@@ -265,6 +265,7 @@ fn build_request(work_dir: &Path, main_model: &str, fallback_model: &str) -> Bui
         simulate: false,
         cancel: Default::default(),
         full_log: Default::default(),
+        metrics_tx: None,
     }
 }
 
