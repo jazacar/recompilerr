@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 
 use crate::config::ServerConfig;
+use crate::data::model::ai_config::AiConfig;
+use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::repo::user_ai_settings_repository::UserAiSettingsRepository;
 
 #[derive(Debug, Clone)]
 pub struct AiRuntimeConfig {
@@ -15,6 +18,33 @@ pub struct AiRuntimeConfig {
     pub api_key: Option<String>,
     pub agent_home_dir: PathBuf,
     pub simulate_mode: bool,
+}
+
+fn sanitize_user_dir_segment(user_id: &str) -> String {
+    let cleaned: String = user_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "user".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Root directory holding a single user's isolated CLI/agent home directories (OpenCode sessions,
+/// local usage stats, XDG state). Deleted when the user account or personal AI config is cleared.
+pub fn user_agent_home_root(config: &ServerConfig, user_id: &str) -> PathBuf {
+    config
+        .work_dir
+        .join(".users")
+        .join(sanitize_user_dir_segment(user_id))
 }
 
 impl AiRuntimeConfig {
@@ -54,6 +84,76 @@ impl AiRuntimeConfig {
             agent_home_dir,
             simulate_mode: config.simulate_pipeline,
         }
+    }
+
+    pub fn from_user_ai(user_id: &str, ai: &AiConfig, config: &ServerConfig) -> Self {
+        let provider = ai.provider;
+        let transport = ai.transport;
+        let model = if !ai.model.trim().is_empty() {
+            ai.model.clone()
+        } else {
+            provider.default_model().to_string()
+        };
+        let api_key = ai.key_for(provider).map(String::from);
+        let root = user_agent_home_root(config, user_id);
+        let agent_home_dir = if provider == AiProviderId::Opencode {
+            root.join(".opencode")
+        } else {
+            root.join(".agents").join(provider.as_str())
+        };
+        Self {
+            provider,
+            transport,
+            model,
+            api_key,
+            agent_home_dir,
+            simulate_mode: config.simulate_pipeline,
+        }
+    }
+
+    /// Central resolver for every discovery, build and error-diagnosis job.
+    ///
+    /// - In `global` mode, or when `requested_by_user_id` is `None` (scheduled checks and automatic
+    ///   recompilation), returns the administrator's global configuration.
+    /// - In `per_user` mode for a user-requested job, loads that user's personal configuration and
+    ///   **never falls back silently to the global API key**.
+    pub async fn resolve_for_job(
+        settings: &AppSettings,
+        config: &ServerConfig,
+        user_ai_repo: &dyn UserAiSettingsRepository,
+        requested_by_user_id: Option<&str>,
+    ) -> Result<Self, CodedError> {
+        if settings.ai_config_mode == AiConfigMode::Global {
+            return Ok(Self::from_settings(settings, config));
+        }
+
+        let Some(uid) = requested_by_user_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            // Scheduled checks and system jobs always use the server's global configuration.
+            return Ok(Self::from_settings(settings, config));
+        };
+
+        let user_ai = user_ai_repo
+            .get(uid)
+            .await
+            .map_err(|e| CodedError::new(ErrorCode::InternalError, e.to_string()))?;
+
+        let Some(ai) = user_ai else {
+            return Err(CodedError::new(
+                ErrorCode::UserAiNotConfigured,
+                "Your personal AI agent is not configured. Open Settings -> AI to save your own API key and model.",
+            ));
+        };
+
+        validate_api_key_safety(ai.provider, ai.transport, ai.key_for(ai.provider))?;
+
+        if !ai.is_configured_for_jobs() {
+            return Err(CodedError::new(
+                ErrorCode::UserAiNotConfigured,
+                "Your personal AI agent configuration is incomplete. Open Settings -> AI to save a valid API key for your selected provider.",
+            ));
+        }
+
+        Ok(Self::from_user_ai(uid, &ai, config))
     }
 }
 

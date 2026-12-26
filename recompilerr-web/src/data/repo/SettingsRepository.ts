@@ -15,6 +15,8 @@ import type { ServerStatus } from '../model/ServerStatus';
 import type { TestAiRequest } from '../model/TestAiRequest';
 import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
+import type { UpdateUserAiRequest } from '../model/UpdateUserAiRequest';
+import type { UserAiSettingsResponse } from '../model/UserAiSettingsResponse';
 import type { RequestOptions } from '../remote/RequestOptions';
 
 export interface SettingsRepository {
@@ -28,6 +30,13 @@ export interface SettingsRepository {
   listAiModels(provider: AiProviderId, transport: AiTransportMode): Promise<AiModelsResponse>;
   getAiUsage(provider: AiProviderId, transport: AiTransportMode): Promise<AiUsageResponse>;
   testAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult>;
+  getMyAiSettings(): Promise<UserAiSettingsResponse>;
+  updateMyAiSettings(req: UpdateUserAiRequest): Promise<UserAiSettingsResponse>;
+  clearMyAiSettings(): Promise<UserAiSettingsResponse>;
+  listMyAiProviders(): Promise<AiProviderInfo[]>;
+  listMyAiModels(provider?: AiProviderId, transport?: AiTransportMode): Promise<AiModelsResponse>;
+  getMyAiUsage(provider?: AiProviderId, transport?: AiTransportMode): Promise<AiUsageResponse>;
+  testMyAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult>;
   getCloudStatus(options?: RequestOptions): Promise<CloudStatusResponse>;
   startCloudOAuth(params: {
     provider_id?: CloudProviderId;

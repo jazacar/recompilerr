@@ -325,7 +325,7 @@ pub async fn mcp_post(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result = execute_tool(&state, tool_name, &args).await;
+            let result = execute_tool(&state, &admin.id, tool_name, &args).await;
             Ok(rpc_ok(id, result))
         }
         other => Ok(rpc_err(id, -32601, format!("Method not found: {}", other))),
@@ -388,7 +388,7 @@ async fn read_resource(state: &AppState, uri: &str) -> Result<Value, String> {
     Err(format!("Unknown resource URI: {}", uri))
 }
 
-async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
+async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &Value) -> Value {
     match name {
         "get_server_status" => match state.scheduler.server_status().await {
             Ok(status) => tool_ok(serde_json::to_value(status).unwrap_or_default()),
@@ -509,7 +509,29 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
             let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                 return tool_err("Missing required argument: id");
             };
-            match state.scheduler.trigger_discovery(id.to_string(), false).await {
+            let settings = match state.settings_repo.get_settings().await {
+                Ok(s) => s,
+                Err(e) => return tool_err(e.to_string()),
+            };
+            if let Err(e) = crate::engine::ai::ai_runtime_config::AiRuntimeConfig::resolve_for_job(
+                &settings,
+                &state.config,
+                state.user_ai_repo.as_ref(),
+                Some(admin_user_id),
+            )
+            .await
+            {
+                return tool_err(e.message);
+            }
+            match state
+                .scheduler
+                .trigger_discovery_for_user(
+                    id.to_string(),
+                    false,
+                    Some(admin_user_id.to_string()),
+                )
+                .await
+            {
                 Ok(game) => tool_ok(serde_json::to_value(game).unwrap_or_default()),
                 Err(e) => tool_err(e.message),
             }
@@ -518,6 +540,20 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
             let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                 return tool_err("Missing required argument: id");
             };
+            let settings = match state.settings_repo.get_settings().await {
+                Ok(s) => s,
+                Err(e) => return tool_err(e.to_string()),
+            };
+            if let Err(e) = crate::engine::ai::ai_runtime_config::AiRuntimeConfig::resolve_for_job(
+                &settings,
+                &state.config,
+                state.user_ai_repo.as_ref(),
+                Some(admin_user_id),
+            )
+            .await
+            {
+                return tool_err(e.message);
+            }
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             let res = match args.get("targets") {
                 Some(raw_targets) if !raw_targets.is_null() => {
@@ -533,9 +569,26 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Value {
                     if parsed.is_empty() {
                         return tool_err("targets must contain at least one platform when provided");
                     }
-                    state.scheduler.enqueue_targets(id.to_string(), force, parsed).await
+                    state
+                        .scheduler
+                        .enqueue_targets_for_user(
+                            id.to_string(),
+                            force,
+                            parsed,
+                            Some(admin_user_id.to_string()),
+                        )
+                        .await
                 }
-                _ => state.scheduler.enqueue_recompile(id.to_string(), force).await,
+                _ => {
+                    state
+                        .scheduler
+                        .enqueue_recompile_for_user(
+                            id.to_string(),
+                            force,
+                            Some(admin_user_id.to_string()),
+                        )
+                        .await
+                }
             };
             match res {
                 Ok(game) => tool_ok(serde_json::to_value(game).unwrap_or_default()),

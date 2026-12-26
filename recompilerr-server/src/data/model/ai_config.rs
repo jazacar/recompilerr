@@ -118,4 +118,17 @@ impl AiConfig {
         }
         self.provider_keys_set = set_map;
     }
+
+    /// Returns true when this configuration has enough credentials/settings to execute AI jobs.
+    /// OpenCode, OpenRouter, and all Direct API transports require a non-empty API key.
+    pub fn is_configured_for_jobs(&self) -> bool {
+        let has_active_key = self.key_for(self.provider).is_some();
+        match (self.provider, self.transport) {
+            (_, AiTransportMode::Api) => has_active_key,
+            (AiProviderId::Opencode | AiProviderId::Openrouter, AiTransportMode::Cli) => {
+                has_active_key
+            }
+            (_, AiTransportMode::Cli) => has_active_key || self.connected,
+        }
+    }
 }

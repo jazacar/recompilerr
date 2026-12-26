@@ -4,6 +4,7 @@ use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex;
 
 use crate::data::model::ai_config::AiConfig;
+use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::app_settings::{AppSettings, DEFAULT_OPENCODE_MODEL};
@@ -86,6 +87,7 @@ impl SettingsRepositoryImpl {
             quiet_rules: updated.quiet_rules.clone(),
             target_os: updated.target_os.clone(),
             ai: Some(updated.ai.clone()),
+            ai_config_mode: updated.ai_config_mode,
             cloud: updated.cloud.clone(),
             api_auth_required: updated.api_auth_required,
             api_unauthenticated_admin_user_id: updated.api_unauthenticated_admin_user_id.clone(),
@@ -160,6 +162,8 @@ struct PersistedSettings {
     #[serde(default)]
     ai: Option<AiConfig>,
     #[serde(default)]
+    ai_config_mode: AiConfigMode,
+    #[serde(default)]
     cloud: CloudConfig,
     #[serde(default = "default_api_auth_required")]
     api_auth_required: bool,
@@ -201,6 +205,7 @@ impl SettingsRepository for SettingsRepositoryImpl {
                         quiet_rules: p.quiet_rules,
                         target_os: p.target_os,
                         ai,
+                        ai_config_mode: p.ai_config_mode,
                         cloud: p.cloud,
                         api_auth_required: p.api_auth_required,
                         api_unauthenticated_admin_user_id: p.api_unauthenticated_admin_user_id,

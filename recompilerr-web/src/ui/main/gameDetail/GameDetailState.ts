@@ -13,4 +13,5 @@ export interface GameDetailState {
   isDeleting: boolean;
   cancelBuildConfirmOpen: boolean;
   isCancellingBuild: boolean;
+  needsUserAiSetup: boolean;
 }

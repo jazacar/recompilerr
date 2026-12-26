@@ -46,19 +46,18 @@ impl Default for AiApiBaseUrls {
 
 pub struct AiProviderRegistry {
     http: Client,
-    opencode: OpenCodeProvider,
     base_urls: AiApiBaseUrls,
 }
 
 impl AiProviderRegistry {
-    pub fn new(opencode_home: PathBuf, default_model: String, simulate_mode: bool) -> Self {
-        Self::with_base_urls(opencode_home, default_model, simulate_mode, AiApiBaseUrls::default())
+    pub fn new(_opencode_home: PathBuf, _default_model: String, _simulate_mode: bool) -> Self {
+        Self::with_base_urls(_opencode_home, _default_model, _simulate_mode, AiApiBaseUrls::default())
     }
 
     pub fn with_base_urls(
-        opencode_home: PathBuf,
-        default_model: String,
-        simulate_mode: bool,
+        _opencode_home: PathBuf,
+        _default_model: String,
+        _simulate_mode: bool,
         base_urls: AiApiBaseUrls,
     ) -> Self {
         let http = Client::builder()
@@ -66,11 +65,7 @@ impl AiProviderRegistry {
             .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self {
-            http,
-            opencode: OpenCodeProvider::with_config(opencode_home, default_model, simulate_mode),
-            base_urls,
-        }
+        Self { http, base_urls }
     }
 
     pub async fn detect_binary(binary: &str) -> bool {
@@ -170,7 +165,12 @@ impl AiProviderRegistry {
         match (cfg.provider, cfg.transport) {
             (AiProviderId::Opencode, AiTransportMode::Cli) => {
                 use crate::engine::ai::ai_provider::AiProvider;
-                self.opencode.list_models(cfg.api_key.as_deref()).await
+                let provider = OpenCodeProvider::with_config(
+                    cfg.agent_home_dir.clone(),
+                    cfg.model.clone(),
+                    cfg.simulate_mode,
+                );
+                provider.list_models(cfg.api_key.as_deref()).await
             }
             (AiProviderId::Opencode, AiTransportMode::Api) => {
                 if let Some(models) = self
@@ -327,7 +327,12 @@ impl AiProviderRegistry {
         match cfg.provider {
             AiProviderId::Opencode => {
                 use crate::engine::ai::ai_provider::AiProvider;
-                let oc = self.opencode.get_usage(cfg.api_key.as_deref()).await;
+                let provider = OpenCodeProvider::with_config(
+                    cfg.agent_home_dir.clone(),
+                    cfg.model.clone(),
+                    cfg.simulate_mode,
+                );
+                let oc = provider.get_usage(cfg.api_key.as_deref()).await;
                 AiUsageResponse::from_opencode(oc, cfg.transport)
             }
             AiProviderId::Openrouter => {

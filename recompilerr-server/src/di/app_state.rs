@@ -17,12 +17,15 @@ use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::game_repository_impl::GameRepositoryImpl;
 use crate::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
+use crate::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use crate::data::repo::upstream_metadata_repository::UpstreamMetadataRepository;
 use crate::data::repo::upstream_metadata_repository_impl::{
     InMemoryUpstreamMetadataRepository, UpstreamMetadataRepositoryImpl,
 };
+use crate::data::repo::user_ai_settings_repository::UserAiSettingsRepository;
+use crate::data::repo::user_ai_settings_repository_impl::UserAiSettingsRepositoryImpl;
 use crate::data::repo::user_repository::UserRepository;
 use crate::data::repo::user_repository_impl::UserRepositoryImpl;
 use crate::engine::ai::ai_provider::AiProvider;
@@ -46,6 +49,7 @@ use crate::util::system_clock::SystemClock;
 pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub user_repo: Arc<dyn UserRepository>,
+    pub user_ai_repo: Arc<dyn UserAiSettingsRepository>,
     pub api_token_repo: Arc<dyn ApiTokenRepository>,
     /// Every game, also those of the inactive storage modes. See `active_games`.
     pub game_repo: Arc<dyn GameRepository>,
@@ -76,6 +80,8 @@ impl AppState {
         let pool = init_database(&config.db_path()).await?;
 
         let user_repo: Arc<dyn UserRepository> = Arc::new(UserRepositoryImpl::new(pool.clone()));
+        let user_ai_repo: Arc<dyn UserAiSettingsRepository> =
+            Arc::new(UserAiSettingsRepositoryImpl::new(pool.clone()));
         let api_token_repo: Arc<dyn ApiTokenRepository> =
             Arc::new(ApiTokenRepositoryImpl::new(pool.clone()));
         let game_repo: Arc<dyn GameRepository> = Arc::new(GameRepositoryImpl::new(pool.clone()));
@@ -102,6 +108,7 @@ impl AppState {
         let state = Self::from_parts_full(
             Arc::new(config),
             user_repo,
+            user_ai_repo,
             api_token_repo,
             game_repo,
             artifact_repo,
@@ -178,6 +185,7 @@ impl AppState {
         Self::from_parts_full(
             config,
             user_repo,
+            Arc::new(InMemoryUserAiSettingsRepository::new()),
             Arc::new(InMemoryApiTokenRepository::new()),
             game_repo,
             artifact_repo,
@@ -194,6 +202,7 @@ impl AppState {
     pub fn from_parts_full(
         config: Arc<ServerConfig>,
         user_repo: Arc<dyn UserRepository>,
+        user_ai_repo: Arc<dyn UserAiSettingsRepository>,
         api_token_repo: Arc<dyn ApiTokenRepository>,
         game_repo: Arc<dyn GameRepository>,
         artifact_repo: Arc<dyn ArtifactRepository>,
@@ -221,6 +230,7 @@ impl AppState {
             Arc::clone(&config),
             Arc::clone(&game_repo),
             Arc::clone(&settings_repo),
+            Arc::clone(&user_ai_repo),
             Arc::clone(&ai_provider),
             enrichment,
             sse_tx.clone(),
@@ -239,6 +249,7 @@ impl AppState {
             Arc::clone(&game_repo),
             Arc::clone(&artifact_repo),
             Arc::clone(&settings_repo),
+            Arc::clone(&user_ai_repo),
             Arc::clone(&active_games),
             Arc::clone(&storage_gate),
             Arc::clone(&cloud_registry),
@@ -268,6 +279,7 @@ impl AppState {
         Self {
             config,
             user_repo,
+            user_ai_repo,
             api_token_repo,
             game_repo,
             active_games,

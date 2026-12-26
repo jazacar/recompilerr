@@ -47,7 +47,8 @@ recompilerr-server/
 │   ├── 005_build_activity.sql        # Start and last output of a running build
 │   ├── 006_last_search.sql           # Date of the last project search of each game
 │   ├── 007_platform_repos_and_attribution.sql # Per-platform repo assignments and upstream metadata cache
-│   └── 008_api_tokens.sql            # Admin-bound API tokens (SHA-256 hash, expiration, revocation)
+│   ├── 008_api_tokens.sql            # Admin-bound API tokens (SHA-256 hash, expiration, revocation)
+│   └── 009_user_ai_settings.sql      # Per-user AI credentials and job requester tracking
 ├── src/
 │   ├── main.rs                       # Entrypoint: server, or the commands build-worker, build-job and egress-proxy
 │   ├── lib.rs                        # Re-exports for integration and unit tests

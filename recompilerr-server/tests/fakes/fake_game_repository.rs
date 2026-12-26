@@ -209,12 +209,16 @@ impl GameRepository for FakeGameRepository {
         game_id: &str,
         force: bool,
         targets: Option<&[TargetOs]>,
+        requested_by_user_id: Option<&str>,
     ) -> Result<(), RepoError> {
         let targets = targets.map(<[TargetOs]>::to_vec);
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(job) = jobs.iter_mut().find(|j| j.game_id == game_id) {
             job.force = force;
             job.targets = targets;
+            if job.requested_by_user_id.is_none() {
+                job.requested_by_user_id = requested_by_user_id.map(String::from);
+            }
             job.starts = 0;
         } else {
             jobs.push(RecompJob {
@@ -222,6 +226,7 @@ impl GameRepository for FakeGameRepository {
                 force,
                 targets,
                 starts: 0,
+                requested_by_user_id: requested_by_user_id.map(String::from),
             });
         }
         Ok(())

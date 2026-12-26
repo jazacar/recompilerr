@@ -29,6 +29,7 @@ use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
+use crate::data::repo::user_ai_settings_repository::UserAiSettingsRepository;
 use crate::engine::ai::ai_provider::AiProvider;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
@@ -60,12 +61,18 @@ pub(super) struct QueuedJob {
     pub(super) force: bool,
     /// `None` is every enabled platform.
     pub(super) targets: Option<Vec<TargetOs>>,
+    /// User who requested the job (`None` for scheduled/system jobs using the global AI config).
+    pub(super) requested_by_user_id: Option<String>,
 }
 
 impl QueuedJob {
     fn merge(&mut self, other: &QueuedJob) {
         self.force |= other.force;
         self.targets = merge_targets(self.targets.take(), other.targets.clone());
+        // Preserve the first requester so later requests join without changing who pays for the job.
+        if self.requested_by_user_id.is_none() {
+            self.requested_by_user_id = other.requested_by_user_id.clone();
+        }
     }
 }
 
@@ -83,6 +90,7 @@ pub struct RecompScheduler {
     pub(super) game_repo: Arc<dyn GameRepository>,
     pub(super) artifact_repo: Arc<dyn ArtifactRepository>,
     settings_repo: Arc<dyn SettingsRepository>,
+    user_ai_repo: Arc<dyn UserAiSettingsRepository>,
     pub(super) active_games: Arc<ActiveGames>,
     pub(super) storage_gate: Arc<StorageGate>,
     cloud_registry: Arc<CloudStorageRegistry>,
@@ -108,6 +116,7 @@ impl RecompScheduler {
         game_repo: Arc<dyn GameRepository>,
         artifact_repo: Arc<dyn ArtifactRepository>,
         settings_repo: Arc<dyn SettingsRepository>,
+        user_ai_repo: Arc<dyn UserAiSettingsRepository>,
         active_games: Arc<ActiveGames>,
         storage_gate: Arc<StorageGate>,
         cloud_registry: Arc<CloudStorageRegistry>,
@@ -121,6 +130,7 @@ impl RecompScheduler {
             game_repo,
             artifact_repo,
             settings_repo,
+            user_ai_repo,
             active_games,
             storage_gate,
             cloud_registry,
@@ -217,6 +227,7 @@ impl RecompScheduler {
             storage_backend: settings.cloud.storage_backend,
             active_cloud_provider: scope.cloud_provider(),
             cloud_connected: settings.cloud.connected,
+            ai_config_mode: settings.ai_config_mode,
         }
     }
 
@@ -245,6 +256,16 @@ impl RecompScheduler {
         game_id: String,
         auto_compile_after: bool,
     ) -> Result<Game, CodedError> {
+        self.trigger_discovery_for_user(game_id, auto_compile_after, None)
+            .await
+    }
+
+    pub async fn trigger_discovery_for_user(
+        self: &Arc<Self>,
+        game_id: String,
+        auto_compile_after: bool,
+        requested_by_user_id: Option<String>,
+    ) -> Result<Game, CodedError> {
         let follow_up = if auto_compile_after {
             DiscoveryFollowUp::Build
         } else {
@@ -254,7 +275,10 @@ impl RecompScheduler {
         self.active_games
             .require(&game_id)
             .await?;
-        let (saved, run) = self.discovery_service.begin(&game_id, follow_up).await?;
+        let (saved, run) = self
+            .discovery_service
+            .begin_for_user(&game_id, follow_up, requested_by_user_id.clone())
+            .await?;
         let Some(run) = run else {
             return Ok(saved); // already being worked on
         };
@@ -264,6 +288,7 @@ impl RecompScheduler {
                 game_id: game_id.clone(),
                 force: true,
                 targets: None,
+                requested_by_user_id: requested_by_user_id.clone(),
             })
             .await;
         }
@@ -279,7 +304,9 @@ impl RecompScheduler {
             }
             match result {
                 Ok(outcome) if outcome.build_requested => {
-                    sched.enqueue_after_discovery(game_id, true, None).await;
+                    sched
+                        .enqueue_after_discovery(game_id, true, None, requested_by_user_id)
+                        .await;
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -300,11 +327,13 @@ impl RecompScheduler {
         game_id: String,
         force: bool,
         targets: Option<Vec<TargetOs>>,
+        requested_by_user_id: Option<String>,
     ) {
         let job = QueuedJob {
             game_id: game_id.clone(),
             force,
             targets,
+            requested_by_user_id,
         };
         if let Err(err) = self.push_job(job, JobOrigin::Search).await {
             app_logger::error(
@@ -347,7 +376,12 @@ impl RecompScheduler {
         let game_id = &job.game_id;
         if let Err(err) = self
             .game_repo
-            .save_job(game_id, job.force, job.targets.as_deref())
+            .save_job(
+                game_id,
+                job.force,
+                job.targets.as_deref(),
+                job.requested_by_user_id.as_deref(),
+            )
             .await
         {
             app_logger::error(
@@ -423,6 +457,7 @@ impl RecompScheduler {
                     game_id: job.game_id,
                     force: job.force,
                     targets: job.targets,
+                    requested_by_user_id: job.requested_by_user_id,
                 };
                 self.requeue_interrupted(queued, note).await;
             }
@@ -441,6 +476,7 @@ impl RecompScheduler {
                     game_id: game.id,
                     force: false,
                     targets: None,
+                    requested_by_user_id: None,
                 };
                 self.persist_job(&job).await;
                 let note = "[Scheduler] A server restart interrupted this job. Trying again.";
@@ -502,10 +538,20 @@ impl RecompScheduler {
         game_id: String,
         force: bool,
     ) -> Result<Game, CodedError> {
+        self.enqueue_recompile_for_user(game_id, force, None).await
+    }
+
+    pub async fn enqueue_recompile_for_user(
+        self: &Arc<Self>,
+        game_id: String,
+        force: bool,
+        requested_by_user_id: Option<String>,
+    ) -> Result<Game, CodedError> {
         let job = QueuedJob {
             game_id,
             force,
             targets: None,
+            requested_by_user_id,
         };
         self.push_job(job, JobOrigin::Request).await
     }
@@ -517,10 +563,22 @@ impl RecompScheduler {
         force: bool,
         targets: Vec<TargetOs>,
     ) -> Result<Game, CodedError> {
+        self.enqueue_targets_for_user(game_id, force, targets, None)
+            .await
+    }
+
+    pub async fn enqueue_targets_for_user(
+        self: &Arc<Self>,
+        game_id: String,
+        force: bool,
+        targets: Vec<TargetOs>,
+        requested_by_user_id: Option<String>,
+    ) -> Result<Game, CodedError> {
         let job = QueuedJob {
             game_id,
             force,
             targets: Some(targets),
+            requested_by_user_id,
         };
         self.push_job(job, JobOrigin::Request).await
     }
@@ -795,11 +853,20 @@ impl RecompScheduler {
     /// Builds every enabled platform without going through the queue, and cleans up however it
     /// ends. A second job of the same game waits.
     pub async fn execute_build_job(&self, game_id: String) {
+        self.execute_build_job_for_user(game_id, None).await;
+    }
+
+    pub async fn execute_build_job_for_user(
+        &self,
+        game_id: String,
+        requested_by_user_id: Option<String>,
+    ) {
         let _using_folder = self.work_locks.lock(&game_id).await;
         self.register_job(QueuedJob {
             game_id: game_id.clone(),
             force: true,
             targets: None,
+            requested_by_user_id,
         });
         self.run_and_clean(&game_id).await;
         self.running.lock().unwrap().remove(&game_id);
@@ -914,17 +981,42 @@ impl RecompScheduler {
         };
         let mut game = JobGame::new(game);
 
+        let requested_by = job.request.requested_by_user_id.clone();
+
         // First of all, because the game is still shown as queued
         if let Err(err) = self.build_runner.wait_until_ready().await {
             self.mark_job_failed(&mut game, err).await;
             return;
         }
 
+        // Resolve the effective AI configuration when the job actually starts (so mode or key
+        // changes while queued are respected, and invalid personal keys never fall back to global).
+        let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let resolved_ai = match AiRuntimeConfig::resolve_for_job(
+            &settings,
+            &self.config,
+            self.user_ai_repo.as_ref(),
+            requested_by.as_deref(),
+        )
+        .await
+        {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                game.log("error", format!("[Scheduler] {}", err.message));
+                self.save_failed(&mut game, err.message).await;
+                return;
+            }
+        };
+
         // Ensure discovery/strategy exists before building
         if !game.has_any_project() || (game.platform_repos.is_empty() && game.strategy.is_none()) {
             match self
                 .discovery_service
-                .run_discovery(&game_id, DiscoveryFollowUp::ContinueJob)
+                .run_discovery_for_user(
+                    &game_id,
+                    DiscoveryFollowUp::ContinueJob,
+                    requested_by.clone(),
+                )
                 .await
             {
                 Ok(outcome) if outcome.found => {
@@ -1101,7 +1193,7 @@ impl RecompScheduler {
             ),
         );
 
-        let full_log = self.start_full_log(job, &settings);
+        let full_log = self.start_full_log(job, &settings, resolved_ai.api_key.as_deref());
         self.save_build_state(&mut game).await;
         self.broadcast_server_status().await;
 
@@ -1238,7 +1330,7 @@ impl RecompScheduler {
             });
 
             let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
-            let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
+            let ai_cfg = resolved_ai.clone();
             let req = BuildRequest {
                 game_id: game.id.clone(),
                 console_id: game.console_id,
@@ -1622,16 +1714,38 @@ impl RecompScheduler {
             "RecompScheduler::mark_job_failed",
             &format!("game={} failed: {}", game.id, err_msg),
         );
-        game.log(
-            "error",
-            format!("[Build] Error: {}", err_msg),
-        );
+        game.log("error", format!("[Build] Error: {}", err_msg));
+        let requested_by = self
+            .running_job(&game.id)
+            .and_then(|job| job.request.requested_by_user_id);
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
-        let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
-        let diagnosis = self
-            .ai_provider
-            .diagnose_error_with_config(game, &game.logs, &ai_cfg)
-            .await;
+        let diagnosis = match AiRuntimeConfig::resolve_for_job(
+            &settings,
+            &self.config,
+            self.user_ai_repo.as_ref(),
+            requested_by.as_deref(),
+        )
+        .await
+        {
+            Ok(ai_cfg) => {
+                self.ai_provider
+                    .diagnose_error_with_config(game, &game.logs, &ai_cfg)
+                    .await
+            }
+            Err(_) => {
+                if game.has_build {
+                    format!(
+                        "The build stopped with: {}. The previous portable build is still intact and ready to download.",
+                        err_msg
+                    )
+                } else {
+                    format!(
+                        "The build could not be completed: {}. Check the logs and your AI agent configuration.",
+                        err_msg
+                    )
+                }
+            }
+        };
         self.save_failed(game, diagnosis).await;
     }
 
@@ -1764,8 +1878,13 @@ impl RecompScheduler {
                     let enabled = &settings.target_os;
                     let targets = outcome.game.targets_to_update(enabled);
                     let is_partial = targets.len() < enabled.enabled_targets().len();
-                    self.enqueue_after_discovery(game.id, false, is_partial.then_some(targets))
-                        .await;
+                    self.enqueue_after_discovery(
+                        game.id,
+                        false,
+                        is_partial.then_some(targets),
+                        None,
+                    )
+                    .await;
                 }
                 Ok(_) => {}
                 Err(err) => {

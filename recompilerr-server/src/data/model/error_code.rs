@@ -92,6 +92,10 @@ pub enum ErrorCode {
     OpencodeModelInvalid,
     /// Consumer subscription OAuth tokens (e.g. `sk-ant-oat*`) are prohibited in API mode
     AiConsumerOauthTokenProhibited,
+    /// Per-user AI agent settings are disabled while the admin enforces `global` mode
+    AiPerUserDisabled,
+    /// In `per_user` mode, the requesting user has not configured a valid personal AI agent
+    UserAiNotConfigured,
     CheckFrequencyInvalid,
     RetentionInvalid,
     TargetOsRequired,

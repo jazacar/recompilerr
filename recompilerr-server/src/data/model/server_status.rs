@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::ai_config_mode::AiConfigMode;
 use super::cloud_provider_id::CloudProviderId;
 use super::storage_backend_mode::StorageBackendMode;
 use super::storage_stats::StorageStats;
@@ -36,6 +37,9 @@ pub struct ServerStatus {
     /// Whether the selected cloud provider is connected, also in local mode.
     #[serde(default)]
     pub cloud_connected: bool,
+    /// Whether AI settings are enforced globally by admins or configured per user.
+    #[serde(default)]
+    pub ai_config_mode: AiConfigMode,
 }
 
 impl ServerStatus {

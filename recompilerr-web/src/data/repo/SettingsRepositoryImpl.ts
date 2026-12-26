@@ -16,6 +16,8 @@ import type { ServerStatus } from '../model/ServerStatus';
 import type { TestAiRequest } from '../model/TestAiRequest';
 import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
+import type { UpdateUserAiRequest } from '../model/UpdateUserAiRequest';
+import type { UserAiSettingsResponse } from '../model/UserAiSettingsResponse';
 import type { ApiClient } from '../remote/ApiClient';
 import type { RequestOptions } from '../remote/RequestOptions';
 import type { SettingsRepository } from './SettingsRepository';
@@ -94,6 +96,63 @@ export class SettingsRepositoryImpl implements SettingsRepository {
   async testAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult> {
     AppLogger.debug(TAG, `testAiConnection - provider=${req.provider ?? 'active'}`);
     return this.apiClient.requestJson<TestOpenCodeResult>('/api/v1/settings/ai/test', {
+      method: 'POST',
+      body: req,
+    });
+  }
+
+  async getMyAiSettings(): Promise<UserAiSettingsResponse> {
+    AppLogger.debug(TAG, 'getMyAiSettings - loading personal AI settings');
+    return this.apiClient.requestJson<UserAiSettingsResponse>('/api/v1/me/ai');
+  }
+
+  async updateMyAiSettings(req: UpdateUserAiRequest): Promise<UserAiSettingsResponse> {
+    AppLogger.debug(TAG, 'updateMyAiSettings - saving personal AI settings');
+    return this.apiClient.requestJson<UserAiSettingsResponse>('/api/v1/me/ai', {
+      method: 'PUT',
+      body: req,
+    });
+  }
+
+  async clearMyAiSettings(): Promise<UserAiSettingsResponse> {
+    AppLogger.debug(TAG, 'clearMyAiSettings - clearing personal AI settings');
+    return this.apiClient.requestJson<UserAiSettingsResponse>('/api/v1/me/ai', {
+      method: 'DELETE',
+    });
+  }
+
+  async listMyAiProviders(): Promise<AiProviderInfo[]> {
+    AppLogger.debug(TAG, 'listMyAiProviders - loading AI providers for user');
+    return this.apiClient.requestJson<AiProviderInfo[]>('/api/v1/me/ai/providers');
+  }
+
+  async listMyAiModels(
+    provider?: AiProviderId,
+    transport?: AiTransportMode,
+  ): Promise<AiModelsResponse> {
+    const qs = new URLSearchParams();
+    if (provider) qs.set('provider', provider);
+    if (transport) qs.set('transport', transport);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    AppLogger.debug(TAG, `listMyAiModels - ${suffix}`);
+    return this.apiClient.requestJson<AiModelsResponse>(`/api/v1/me/ai/models${suffix}`);
+  }
+
+  async getMyAiUsage(
+    provider?: AiProviderId,
+    transport?: AiTransportMode,
+  ): Promise<AiUsageResponse> {
+    const qs = new URLSearchParams();
+    if (provider) qs.set('provider', provider);
+    if (transport) qs.set('transport', transport);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    AppLogger.debug(TAG, `getMyAiUsage - ${suffix}`);
+    return this.apiClient.requestJson<AiUsageResponse>(`/api/v1/me/ai/usage${suffix}`);
+  }
+
+  async testMyAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult> {
+    AppLogger.debug(TAG, `testMyAiConnection - provider=${req.provider ?? 'active'}`);
+    return this.apiClient.requestJson<TestOpenCodeResult>('/api/v1/me/ai/test', {
       method: 'POST',
       body: req,
     });

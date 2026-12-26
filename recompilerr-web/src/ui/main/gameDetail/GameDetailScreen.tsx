@@ -77,12 +77,35 @@ export function GameDetailScreen() {
   }
 
   const game = vm.state.game;
+  const canTriggerJobs = isAdmin || sessionState.serverStatus?.ai_config_mode === 'per_user';
 
   return (
     <div data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN}>
+      {vm.state.needsUserAiSetup ? (
+        <div
+          className="info-banner info-banner--warning"
+          role="alert"
+          style={{ marginBottom: '16px', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}
+          data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_USER_AI_REQUIRED_BANNER}
+        >
+          <span>{t('main_game_detail_user_ai_required_desc')}</span>
+          <AppButton
+            variant="secondary"
+            size="sm"
+            icon="opencode"
+            iconSize="14px"
+            data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_USER_AI_SETTINGS_LINK}
+            onClick={() => navigate(MainRoute.settingsTabPath('ai'))}
+          >
+            <span>{t('main_game_detail_user_ai_required_cta')}</span>
+          </AppButton>
+        </div>
+      ) : null}
+
       <GameDetailHero
         game={game}
         isAdmin={isAdmin}
+        canTriggerJobs={canTriggerJobs}
         canExportCloud={isCloud}
         isExportingCloud={vm.isExportingLatest}
         buildAction={vm.buildAction}

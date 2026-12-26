@@ -13,6 +13,7 @@ use crate::data::model::error_code::ErrorCode;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
+use crate::engine::ai::ai_runtime_config::user_agent_home_root;
 use crate::util::app_logger;
 use crate::util::crypto::validate_new_password;
 
@@ -47,7 +48,15 @@ pub async fn list_users(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
 ) -> Result<Json<Vec<User>>, ApiError> {
-    let users = state.user_repo.list().await?;
+    let mut users = state.user_repo.list().await?;
+    let configured_ids = state
+        .user_ai_repo
+        .list_configured_user_ids()
+        .await
+        .unwrap_or_default();
+    for u in &mut users {
+        u.ai_configured = configured_ids.contains(&u.id);
+    }
     Ok(Json(users))
 }
 
@@ -99,6 +108,7 @@ pub async fn create_user(
         password_hash: state.password_worker.hash(req.password).await.map_err(ApiError::internal)?,
         last_login_at: None,
         created_at: Utc::now().to_rfc3339(),
+        ai_configured: false,
     };
 
     let created = state.user_repo.create(&user).await?;
@@ -213,6 +223,11 @@ pub async fn delete_user(
     }
     let now = Utc::now().to_rfc3339();
     let _ = state.api_token_repo.revoke_by_user(&id, &now).await;
+    let _ = state.user_ai_repo.delete(&id).await;
+    let user_home = user_agent_home_root(&state.config, &id);
+    if user_home.exists() {
+        let _ = std::fs::remove_dir_all(&user_home);
+    }
     let target_id = id.clone();
     let _ = state
         .settings_repo

@@ -1,4 +1,5 @@
 pub mod ai_config;
+pub mod ai_config_mode;
 pub mod ai_models_response;
 pub mod ai_provider_id;
 pub mod ai_provider_info;
@@ -49,4 +50,5 @@ pub mod upstream_funding_link;
 pub mod upstream_project_metadata;
 pub mod upstream_social_link;
 pub mod user;
+pub mod user_ai_settings_response;
 pub mod user_role;

@@ -1,4 +1,5 @@
 import type { AiConfig } from '../../src/data/model/AiConfig';
+import type { AiConfigMode } from '../../src/data/model/AiConfigMode';
 import type { AiModelsResponse } from '../../src/data/model/AiModelsResponse';
 import type { AiProviderId } from '../../src/data/model/AiProviderId';
 import type { AiProviderInfo } from '../../src/data/model/AiProviderInfo';
@@ -18,6 +19,8 @@ import type { StorageBackendMode } from '../../src/data/model/StorageBackendMode
 import type { TestAiRequest } from '../../src/data/model/TestAiRequest';
 import type { TestOpenCodeResult } from '../../src/data/model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../../src/data/model/UpdateSettingsRequest';
+import type { UpdateUserAiRequest } from '../../src/data/model/UpdateUserAiRequest';
+import type { UserAiSettingsResponse } from '../../src/data/model/UserAiSettingsResponse';
 import { ApiError } from '../../src/data/remote/ApiError';
 import type { SettingsRepository } from '../../src/data/repo/SettingsRepository';
 
@@ -37,6 +40,7 @@ const DEFAULT_PROVIDER_MODELS: Record<AiProviderId, string[]> = {
 export class FakeSettingsRepository implements SettingsRepository {
   serverStatus: ServerStatus;
   settings: AppSettings & { cloud: CloudConfig; ai: AiConfig };
+  userAi: AiConfig | null;
   aiProviders: AiProviderInfo[];
   cloudFiles: CloudFileEntry[];
   /** Error of the server when it rejects a change of storage mode. */
@@ -46,6 +50,8 @@ export class FakeSettingsRepository implements SettingsRepository {
   constructor(options?: {
     serverStatus?: ServerStatus;
     settings?: AppSettings;
+    userAi?: AiConfig | null;
+    aiConfigMode?: AiConfigMode;
     cloudConnected?: boolean;
     storageBackend?: StorageBackendMode;
     cloudFiles?: CloudFileEntry[];
@@ -169,10 +175,14 @@ export class FakeSettingsRepository implements SettingsRepository {
         has_subscription_tos_warning: false,
       },
     ];
+    this.userAi = options?.userAi ?? null;
+    const aiConfigMode: AiConfigMode =
+      options?.aiConfigMode ?? options?.settings?.ai_config_mode ?? 'global';
     this.settings = options?.settings
       ? {
           ...options.settings,
           ai: options.settings.ai ?? defaultAi,
+          ai_config_mode: aiConfigMode,
           cloud: options.settings.cloud ?? defaultCloud,
         }
       : {
@@ -193,6 +203,7 @@ export class FakeSettingsRepository implements SettingsRepository {
           ],
           target_os: { windows: true, linux: false, steamdeck: false, macos: false },
           ai: defaultAi,
+          ai_config_mode: aiConfigMode,
           cloud: defaultCloud,
           api_auth_required: true,
           api_unauthenticated_admin_user_id: null,
@@ -243,6 +254,7 @@ export class FakeSettingsRepository implements SettingsRepository {
       storage_backend,
       active_cloud_provider: storage_backend === 'cloud' ? active_provider : null,
       cloud_connected: connected,
+      ai_config_mode: this.settings.ai_config_mode ?? 'global',
     };
   }
 
@@ -342,6 +354,7 @@ export class FakeSettingsRepository implements SettingsRepository {
       quiet_rules: req.quiet_rules ?? this.settings.quiet_rules,
       target_os: req.target_os ?? this.settings.target_os,
       ai: nextAi,
+      ai_config_mode: req.ai_config_mode ?? this.settings.ai_config_mode ?? 'global',
       cloud: nextCloud,
       api_auth_required: req.api_auth_required ?? this.settings.api_auth_required,
       api_unauthenticated_admin_user_id:
@@ -506,6 +519,191 @@ export class FakeSettingsRepository implements SettingsRepository {
       ok,
       latency_ms: 38,
       message: ok ? `${provider} (${transport}) connected` : 'Connection check failed',
+      cli_detected: Boolean(providerInfo?.cli_detected),
+      provider,
+      transport,
+    };
+  }
+
+  private isUserAiConfigured(ai: AiConfig | null): boolean {
+    if (!ai) return false;
+    return Boolean(ai.api_key_set || ai.provider_keys_set?.[ai.provider]);
+  }
+
+  async getMyAiSettings(): Promise<UserAiSettingsResponse> {
+    const mode = this.settings.ai_config_mode ?? 'global';
+    if (mode === 'global') {
+      return { mode: 'global', can_edit: false, configured: false, ai: null };
+    }
+    const ai: AiConfig = this.userAi
+      ? {
+          ...this.userAi,
+          provider_keys_set: { ...(this.userAi.provider_keys_set ?? {}) },
+          provider_models: { ...(this.userAi.provider_models ?? {}) },
+        }
+      : {
+          provider: 'opencode',
+          transport: 'cli',
+          model: 'opencode/big-pickle',
+          connected: false,
+          api_key_masked: null,
+          api_key_set: false,
+          provider_keys_set: {},
+          provider_models: {},
+        };
+    return {
+      mode: 'per_user',
+      can_edit: true,
+      configured: this.isUserAiConfigured(this.userAi),
+      ai,
+    };
+  }
+
+  async updateMyAiSettings(req: UpdateUserAiRequest): Promise<UserAiSettingsResponse> {
+    const mode = this.settings.ai_config_mode ?? 'global';
+    if (mode !== 'per_user') {
+      throw new ApiError(
+        403,
+        'Per-user AI agent configuration is disabled while the server enforces global mode.',
+        'ai_per_user_disabled',
+      );
+    }
+    if (req.api_key?.trim().toLowerCase().startsWith('sk-ant-oat')) {
+      throw new ApiError(
+        400,
+        'Anthropic consumer OAuth tokens (sk-ant-oat*) are prohibited in API mode.',
+        'ai_consumer_oauth_token_prohibited',
+      );
+    }
+    const base: AiConfig = this.userAi
+      ? {
+          ...this.userAi,
+          provider_keys_set: { ...(this.userAi.provider_keys_set ?? {}) },
+          provider_models: { ...(this.userAi.provider_models ?? {}) },
+        }
+      : {
+          provider: 'opencode',
+          transport: 'cli',
+          model: 'opencode/big-pickle',
+          connected: false,
+          api_key_masked: null,
+          api_key_set: false,
+          provider_keys_set: {},
+          provider_models: {},
+        };
+    if (req.provider !== undefined && req.provider !== base.provider) {
+      base.provider = req.provider;
+      base.transport =
+        req.transport ??
+        this.aiProviders.find((p) => p.id === req.provider)?.default_transport ??
+        'api';
+      base.model =
+        req.model ??
+        base.provider_models?.[req.provider] ??
+        DEFAULT_PROVIDER_MODELS[req.provider][0];
+      base.api_key_set = Boolean(base.provider_keys_set?.[req.provider]);
+      base.api_key_masked = base.api_key_set ? 'usr_****99' : null;
+      base.connected = base.api_key_set;
+    }
+    if (req.transport !== undefined) {
+      base.transport = req.transport;
+    }
+    if (req.model !== undefined) {
+      base.model = req.model;
+      base.provider_models = { ...(base.provider_models ?? {}), [base.provider]: req.model };
+    }
+    if (req.api_key !== undefined) {
+      const hasKey = req.api_key.trim().length > 0;
+      base.api_key_set = hasKey;
+      base.api_key_masked = hasKey ? 'usr_****88' : null;
+      base.connected = hasKey;
+      base.provider_keys_set = { ...(base.provider_keys_set ?? {}), [base.provider]: hasKey };
+    }
+    this.userAi = base;
+    return this.getMyAiSettings();
+  }
+
+  async clearMyAiSettings(): Promise<UserAiSettingsResponse> {
+    const mode = this.settings.ai_config_mode ?? 'global';
+    if (mode !== 'per_user') {
+      throw new ApiError(
+        403,
+        'Per-user AI agent configuration is disabled while the server enforces global mode.',
+        'ai_per_user_disabled',
+      );
+    }
+    this.userAi = null;
+    return this.getMyAiSettings();
+  }
+
+  async listMyAiProviders(): Promise<AiProviderInfo[]> {
+    return this.listAiProviders();
+  }
+
+  async listMyAiModels(
+    provider?: AiProviderId,
+    transport?: AiTransportMode,
+  ): Promise<AiModelsResponse> {
+    const mode = this.settings.ai_config_mode ?? 'global';
+    if (mode !== 'per_user') {
+      throw new ApiError(403, 'Per-user AI is disabled', 'ai_per_user_disabled');
+    }
+    const p = provider ?? this.userAi?.provider ?? 'opencode';
+    const tr = transport ?? this.userAi?.transport ?? 'cli';
+    const models = DEFAULT_PROVIDER_MODELS[p] ?? ['opencode/big-pickle'];
+    return {
+      provider: p,
+      transport: tr,
+      models: [...models],
+      current_model: this.userAi?.model ?? models[0],
+      source: tr === 'api' ? 'api' : 'cli',
+    };
+  }
+
+  async getMyAiUsage(
+    provider?: AiProviderId,
+    transport?: AiTransportMode,
+  ): Promise<AiUsageResponse> {
+    const mode = this.settings.ai_config_mode ?? 'global';
+    if (mode !== 'per_user') {
+      throw new ApiError(403, 'Per-user AI is disabled', 'ai_per_user_disabled');
+    }
+    const p = provider ?? this.userAi?.provider ?? 'opencode';
+    const tr = transport ?? this.userAi?.transport ?? 'cli';
+    return this.getAiUsage(p, tr);
+  }
+
+  async testMyAiConnection(req: TestAiRequest): Promise<TestOpenCodeResult> {
+    const mode = this.settings.ai_config_mode ?? 'global';
+    if (mode !== 'per_user') {
+      throw new ApiError(403, 'Per-user AI is disabled', 'ai_per_user_disabled');
+    }
+    if (req.api_key?.trim().toLowerCase().startsWith('sk-ant-oat')) {
+      throw new ApiError(
+        400,
+        'Anthropic consumer OAuth tokens (sk-ant-oat*) are prohibited in API mode.',
+        'ai_consumer_oauth_token_prohibited',
+      );
+    }
+    const provider = req.provider ?? this.userAi?.provider ?? 'opencode';
+    const transport = req.transport ?? this.userAi?.transport ?? 'cli';
+    const keySet = Boolean(
+      req.api_key?.trim() || this.userAi?.provider_keys_set?.[provider],
+    );
+    const providerInfo = this.aiProviders.find((p) => p.id === provider);
+    const ok = transport === 'api' ? keySet : Boolean(providerInfo?.cli_detected && keySet);
+    if (ok && req.persist) {
+      await this.updateMyAiSettings({
+        provider,
+        transport,
+        model: req.model,
+        api_key: req.api_key,
+      });
+    }
+    return {
+      ok,
+      latency_ms: 29,
+      message: ok ? `Personal ${provider} (${transport}) connected` : 'Personal key check failed',
       cli_detected: Boolean(providerInfo?.cli_detected),
       provider,
       transport,

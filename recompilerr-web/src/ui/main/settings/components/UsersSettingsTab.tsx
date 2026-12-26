@@ -1,3 +1,4 @@
+import type { AiConfigMode } from '../../../../data/model/AiConfigMode';
 import type { User } from '../../../../data/model/User';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
@@ -8,6 +9,7 @@ import type { UserAction } from '../UserAction';
 export function UsersSettingsTab({
   currentUserId,
   users,
+  aiConfigMode,
   userAction,
   onOpenNewUser,
   onToggleRole,
@@ -16,6 +18,7 @@ export function UsersSettingsTab({
 }: {
   currentUserId: string;
   users: User[];
+  aiConfigMode?: AiConfigMode;
   userAction: (userId: string) => UserAction | undefined;
   onOpenNewUser: () => void;
   onToggleRole: (user: User) => void;
@@ -73,6 +76,16 @@ export function UsersSettingsTab({
                     <span className="status-badge" data-tone={user.active ? 'ready' : 'idle'}>
                       {user.active ? t('common_active') : t('common_disabled')}
                     </span>
+                    {aiConfigMode === 'per_user' ? (
+                      <span
+                        className="status-badge"
+                        data-tone={user.ai_configured ? 'ready' : 'idle'}
+                      >
+                        {user.ai_configured
+                          ? t('main_settings_users_ai_configured')
+                          : t('main_settings_users_ai_not_configured')}
+                      </span>
+                    ) : null}
                   </div>
                   <span className="t-caption">{`${t('main_settings_users_last_seen')}: ${lastSeen}`}</span>
                 </div>

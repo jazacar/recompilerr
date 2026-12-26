@@ -1,3 +1,4 @@
+import type { AiConfigMode } from './AiConfigMode';
 import type { CloudProviderId } from './CloudProviderId';
 import type { ServerMode } from './ServerMode';
 import type { StorageBackendMode } from './StorageBackendMode';
@@ -26,4 +27,5 @@ export interface ServerStatus {
   /** Provider that stores the games, or null in local mode. */
   active_cloud_provider?: CloudProviderId | null;
   cloud_connected?: boolean;
+  ai_config_mode?: AiConfigMode;
 }

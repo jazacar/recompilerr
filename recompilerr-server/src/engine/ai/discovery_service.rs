@@ -20,6 +20,7 @@ use crate::data::model::upstream_project_metadata::UpstreamProjectMetadata;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
+use crate::data::repo::user_ai_settings_repository::UserAiSettingsRepository;
 use crate::engine::ai::ai_provider::{AiProvider, DiscoveryResult};
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::ai::upstream_enrichment::{
@@ -48,6 +49,7 @@ pub struct DiscoveryRun {
     id: u64,
     previous: Game,
     follow_up: DiscoveryFollowUp,
+    requested_by_user_id: Option<String>,
 }
 
 /// The discovery that owns the status of each game, by game id.
@@ -65,6 +67,7 @@ pub struct DiscoveryService {
     config: Arc<ServerConfig>,
     game_repo: Arc<dyn GameRepository>,
     settings_repo: Arc<dyn SettingsRepository>,
+    user_ai_repo: Arc<dyn UserAiSettingsRepository>,
     ai_provider: Arc<dyn AiProvider>,
     enrichment: Arc<UpstreamEnrichmentService>,
     sse_tx: broadcast::Sender<SseEvent>,
@@ -77,6 +80,7 @@ impl DiscoveryService {
         config: Arc<ServerConfig>,
         game_repo: Arc<dyn GameRepository>,
         settings_repo: Arc<dyn SettingsRepository>,
+        user_ai_repo: Arc<dyn UserAiSettingsRepository>,
         ai_provider: Arc<dyn AiProvider>,
         enrichment: Arc<UpstreamEnrichmentService>,
         sse_tx: broadcast::Sender<SseEvent>,
@@ -85,6 +89,7 @@ impl DiscoveryService {
             config,
             game_repo,
             settings_repo,
+            user_ai_repo,
             ai_provider,
             enrichment,
             sse_tx,
@@ -104,7 +109,19 @@ impl DiscoveryService {
         game_id: &str,
         follow_up: DiscoveryFollowUp,
     ) -> Result<DiscoveryOutcome, String> {
-        match self.begin(game_id, follow_up).await? {
+        self.run_discovery_for_user(game_id, follow_up, None).await
+    }
+
+    pub async fn run_discovery_for_user(
+        &self,
+        game_id: &str,
+        follow_up: DiscoveryFollowUp,
+        requested_by_user_id: Option<String>,
+    ) -> Result<DiscoveryOutcome, String> {
+        match self
+            .begin_for_user(game_id, follow_up, requested_by_user_id)
+            .await?
+        {
             (_, Some(run)) => self.finish(run).await,
             (game, None) => Ok(DiscoveryOutcome {
                 game,
@@ -120,6 +137,15 @@ impl DiscoveryService {
         &self,
         game_id: &str,
         follow_up: DiscoveryFollowUp,
+    ) -> Result<(Game, Option<DiscoveryRun>), CodedError> {
+        self.begin_for_user(game_id, follow_up, None).await
+    }
+
+    pub async fn begin_for_user(
+        &self,
+        game_id: &str,
+        follow_up: DiscoveryFollowUp,
+        requested_by_user_id: Option<String>,
     ) -> Result<(Game, Option<DiscoveryRun>), CodedError> {
         let mut owners = self.owners.lock().await;
         let mut previous = None;
@@ -159,6 +185,7 @@ impl DiscoveryService {
             id,
             previous,
             follow_up,
+            requested_by_user_id,
         };
         Ok((saved, Some(run)))
     }
@@ -191,7 +218,14 @@ impl DiscoveryService {
             .await
             .map_err(|e| e.to_string())?;
 
-        let ai_cfg = AiRuntimeConfig::from_settings(&settings, &self.config);
+        let ai_cfg = AiRuntimeConfig::resolve_for_job(
+            &settings,
+            &self.config,
+            self.user_ai_repo.as_ref(),
+            run.requested_by_user_id.as_deref(),
+        )
+        .await
+        .map_err(|e| e.message)?;
 
         let mut enabled_targets = settings.target_os.enabled_targets();
         if enabled_targets.is_empty() {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { RecompileRequest } from '../../../data/model/RecompileRequest';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
+import { ApiError } from '../../../data/remote/ApiError';
 import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
@@ -47,6 +48,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     isDeleting: false,
     cancelBuildConfirmOpen: false,
     isCancellingBuild: false,
+    needsUserAiSetup: false,
   });
 
   const loadGame = useCallback(async () => {
@@ -119,12 +121,16 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const triggerSearch = useCallback(async () => {
     if (!state.game) return;
     AppLogger.debug(TAG, `triggerSearch - gameId=${state.game.id}`);
+    setState((prev) => ({ ...prev, needsUserAiSetup: false }));
     try {
       const updated = await gameRepository.searchGame(state.game.id);
       setState((prev) => ({ ...prev, game: updated }));
       showToast(t('main_library_toast_search_started', { title: updated.title }), 'info');
     } catch (err) {
       AppLogger.error(TAG, 'triggerSearch - failed', err);
+      if (err instanceof ApiError && err.code === 'user_ai_not_configured') {
+        setState((prev) => ({ ...prev, needsUserAiSetup: true }));
+      }
       showToast(errorMessage(err), 'error');
     }
   }, [errorMessage, gameRepository, showToast, state.game, t]);
@@ -149,6 +155,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
         TAG,
         `triggerRecompile - gameId=${state.game.id} request=${JSON.stringify(request)}`,
       );
+      setState((prev) => ({ ...prev, needsUserAiSetup: false }));
       try {
         const updated = await gameRepository.recompileGame(state.game.id, {
           ...request,
@@ -158,6 +165,9 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
         showToast(t('main_library_toast_recompile_started', { title: updated.title }), 'info');
       } catch (err) {
         AppLogger.error(TAG, 'triggerRecompile - failed', err);
+        if (err instanceof ApiError && err.code === 'user_ai_not_configured') {
+          setState((prev) => ({ ...prev, needsUserAiSetup: true }));
+        }
         showToast(errorMessage(err), 'error');
       }
     },

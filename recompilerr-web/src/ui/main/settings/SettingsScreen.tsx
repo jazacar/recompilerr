@@ -10,6 +10,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { EmptyState } from '../../components/EmptyState';
 import { MainRoute } from '../route/MainRoute';
 import { AccountSettingsTab } from './components/AccountSettingsTab';
+import { AiConfigModeCard } from './components/AiConfigModeCard';
 import { AiSettingsTab } from './components/AiSettingsTab';
 import { ApiAccessSettingsTab } from './components/ApiAccessSettingsTab';
 import { ConsolesSettingsTab } from './components/ConsolesSettingsTab';
@@ -18,6 +19,7 @@ import { PerformanceSettingsTab } from './components/PerformanceSettingsTab';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { SettingsTabsNav } from './components/SettingsTabsNav';
 import { StorageSettingsTab } from './components/StorageSettingsTab';
+import { UserAiSettingsTab } from './components/UserAiSettingsTab';
 import { UsersSettingsTab } from './components/UsersSettingsTab';
 import { useSettingsViewModel } from './useSettingsViewModel';
 
@@ -33,7 +35,7 @@ export function SettingsScreen() {
   const requestedTab: SettingsTabId = VALID_TABS.includes(tab as SettingsTabId)
     ? (tab as SettingsTabId)
     : 'account';
-  const activeTab: SettingsTabId = isAdmin ? requestedTab : 'account';
+  const activeTab: SettingsTabId = isAdmin || requestedTab === 'ai' ? requestedTab : 'account';
 
   AppLogger.trace(TAG, `SettingsScreen - rendering tab=${activeTab}`);
   const vm = useSettingsViewModel(isAdmin);
@@ -79,6 +81,67 @@ export function SettingsScreen() {
               onChangePassword={vm.changePassword}
               onLogout={handleLogout}
             />
+          ) : !isAdmin && activeTab === 'ai' ? (
+            vm.state.userAiLoading ? (
+              <SettingsSkeleton />
+            ) : (
+              <UserAiSettingsTab
+                userAiSettings={vm.state.userAiSettings}
+                aiProviders={vm.state.aiProviders}
+                models={vm.state.userAiModels}
+                modelsSource={vm.state.userAiModelsSource}
+                modelsLoading={vm.state.userAiModelsLoading}
+                modelsFailed={vm.state.userAiModelsFailed}
+                usage={vm.state.userAiUsage}
+                usageLoading={vm.state.userAiUsageLoading}
+                usageFailed={vm.state.userAiUsageFailed}
+                isSavingToken={vm.isPending('user-ai-token')}
+                isSavingModel={vm.isPending('user-ai-model')}
+                isClearing={vm.isPending('user-ai-clear')}
+                testLoading={vm.state.userAiTestLoading}
+                testResult={vm.state.userAiTestResult}
+                onSelectProvider={(provider) => {
+                  const provInfo = vm.state.aiProviders.find((p) => p.id === provider);
+                  void vm.saveMyAiSettings(
+                    'user-ai-provider',
+                    { provider, transport: provInfo?.default_transport },
+                    'main_settings_ai_toast_saved',
+                  );
+                }}
+                onSelectTransport={(transport) =>
+                  void vm.saveMyAiSettings(
+                    'user-ai-transport',
+                    { transport },
+                    'main_settings_ai_toast_saved',
+                  )
+                }
+                onSaveToken={(token) =>
+                  vm.saveMyAiSettings(
+                    'user-ai-token',
+                    { api_key: token },
+                    'main_settings_ai_toast_saved',
+                  )
+                }
+                onSelectModel={(model) =>
+                  void vm.saveMyAiSettings(
+                    'user-ai-model',
+                    { model },
+                    'main_settings_ai_model_toast_saved',
+                  )
+                }
+                onSaveCustomModel={(model) =>
+                  vm.saveMyAiSettings(
+                    'user-ai-model',
+                    { model },
+                    'main_settings_ai_model_toast_saved',
+                  )
+                }
+                onClearSettings={vm.clearMyAiSettings}
+                onRefreshModels={() => void vm.refreshMyAiModels()}
+                onRefreshUsage={() => void vm.refreshMyAiUsage()}
+                onTestConnection={(token, model) => void vm.testMyAiConnection(token, model)}
+              />
+            )
           ) : vm.state.isLoading ? (
             <SettingsSkeleton />
           ) : !settings ? (
@@ -94,7 +157,79 @@ export function SettingsScreen() {
               }
             />
           ) : activeTab === 'ai' ? (
-            <AiSettingsTab
+            <div className="od-stack" style={{ '--od-gap': '18px' } as React.CSSProperties}>
+              <AiConfigModeCard
+                mode={settings.ai_config_mode ?? 'global'}
+                buildsIsolated={(vm.state.serverStatus ?? sessionState.serverStatus)?.builds_isolated}
+                isSaving={vm.isPending('ai-config-mode')}
+                onSelectMode={(mode) =>
+                  void vm.saveSettings(
+                    'ai-config-mode',
+                    { ai_config_mode: mode },
+                    'main_settings_ai_mode_toast_saved',
+                  )
+                }
+              />
+              {(settings.ai_config_mode ?? 'global') === 'per_user' ? (
+                <UserAiSettingsTab
+                  userAiSettings={vm.state.userAiSettings}
+                  aiProviders={vm.state.aiProviders}
+                  models={vm.state.userAiModels}
+                  modelsSource={vm.state.userAiModelsSource}
+                  modelsLoading={vm.state.userAiModelsLoading}
+                  modelsFailed={vm.state.userAiModelsFailed}
+                  usage={vm.state.userAiUsage}
+                  usageLoading={vm.state.userAiUsageLoading}
+                  usageFailed={vm.state.userAiUsageFailed}
+                  isSavingToken={vm.isPending('user-ai-token')}
+                  isSavingModel={vm.isPending('user-ai-model')}
+                  isClearing={vm.isPending('user-ai-clear')}
+                  testLoading={vm.state.userAiTestLoading}
+                  testResult={vm.state.userAiTestResult}
+                  isAdminSection
+                  onSelectProvider={(provider) => {
+                    const provInfo = vm.state.aiProviders.find((p) => p.id === provider);
+                    void vm.saveMyAiSettings(
+                      'user-ai-provider',
+                      { provider, transport: provInfo?.default_transport },
+                      'main_settings_ai_toast_saved',
+                    );
+                  }}
+                  onSelectTransport={(transport) =>
+                    void vm.saveMyAiSettings(
+                      'user-ai-transport',
+                      { transport },
+                      'main_settings_ai_toast_saved',
+                    )
+                  }
+                  onSaveToken={(token) =>
+                    vm.saveMyAiSettings(
+                      'user-ai-token',
+                      { api_key: token },
+                      'main_settings_ai_toast_saved',
+                    )
+                  }
+                  onSelectModel={(model) =>
+                    void vm.saveMyAiSettings(
+                      'user-ai-model',
+                      { model },
+                      'main_settings_ai_model_toast_saved',
+                    )
+                  }
+                  onSaveCustomModel={(model) =>
+                    vm.saveMyAiSettings(
+                      'user-ai-model',
+                      { model },
+                      'main_settings_ai_model_toast_saved',
+                    )
+                  }
+                  onClearSettings={vm.clearMyAiSettings}
+                  onRefreshModels={() => void vm.refreshMyAiModels()}
+                  onRefreshUsage={() => void vm.refreshMyAiUsage()}
+                  onTestConnection={(token, model) => void vm.testMyAiConnection(token, model)}
+                />
+              ) : null}
+              <AiSettingsTab
               settings={settings}
               aiProviders={vm.state.aiProviders}
               opencodeModels={vm.state.opencodeModels}
@@ -170,6 +305,7 @@ export function SettingsScreen() {
                 )
               }
             />
+            </div>
           ) : activeTab === 'api' ? (
             <ApiAccessSettingsTab
               settings={settings}
@@ -245,6 +381,7 @@ export function SettingsScreen() {
             <UsersSettingsTab
               currentUserId={user.id}
               users={vm.state.users}
+              aiConfigMode={settings.ai_config_mode ?? 'global'}
               userAction={vm.userAction}
               onOpenNewUser={vm.openNewUserModal}
               onToggleRole={(u) => void vm.toggleUserRole(u)}

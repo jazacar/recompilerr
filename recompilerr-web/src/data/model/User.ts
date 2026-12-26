@@ -9,4 +9,5 @@ export interface User {
   active: boolean;
   last_login_at?: string | null;
   created_at?: string | null;
+  ai_configured?: boolean;
 }

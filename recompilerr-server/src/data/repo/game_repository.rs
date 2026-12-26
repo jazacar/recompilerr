@@ -51,6 +51,7 @@ pub trait GameRepository: Send + Sync {
         game_id: &str,
         force: bool,
         targets: Option<&[TargetOs]>,
+        requested_by_user_id: Option<&str>,
     ) -> Result<(), RepoError>;
     async fn mark_job_started(&self, game_id: &str) -> Result<(), RepoError>;
     async fn delete_job(&self, game_id: &str) -> Result<(), RepoError>;

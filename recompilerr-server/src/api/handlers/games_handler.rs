@@ -9,6 +9,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
@@ -16,6 +17,7 @@ use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
+use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
@@ -399,18 +401,41 @@ pub async fn delete_game(
     path = "/api/v1/games/{id}/search",
     tag = "Games",
     params(("id" = String, Path, description = "Game ID")),
-    responses((status = 200, description = "Discovery started", body = Game))
+    responses(
+        (status = 200, description = "Discovery started", body = Game),
+        (status = 400, description = "Requesting user has no valid personal AI configuration in per_user mode"),
+        (status = 403, description = "Admin role required when ai_config_mode is global")
+    )
 )]
 pub async fn search_game_projects(
     State(state): State<AppState>,
-    AdminUser(_admin): AdminUser,
+    AuthUser(user): AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Game>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    if settings.ai_config_mode == AiConfigMode::Global && user.role != UserRole::Admin {
+        return Err(ApiError::new(
+            ErrorCode::AdminRequired,
+            "administrator privileges required",
+        ));
+    }
+    AiRuntimeConfig::resolve_for_job(
+        &settings,
+        &state.config,
+        state.user_ai_repo.as_ref(),
+        Some(&user.id),
+    )
+    .await?;
+
     let updated = state
         .scheduler
-        .trigger_discovery(id, false)
+        .trigger_discovery_for_user(id, false, Some(user.id.clone()))
         .await?;
-    Ok(Json(updated))
+    Ok(Json(if user.role == UserRole::Admin {
+        updated
+    } else {
+        updated.redact_for_user()
+    }))
 }
 
 #[utoipa::path(
@@ -445,17 +470,26 @@ pub async fn refresh_game_projects(
     request_body(content = Option<RecompileRequest>, description = "Optional force flag and platforms to build"),
     responses(
         (status = 200, description = "Game queued for recompilation. If it is being built, it is built again afterwards", body = Game),
-        (status = 400, description = "Invalid body, or a platform that is unknown or not enabled"),
+        (status = 400, description = "Invalid body, platform not enabled, or requesting user has no valid personal AI config in per_user mode"),
+        (status = 403, description = "Admin role required when ai_config_mode is global"),
         (status = 404, description = "Game not found"),
         (status = 409, description = "`only_missing`, but every enabled platform is already built")
     )
 )]
 pub async fn recompile_game(
     State(state): State<AppState>,
-    AdminUser(_admin): AdminUser,
+    AuthUser(user): AuthUser,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Result<Json<Game>, ApiError> {
+    let settings = state.settings_repo.get_settings().await?;
+    if settings.ai_config_mode == AiConfigMode::Global && user.role != UserRole::Admin {
+        return Err(ApiError::new(
+            ErrorCode::AdminRequired,
+            "administrator privileges required",
+        ));
+    }
+
     let req: RecompileRequest = if body.is_empty() {
         RecompileRequest::default()
     } else {
@@ -463,14 +497,36 @@ pub async fn recompile_game(
             .map_err(|e| ApiError::invalid_request(format!("invalid JSON body: {}", e)))?
     };
 
+    AiRuntimeConfig::resolve_for_job(
+        &settings,
+        &state.config,
+        state.user_ai_repo.as_ref(),
+        Some(&user.id),
+    )
+    .await?;
+
     let force = req.force.unwrap_or(false);
     let targets = requested_targets(&state, &id, &req).await?;
     let updated = match targets {
-        Some(targets) => state.scheduler.enqueue_targets(id, force, targets).await,
-        None => state.scheduler.enqueue_recompile(id, force).await,
+        Some(targets) => {
+            state
+                .scheduler
+                .enqueue_targets_for_user(id, force, targets, Some(user.id.clone()))
+                .await
+        }
+        None => {
+            state
+                .scheduler
+                .enqueue_recompile_for_user(id, force, Some(user.id.clone()))
+                .await
+        }
     }?;
 
-    Ok(Json(updated))
+    Ok(Json(if user.role == UserRole::Admin {
+        updated
+    } else {
+        updated.redact_for_user()
+    }))
 }
 
 /// The platforms that the request is limited to, or `None` for a full build.

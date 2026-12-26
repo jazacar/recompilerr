@@ -10,6 +10,7 @@ import type { OpenCodeUsageResponse } from '../../../data/model/OpenCodeUsageRes
 import type { ServerStatus } from '../../../data/model/ServerStatus';
 import type { TestOpenCodeResult } from '../../../data/model/TestOpenCodeResult';
 import type { User } from '../../../data/model/User';
+import type { UserAiSettingsResponse } from '../../../data/model/UserAiSettingsResponse';
 import type { SettingsDraft } from './SettingsDraft';
 
 export interface SettingsState {
@@ -27,6 +28,17 @@ export interface SettingsState {
   aiProviders: AiProviderInfo[];
   aiTestLoading: boolean;
   aiTestResult: TestOpenCodeResult | null;
+  userAiSettings: UserAiSettingsResponse | null;
+  userAiLoading: boolean;
+  userAiModels: string[];
+  userAiModelsSource: string | null;
+  userAiModelsLoading: boolean;
+  userAiModelsFailed: boolean;
+  userAiUsage: AiUsageResponse | null;
+  userAiUsageLoading: boolean;
+  userAiUsageFailed: boolean;
+  userAiTestLoading: boolean;
+  userAiTestResult: TestOpenCodeResult | null;
   opencodeModels: string[];
   opencodeModelsSource: string | null;
   opencodeModelsLoading: boolean;

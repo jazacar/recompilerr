@@ -16,6 +16,10 @@ pub struct User {
     pub password_hash: String,
     pub last_login_at: Option<String>,
     pub created_at: String,
+    /// Read-only indicator for admins showing whether the user has configured a personal AI agent.
+    /// Never exposes any API key or secret.
+    #[serde(default)]
+    pub ai_configured: bool,
 }
 
 impl User {

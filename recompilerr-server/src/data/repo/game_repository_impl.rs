@@ -409,9 +409,11 @@ impl GameRepository for GameRepositoryImpl {
     }
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
-        let rows = sqlx::query("SELECT game_id, force, targets, starts FROM recomp_jobs ORDER BY id")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT game_id, force, targets, starts, requested_by_user_id FROM recomp_jobs ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows
             .iter()
             .map(|row| {
@@ -423,6 +425,7 @@ impl GameRepository for GameRepositoryImpl {
                     force: force != 0,
                     targets: targets.and_then(|t| serde_json::from_str(&t).ok()),
                     starts: starts.max(0) as u32,
+                    requested_by_user_id: row.get("requested_by_user_id"),
                 }
             })
             .collect())
@@ -433,16 +436,21 @@ impl GameRepository for GameRepositoryImpl {
         game_id: &str,
         force: bool,
         targets: Option<&[TargetOs]>,
+        requested_by_user_id: Option<&str>,
     ) -> Result<(), RepoError> {
         let targets_json = targets.and_then(|t| serde_json::to_string(t).ok());
         sqlx::query(
-            "INSERT INTO recomp_jobs (game_id, force, targets) VALUES (?, ?, ?)
+            "INSERT INTO recomp_jobs (game_id, force, targets, requested_by_user_id) VALUES (?, ?, ?, ?)
              ON CONFLICT(game_id) DO UPDATE SET
-                force = excluded.force, targets = excluded.targets, starts = 0",
+                force = excluded.force,
+                targets = excluded.targets,
+                requested_by_user_id = COALESCE(recomp_jobs.requested_by_user_id, excluded.requested_by_user_id),
+                starts = 0",
         )
         .bind(game_id)
         .bind(if force { 1i64 } else { 0i64 })
         .bind(targets_json)
+        .bind(requested_by_user_id)
         .execute(&self.pool)
         .await?;
         Ok(())
