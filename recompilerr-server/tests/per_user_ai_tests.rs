@@ -147,6 +147,7 @@ impl AiProvider for RecordingAiProvider {
                 packaging: "zip".to_string(),
             }),
             platform_repos: Vec::new(),
+            candidates: Vec::new(),
             improvements: vec![],
             update_summary: None,
             logs: vec![],
