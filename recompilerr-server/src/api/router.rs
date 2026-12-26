@@ -49,6 +49,7 @@ use crate::data::model::opencode_quota_window::OpenCodeQuotaWindow;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::platform_repo_status::PlatformRepoStatus;
+use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::server_status::ServerStatus;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::storage_stats::StorageStats;
@@ -157,6 +158,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         UpstreamAuthor,
         UpstreamProjectMetadata,
         BuildStrategy,
+        ProjectCandidate,
         JobLog,
         BuildLogInfo,
         Game,

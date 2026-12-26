@@ -619,6 +619,7 @@ pub async fn import_rom_from_cloud(
                 .to_string(),
         ],
         strategy: None,
+        candidates: Vec::new(),
         builds: Vec::new(),
         logs: vec![
             JobLog::now("ok", format!("[Ingest] {}", inspection.summary)),

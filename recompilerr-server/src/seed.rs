@@ -707,6 +707,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
                 command: cmd.to_string(),
                 packaging: pkg.to_string(),
             }),
+            candidates: Vec::new(),
             builds: Vec::new(),
             logs: spec
                 .logs

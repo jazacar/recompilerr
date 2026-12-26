@@ -11,6 +11,7 @@ use super::game_repo_info::GameRepoInfo;
 use super::game_status::GameStatus;
 use super::job_log::JobLog;
 use super::platform_repo_assignment::PlatformRepoAssignment;
+use super::project_candidate::ProjectCandidate;
 use super::target_os::TargetOs;
 use super::target_os_flags::TargetOsFlags;
 
@@ -56,6 +57,8 @@ pub struct Game {
     pub error_diagnosis: Option<String>,
     pub improvements: Vec<String>,
     pub strategy: Option<BuildStrategy>,
+    #[serde(default)]
+    pub candidates: Vec<ProjectCandidate>,
     pub builds: Vec<BuildArtifact>,
     pub logs: Vec<JobLog>,
     pub created_at: String,
@@ -109,6 +112,7 @@ impl Game {
         for assignment in &mut self.platform_repos {
             assignment.strategy = None;
         }
+        self.candidates = Vec::new();
         self
     }
 

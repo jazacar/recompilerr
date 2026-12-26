@@ -206,6 +206,7 @@ fn new_game() -> Game {
         error_diagnosis: None,
         improvements: vec![],
         strategy: None,
+        candidates: vec![],
         builds: vec![],
         logs: vec![],
         created_at: now.clone(),

@@ -11,6 +11,7 @@ use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
+use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 
@@ -32,9 +33,28 @@ pub struct DiscoveryResult {
     pub repo: Option<GameRepoInfo>,
     pub strategy: Option<BuildStrategy>,
     pub platform_repos: Vec<PlatformRepoAssignment>,
+    pub candidates: Vec<ProjectCandidate>,
     pub improvements: Vec<String>,
     pub update_summary: Option<String>,
     pub logs: Vec<JobLog>,
+}
+
+impl DiscoveryResult {
+    /// True when genuine matching candidate(s) were found, but none can be built in this container.
+    pub fn has_only_infeasible_candidates(&self) -> bool {
+        !self.candidates.is_empty() && self.candidates.iter().all(|c| !c.feasible)
+    }
+
+    /// True when at least one discovered candidate can be built in this container.
+    pub fn has_viable_candidate(&self) -> bool {
+        if self.candidates.is_empty() {
+            self.found
+                && (self.repo.is_some()
+                    || self.platform_repos.iter().any(|p| p.repo.is_some()))
+        } else {
+            self.candidates.iter().any(|c| c.feasible)
+        }
+    }
 }
 
 #[async_trait]

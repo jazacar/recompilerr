@@ -1,0 +1,57 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::build_strategy::BuildStrategy;
+use super::game_repo_info::GameRepoInfo;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProjectCandidate {
+    pub repo: GameRepoInfo,
+    pub strategy: Option<BuildStrategy>,
+    /// Whether this project can be built in this Debian Linux server container.
+    pub feasible: bool,
+    /// Why this project is viable or blocked in this container.
+    pub feasibility_reason: Option<String>,
+    /// Link to releases or build instructions (especially useful when not viable in this container).
+    pub releases_url: Option<String>,
+    /// Recorded if a build attempt ended in `BUILD_BLOCKED` so it is not retried in the same fallback chain.
+    pub discarded_reason: Option<String>,
+}
+
+impl ProjectCandidate {
+    /// True when the candidate can be built in this container and has not been discarded.
+    pub fn is_viable(&self) -> bool {
+        self.feasible && self.discarded_reason.is_none()
+    }
+
+    /// Case-insensitive URL comparison, ignoring whitespace, trailing slashes, and `.git`.
+    pub fn matches_url(&self, candidate_url: &str) -> bool {
+        let a = Self::normalize_url(&self.repo.url);
+        let b = Self::normalize_url(candidate_url);
+        !a.is_empty() && a == b
+    }
+
+    pub fn normalize_url(url: &str) -> String {
+        url.trim()
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    }
+
+    pub fn default_releases_url(repo_url: &str) -> Option<String> {
+        let trimmed = repo_url
+            .trim()
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .trim_end_matches('/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.to_ascii_lowercase().ends_with("/releases") {
+            Some(trimmed.to_string())
+        } else {
+            Some(format!("{}/releases", trimmed))
+        }
+    }
+}
