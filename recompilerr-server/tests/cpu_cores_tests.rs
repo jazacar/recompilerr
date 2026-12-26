@@ -293,6 +293,97 @@ async fn get_and_put_settings_clamp_cpu_assigned_against_live_cores() {
     assert_eq!(settings_repo.get_settings().await.unwrap().cpu_assigned, 2);
 }
 
+#[tokio::test]
+async fn mcp_get_and_update_settings_reconcile_and_clamp_cpu_assigned() {
+    let tmp = TempDir::new().unwrap();
+    let initial = AppSettings {
+        cpu_assigned: 8,
+        auto_recompile: false,
+        ..Default::default()
+    };
+    let cpu = Arc::new(FakeCpuCount::new(8));
+    let (state, settings_repo, _) = build_state_with_cpu(&tmp, initial, Arc::clone(&cpu));
+    let token = create_admin_token(&state).await;
+    let mut rx = state.sse_tx.subscribe();
+    let app = build_router(state);
+
+    // Drop available cores from 8 -> 4 before MCP get_settings.
+    cpu.set(4);
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(&token),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "get_settings", "arguments": {} }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], false);
+    assert_eq!(resp["result"]["structuredContent"]["cpu_assigned"], 4);
+    assert_eq!(settings_repo.get_settings().await.unwrap().cpu_assigned, 4);
+
+    match rx
+        .try_recv()
+        .expect("MCP get_settings should broadcast clamped ServerStatus")
+    {
+        SseEvent::ServerStatus(status) => {
+            assert_eq!(status.cpu_total, 4);
+            assert_eq!(status.cpu_assigned, 4);
+        }
+        other => panic!("unexpected SSE event: {:?}", other),
+    }
+
+    // MCP update_settings with cpu_assigned above cpu_total clamps to 4.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(&token),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": { "cpu_assigned": 16 }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], false);
+    assert_eq!(resp["result"]["structuredContent"]["cpu_assigned"], 4);
+
+    // Drop available cores further to 2 and update an unrelated field via MCP: cpu_assigned still clamps.
+    cpu.set(2);
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(&token),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": { "auto_recompile": true }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], false);
+    assert_eq!(resp["result"]["structuredContent"]["cpu_assigned"], 2);
+    assert_eq!(resp["result"]["structuredContent"]["auto_recompile"], true);
+    assert_eq!(settings_repo.get_settings().await.unwrap().cpu_assigned, 2);
+}
+
 #[test]
 fn wrap_cpu_limited_command_with_max_clamps_taskset_core_range() {
     let args = vec!["-c".to_string(), "echo ok".to_string()];
