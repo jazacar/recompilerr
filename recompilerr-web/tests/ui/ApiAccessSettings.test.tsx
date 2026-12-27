@@ -46,9 +46,23 @@ describe('Settings -> API & MCP tab', () => {
     });
 
     // MCP snippet includes Authorization header while auth is required
-    const mcpSnippet = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_API_MCP_SNIPPET);
+    const mcpCard = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_API_MCP_CARD);
+    const mcpSnippet = within(mcpCard).getByTestId(RecompilerrTestTags.MAIN_SETTINGS_API_MCP_SNIPPET);
+    const curlSnippet = within(mcpCard).getByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_API_CURL_SNIPPET,
+    );
     expect(mcpSnippet.textContent).toContain('Authorization');
     expect(mcpSnippet.textContent).toContain('/api/v1/mcp');
+    expect(mcpSnippet).toHaveClass('mcp-code-block');
+    expect(curlSnippet).toHaveClass('mcp-code-block');
+
+    const endpointCodes = within(mcpCard).getAllByText(/\/api\/v1\/(mcp|openapi\.json)$/, {
+      selector: 'code',
+    });
+    expect(endpointCodes).toHaveLength(2);
+    for (const code of endpointCodes) {
+      expect(code).toHaveClass('mcp-endpoint-url');
+    }
 
     // Create a new API token and verify one-time secret reveal
     await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_API_TOKEN_NEW_BTN));

@@ -637,6 +637,10 @@
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
 }
+.build-history-item > * {
+  min-width: 0;
+  max-width: 100%;
+}
 
 /* Edit Cover Preview inside EditGameModal */
 .edit-cover-preview {
@@ -704,6 +708,24 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  min-width: 0;
+}
+.settings-panel > * {
+  min-width: 0;
+}
+
+.mcp-code-block {
+  max-width: 100%;
+  overflow-x: auto;
+  box-sizing: border-box;
+  background: var(--bg-elevated);
+  font-size: 0.75rem;
+  margin: 0;
+}
+.mcp-endpoint-url {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .setting-row {
@@ -965,7 +987,7 @@
     bottom: 76px;
   }
   .settings-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .settings-tabs {
     position: static;
@@ -985,7 +1007,7 @@
 
 @media (max-width: 767px) {
   .opencode-repo-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .detail-hero__grid {
     grid-template-columns: minmax(0, 1fr);
@@ -1041,7 +1063,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .storage-paths {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .auth-card {
     padding: var(--space-6);
@@ -1195,6 +1217,7 @@
 
 .opencode-platform-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .opencode-platform-row {
@@ -1207,6 +1230,20 @@
   border-radius: var(--radius-input);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
+  min-width: 0;
+  max-width: 100%;
+}
+.opencode-platform-row > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.opencode-platform-row__repo-link {
+  min-width: 0;
+  max-width: 100%;
+}
+.opencode-platform-row__repo-link > svg,
+.opencode-platform-row__repo-link .app-icon {
+  flex-shrink: 0;
 }
 
 .upstream-showcase {
@@ -1332,6 +1369,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--text-primary);
   text-decoration: none;
 }
@@ -1493,7 +1532,10 @@
 
 .upstream-readme-viewport {
   max-height: 460px;
+  max-width: 100%;
+  overflow-x: auto;
   overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: var(--space-5);
   border-radius: var(--radius-input);
   background: var(--bg-elevated);

@@ -103,7 +103,7 @@ export function OpenCodeIntelligenceCard({
                   href={item.repo.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="od-row t-mono"
+                  className="od-row t-mono opencode-platform-row__repo-link"
                   style={{ color: 'var(--brand-text)', fontSize: '0.8rem' }}
                 >
                   <span className="od-truncate">{`${item.repo.name} · ${item.repo.commit_hash}`}</span>
