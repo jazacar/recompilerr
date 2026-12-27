@@ -1509,6 +1509,11 @@ async fn test_cancel_reaper_and_complete_at_the_same_time() {
         assert_eq!(in_library, saved || completed == StatusCode::CREATED, "{context}");
         assert_eq!(roms, usize::from(in_library), "{context}");
         assert!(lab.upload_files().is_empty(), "{context}");
+        // A DELETE answered 200 for a saved game found its upload already completed and forgot it,
+        // so a later `/complete` can answer 404. Otherwise `/complete` always gets the game.
+        if saved && canceled != StatusCode::OK {
+            assert_eq!(completed, StatusCode::CREATED, "{context}");
+        }
         if !in_library {
             assert_eq!(completed, StatusCode::NOT_FOUND, "{context}");
             assert_eq!(canceled, StatusCode::OK, "{context}");
@@ -1531,4 +1536,28 @@ async fn test_unconfirmed_upload_never_shares_its_rom_with_a_new_one() {
     let stored = lab.games.find_by_id(id).await.unwrap().unwrap();
     assert!(Path::new(stored.rom_path.as_deref().unwrap()).exists());
     assert_eq!(lab.rom_files().len(), 1);
+}
+
+#[tokio::test]
+async fn test_upload_reaper_stops_as_soon_as_the_last_app_state_drops() {
+    let tmp = TempDir::new().unwrap();
+    let config = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    let state = AppState::from_config(config).await.unwrap();
+    // Only `AppState` holds the switch: one reference is this state, the other the reaper's
+    let switch = Arc::downgrade(&state.storage_switch);
+    assert_eq!(switch.strong_count(), 2);
+
+    let clone = state.clone();
+    drop(state);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(switch.strong_count(), 2, "a clone still needs the reaper");
+
+    drop(clone);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while switch.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the reaper still holds the state");
 }

@@ -115,6 +115,25 @@ test_does_nothing_when_already_current() {
   assert_untouched
 }
 
+test_check_reports_that_the_pin_is_current() {
+  pin 2.10.0 "${new_amd64}" "${new_arm64}"
+  run_updater --check
+  assert_succeeds
+  assert_contains "${work}/log" "already up to date at v2.10.0"
+  assert_eq "$(output updated)" false "updated output"
+  assert_untouched
+}
+
+test_help_prints_the_usage_and_does_nothing_else() {
+  run_updater --help
+  assert_succeeds
+  assert_contains "${work}/log" "Usage:"
+  assert_contains "${work}/log" "[--check] [--dockerfile <path>] [--version <2.x.y>]"
+  assert_eq "$(cat "${work}/curl.log")" "" "requests"
+  assert_eq "$(cat "${work}/github_output")" "" "step outputs"
+  assert_untouched
+}
+
 test_bumps_the_version_and_every_checksum() {
   run_updater
   assert_succeeds

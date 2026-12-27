@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, RwLock, Semaphore};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api::client::system_host_resolver::SystemHostResolver;
 use crate::api::client::trusted_proxies::TrustedProxies;
@@ -90,6 +91,8 @@ pub struct AppState {
     pub login_throttle: Arc<LoginThrottle>,
     pub trusted_proxies: Arc<TrustedProxies>,
     pub password_worker: PasswordWorker,
+    /// Stops the upload reaper when the last `AppState` that holds it drops.
+    upload_reaper_guard: Option<Arc<DropGuard>>,
 }
 
 impl AppState {
@@ -135,7 +138,7 @@ impl AppState {
             config.worker_dir.as_deref(),
         );
 
-        let state = Self::from_parts_full_with_cpu_count(
+        let mut state = Self::from_parts_full_with_cpu_count(
             Arc::new(config),
             user_repo,
             user_ai_repo,
@@ -188,18 +191,22 @@ impl AppState {
 
     /// Periodically settles uploads with an unconfirmed commit, and sweeps expired completed cache
     /// entries, abandoned upload sessions, and unreferenced temporary files in `uploads_dir`. Stops
-    /// automatically when every other `AppState` drops.
-    fn spawn_upload_reaper(&self) {
+    /// when this `AppState` and all the clones made from it afterwards drop, once the pass it may be
+    /// running ends.
+    fn spawn_upload_reaper(&mut self) {
+        // Cloned before the guard is set: a task that held its own guard would never stop.
         let state = self.clone();
+        let stop = CancellationToken::new();
+        self.upload_reaper_guard = Some(Arc::new(stop.clone().drop_guard()));
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(UPLOAD_REAPER_INTERVAL);
             // Skip the immediate first tick because `clean_leftovers` just ran on startup.
             interval.tick().await;
             loop {
-                interval.tick().await;
-                // Only `AppState` holds the switch, so this copy is the last one
-                if Arc::strong_count(&state.storage_switch) == 1 {
-                    break;
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = interval.tick() => {}
                 }
                 reap_uploads(&state, Instant::now()).await;
             }
@@ -424,6 +431,7 @@ impl AppState {
             login_throttle,
             trusted_proxies,
             password_worker: PasswordWorker::new(),
+            upload_reaper_guard: None,
         }
     }
 }

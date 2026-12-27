@@ -130,6 +130,10 @@ async fn test_docker_runner_reports_the_cpu_of_its_container() {
     let (result, samples) = build(tmp.path(), docker).await;
 
     result.unwrap();
+    assert!(
+        samples.len() >= 2,
+        "expected at least 2 CPU samples, got {samples:?}"
+    );
     assert_eq!(samples[0], BuildMetrics::from_cores("game", 0.5, 1));
     assert_eq!(samples[1], BuildMetrics::from_cores("game", 1.0, 1));
     let run_call = std::fs::read_to_string(tmp.path().join("run.calls")).unwrap();
@@ -200,4 +204,37 @@ async fn test_sampler_is_stopped_when_the_build_is_cancelled_or_dropped() {
         assert_eq!(closed.expect("the sampler is still running"), None);
         assert!(!process_exists(pid), "docker stats is still running");
     }
+}
+
+/// Sets the build timeout while it lives. Only for a test that holds `FAKE_DOCKER`, as every build
+/// of this file reads it.
+struct BuildTimeout;
+
+impl BuildTimeout {
+    fn seconds(secs: u64) -> Self {
+        std::env::set_var("RECOMPILERR_BUILD_TIMEOUT_SECS", secs.to_string());
+        Self
+    }
+}
+
+impl Drop for BuildTimeout {
+    fn drop(&mut self) {
+        std::env::remove_var("RECOMPILERR_BUILD_TIMEOUT_SECS");
+    }
+}
+
+#[tokio::test]
+async fn test_sampler_is_stopped_when_the_build_times_out() {
+    let _one = FAKE_DOCKER.lock().await;
+    let _timeout = BuildTimeout::seconds(2);
+    let tmp = TempDir::new().unwrap();
+    let docker = fake_docker(tmp.path(), "exec sleep 30", STATS_HANGS);
+
+    let (result, samples) = build(tmp.path(), docker).await;
+
+    assert_eq!(result.unwrap_err(), "build process timed out after 2s");
+    assert_eq!(samples, Vec::new());
+    // It was running when the time was up
+    let pid = stats_pid(tmp.path()).await;
+    assert!(!process_exists(pid), "docker stats is still running");
 }
