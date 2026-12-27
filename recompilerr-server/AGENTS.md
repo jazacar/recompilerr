@@ -166,6 +166,7 @@ recompilerr-server/
 - **Verdicts per platform:** a project can be feasible for one platform and not for another. Decide with `ProjectCandidate::verdict_for(target_os)`; `feasible` and `discarded_reason` only summarize `platform_verdicts`.
 - **Incomplete searches:** if a source or the AI failed, the result is `inconclusive`. What it finds is used, but a platform for which it finds no buildable project keeps its earlier viable one. Mark every new source that can fail.
 - **Nothing found:** a complete search that finds nothing removes the earlier candidates. A game without builds also loses its project; one with builds keeps it, for its downloads and the next build. A job searches again if none of its platforms has a project.
+- **`no_project_found`:** the periodic check only looks for a project of the games in this status. `Game::settle_status` gives it to every game without builds or a project whose last search ended (`last_search_at`), so a cancelled or interrupted job does not lose it. A game that was never searched is `uncompiled`.
 - **Models and quotas:**
   - `GET /api/v1/settings/opencode-models` runs `opencode models --standalone` with a curated fallback.
   - `GET /api/v1/settings/opencode-usage` queries in parallel the OpenCode Go API (`https://opencode.ai/inference/go/v1/usage`, falling back to `/zen/go/v1/usage`) for the 5h/weekly/monthly windows, and `opencode stats --standalone --all --cost --json` for the server's local usage.
