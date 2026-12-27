@@ -1,6 +1,7 @@
-//! CPU usage sampling helpers for isolated worker containers (cgroup v2/v1) and local build
-//! process trees (`/proc/<pid>/stat` on Linux). All parsers and math helpers are pure and
-//! platform-independent so they can be unit-tested cleanly on any OS.
+//! CPU usage sampling helpers for isolated worker containers (cgroup v2/v1), local build
+//! process trees (`/proc/<pid>/stat` on Linux) and containers of the Docker runner
+//! (`docker stats`). All parsers and math helpers are pure and platform-independent so they can be
+//! unit-tested cleanly on any OS.
 
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -46,6 +47,13 @@ pub fn parse_cgroup_v2_cpu_stat(content: &str) -> Option<u64> {
 pub fn parse_cgroup_v1_cpuacct_usage_usec(content: &str) -> Option<u64> {
     let nsec = content.trim().parse::<u64>().ok()?;
     Some(nsec / 1_000)
+}
+
+/// Extracts the cores in use from the `{{.CPUPerc}}` of `docker stats`, where 100% is one core.
+/// Returns `None` if it has no value, which Docker shows as `--`.
+pub fn parse_docker_stats_cpu_cores(content: &str) -> Option<f32> {
+    let percent = content.trim().strip_suffix('%')?.parse::<f32>().ok()?;
+    (percent.is_finite() && percent >= 0.0).then_some(percent / 100.0)
 }
 
 /// Extracts the relative cgroup v2 path from `/proc/self/cgroup` (e.g. `0::/docker/abc` -> `"docker/abc"`).

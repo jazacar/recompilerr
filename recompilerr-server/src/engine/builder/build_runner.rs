@@ -29,6 +29,7 @@ use crate::engine::builder::api_build_agent::run_api_build_agent;
 use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_phase::PHASE_MARKERS_PROMPT;
+use crate::engine::builder::container_cpu_sampler::spawn_container_cpu_sampler;
 use crate::engine::builder::docker_containers::{
     container_label, load_or_create_server_id, remove_leftover_containers,
 };
@@ -152,6 +153,9 @@ pub struct DockerRunner {
     image: String,
     /// `None` if it cannot be stored: then no container is ever recognised as a leftover.
     server_id: Option<String>,
+    /// The `docker` client
+    docker: String,
+    cpu_sample_interval: Duration,
 }
 
 impl DockerRunner {
@@ -165,7 +169,19 @@ impl DockerRunner {
                 app_logger::warn("DockerRunner::new", &format!("cannot store server ID: {}", e))
             })
             .ok();
-        Self { image, server_id }
+        Self {
+            image,
+            server_id,
+            docker: "docker".to_string(),
+            cpu_sample_interval: CPU_SAMPLE_INTERVAL,
+        }
+    }
+
+    /// Replaces the `docker` client and how often it is asked for the CPU use (tests).
+    pub fn with_docker_client(mut self, docker: impl Into<String>, interval: Duration) -> Self {
+        self.docker = docker.into();
+        self.cpu_sample_interval = interval;
+        self
     }
 }
 
@@ -1616,7 +1632,7 @@ impl BuildRunner for DockerRunner {
         let Some(server_id) = &self.server_id else {
             return;
         };
-        match remove_leftover_containers("docker", server_id).await {
+        match remove_leftover_containers(&self.docker, server_id).await {
             Ok(0) => {}
             Ok(n) => app_logger::info(
                 "DockerRunner::remove_leftovers",
@@ -1660,7 +1676,7 @@ impl BuildRunner for DockerRunner {
         )];
 
         let container = format!("recompilerr-build-{}", Uuid::new_v4().simple());
-        let mut cmd = Command::new("docker");
+        let mut cmd = Command::new(&self.docker);
         cmd.args([
             "run",
             "--rm",
@@ -1694,10 +1710,24 @@ impl BuildRunner for DockerRunner {
             &build_command,
         ]);
 
+        let sampler_stop = req.cancel.child_token();
+        let _sampler_stop_guard = sampler_stop.clone().drop_guard();
+        let sampler_task = req.metrics_tx.clone().map(|tx| {
+            spawn_container_cpu_sampler(
+                self.docker.clone(),
+                container.clone(),
+                req.game_id.clone(),
+                cores,
+                self.cpu_sample_interval,
+                tx,
+                sampler_stop.clone(),
+            )
+        });
         let result = execute_logged_command(
             cmd,
             &req,
             &progress_tx,
+            // The process tree here is only the docker client: the container is sampled above
             None,
             &mut logs,
             40,
@@ -1706,9 +1736,13 @@ impl BuildRunner for DockerRunner {
             configured_build_timeout(),
         )
         .await;
+        sampler_stop.cancel();
+        if let Some(task) = sampler_task {
+            let _ = task.await;
+        }
         if result.is_err() {
             // Stopping the docker client does not always stop its container
-            let _ = Command::new("docker")
+            let _ = Command::new(&self.docker)
                 .args(["rm", "-f", &container])
                 .output()
                 .await;

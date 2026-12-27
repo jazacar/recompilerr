@@ -58,7 +58,7 @@ recompilerr-server/
 │   │   └── app_state.rs              # Single dependency container
 │   ├── data/
 │   │   ├── local/database.rs         # SQLite pool with WAL, busy_timeout and sqlx::migrate!
-│   │   ├── model/                    # 1 struct/enum per file (snake_case, serde + utoipa)
+│   │   ├── model/                    # 1 struct/enum per file (snake_case, serde + utoipa); build_metrics.rs: live CPU use, never stored
 │   │   └── repo/                     # Traits (*_repository.rs) + SQLx implementations (*_repository_impl.rs)
 │   ├── api/
 │   │   ├── router.rs                 # /api/v1/* routing, CORS, body limits and OpenAPI 3.1 (ApiDoc)
@@ -87,6 +87,7 @@ recompilerr-server/
 │   │   ├── builder/
 │   │   │   ├── process_tree.rs       # Stops a build command with every process it started
 │   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner + choice of the runner
+│   │   │   ├── container_cpu_sampler.rs # CPU use of a DockerRunner container, from `docker stats`
 │   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
 │   │   │   ├── staged_files.rs       # Safe reading of the output folder of a build
 │   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
@@ -124,6 +125,7 @@ recompilerr-server/
 │       ├── app_logger.rs             # Structured logging with tracing
 │       ├── clock.rs                  # Clock trait for tests (system_clock.rs: real implementation)
 │       ├── cpu_count.rs              # CpuCountProvider trait for dynamic host/cgroup CPU core detection
+│       ├── cpu_usage.rs              # CPU time of a cgroup or of processes, `docker stats` parser and core math
 │       ├── password_worker.rs        # Runs Argon2 outside the async threads, two at a time
 │       ├── disk_space.rs             # Free space check before a build
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
@@ -178,6 +180,7 @@ recompilerr-server/
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
 - **Stalled builds:** a build without output for `RECOMPILERR_BUILD_STALL_WARNING_SECS` (15 min by default) sets `stalled_since` in the game and logs a warning. It is never stopped automatically.
 - **Build output:** `output_level.rs` sets the level from the text, never from the stream. The agent prints phase markers (`build_phase.rs`) that set the progress; without them the progress is `indeterminate`. The progress of a target never goes back. Tool output is stored as `detail` (`JobLog::output`) and is the first thing dropped from the 500 lines of a game; use `JobLog::now` for the main steps.
+- **CPU telemetry (`build_metrics`):** a runner sends `BuildMetrics` through `BuildRequest::metrics_tx`, about every 2 s, and the scheduler forwards it as the SSE event `build_metrics`, only to administrators. It is never stored, and it does not count as build output (see stalled builds). Create it with `BuildMetrics::from_cores` or `from_milli_cores`, which clamp it to the assigned cores, and send it with `try_send`: telemetry never blocks or fails a build, and its sampler ends with its command. Sample where the build runs: `LocalSubprocessRunner` reads the process tree of each command (Linux only), `WorkerRunner` receives the cgroup use that the supervisor measures (untrusted: clamped and rate-limited), `DockerRunner` asks `docker stats` for its container (never sample the `docker` client), and the simulated pipeline makes up values.
 - **Complete build log (`build_log.rs`, `build_log_store.rs`):** `<DATA_DIR>/logs/builds/<game>/<log>/`, one per job, at most 24 MiB (its start and its end are kept) and 10 per game. It is removed with the game and with the builds of its job. Only administrators can read it. All tool output goes through `BuildLog::write`, which removes the known tokens and keys; add any new secret to `start_full_log`.
 - **Cancellation:** `POST /api/v1/games/:id/cancel` drops the job future (`run_build_job`) at any `await`. It cancels the running build and the request that waits for it. The game leaves its working status first, then the processes stop, and then the work folder is cleaned and unlocked. Work that must reach its end runs in its own task with `RunningJob::hold()`. A `spawn_blocking` closure keeps running after the job is cancelled: give it the hold, and a `RemoveOnDrop` for the files it leaves, so that they are deleted before the hold is released. Run every build command through `execute_logged_command`, so that `ProcessTree` can stop all its processes. This works only on Linux: elsewhere, only the main process is stopped.
 - **Docker containers:** each server labels its build containers with the ID in `<DATA_DIR>/server.id` and removes the ones left over at startup, before any build resumes (`docker_containers.rs`). Never remove containers by name or image: other servers can share the same Docker.
