@@ -320,7 +320,7 @@ export function UserAiSettingsTab({
             {t('main_settings_ai_key_label', { provider: activeProviderInfo.name })}
           </label>
           <div className="od-row" style={{ '--od-gap': '8px', flexWrap: 'wrap' } as React.CSSProperties}>
-            <div className="input-with-action od-fill">
+            <div className="form-input-wrap od-fill">
               <input
                 id="user-ai-api-key-input"
                 className="form-input t-mono"
@@ -332,7 +332,7 @@ export function UserAiSettingsTab({
               />
               <button
                 type="button"
-                className="input-action-btn"
+                className="form-input-action"
                 aria-label={t('common_show_password')}
                 onClick={() => setRevealToken((prev) => !prev)}
               >
@@ -350,9 +350,20 @@ export function UserAiSettingsTab({
             </AppButton>
           </div>
           {isProhibitedOauthPaste ? (
-            <div className="error-banner" role="alert">
-              <AppIcon name="alertTriangle" size="16px" />
-              <span>{t('common_error_ai_consumer_oauth_token_prohibited')}</span>
+            <div
+              className="info-banner info-banner--error"
+              role="alert"
+              data-testid={RecompilerrTestTags.MAIN_SETTINGS_USER_AI_OAUTH_BLOCKED_ERROR}
+            >
+              <div
+                className="od-row"
+                style={{ '--od-gap': '8px', alignItems: 'flex-start' } as React.CSSProperties}
+              >
+                <AppIcon name="alertTriangle" size="16px" />
+                <span className="t-caption" style={{ color: 'var(--status-error-text)' }}>
+                  {t('common_error_ai_consumer_oauth_token_prohibited')}
+                </span>
+              </div>
             </div>
           ) : null}
         </div>
@@ -360,7 +371,9 @@ export function UserAiSettingsTab({
         <div className="form-field">
           <div className="od-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
             <label className="form-label" htmlFor="user-ai-model-select">
-              {t('main_settings_ai_model_label')}
+              {t('main_settings_ai_provider_model_label', {
+                provider: activeProviderInfo?.name ?? 'AI',
+              })}
               {modelsSource ? (
                 <span className="t-mono" style={{ marginLeft: '8px', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                   ({modelsSource})

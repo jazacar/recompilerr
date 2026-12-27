@@ -1,6 +1,6 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Game } from '../../src/data/model/Game';
 import type { User } from '../../src/data/model/User';
 import { ApiError } from '../../src/data/remote/ApiError';
@@ -187,5 +187,173 @@ describe('Per-user AI agent settings & admin policy (Issue #29)', () => {
     expect(
       await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USER_CARD),
     ).toBeInTheDocument();
+  });
+
+  it('never calls listMyAiProviders when a standard USER opens Settings in global mode', async () => {
+    const settingsRepository = new FakeSettingsRepository({ aiConfigMode: 'global' });
+    const listProvidersSpy = vi.spyOn(settingsRepository, 'listMyAiProviders');
+
+    renderWithProviders({
+      initialEntries: ['/settings/account'],
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),
+        gameRepository: new FakeGameRepository(),
+        settingsRepository,
+        userRepository: new FakeUserRepository([ADMIN_USER, STANDARD_USER]),
+      },
+    });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_SCREEN),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(settingsRepository.settings.ai_config_mode).toBe('global');
+    });
+    // Flush effects and verify no 403-triggering request was made
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listProvidersSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders translated badge, styled controls, and provider-specific labels/usage in per_user mode', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository({ aiConfigMode: 'per_user' });
+
+    renderWithProviders({
+      initialEntries: ['/settings/ai'],
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),
+        gameRepository: new FakeGameRepository(),
+        settingsRepository,
+        userRepository: new FakeUserRepository([ADMIN_USER, STANDARD_USER]),
+      },
+    });
+
+    const card = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USER_CARD);
+    expect(within(card).getByText('Not configured')).toBeInTheDocument();
+    expect(card.textContent).not.toContain('main_settings_ai_disconnected');
+
+    // Reveal button uses styled form-input-wrap / form-input-action classes
+    const keyInput = screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_AI_TOKEN_INPUT}_user`);
+    const inputWrap = keyInput.closest('.form-input-wrap');
+    expect(inputWrap).not.toBeNull();
+    const revealBtn = inputWrap?.querySelector('button.form-input-action');
+    expect(revealBtn).not.toBeNull();
+
+    // Prohibited sk-ant-oat* token renders styled info-banner--error alert
+    await user.type(keyInput, 'sk-ant-oat01-invalid-oauth');
+    const oauthError = await screen.findByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_USER_AI_OAUTH_BLOCKED_ERROR,
+    );
+    expect(oauthError).toHaveClass('info-banner', 'info-banner--error');
+    expect(oauthError).toHaveAttribute('role', 'alert');
+
+    // Selecting Claude updates model label and usage card without leaking OpenCode text
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_AI_PROVIDER_PREFIX}user_claude`),
+    );
+
+    const modelSelect = await screen.findByTestId(
+      `${RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT}_user`,
+    );
+    expect(screen.getByLabelText(/Claude \(Anthropic\) model/i)).toBe(modelSelect);
+    expect(modelSelect.closest('.form-field')?.textContent).not.toMatch(/OpenCode/i);
+
+    const usageCard = screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USAGE_CARD);
+    await waitFor(() => {
+      expect(usageCard).toHaveTextContent(
+        "Live usage and quota details are not exposed by this provider's API.",
+      );
+    });
+    expect(usageCard.textContent).not.toMatch(/OpenCode/i);
+
+    // Saving a valid key transitions the translated badge to Connected
+    const freshKeyInput = screen.getByTestId(
+      `${RecompilerrTestTags.MAIN_SETTINGS_AI_TOKEN_INPUT}_user`,
+    );
+    await user.type(freshKeyInput, 'sk-ant-api03-valid-key');
+    await user.click(screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_AI_TOKEN_SAVE}_user`));
+
+    await waitFor(() => {
+      expect(within(card).getByText('Connected')).toBeInTheDocument();
+    });
+    expect(card.textContent).not.toContain('main_settings_ai_connected');
+  });
+
+  it('reloads user AI data when server_status SSE changes ai_config_mode from global to per_user', async () => {
+    const gameRepository = new FakeGameRepository();
+    const settingsRepository = new FakeSettingsRepository({ aiConfigMode: 'global' });
+    const listProvidersSpy = vi.spyOn(settingsRepository, 'listMyAiProviders');
+
+    renderWithProviders({
+      initialEntries: ['/settings/ai'],
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: STANDARD_USER }),
+        gameRepository,
+        settingsRepository,
+        userRepository: new FakeUserRepository([ADMIN_USER, STANDARD_USER]),
+      },
+    });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USER_GLOBAL_NOTICE),
+    ).toBeInTheDocument();
+    expect(listProvidersSpy).not.toHaveBeenCalled();
+
+    settingsRepository.settings.ai_config_mode = 'per_user';
+    act(() => {
+      gameRepository.emitEvent({
+        type: 'server_status',
+        payload: {
+          ...settingsRepository.serverStatus,
+          ai_config_mode: 'per_user',
+        },
+      });
+    });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USER_CARD),
+    ).toBeInTheDocument();
+    expect(listProvidersSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates admin AI model label and custom model placeholder when switching away from OpenCode', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository({ aiConfigMode: 'global' });
+
+    renderWithProviders({
+      initialEntries: ['/settings/ai'],
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+        gameRepository: new FakeGameRepository(),
+        settingsRepository,
+        userRepository: new FakeUserRepository([ADMIN_USER, STANDARD_USER]),
+      },
+    });
+
+    await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT);
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_AI_PROVIDER_PREFIX}claude`),
+    );
+
+    const modelSelect = await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Claude \(Anthropic\) model/i)).toBe(modelSelect);
+    });
+
+    await user.selectOptions(modelSelect, '__custom__');
+    const customInput = await screen.findByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_CUSTOM_INPUT,
+    );
+    expect(customInput).toHaveAttribute('placeholder', 'Model ID (e.g. claude-sonnet-4-5)');
+
+    const usageCard = screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USAGE_CARD);
+    await waitFor(() => {
+      expect(usageCard).toHaveTextContent(
+        "Live usage and quota details are not exposed by this provider's API.",
+      );
+    });
+    expect(usageCard.textContent).not.toMatch(/OpenCode/i);
   });
 });

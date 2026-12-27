@@ -113,6 +113,7 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_AI_USER_CLEAR_BTN: 'main_settings_ai_user_clear_btn',
   MAIN_SETTINGS_AI_TOS_WARNING: 'main_settings_ai_tos_warning',
   MAIN_SETTINGS_AI_OAUTH_BLOCKED_ERROR: 'main_settings_ai_oauth_blocked_error',
+  MAIN_SETTINGS_USER_AI_OAUTH_BLOCKED_ERROR: 'main_settings_user_ai_oauth_blocked_error',
   MAIN_SETTINGS_AI_TOKEN_INPUT: 'main_settings_ai_token_input',
   MAIN_SETTINGS_AI_TOKEN_SAVE: 'main_settings_ai_token_save',
   MAIN_SETTINGS_AI_GITHUB_INPUT: 'main_settings_ai_github_input',

@@ -107,9 +107,11 @@ export function AiUsageCard({
             ) : null}
           </div>
           <span className="t-caption">
-            {provider === 'openrouter'
-              ? t('main_settings_ai_usage_desc_openrouter')
-              : t('main_settings_ai_usage_desc')}
+            {provider === 'opencode'
+              ? t('main_settings_ai_usage_desc')
+              : provider === 'openrouter'
+                ? t('main_settings_ai_usage_desc_openrouter')
+                : t('main_settings_ai_usage_desc_provider')}
           </span>
         </div>
 

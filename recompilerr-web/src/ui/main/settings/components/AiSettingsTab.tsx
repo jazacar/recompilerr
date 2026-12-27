@@ -467,7 +467,9 @@ export function AiSettingsTab({
         <div className="form-field">
           <div className="od-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
             <label className="form-label" htmlFor="opencode-model-select">
-              {t('main_settings_ai_model_label')}
+              {t('main_settings_ai_provider_model_label', {
+                provider: activeProviderInfo?.name ?? 'AI',
+              })}
             </label>
             {opencodeModelsSource ? (
               <span
@@ -586,7 +588,13 @@ export function AiSettingsTab({
                 type="text"
                 className="form-input t-mono od-fill"
                 data-testid={RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_CUSTOM_INPUT}
-                placeholder={t('main_settings_ai_model_custom_placeholder')}
+                placeholder={
+                  activeProvider === 'opencode'
+                    ? t('main_settings_ai_model_custom_placeholder')
+                    : t('main_settings_ai_model_custom_placeholder_provider', {
+                        example: activeProviderInfo.default_model,
+                      })
+                }
                 value={customModelInput}
                 onChange={(e) => setCustomModelInput(e.target.value)}
                 onKeyDown={(e) => {

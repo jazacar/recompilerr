@@ -678,6 +678,14 @@ export class FakeSettingsRepository implements SettingsRepository {
   }
 
   async listMyAiProviders(): Promise<AiProviderInfo[]> {
+    const mode = this.settings.ai_config_mode ?? 'global';
+    if (mode !== 'per_user') {
+      throw new ApiError(
+        403,
+        'Per-user AI agent configuration is disabled while the server enforces global mode.',
+        'ai_per_user_disabled',
+      );
+    }
     return this.listAiProviders();
   }
 
