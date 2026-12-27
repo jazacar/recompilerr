@@ -20,6 +20,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
 use crate::engine::ai::ai_runtime_config::{
     user_agent_home_dir, user_agent_home_root, validate_api_key_safety, AiRuntimeConfig,
 };
+use crate::engine::ai::opencode_fallback::is_valid_opencode_model_id;
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
 pub struct UpdateUserAiRequest {
@@ -40,8 +41,17 @@ async fn require_per_user_mode(state: &AppState) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn validate_model_name(model: &str) -> Result<String, ApiError> {
+fn validate_model_name(provider: AiProviderId, model: &str) -> Result<String, ApiError> {
     let trimmed = model.trim().to_string();
+    if provider == AiProviderId::Opencode {
+        if !is_valid_opencode_model_id(&trimmed) {
+            return Err(ApiError::new(
+                ErrorCode::OpencodeModelInvalid,
+                "model must be a valid provider/model identifier without spaces for OpenCode",
+            ));
+        }
+        return Ok(trimmed);
+    }
     if trimmed.is_empty()
         || trimmed.len() > 120
         || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -133,7 +143,7 @@ pub async fn update_my_ai_settings(
     }
 
     if let Some(model) = req.model {
-        let valid = validate_model_name(&model)?;
+        let valid = validate_model_name(ai.provider, &model)?;
         ai.model = valid.clone();
         ai.provider_models
             .insert(ai.provider.as_str().to_string(), valid);
@@ -317,7 +327,7 @@ pub async fn test_my_ai_connection(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(m) => Some(validate_model_name(m)?),
+        Some(m) => Some(validate_model_name(provider, m)?),
         None => None,
     };
 

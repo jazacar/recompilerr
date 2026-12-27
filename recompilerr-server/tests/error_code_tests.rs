@@ -473,6 +473,8 @@ async fn test_invalid_query_params_model_formats_and_api_token_names() {
         json!({ "opencode_model": "foo/" }),
         json!({ "opencode_model": "foo//bar" }),
         json!({ "opencode_model": "foo/bar/" }),
+        json!({ "ai_provider": "opencode", "ai_model": "no-slash" }),
+        json!({ "opencode_model": "opencode/big-pickle", "ai_model": "no-slash" }),
     ] {
         server.check(
             server.send(M::PUT, settings, body).await,
@@ -481,6 +483,23 @@ async fn test_invalid_query_params_model_formats_and_api_token_names() {
             none.clone(),
         );
     }
+    server.check(
+        server
+            .send(M::PUT, "/api/v1/me/ai", json!({ "provider": "opencode", "model": "no-slash" }))
+            .await,
+        400,
+        "opencode_model_invalid",
+        none.clone(),
+    );
+    let (st, my_claude) = server
+        .send(
+            M::PUT,
+            "/api/v1/me/ai",
+            json!({ "provider": "claude", "model": "claude-sonnet-4-5" }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(my_claude["ai"]["model"], "claude-sonnet-4-5");
     for (body, field, expected) in [
         (json!({ "opencode_fallback_model": "auto" }), "opencode_fallback_model", "auto"),
         (json!({ "opencode_fallback_model": "none" }), "opencode_fallback_model", "none"),

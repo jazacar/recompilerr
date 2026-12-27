@@ -325,7 +325,14 @@ fn apply_update(
 
     if let Some(model) = req.ai_model {
         let trimmed = model.trim().to_string();
-        if trimmed.is_empty()
+        if settings.ai.provider == AiProviderId::Opencode {
+            if !is_valid_opencode_model_id(&trimmed) {
+                return Err(ApiError::new(
+                    ErrorCode::OpencodeModelInvalid,
+                    "ai_model must be a valid provider/model identifier without spaces for OpenCode",
+                ));
+            }
+        } else if trimmed.is_empty()
             || trimmed.len() > 120
             || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
         {
