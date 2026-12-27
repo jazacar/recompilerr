@@ -39,6 +39,7 @@ pub mod opencode_quota_window;
 pub mod opencode_usage_response;
 pub mod platform_repo_assignment;
 pub mod platform_repo_status;
+pub mod platform_verdict;
 pub mod project_candidate;
 pub mod recomp_job;
 pub mod server_status;

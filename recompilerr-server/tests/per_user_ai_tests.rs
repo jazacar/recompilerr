@@ -133,6 +133,7 @@ impl AiProvider for RecordingAiProvider {
         _progress_tx: Option<mpsc::Sender<String>>,
     ) -> Result<DiscoveryResult, String> {
         Ok(DiscoveryResult {
+            inconclusive: false,
             found: true,
             repo: Some(GameRepoInfo {
                 name: "example/recomp".to_string(),

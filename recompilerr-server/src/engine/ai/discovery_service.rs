@@ -296,6 +296,14 @@ impl DiscoveryService {
             }
         }
 
+        // The same for one that found nothing
+        if discovery.platform_repos.is_empty() && !discovery.found {
+            discovery.platform_repos = enabled_targets
+                .iter()
+                .map(|&target_os| PlatformRepoAssignment::without_project(target_os))
+                .collect();
+        }
+
         // Enrich each distinct discovered repository once (deduplicated by normalized URL)
         self.enrich_assignments(
             &mut discovery.platform_repos,
@@ -312,7 +320,7 @@ impl DiscoveryService {
         let final_game = if is_owner {
             self.game_repo
                 .update(game_id, &mut |game| {
-                    apply_discovery(game, &discovery, run.follow_up, &settings.target_os);
+                    apply_discovery(game, &discovery, run, &settings.target_os);
                     true
                 })
                 .await
@@ -324,7 +332,7 @@ impl DiscoveryService {
         let viable = discovery.has_viable_candidate();
         if !is_owner {
             let mut game = final_game;
-            apply_discovery(&mut game, &discovery, run.follow_up, &settings.target_os);
+            apply_discovery(&mut game, &discovery, run, &settings.target_os);
             return Ok(DiscoveryOutcome {
                 game,
                 found: discovery.found,
@@ -590,17 +598,129 @@ fn find_matching_prev_repo<'a>(
         .find_map(|p| p.repo.as_ref().filter(|r| normalize_repo_identity(&r.url) == norm))
 }
 
+/// Shows that the known projects cannot be built here. A game with builds stays usable.
+fn show_as_not_buildable(game: &mut Game, enabled: &TargetOsFlags) {
+    let summary = format_infeasible_candidates_summary(&game.title, &game.candidates);
+    JobLog::append_capped(
+        &mut game.logs,
+        [JobLog::now("warn", format!("[Discovery] {}", summary))],
+    );
+    if game.has_build {
+        game.settle_status(enabled);
+    } else {
+        game.status = GameStatus::Failed;
+        game.progress = 0;
+        game.progress_label = Some("Not buildable in this container".to_string());
+        game.phase_index = 1;
+        game.queue_position = None;
+        game.stalled_since = None;
+        game.build_activity = None;
+    }
+    game.error_diagnosis = Some(summary);
+}
+
+/// The project of a platform, unless it is known that this platform cannot build it.
+fn viable_project_for(game: &Game, target_os: TargetOs) -> Option<&GameRepoInfo> {
+    game.repo_for_target(target_os).filter(|repo| {
+        let known = game.candidates.iter().find(|c| c.matches_url(&repo.url));
+        known.is_none_or(|c| c.verdict_for(target_os).is_viable())
+    })
+}
+
+fn has_viable_project(game: &Game) -> bool {
+    let platforms = [TargetOs::Windows, TargetOs::Linux, TargetOs::Steamdeck, TargetOs::Macos];
+    game.candidates.iter().any(|c| c.is_viable())
+        || platforms.iter().any(|os| viable_project_for(game, *os).is_some())
+}
+
+/// Gives the platforms for which an incomplete search found no project the one they had.
+fn keep_viable_assignments(game: &mut Game, found: &mut [PlatformRepoAssignment], now: &str) {
+    for assignment in found.iter_mut().filter(|a| a.repo.is_none()) {
+        let target_os = assignment.target_os;
+        let Some(mut repo) = viable_project_for(game, target_os).cloned() else {
+            continue;
+        };
+        let note = format!(
+            "[Discovery] The search could not be completed and found no buildable project for {}. It keeps {}.",
+            target_os.display_name(),
+            repo.name
+        );
+        repo.last_check_at = Some(now.to_string());
+        *assignment = game
+            .assignment_for_target(target_os)
+            .cloned()
+            .unwrap_or_else(|| PlatformRepoAssignment::without_project(target_os));
+        assignment.repo = Some(repo);
+        assignment.strategy = game.strategy_for_target(target_os).cloned();
+        JobLog::append_capped(&mut game.logs, [JobLog::now("warn", note)]);
+    }
+}
+
+/// Keeps the candidates that these platforms could build, with their verdicts.
+fn keep_viable_candidates(
+    game: &mut Game,
+    previous: &[ProjectCandidate],
+    platforms: &[TargetOs],
+    evaluated: &[TargetOs],
+) {
+    for &target_os in platforms {
+        for earlier in previous {
+            let verdict = earlier.verdict_for(target_os);
+            if !verdict.is_viable() {
+                continue;
+            }
+            match game.candidates.iter_mut().find(|c| c.matches_url(&earlier.repo.url)) {
+                Some(known) => known.set_verdict(verdict, evaluated),
+                None => game.candidates.push(earlier.clone()),
+            }
+        }
+    }
+}
+
+/// Ends a search that failed to look everywhere and found nothing that can be built: what an
+/// earlier search found is still the best answer.
+fn keep_earlier_projects(game: &mut Game, previous_status: GameStatus, enabled: &TargetOsFlags) {
+    JobLog::append_capped(
+        &mut game.logs,
+        [JobLog::now(
+            "warn",
+            "[Discovery] The search could not be completed and found no buildable project. The projects found earlier are kept.",
+        )],
+    );
+    if !game.candidates.is_empty() && game.candidates.iter().all(|c| !c.feasible) {
+        show_as_not_buildable(game, enabled);
+        return;
+    }
+    game.settle_status(enabled);
+    // Otherwise the periodic check would stop looking for it
+    if !game.has_build && previous_status == GameStatus::NoProjectFound {
+        game.status = GameStatus::NoProjectFound;
+        game.phase_index = 1;
+    }
+}
+
+/// Records when the projects of the game were last looked for.
+fn mark_checked(game: &mut Game, now: &str) {
+    let assigned = game.platform_repos.iter_mut().filter_map(|p| p.repo.as_mut());
+    for repo in game.repo.iter_mut().chain(assigned) {
+        repo.last_check_at = Some(now.to_string());
+    }
+}
+
 fn apply_discovery(
     game: &mut Game,
     discovery: &DiscoveryResult,
-    follow_up: DiscoveryFollowUp,
+    run: &DiscoveryRun,
     enabled: &TargetOsFlags,
 ) {
     JobLog::append_capped(&mut game.logs, discovery.logs.iter().cloned());
     let now = Utc::now().to_rfc3339();
     game.last_search_at = Some(now.clone());
-    if !discovery.improvements.is_empty() {
-        game.improvements = discovery.improvements.clone();
+    let knows_projects = game.has_any_project() || !game.candidates.is_empty();
+    if !discovery.found && discovery.inconclusive && knows_projects {
+        keep_earlier_projects(game, run.previous.status, enabled);
+        mark_checked(game, &now);
+        return;
     }
 
     let previous_platform_repos = game.platform_repos.clone();
@@ -626,6 +746,14 @@ fn apply_discovery(
     }
     let only_infeasible =
         !merged_candidates.is_empty() && merged_candidates.iter().all(|c| !c.feasible);
+    if only_infeasible && discovery.inconclusive && has_viable_project(game) {
+        keep_earlier_projects(game, run.previous.status, enabled);
+        mark_checked(game, &now);
+        return;
+    }
+    if !discovery.improvements.is_empty() {
+        game.improvements = discovery.improvements.clone();
+    }
 
     if only_infeasible {
         let mut new_repo = discovery
@@ -642,7 +770,6 @@ fn apply_discovery(
                 preserve_repo_metadata(repo, prev_repo);
             }
         }
-        let summary = format_infeasible_candidates_summary(&game.title, &merged_candidates);
         game.candidates = merged_candidates;
         game.repo = new_repo;
         // Keep `strategy` unset so a subsequent manual retry re-checks discovery instead of
@@ -653,42 +780,38 @@ fn apply_discovery(
             game.platform_repos.clear();
         }
         game.update_summary = None;
-        JobLog::append_capped(
-            &mut game.logs,
-            [JobLog::now("warn", format!("[Discovery] {}", summary))],
-        );
-        if game.has_build {
-            game.settle_status(enabled);
-            game.error_diagnosis = Some(summary);
-        } else {
-            game.status = GameStatus::Failed;
-            game.progress = 0;
-            game.progress_label = Some("Not buildable in this container".to_string());
-            game.phase_index = 1;
-            game.queue_position = None;
-            game.stalled_since = None;
-            game.build_activity = None;
-            game.error_diagnosis = Some(summary);
-        }
+        show_as_not_buildable(game, enabled);
         return;
     }
 
     if !discovery.found {
-        if !discovery.platform_repos.is_empty() {
-            game.platform_repos = discovery.platform_repos.clone();
+        // They came from an earlier search, and this one says that there are none
+        game.candidates.clear();
+        if game.has_build {
+            // The builds came from its project: their downloads show its version and credits, and
+            // it can still be built again
+            game.settle_status(enabled);
+            mark_checked(game, &now);
+            return;
         }
+        game.repo = None;
+        game.strategy = None;
+        game.update_summary = None;
+        game.platform_repos = discovery.platform_repos.clone();
         game.settle_status(enabled);
-        if !game.has_build {
-            game.status = GameStatus::NoProjectFound;
-            game.phase_index = 1;
-        }
-        if let Some(repo) = game.repo.as_mut() {
-            repo.last_check_at = Some(now);
-        }
+        game.status = GameStatus::NoProjectFound;
+        game.phase_index = 1;
         return;
     }
 
     let mut updated_platforms = discovery.platform_repos.clone();
+    let evaluated: Vec<TargetOs> = updated_platforms.iter().map(|p| p.target_os).collect();
+    let mut unresolved: Vec<TargetOs> = Vec::new();
+    if discovery.inconclusive {
+        let without_project = updated_platforms.iter().filter(|p| p.repo.is_none());
+        unresolved.extend(without_project.map(|p| p.target_os));
+        keep_viable_assignments(game, &mut updated_platforms, &now);
+    }
     let mut updated_notes: Vec<String> = Vec::new();
     let mut seen_notes: HashSet<TargetOs> = HashSet::new();
 
@@ -812,6 +935,7 @@ fn apply_discovery(
             feasibility_source: None,
             releases_url: ProjectCandidate::default_releases_url(&repo.url),
             discarded_reason: None,
+            platform_verdicts: Vec::new(),
         };
         if let Some(prev) = previous_candidates
             .iter()
@@ -823,6 +947,7 @@ fn apply_discovery(
     } else {
         Vec::new()
     };
+    keep_viable_candidates(game, &previous_candidates, &unresolved, &evaluated);
     game.update_summary = discovery.update_summary.clone().or_else(|| {
         if updated_notes.is_empty() {
             None
@@ -831,7 +956,7 @@ fn apply_discovery(
         }
     });
     game.error_diagnosis = None;
-    let will_build = match follow_up {
+    let will_build = match run.follow_up {
         DiscoveryFollowUp::None => false,
         DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,
         DiscoveryFollowUp::BuildIfUpdated => game.is_build_outdated(enabled),

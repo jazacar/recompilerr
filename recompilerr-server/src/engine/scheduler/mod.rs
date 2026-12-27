@@ -1,6 +1,7 @@
 mod build_cancellation;
 mod build_full_log;
 pub mod build_progress_writer;
+pub mod candidate_fallback;
 pub mod job_game;
 pub mod recomp_scheduler;
 mod running_job;

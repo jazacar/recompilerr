@@ -21,7 +21,6 @@ use crate::data::model::coded_error::CodedError;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
-use crate::data::model::platform_repo_status::PlatformRepoStatus;
 use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::recomp_job::merge_targets;
 use crate::data::model::server_status::ServerStatus;
@@ -45,6 +44,9 @@ use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
+use crate::engine::scheduler::candidate_fallback::{
+    discard_blocked_project, next_candidate_for, switch_projects, BlockedTarget,
+};
 use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::running_job::RunningJob;
 use crate::engine::scheduler::work_locks::WorkLocks;
@@ -61,7 +63,8 @@ use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
 
 /// A build interrupted this many times by a restart is not retried: it may be what stops the server.
 pub const MAX_JOB_INTERRUPTIONS: u32 = 3;
-/// Maximum number of project candidates tried in a single build job before giving up on `BUILD_BLOCKED`.
+/// Maximum number of project candidates tried for each platform in a single build job before giving
+/// up on `BUILD_BLOCKED`.
 pub const MAX_CANDIDATE_FALLBACKS: usize = 3;
 
 /// Interval between periodic checks of available host/container CPU cores.
@@ -1124,7 +1127,12 @@ impl RecompScheduler {
         // Ensure discovery/strategy exists before building
         let has_no_viable_candidates =
             !game.candidates.is_empty() && !game.candidates.iter().any(|c| c.feasible);
+        let requested = self.running_job(&game_id).and_then(|job| job.request.targets);
+        let targets = job_targets(&settings.target_os, requested.as_deref());
+        let has_no_project =
+            !targets.is_empty() && targets.iter().all(|os| game.repo_for_target(*os).is_none());
         if !game.has_any_project()
+            || has_no_project
             || (game.platform_repos.is_empty() && game.strategy.is_none())
             || (game.strategy.is_none() && has_no_viable_candidates)
         {
@@ -1156,23 +1164,18 @@ impl RecompScheduler {
 
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
         let requested = self.running_job(&game_id).and_then(|job| job.request.targets);
-        let mut target_oses = settings.target_os.enabled_targets();
-        if let Some(requested) = &requested {
-            target_oses.retain(|os| requested.contains(os));
-            if target_oses.is_empty() {
-                game.settle_status(&settings.target_os);
-                game.log(
-                    "warn",
-                    format!(
-                        "[Scheduler] Nothing to build: {} is no longer enabled in Settings.",
-                        platform_names(requested)
-                    ),
-                );
-                self.save_build_state(&mut game).await;
-                return;
-            }
-        } else if target_oses.is_empty() {
-            target_oses.push(TargetOs::Windows);
+        let target_oses = job_targets(&settings.target_os, requested.as_deref());
+        if target_oses.is_empty() {
+            game.settle_status(&settings.target_os);
+            game.log(
+                "warn",
+                format!(
+                    "[Scheduler] Nothing to build: {} is no longer enabled in Settings.",
+                    platform_names(requested.as_deref().unwrap_or_default())
+                ),
+            );
+            self.save_build_state(&mut game).await;
+            return;
         }
         let cpu_total = self.available_cpus();
         let cpu_cores = settings.cpu_assigned.clamp(1, cpu_total);
@@ -1314,10 +1317,22 @@ impl RecompScheduler {
         self.broadcast_server_status().await;
 
         let total_targets = target_oses.len();
+        // The platforms that share the projects of the game, also the ones that this job skips
+        let mut platforms = settings.target_os.enabled_targets();
+        platforms.extend(target_oses.iter().filter(|os| !settings.target_os.get_os(**os)));
         let mut attempts_made = 0usize;
-        let mut discarded_attempts: Vec<(String, String, Option<String>, String)> = Vec::new();
+        let mut discarded_attempts: Vec<DiscardedAttempt> = Vec::new();
+        let mut succeeded_targets = 0usize;
+        let mut skipped_targets = 0usize;
+        let mut target_failures: Vec<String> = Vec::new();
+        let mut blocked_targets: Vec<TargetOs> = Vec::new();
+        let mut hit_limit = false;
 
-        let (succeeded_targets, skipped_targets, target_failures) = loop {
+        // Each round builds the platforms that still have to be tried: first all of them, and then
+        // only the ones that got another project after a `BUILD_BLOCKED`. There are at most
+        // `MAX_CANDIDATE_FALLBACKS` rounds.
+        let mut pending = target_oses.clone();
+        while !pending.is_empty() {
             attempts_made += 1;
             let default_commit_hash = game
                 .repo
@@ -1342,12 +1357,12 @@ impl RecompScheduler {
                 )
                 .await;
 
-            let mut succeeded_targets = 0usize;
-            let mut skipped_targets = 0usize;
-            let mut target_failures: Vec<String> = Vec::new();
-            let mut blocked_reasons: Vec<String> = Vec::new();
+            let mut blocked: Vec<(BlockedTarget, String)> = Vec::new();
 
             for (target_idx, target_os) in target_oses.iter().copied().enumerate() {
+                if !pending.contains(&target_os) {
+                    continue;
+                }
                 let target_repo = game.repo_for_target(target_os).cloned();
                 let target_strategy = game.strategy_for_target(target_os).cloned();
                 let explicitly_unmatched = game
@@ -1535,10 +1550,14 @@ impl RecompScheduler {
                             "error",
                             format!("[Build/{}] Error: {}", target_os.short_label(), err),
                         );
-                        if let Some(reason) = extract_build_blocked_reason(&err) {
-                            blocked_reasons.push(reason);
+                        let failure = format!("{}: {}", target_os.display_name(), err);
+                        match extract_build_blocked_reason(&err) {
+                            Some(reason) if !job.cancel.is_cancelled() => {
+                                let repo = target_repo;
+                                blocked.push((BlockedTarget { target_os, repo, reason }, failure));
+                            }
+                            _ => target_failures.push(failure),
                         }
-                        target_failures.push(format!("{}: {}", target_os.display_name(), err));
                         continue;
                     }
                 };
@@ -1786,77 +1805,81 @@ impl RecompScheduler {
                 );
             }
 
-            let all_blocked = succeeded_targets == 0
-                && !blocked_reasons.is_empty()
-                && blocked_reasons.len() == target_failures.len()
-                && !job.cancel.is_cancelled();
-
-            if !all_blocked {
-                break (succeeded_targets, skipped_targets, target_failures);
+            pending.clear();
+            if blocked.is_empty() {
+                break;
             }
 
-            let combined_blocked_reason = dedup_reasons(&blocked_reasons);
-            let current_repo = game.repo.clone();
-            let current_url = current_repo.as_ref().map(|r| r.url.clone());
-            let current_name = current_repo
-                .as_ref()
-                .map(|r| r.name.clone())
-                .unwrap_or_else(|| "current project".to_string());
-            let mut current_releases_url = current_url
-                .as_deref()
-                .and_then(ProjectCandidate::default_releases_url);
-
-            if let Some(url) = current_url.as_deref() {
-                if let Some(cand) = game.candidates.iter_mut().find(|c| c.matches_url(url)) {
-                    cand.discarded_reason = Some(combined_blocked_reason.clone());
-                    if cand.releases_url.is_some() {
-                        current_releases_url = cand.releases_url.clone();
+            // Platforms that share the blocked project are told together
+            let mut discarded_now: Vec<(DiscardedAttempt, Vec<TargetOs>)> = Vec::new();
+            for (target, _) in &blocked {
+                discard_blocked_project(&mut game, target, &platforms);
+                let attempt = DiscardedAttempt::new(&game, target);
+                match discarded_now.iter_mut().find(|(known, _)| known.is_same_project(&attempt)) {
+                    Some((known, targets)) => {
+                        known.reasons.extend(attempt.reasons);
+                        targets.push(target.target_os);
                     }
-                    game.mark_project_dirty();
+                    None => discarded_now.push((attempt, vec![target.target_os])),
+                }
+            }
+            game.mark_project_dirty();
+            for (attempt, targets) in discarded_now {
+                let discard_log = format!(
+                    "[Scheduler] Candidate {} ({}) for {} was discarded due to BUILD_BLOCKED: {}",
+                    attempt.name,
+                    if attempt.url.is_empty() { "unknown URL" } else { &attempt.url },
+                    platform_names(&targets),
+                    dedup_reasons(&attempt.reasons)
+                );
+                full_log.write("warn", &discard_log).await;
+                game.log("warn", discard_log);
+                match discarded_attempts.iter_mut().find(|known| known.is_same_project(&attempt)) {
+                    Some(known) => known.reasons.extend(attempt.reasons),
+                    None => discarded_attempts.push(attempt),
                 }
             }
 
-            let discard_log = format!(
-                "[Scheduler] Candidate {} ({}) was discarded due to BUILD_BLOCKED: {}",
-                current_name,
-                current_url.as_deref().unwrap_or("unknown URL"),
-                combined_blocked_reason
-            );
-            full_log.write("warn", &discard_log).await;
-            game.log("warn", discard_log);
+            // The new project has its own checkout, so the ones of platforms that are done can stay
+            let is_all_blocked = succeeded_targets == 0 && target_failures.is_empty();
+            let mut switches: Vec<(TargetOs, ProjectCandidate)> = Vec::new();
+            for (target, failure) in blocked {
+                let target_os = target.target_os;
+                let next = next_candidate_for(&game, &target);
+                let (level, note) = match next {
+                    Some(next) if attempts_made < MAX_CANDIDATE_FALLBACKS => {
+                        let note = format!(
+                            "[Scheduler] Falling back to next viable candidate for {} (attempt {}/{}): {} ({}).",
+                            target_os.display_name(),
+                            attempts_made + 1,
+                            MAX_CANDIDATE_FALLBACKS,
+                            next.repo.name,
+                            next.repo.url
+                        );
+                        switches.push((target_os, next));
+                        ("info", note)
+                    }
+                    next => {
+                        hit_limit |= next.is_some();
+                        blocked_targets.push(target_os);
+                        target_failures.push(failure);
+                        let why = if next.is_some() {
+                            format!("the limit of {} candidates was reached", MAX_CANDIDATE_FALLBACKS)
+                        } else {
+                            "no other viable candidate is available".to_string()
+                        };
+                        let name = target_os.display_name();
+                        ("warn", format!("[Scheduler] No fallback for {}: {}.", name, why))
+                    }
+                };
+                full_log.write(level, &note).await;
+                game.log(level, note);
+            }
+            if switches.is_empty() {
+                break;
+            }
 
-            discarded_attempts.push((
-                current_name,
-                current_url.clone().unwrap_or_default(),
-                current_releases_url,
-                combined_blocked_reason,
-            ));
-
-            let next_candidate = if attempts_made < MAX_CANDIDATE_FALLBACKS {
-                game.candidates
-                    .iter()
-                    .find(|c| {
-                        c.is_viable()
-                            && current_url
-                                .as_deref()
-                                .is_none_or(|u| !c.matches_url(u))
-                    })
-                    .cloned()
-            } else {
-                None
-            };
-
-            if let Some(next) = next_candidate {
-                let switch_log = format!(
-                    "[Scheduler] Falling back to next viable candidate (attempt {}/{}): {} ({}).",
-                    attempts_made + 1,
-                    MAX_CANDIDATE_FALLBACKS,
-                    next.repo.name,
-                    next.repo.url
-                );
-                full_log.write("info", &switch_log).await;
-                game.log("info", switch_log);
-
+            if is_all_blocked {
                 if let Err(err) = self
                     .with_work_folder(&game.id, work_cleaner::reset_for_candidate_switch)
                     .await
@@ -1868,41 +1891,32 @@ impl RecompScheduler {
                     full_log.write("warn", &warn_log).await;
                     game.log("warn", warn_log);
                 }
-
-                game.repo = Some(next.repo.clone());
-                game.strategy = next.strategy.clone();
-                if let Some(blocked_url) = current_url.as_deref() {
-                    let blocked_norm = ProjectCandidate::normalize_url(blocked_url);
-                    for assignment in &mut game.platform_repos {
-                        if assignment
-                            .repo
-                            .as_ref()
-                            .is_some_and(|r| ProjectCandidate::normalize_url(&r.url) == blocked_norm)
-                        {
-                            assignment.repo = Some(next.repo.clone());
-                            assignment.strategy = next.strategy.clone();
-                            assignment.status = PlatformRepoStatus::Found;
-                            assignment.upstream = None;
-                        }
-                    }
-                }
-                game.progress = 10;
-                game.progress_label = Some("Switching to fallback candidate...".to_string());
-                game.phase_index = 3;
-                game.stalled_since = None;
-                game.mark_project_dirty();
-                self.save_build_state(&mut game).await;
-                continue;
             }
 
-            for f in &temp_rom_cleanup {
-                let _ = std::fs::remove_file(f);
-            }
-            let hit_limit = attempts_made >= MAX_CANDIDATE_FALLBACKS
-                && game.candidates.iter().any(|c| c.is_viable());
+            switch_projects(&mut game, &switches, &platforms);
+            pending.extend(switches.iter().map(|(target_os, _)| *target_os));
+            let first_pending = target_oses.iter().position(|os| pending.contains(os)).unwrap_or(0);
+            game.progress = (first_pending * 100 / total_targets).max(10) as u8;
+            game.progress_label = Some("Switching to fallback candidate...".to_string());
+            game.phase_index = 3;
+            game.stalled_since = None;
+            game.mark_project_dirty();
+            self.save_build_state(&mut game).await;
+        }
+
+        // Always remove temporary downloaded/decrypted ROM caches once compilation ends
+        for f in &temp_rom_cleanup {
+            let _ = std::fs::remove_file(f);
+        }
+
+        if succeeded_targets == 0
+            && !blocked_targets.is_empty()
+            && blocked_targets.len() == target_failures.len()
+        {
             let summary = format_blocked_candidates_summary(
                 &discarded_attempts,
                 &game.candidates,
+                &blocked_targets,
                 hit_limit,
             );
             full_log
@@ -1911,11 +1925,6 @@ impl RecompScheduler {
             game.log("error", format!("[Scheduler] {}", summary));
             self.save_failed(&mut game, summary).await;
             return;
-        };
-
-        // Always remove temporary downloaded/decrypted ROM caches once compilation ends
-        for f in &temp_rom_cleanup {
-            let _ = std::fs::remove_file(f);
         }
 
         if succeeded_targets == 0 {
@@ -2200,6 +2209,17 @@ impl RecompScheduler {
     }
 }
 
+/// Platforms that a job builds. Empty if none of the requested ones is enabled anymore.
+fn job_targets(enabled: &TargetOsFlags, requested: Option<&[TargetOs]>) -> Vec<TargetOs> {
+    let mut targets = enabled.enabled_targets();
+    if let Some(requested) = requested {
+        targets.retain(|os| requested.contains(os));
+    } else if targets.is_empty() {
+        targets.push(TargetOs::Windows);
+    }
+    targets
+}
+
 /// Deletes a file or folder of a job unless it is kept, and holds the job until then.
 struct RemoveOnDrop {
     path: Option<PathBuf>,
@@ -2329,14 +2349,47 @@ fn dedup_reasons(reasons: &[String]) -> String {
     }
 }
 
+/// A project whose builds ended in `BUILD_BLOCKED` during a job.
+struct DiscardedAttempt {
+    name: String,
+    url: String,
+    releases_url: Option<String>,
+    reasons: Vec<String>,
+}
+
+impl DiscardedAttempt {
+    fn new(game: &Game, blocked: &BlockedTarget) -> Self {
+        let (name, url) = match &blocked.repo {
+            Some(repo) => (repo.name.clone(), repo.url.clone()),
+            None => ("current project".to_string(), String::new()),
+        };
+        let releases_url = game
+            .candidates
+            .iter()
+            .find(|c| c.matches_url(&url))
+            .and_then(|c| c.releases_url.clone())
+            .or_else(|| ProjectCandidate::default_releases_url(&url));
+        Self { name, url, releases_url, reasons: vec![blocked.reason.clone()] }
+    }
+
+    fn is_same_project(&self, other: &Self) -> bool {
+        ProjectCandidate::normalize_url(&self.url) == ProjectCandidate::normalize_url(&other.url)
+    }
+}
+
+/// `targets` are the platforms that were left without a project to try.
 fn format_blocked_candidates_summary(
-    discarded: &[(String, String, Option<String>, String)],
+    discarded: &[DiscardedAttempt],
     candidates: &[ProjectCandidate],
+    targets: &[TargetOs],
     hit_limit: bool,
 ) -> String {
     let mut parts = Vec::new();
-    for (name, url, releases_url, reason) in discarded {
-        let link = releases_url
+    for attempt in discarded {
+        let (name, url) = (&attempt.name, &attempt.url);
+        let reason = dedup_reasons(&attempt.reasons);
+        let link = attempt
+            .releases_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -2351,14 +2404,13 @@ fn format_blocked_candidates_summary(
         }
     }
     for cand in candidates {
-        if !cand.feasible
-            && !discarded
-                .iter()
-                .any(|(_, url, _, _)| cand.matches_url(url))
+        let verdicts: Vec<_> = targets.iter().map(|os| cand.verdict_for(*os)).collect();
+        if verdicts.iter().all(|v| !v.feasible)
+            && !discarded.iter().any(|attempt| cand.matches_url(&attempt.url))
         {
-            let reason = cand
-                .feasibility_reason
-                .as_deref()
+            let reason = verdicts
+                .iter()
+                .find_map(|v| v.feasibility_reason.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Not buildable in this Debian Linux server container.");
@@ -2376,7 +2428,7 @@ fn format_blocked_candidates_summary(
     }
     let prefix = if hit_limit {
         format!(
-            "Stopped after trying {} candidate(s) due to BUILD_BLOCKED (fallback limit {} reached).",
+            "Stopped after trying {} candidate(s) due to BUILD_BLOCKED (fallback limit of {} per platform reached).",
             discarded.len(),
             MAX_CANDIDATE_FALLBACKS
         )

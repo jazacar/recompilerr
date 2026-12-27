@@ -44,7 +44,7 @@ use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::ai_provider::{
     AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
 };
-use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
+use recompilerr_server::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryOutcome};
 use recompilerr_server::engine::ai::opencode_provider::{
     build_candidate_evaluation_prompt_for_target, CandidateDossier, OpenCodeProvider,
 };
@@ -56,6 +56,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use fakes::fake_ai_provider::FakeAiProvider;
 use fakes::fake_artifact_repository::FakeArtifactRepository;
 use fakes::fake_build_runner::FakeBuildRunner;
 use fakes::fake_game_repository::FakeGameRepository;
@@ -89,6 +90,8 @@ enum MockStatus {
 struct MockGithubState {
     catalog_body: String,
     repos: Vec<MockRepo>,
+    /// Answer of the searches, instead of `repos`
+    search: Option<MockStatus>,
     repo_lookup: HashMap<String, MockStatus>,
     releases: HashMap<String, MockStatus>,
     commits: HashMap<String, MockStatus>,
@@ -121,6 +124,9 @@ async fn start_mock_github(state: MockGithubState) -> String {
     }
 
     async fn search(State(st): State<MockGithubState>) -> Response {
+        if let Some(status) = st.search {
+            return mock_status_response(status);
+        }
         let items: Vec<_> = st
             .repos
             .iter()
@@ -255,6 +261,7 @@ fn make_ready_game(id: &str, repo_name: &str, repo_commit: &str, build_commit: &
         upstream: None,
     }];
     game.candidates = vec![ProjectCandidate {
+        platform_verdicts: Vec::new(),
         repo,
         strategy: Some(strategy),
         feasible: true,
@@ -623,6 +630,7 @@ async fn deterministic_fallback_preserves_prior_ai_infeasibility_and_skips_infea
 
     let mut game = sample_game("g-preserve-verdict");
     game.candidates = vec![ProjectCandidate {
+        platform_verdicts: Vec::new(),
         repo: GameRepoInfo {
             name: "owner/popular-sample-recomp".to_string(),
             url: "https://github.com/owner/popular-sample-recomp".to_string(),
@@ -752,6 +760,7 @@ async fn discarded_reason_carries_forward_only_for_same_commit() {
     let make_game_with_discard = |id: &str| {
         let mut g = sample_game(id);
         g.candidates = vec![ProjectCandidate {
+            platform_verdicts: Vec::new(),
             repo: GameRepoInfo {
                 name: "owner/sample-recomp".to_string(),
                 url: "https://github.com/owner/sample-recomp".to_string(),
@@ -872,6 +881,352 @@ async fn fetch_repo_dossier_logs_rate_limit_headers_for_catalog_only_repo() {
     }));
 }
 
+/// Searches again for a game that already has a project, with a GitHub in the given state.
+async fn search_again(game: &Game, github: MockGithubState, token: Option<&str>) -> Game {
+    let tmp = TempDir::new().unwrap();
+    let base_url = start_mock_github(github).await;
+    search_again_with(make_provider(&tmp, &base_url), game, token).await
+}
+
+async fn search_again_with(ai: Arc<dyn AiProvider>, game: &Game, token: Option<&str>) -> Game {
+    let outcome = discover_again(ai, game, token, TargetOsFlags::default()).await;
+    assert!(!outcome.found && !outcome.build_requested);
+    outcome.game
+}
+
+async fn discover_again(
+    ai: Arc<dyn AiProvider>,
+    game: &Game,
+    token: Option<&str>,
+    target_os: TargetOsFlags,
+) -> DiscoveryOutcome {
+    let tmp = TempDir::new().unwrap();
+    let games = Arc::new(FakeGameRepository::new());
+    games.upsert(game).await.unwrap();
+    let settings = AppSettings {
+        opencode_token_raw: token.map(String::from),
+        target_os,
+        ..Default::default()
+    };
+    let state = AppState::from_parts(
+        Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
+        Arc::new(FakeUserRepository::new()),
+        games,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(settings)),
+        Arc::new(ConsoleRegistry::new_default()),
+        ai,
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+    state
+        .discovery_service
+        .run_discovery(&game.id, DiscoveryFollowUp::Build)
+        .await
+        .unwrap()
+}
+
+/// A game with a viable project that was never built.
+fn unbuilt_game() -> Game {
+    Game {
+        status: GameStatus::Uncompiled,
+        has_build: false,
+        builds: Vec::new(),
+        ..make_ready_game("g-again", "owner/sample-recomp", "abc1234", "abc1234", "v1.0.0")
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_finds_nothing_removes_the_project_of_a_game_without_builds() {
+    // The catalog lists a repository that does not exist anymore
+    let deleted = MockGithubState {
+        catalog_body: "| Sample Game | https://github.com/owner/deleted |\n".to_string(),
+        ..Default::default()
+    };
+    let earlier = unbuilt_game();
+    for game in [
+        search_again(&earlier, MockGithubState::default(), None).await,
+        search_again(&earlier, deleted, None).await,
+        // This provider returns no assignments at all
+        search_again_with(Arc::new(FakeAiProvider::not_found()), &earlier, None).await,
+    ] {
+        assert_eq!(game.status, GameStatus::NoProjectFound);
+        assert!(!game.has_any_project());
+        assert!(game.repo.is_none() && game.strategy.is_none());
+        assert!(game.candidates.is_empty(), "{:?}", game.candidates);
+        assert_eq!(game.platform_repos.len(), 1);
+        let windows = &game.platform_repos[0];
+        assert_eq!(windows.target_os, TargetOs::Windows);
+        assert_eq!(windows.status, PlatformRepoStatus::NoProjectFound);
+        assert!(windows.repo.is_none() && windows.strategy.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_finds_nothing_keeps_the_project_of_the_builds() {
+    let earlier = make_ready_game("g-built", "owner/sample-recomp", "abc1234", "abc1234", "v1.0.0");
+    for game in [
+        search_again(&earlier, MockGithubState::default(), None).await,
+        search_again_with(Arc::new(FakeAiProvider::not_found()), &earlier, None).await,
+    ] {
+        assert_eq!(game.status, GameStatus::Ready);
+        assert!(game.candidates.is_empty(), "{:?}", game.candidates);
+        assert_eq!(game.repo.as_ref().unwrap().version, "v1.0.0");
+        assert!(game.strategy.is_some());
+        let windows = &game.platform_repos[0];
+        assert_eq!(windows.status, PlatformRepoStatus::Found);
+        assert_eq!(windows.repo.as_ref().unwrap().name, "owner/sample-recomp");
+        assert!(windows.strategy.is_some());
+        assert_eq!(game.builds.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_inconclusive_search_keeps_what_an_earlier_one_found() {
+    let limited = MockStatus::RateLimited { status: 403, remaining: "0", reset: "1735000000" };
+    let rate_limited = || MockGithubState {
+        search: Some(limited.clone()),
+        ..Default::default()
+    };
+    let cut_short = MockGithubState {
+        search: Some(MockStatus::Json(json!({ "incomplete_results": true, "items": [] }))),
+        ..Default::default()
+    };
+    // GitHub rejects the query, or the search itself does not answer
+    let rejected = MockStatus::RateLimited { status: 422, remaining: "29", reset: "1735000000" };
+    let search_error = |status: MockStatus| MockGithubState {
+        search: Some(status),
+        ..Default::default()
+    };
+    // With a token, the AI evaluation fails: `make_provider` has no CLI
+    for (github, token) in [
+        (search_error(rejected), None),
+        (search_error(MockStatus::NotFound), None),
+        (rate_limited(), None),
+        (cut_short, None),
+        (MockGithubState::default(), Some("dummy-token")),
+    ] {
+        let game = search_again(&unbuilt_game(), github, token).await;
+        assert_eq!(game.status, GameStatus::Uncompiled);
+        assert_eq!(game.candidates.len(), 1);
+        assert!(game.candidates[0].is_viable());
+        assert!(game.repo_for_target(TargetOs::Windows).is_some());
+        assert!(game.logs.iter().any(|l| l.msg.contains("projects found earlier are kept")));
+    }
+
+    // The date of the check counts also for a project that only a platform has
+    let mut assigned = unbuilt_game();
+    assigned.repo = None;
+    assigned.platform_repos[0].repo.as_mut().unwrap().last_check_at =
+        Some("2026-01-02T03:04:05+00:00".to_string());
+    let last_week = Utc::now() - chrono::Duration::days(7);
+    assert!(assigned.is_check_due(last_week));
+    let game = search_again(&assigned, rate_limited(), None).await;
+    assert!(game.repo.is_none() && !game.is_check_due(last_week));
+
+    // The reason why a project cannot be built stays visible
+    let mut infeasible = unbuilt_game();
+    infeasible.status = GameStatus::Failed;
+    infeasible.strategy = None;
+    infeasible.platform_repos.clear();
+    infeasible.candidates[0].feasible = false;
+    infeasible.candidates[0].feasibility_reason = Some("Requires Visual Studio".to_string());
+    let game = search_again(&infeasible, rate_limited(), None).await;
+    assert_eq!(game.status, GameStatus::Failed);
+    assert!(game.error_diagnosis.unwrap().contains("Requires Visual Studio"));
+
+    // The periodic check only searches again for games in this status
+    let mut without_project = unbuilt_game();
+    without_project.status = GameStatus::NoProjectFound;
+    let game = search_again(&without_project, rate_limited(), None).await;
+    assert_eq!(game.status, GameStatus::NoProjectFound);
+}
+
+/// Searches with the real provider and a fake CLI that runs `answer`. The catalog lists a project,
+/// but with an invalid token GitHub rejects everything else.
+#[cfg(unix)]
+async fn search_with_cli(
+    game: &Game,
+    answer: &str,
+    valid_token: bool,
+    target_os: TargetOsFlags,
+) -> DiscoveryOutcome {
+    use std::os::unix::fs::PermissionsExt;
+
+    let unauthorized = MockStatus::RateLimited { status: 401, remaining: "59", reset: "0" };
+    let mut github = MockGithubState {
+        catalog_body: "| Sample Game | https://github.com/owner/listed |\n".to_string(),
+        ..Default::default()
+    };
+    if !valid_token {
+        github.search = Some(unauthorized.clone());
+        github.repo_lookup.insert("owner/listed".to_string(), unauthorized);
+    }
+    let base_url = start_mock_github(github).await;
+    let tmp = TempDir::new().unwrap();
+    let script = tmp.path().join("fake-opencode.sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{answer}\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let provider = OpenCodeProvider::with_config(
+        tmp.path().join("opencode"),
+        "opencode/big-pickle".to_string(),
+        false,
+    )
+    .with_binary(script.to_string_lossy().into_owned())
+    .with_github_endpoints(
+        format!("{base_url}/api"),
+        format!("{base_url}/raw"),
+        format!("{base_url}/catalog/README.md"),
+    );
+    discover_again(Arc::new(provider), game, Some("tok_test_123456"), target_os).await
+}
+
+/// Shell command with which the AI proposes one project.
+#[cfg(unix)]
+fn propose(name: &str, feasible: bool) -> String {
+    let answer = json!({ "found": true, "candidates": [{
+        "repo_full_name": name,
+        "repo_url": format!("https://github.com/{name}"),
+        "commit_hash": "def5678",
+        "feasible": feasible,
+        "feasibility_reason": "Verdict of this search",
+    }] });
+    format!("echo '{answer}'")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_incomplete_search_does_not_replace_a_viable_project_with_an_infeasible_one() {
+    let mut earlier = unbuilt_game();
+    earlier.improvements = vec!["60 FPS".to_string()];
+    let mut second = earlier.candidates[0].clone();
+    second.repo.name = "owner/second".to_string();
+    second.repo.url = "https://github.com/owner/second".to_string();
+    second.feasible = false;
+    earlier.candidates.push(second);
+    let windows = TargetOsFlags::default();
+
+    // Another project, or a new verdict about the same one
+    for proposed in ["owner/listed", "owner/sample-recomp"] {
+        let outcome =
+            search_with_cli(&earlier, &propose(proposed, false), false, windows.clone()).await;
+        assert!(!outcome.viable && !outcome.build_requested);
+        let game = outcome.game;
+        assert_eq!(game.status, GameStatus::Uncompiled);
+        assert!(game.error_diagnosis.is_none());
+        assert_eq!(game.candidates.len(), 2);
+        assert!(game.candidates[0].is_viable());
+        assert_eq!(game.repo.as_ref().unwrap().name, "owner/sample-recomp");
+        assert!(game.strategy.is_some());
+        assert_eq!(game.platform_repos.len(), 1);
+        assert_eq!(game.platform_repos[0].repo.as_ref().unwrap().name, "owner/sample-recomp");
+        assert_eq!(game.improvements, ["60 FPS"]);
+        assert!(game
+            .logs
+            .iter()
+            .any(|l| l.level == "warn" && l.msg.contains("The search could not be completed")));
+
+        // A complete search is a verdict, and replaces it
+        let outcome =
+            search_with_cli(&earlier, &propose(proposed, false), true, windows.clone()).await;
+        let game = outcome.game;
+        assert_eq!(game.status, GameStatus::Failed);
+        assert_eq!(game.candidates.len(), 1);
+        assert_eq!(game.repo.as_ref().unwrap().name, proposed);
+        assert!(game.strategy.is_none() && game.platform_repos.is_empty());
+        assert!(game.error_diagnosis.unwrap().contains("Verdict of this search"));
+    }
+
+    // A viable project is used although the search was incomplete
+    let answer = propose("owner/listed", true);
+    let game = search_with_cli(&earlier, &answer, false, windows.clone()).await.game;
+    assert_eq!(game.status, GameStatus::Preparing);
+    assert_eq!(game.repo_for_target(TargetOs::Windows).unwrap().name, "owner/listed");
+
+    // Without a viable project to keep, the infeasible one is still worth showing
+    let mut blocked = earlier.clone();
+    blocked.candidates[0].discarded_reason = Some("needs an SDK".to_string());
+    for earlier in [sample_game("g-new"), blocked] {
+        let answer = propose("owner/listed", false);
+        let game = search_with_cli(&earlier, &answer, false, windows.clone()).await.game;
+        assert_eq!(game.status, GameStatus::Failed);
+        assert_eq!(game.candidates.len(), 1);
+        assert_eq!(game.candidates[0].repo.name, "owner/listed");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_incomplete_search_keeps_the_viable_project_of_the_platforms_it_finds_nothing_for() {
+    let targets = TargetOsFlags { linux: true, ..Default::default() };
+    let assigned = unbuilt_game();
+    // Older games have no assignments: every platform follows the main project
+    let mut legacy = assigned.clone();
+    legacy.platform_repos.clear();
+
+    for windows_answer in [
+        propose("owner/sample-recomp", false),
+        "echo '{\"found\":false,\"candidates\":[]}'".to_string(),
+    ] {
+        // The prompt of each platform names it
+        let answer = format!(
+            "case \"$*\" in\n*'Target OS: Native Linux'*) {} ;;\n*) {} ;;\nesac",
+            propose("owner/listed", true),
+            windows_answer
+        );
+        for earlier in [&assigned, &legacy] {
+            let mut game = earlier.clone();
+            // The second time, it starts from what the first one left
+            for _ in 0..2 {
+                game.status = GameStatus::Uncompiled;
+                game = search_with_cli(&game, &answer, false, targets.clone()).await.game;
+                assert_eq!(game.status, GameStatus::Preparing);
+                let windows = game.assignment_for_target(TargetOs::Windows).unwrap();
+                assert_eq!(windows.status, PlatformRepoStatus::Found);
+                assert_eq!(windows.repo.as_ref().unwrap().name, "owner/sample-recomp");
+                assert!(windows.strategy.is_some());
+                assert_eq!(game.repo_for_target(TargetOs::Linux).unwrap().name, "owner/listed");
+                let kept = game
+                    .candidates
+                    .iter()
+                    .find(|c| c.repo.name == "owner/sample-recomp")
+                    .unwrap();
+                assert!(kept.verdict_for(TargetOs::Windows).is_viable());
+                assert!(game.logs.iter().any(|l| l.msg.contains("It keeps owner/sample-recomp")));
+            }
+
+            let game = search_with_cli(earlier, &answer, true, targets.clone()).await.game;
+            assert!(game.repo_for_target(TargetOs::Windows).is_none());
+            assert_eq!(game.repo_for_target(TargetOs::Linux).unwrap().name, "owner/listed");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_provider_error_keeps_the_candidates() {
+    let tmp = TempDir::new().unwrap();
+    let games = Arc::new(FakeGameRepository::new());
+    let earlier = unbuilt_game();
+    games.upsert(&earlier).await.unwrap();
+    let state = AppState::from_parts(
+        Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
+        Arc::new(FakeUserRepository::new()),
+        games.clone(),
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(AppSettings::default())),
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(FakeAiProvider::failing()),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+    let result = state
+        .discovery_service
+        .run_discovery(&earlier.id, DiscoveryFollowUp::None)
+        .await;
+    assert!(result.is_err());
+    let game = games.find_by_id(&earlier.id).await.unwrap().unwrap();
+    assert_eq!(game.status, GameStatus::Uncompiled);
+    assert_eq!(game.candidates.len(), 1);
+}
+
 struct EmptyCommitUpdateAi {
     repo: GameRepoInfo,
 }
@@ -931,6 +1286,7 @@ impl AiProvider for EmptyCommitUpdateAi {
             "Sample Game",
         );
         Ok(DiscoveryResult {
+            inconclusive: false,
             found: true,
             repo: Some(self.repo.clone()),
             strategy: None,
@@ -945,6 +1301,7 @@ impl AiProvider for EmptyCommitUpdateAi {
                 upstream: Some(upstream),
             }],
             candidates: vec![ProjectCandidate {
+                platform_verdicts: Vec::new(),
                 repo: self.repo.clone(),
                 strategy: None,
                 feasible: true,

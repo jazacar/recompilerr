@@ -68,6 +68,7 @@ fn make_candidate(
 ) -> ProjectCandidate {
     let url = format!("https://github.com/{}", name);
     ProjectCandidate {
+        platform_verdicts: Vec::new(),
         releases_url: ProjectCandidate::default_releases_url(&url),
         repo: GameRepoInfo {
             name: name.to_string(),
@@ -145,6 +146,7 @@ impl AiProvider for ScriptedAiProvider {
     ) -> Result<DiscoveryResult, String> {
         let first = self.candidates.first();
         Ok(DiscoveryResult {
+            inconclusive: false,
             found: !self.candidates.is_empty(),
             repo: first.map(|c| c.repo.clone()),
             strategy: first.and_then(|c| c.strategy.clone()),
@@ -868,7 +870,9 @@ async fn api_candidate_selection_rbac_redaction_openapi_and_sqlite_migration_010
     // 1. OpenAPI schema includes ProjectCandidate and UpdateGameRequest.selected_candidate_url
     let (status, openapi) = send(Method::GET, "/api/v1/openapi.json", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(openapi["components"]["schemas"]["ProjectCandidate"].is_object());
+    assert!(openapi["components"]["schemas"]["ProjectCandidate"]["properties"]["platform_verdicts"]
+        .is_object());
+    assert!(openapi["components"]["schemas"]["PlatformVerdict"].is_object());
     assert!(
         openapi["components"]["schemas"]["UpdateGameRequest"]["properties"]["selected_candidate_url"]
             .is_object()

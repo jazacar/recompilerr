@@ -1407,6 +1407,7 @@ fn test_assess_candidate_feasibility_catches_container_blockers_and_respects_neg
 #[test]
 fn test_rank_candidates_always_prefers_feasible_then_releases_stars_and_activity() {
     let make = |name: &str, feasible: bool, discarded: Option<&str>| ProjectCandidate {
+        platform_verdicts: Vec::new(),
         repo: GameRepoInfo {
             name: name.to_string(),
             url: format!("https://github.com/{}", name),
@@ -2469,6 +2470,7 @@ fn placeholder_version_and_format_version_and_commit() {
 fn project_candidate_carry_forward_preserves_ai_verdicts_and_same_commit_discards() {
     let make = |url: &str, commit: &str, feasible: bool, reason: Option<&str>, source: Option<&str>, discarded: Option<&str>| {
         ProjectCandidate {
+            platform_verdicts: Vec::new(),
             repo: GameRepoInfo {
                 name: "owner/repo".to_string(),
                 url: url.to_string(),
