@@ -600,12 +600,7 @@ impl RecompScheduler {
             } else {
                 self.discovery_service
                     .release_status(&game.id, |g| {
-                        // Only the search of a game that failed without a project has a diagnosis
-                        let failed = g.status == GameStatus::Searching && !g.has_build;
-                        match g.error_diagnosis.clone().filter(|_| failed) {
-                            Some(diagnosis) => show_as_failed(g, None, diagnosis, &enabled),
-                            None => g.settle_status(&enabled),
-                        }
+                        g.settle_status(&enabled);
                         g.logs.push(JobLog::now(
                             "warn",
                             "[Scheduler] A server restart interrupted the project search.",
@@ -2457,13 +2452,16 @@ fn platform_names(targets: &[TargetOs]) -> String {
 }
 
 fn show_as_queued(game: &mut Game, pos: u32, paused: bool, resume_time: Option<&str>) {
+    // Kept for a cancellation, which has to show the game as failed again
+    if !game.has_failure_to_keep() {
+        game.error_diagnosis = None;
+    }
     game.status = GameStatus::Queued;
     game.stalled_since = None;
     game.build_activity = None;
     game.progress = 0;
     game.queue_position = Some(pos);
     game.phase_index = 2;
-    game.error_diagnosis = None;
     game.progress_label = Some(if paused {
         format!(
             "Paused during quiet hours (until {})",

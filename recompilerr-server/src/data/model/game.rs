@@ -184,6 +184,15 @@ impl Game {
         self.status == GameStatus::Failed && !self.has_build && !self.has_any_project()
     }
 
+    /// True if the game failed without a project and no search has ended since, also while a job or a
+    /// search works on it. Those keep the diagnosis of such a game, and only of such a game.
+    pub fn has_failure_to_keep(&self) -> bool {
+        (self.status == GameStatus::Failed || self.status.is_working())
+            && self.error_diagnosis.is_some()
+            && !self.has_build
+            && !self.has_any_project()
+    }
+
     /// True if the last search that ended found no project. It only uses stored data, so it also
     /// works for a job that a restart interrupted. False for a game that was never searched.
     fn is_known_without_project(&self) -> bool {
@@ -242,7 +251,8 @@ impl Game {
     /// Sets the stable status that matches the game's data, for when no job is behind it. A game
     /// without builds or a project stays in `no_project_found`, or the periodic check would stop
     /// looking for one. A game without builds that already is in `no_project_found` also stays in it,
-    /// even with a known project: older versions left games like that.
+    /// even with a known project: older versions left games like that. One that had failed without a
+    /// project is `failed` again, with its diagnosis.
     pub fn settle_status(&mut self, enabled: &TargetOsFlags) {
         self.progress_label = None;
         self.queue_position = None;
@@ -256,6 +266,11 @@ impl Game {
             };
             self.progress = 100;
             self.phase_index = 5;
+        } else if self.has_failure_to_keep() {
+            self.status = GameStatus::Failed;
+            self.progress = 0;
+            self.progress_label = Some("Build failed".to_string());
+            self.phase_index = 1;
         } else if self.status == GameStatus::NoProjectFound || self.is_known_without_project() {
             self.status = GameStatus::NoProjectFound;
             self.progress = 0;
