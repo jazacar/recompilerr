@@ -9,10 +9,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::routing::get;
+use axum::{Json, Router};
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::job_log::JobLog;
+use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::upstream_metadata_repository_impl::InMemoryUpstreamMetadataRepository;
@@ -26,7 +29,9 @@ use recompilerr_server::engine::ai::upstream_enrichment::UpstreamEnrichmentServi
 use recompilerr_server::engine::builder::build_runner::{
     BuildRequest, LocalSubprocessRunner,
 };
+use serde_json::json;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 
 use fakes::fake_ai_provider::FakeAiProvider;
@@ -134,6 +139,194 @@ async fn discovery_service_passes_fallback_setting_and_records_fallback_log() {
         saved.logs.iter().any(|l| l.level == "warn" && l.msg == expected_line),
         "expected fallback log in game.logs: {:?}",
         saved.logs
+    );
+}
+
+/// A GitHub whose searches return one project. Everything else answers 404.
+async fn start_fake_github() -> String {
+    let results = json!({ "items": [{
+        "full_name": "owner/sample-recomp",
+        "html_url": "https://github.com/owner/sample-recomp",
+        "description": "Static recompilation of Sample Game",
+        "language": "Rust",
+        "stargazers_count": 10,
+        "default_branch": "main",
+        "pushed_at": null,
+    }] });
+    let app = Router::new().route(
+        "/search/repositories",
+        get(move || async move { Json(results) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base_url
+}
+
+/// The real provider with a fake CLI, and without access to the real GitHub.
+async fn discovery_provider(tmp: &TempDir, script: &Path) -> OpenCodeProvider {
+    let github = start_fake_github().await;
+    OpenCodeProvider::with_config(
+        tmp.path().join("opencode-home"),
+        "opencode/big-pickle".to_string(),
+        false,
+    )
+    .with_binary(script.to_string_lossy().to_string())
+    .with_github_endpoints(github.clone(), github.clone(), format!("{github}/catalog"))
+}
+
+fn verdict(name: &str, feasible: bool, reason: &str) -> serde_json::Value {
+    json!({
+        "repo_full_name": name,
+        "repo_url": format!("https://github.com/{name}"),
+        "commit_hash": "abc1234",
+        "feasible": feasible,
+        "feasibility_reason": reason,
+    })
+}
+
+/// Shell command that prints the answer of a model about `owner/sample-recomp`.
+fn print_verdict(feasible: bool, reason: &str) -> String {
+    let answer = json!({
+        "found": true,
+        "candidates": [verdict("owner/sample-recomp", feasible, reason)],
+    });
+    format!("echo '{answer}'")
+}
+
+#[tokio::test]
+async fn discovery_retries_with_the_fallback_model_and_returns_its_verdict_and_the_warning() {
+    for (error, reason) in [
+        ("Error: HTTP 429 quota exceeded", "quota or rate limit reached"),
+        ("Error: HTTP 401 invalid API key", "authentication or API key error"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let calls_file = tmp.path().join("calls.txt");
+        let body = format!(
+            "if [ \"$MODEL\" = \"opencode/big-pickle\" ]; then\n\
+               echo '{error}' >&2\n\
+               exit 1\n\
+             fi\n\
+             {}",
+            print_verdict(true, "Verdict of the fallback model")
+        );
+        let script = write_fake_opencode_script(tmp.path(), &calls_file, &body);
+        let provider = discovery_provider(&tmp, &script).await;
+
+        let result = provider
+            .discover_project(
+                &sample_game("g-discovery"),
+                &[TargetOs::Linux],
+                Some("tok_test_123456"),
+                Some("opencode/big-pickle"),
+                Some("opencode-go/deepseek-v4-pro"),
+                None,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            read_called_models(&calls_file),
+            vec!["opencode/big-pickle", "opencode-go/deepseek-v4-pro"]
+        );
+        let expected =
+            format_fallback_log("opencode/big-pickle", "opencode-go/deepseek-v4-pro", reason);
+        let warnings = result.logs.iter().filter(|l| l.level == "warn" && l.msg == expected);
+        assert_eq!(warnings.count(), 1, "{:?}", result.logs);
+        // Not the deterministic filter, which also accepts this project
+        assert!(result.found);
+        assert_eq!(
+            result.candidates[0].feasibility_reason.as_deref(),
+            Some("Verdict of the fallback model")
+        );
+    }
+}
+
+#[tokio::test]
+async fn discovery_keeps_the_verdict_of_each_platform() {
+    let tmp = TempDir::new().unwrap();
+    // The prompt of each platform names it. macOS does not list the project at all.
+    let body = format!(
+        "case \"$*\" in\n\
+           *'Target OS: Windows x64'*) {} ;;\n\
+           *'Target OS: Native Linux'*) {} ;;\n\
+           *) echo '{{\"found\":false,\"candidates\":[]}}' ;;\n\
+         esac",
+        print_verdict(true, "Builds with MinGW"),
+        print_verdict(false, "Only runs on Windows"),
+    );
+    let script = write_fake_opencode_script(tmp.path(), &tmp.path().join("calls.txt"), &body);
+    let provider = discovery_provider(&tmp, &script).await;
+    let result = provider
+        .discover_project(
+            &sample_game("g-verdicts"),
+            &[TargetOs::Linux, TargetOs::Windows, TargetOs::Macos],
+            Some("tok_test_123456"),
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.candidates.len(), 1);
+    let candidate = &result.candidates[0];
+    assert!(candidate.feasible);
+    assert_eq!(candidate.feasibility_reason.as_deref(), Some("Builds with MinGW"));
+    assert!(candidate.verdict_for(TargetOs::Windows).is_viable());
+    let linux = candidate.verdict_for(TargetOs::Linux);
+    assert!(!linux.feasible);
+    assert_eq!(linux.feasibility_reason.as_deref(), Some("Only runs on Windows"));
+    let macos = candidate.verdict_for(TargetOs::Macos);
+    assert!(!macos.feasible);
+    assert_eq!(
+        macos.feasibility_source.as_deref(),
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_NOT_MATCHED)
+    );
+}
+
+#[tokio::test]
+async fn discovery_does_not_choose_again_the_commit_that_was_blocked_for_a_platform() {
+    let tmp = TempDir::new().unwrap();
+    let answer = json!({ "found": true, "candidates": [
+        verdict("owner/sample-recomp", true, "Best"),
+        verdict("owner/other-recomp", true, "Second"),
+    ] });
+    let script = write_fake_opencode_script(
+        tmp.path(),
+        &tmp.path().join("calls.txt"),
+        &format!("echo '{answer}'"),
+    );
+    let provider = discovery_provider(&tmp, &script).await;
+    let targets = [TargetOs::Windows, TargetOs::Linux];
+    let mut game = sample_game("g-blocked");
+    let token = Some("tok_test_123456");
+    let first = provider
+        .discover_project(&game, &targets, token, None, None, None, false, None)
+        .await
+        .unwrap();
+    game.candidates = first.candidates;
+    game.candidates[0].discard_for(TargetOs::Linux, "needs an SDK", &targets);
+
+    let second = provider
+        .discover_project(&game, &targets, token, None, None, None, false, None)
+        .await
+        .unwrap();
+    let chosen: Vec<_> = second
+        .platform_repos
+        .iter()
+        .map(|p| (p.target_os, p.repo.as_ref().unwrap().name.as_str()))
+        .collect();
+    assert_eq!(
+        chosen,
+        [
+            (TargetOs::Windows, "owner/sample-recomp"),
+            (TargetOs::Linux, "owner/other-recomp"),
+        ]
     );
 }
 

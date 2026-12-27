@@ -30,6 +30,9 @@ pub struct AiConnectionTest {
 #[derive(Debug, Clone)]
 pub struct DiscoveryResult {
     pub found: bool,
+    /// Only with `found: false`: a source or the AI evaluation failed, so projects may exist that
+    /// this search could not see. It is no verdict about the projects of an earlier search.
+    pub inconclusive: bool,
     pub repo: Option<GameRepoInfo>,
     pub strategy: Option<BuildStrategy>,
     pub platform_repos: Vec<PlatformRepoAssignment>,

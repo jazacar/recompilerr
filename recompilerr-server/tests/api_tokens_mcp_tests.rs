@@ -1116,6 +1116,7 @@ async fn test_mcp_rejects_unknown_args_invalid_filters_types_and_model_formats()
     game.status = GameStatus::Uncompiled;
     game.logs = vec![JobLog::now("info", "line 1")];
     game.candidates = vec![ProjectCandidate {
+        platform_verdicts: Vec::new(),
         repo: GameRepoInfo {
             name: "game-recomp".to_string(),
             url: "https://github.com/example/game-recomp".to_string(),

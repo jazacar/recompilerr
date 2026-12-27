@@ -170,13 +170,19 @@ pub async fn perform_update_game(
                     candidate_missing = true;
                     return false;
                 };
-                game.candidates[idx].discarded_reason = None;
+                game.candidates[idx].clear_discards();
                 let chosen = game.candidates[idx].clone();
                 game.repo = Some(chosen.repo.clone());
                 game.strategy = chosen.strategy.clone();
                 for assignment in &mut game.platform_repos {
+                    let verdict = chosen.verdict_for(assignment.target_os);
+                    // A project that no platform can build is an explicit choice of the admin.
+                    // Otherwise, the platforms that cannot build it keep what they have.
+                    if chosen.feasible && !verdict.feasible {
+                        continue;
+                    }
                     assignment.repo = Some(chosen.repo.clone());
-                    assignment.strategy = chosen.strategy.clone();
+                    assignment.strategy = verdict.strategy;
                     assignment.status = PlatformRepoStatus::Found;
                     assignment.upstream = None;
                 }

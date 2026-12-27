@@ -56,6 +56,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use fakes::fake_ai_provider::FakeAiProvider;
 use fakes::fake_artifact_repository::FakeArtifactRepository;
 use fakes::fake_build_runner::FakeBuildRunner;
 use fakes::fake_game_repository::FakeGameRepository;
@@ -89,6 +90,8 @@ enum MockStatus {
 struct MockGithubState {
     catalog_body: String,
     repos: Vec<MockRepo>,
+    /// Answer of the searches, instead of `repos`
+    search: Option<MockStatus>,
     repo_lookup: HashMap<String, MockStatus>,
     releases: HashMap<String, MockStatus>,
     commits: HashMap<String, MockStatus>,
@@ -121,6 +124,9 @@ async fn start_mock_github(state: MockGithubState) -> String {
     }
 
     async fn search(State(st): State<MockGithubState>) -> Response {
+        if let Some(status) = st.search {
+            return mock_status_response(status);
+        }
         let items: Vec<_> = st
             .repos
             .iter()
@@ -255,6 +261,7 @@ fn make_ready_game(id: &str, repo_name: &str, repo_commit: &str, build_commit: &
         upstream: None,
     }];
     game.candidates = vec![ProjectCandidate {
+        platform_verdicts: Vec::new(),
         repo,
         strategy: Some(strategy),
         feasible: true,
@@ -623,6 +630,7 @@ async fn deterministic_fallback_preserves_prior_ai_infeasibility_and_skips_infea
 
     let mut game = sample_game("g-preserve-verdict");
     game.candidates = vec![ProjectCandidate {
+        platform_verdicts: Vec::new(),
         repo: GameRepoInfo {
             name: "owner/popular-sample-recomp".to_string(),
             url: "https://github.com/owner/popular-sample-recomp".to_string(),
@@ -752,6 +760,7 @@ async fn discarded_reason_carries_forward_only_for_same_commit() {
     let make_game_with_discard = |id: &str| {
         let mut g = sample_game(id);
         g.candidates = vec![ProjectCandidate {
+            platform_verdicts: Vec::new(),
             repo: GameRepoInfo {
                 name: "owner/sample-recomp".to_string(),
                 url: "https://github.com/owner/sample-recomp".to_string(),
@@ -872,6 +881,131 @@ async fn fetch_repo_dossier_logs_rate_limit_headers_for_catalog_only_repo() {
     }));
 }
 
+/// Searches again for a game that already has a project, with a GitHub in the given state.
+async fn search_again(game: &Game, github: MockGithubState, token: Option<&str>) -> Game {
+    let tmp = TempDir::new().unwrap();
+    let base_url = start_mock_github(github).await;
+    let games = Arc::new(FakeGameRepository::new());
+    games.upsert(game).await.unwrap();
+    let settings = AppSettings {
+        opencode_token_raw: token.map(String::from),
+        ..Default::default()
+    };
+    let state = AppState::from_parts(
+        Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
+        Arc::new(FakeUserRepository::new()),
+        games,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(settings)),
+        Arc::new(ConsoleRegistry::new_default()),
+        make_provider(&tmp, &base_url),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+    let outcome = state
+        .discovery_service
+        .run_discovery(&game.id, DiscoveryFollowUp::Build)
+        .await
+        .unwrap();
+    assert!(!outcome.found && !outcome.build_requested);
+    outcome.game
+}
+
+/// A game with a viable project that was never built.
+fn unbuilt_game() -> Game {
+    Game {
+        status: GameStatus::Uncompiled,
+        has_build: false,
+        builds: Vec::new(),
+        ..make_ready_game("g-again", "owner/sample-recomp", "abc1234", "abc1234", "v1.0.0")
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_finds_nothing_removes_the_candidates_of_an_earlier_one() {
+    for earlier in [
+        unbuilt_game(),
+        make_ready_game("g-built", "owner/sample-recomp", "abc1234", "abc1234", "v1.0.0"),
+    ] {
+        let game = search_again(&earlier, MockGithubState::default(), None).await;
+        assert!(game.candidates.is_empty(), "{:?}", game.candidates);
+        let expected = if earlier.has_build {
+            GameStatus::Ready
+        } else {
+            GameStatus::NoProjectFound
+        };
+        assert_eq!(game.status, expected);
+    }
+}
+
+#[tokio::test]
+async fn an_inconclusive_search_keeps_what_an_earlier_one_found() {
+    let limited = MockStatus::RateLimited { status: 403, remaining: "0", reset: "1735000000" };
+    let rate_limited = || MockGithubState {
+        search: Some(limited.clone()),
+        ..Default::default()
+    };
+    let cut_short = MockGithubState {
+        search: Some(MockStatus::Json(json!({ "incomplete_results": true, "items": [] }))),
+        ..Default::default()
+    };
+    // With a token, the AI evaluation fails: `make_provider` has no CLI
+    for (github, token) in [
+        (rate_limited(), None),
+        (cut_short, None),
+        (MockGithubState::default(), Some("dummy-token")),
+    ] {
+        let game = search_again(&unbuilt_game(), github, token).await;
+        assert_eq!(game.status, GameStatus::Uncompiled);
+        assert_eq!(game.candidates.len(), 1);
+        assert!(game.candidates[0].is_viable());
+        assert!(game.repo_for_target(TargetOs::Windows).is_some());
+        assert!(game.logs.iter().any(|l| l.msg.contains("projects found earlier are kept")));
+    }
+
+    // The reason why a project cannot be built stays visible
+    let mut infeasible = unbuilt_game();
+    infeasible.status = GameStatus::Failed;
+    infeasible.strategy = None;
+    infeasible.platform_repos.clear();
+    infeasible.candidates[0].feasible = false;
+    infeasible.candidates[0].feasibility_reason = Some("Requires Visual Studio".to_string());
+    let game = search_again(&infeasible, rate_limited(), None).await;
+    assert_eq!(game.status, GameStatus::Failed);
+    assert!(game.error_diagnosis.unwrap().contains("Requires Visual Studio"));
+
+    // The periodic check only searches again for games in this status
+    let mut without_project = unbuilt_game();
+    without_project.status = GameStatus::NoProjectFound;
+    let game = search_again(&without_project, rate_limited(), None).await;
+    assert_eq!(game.status, GameStatus::NoProjectFound);
+}
+
+#[tokio::test]
+async fn a_provider_error_keeps_the_candidates() {
+    let tmp = TempDir::new().unwrap();
+    let games = Arc::new(FakeGameRepository::new());
+    let earlier = unbuilt_game();
+    games.upsert(&earlier).await.unwrap();
+    let state = AppState::from_parts(
+        Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
+        Arc::new(FakeUserRepository::new()),
+        games.clone(),
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(AppSettings::default())),
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(FakeAiProvider::failing()),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+    let result = state
+        .discovery_service
+        .run_discovery(&earlier.id, DiscoveryFollowUp::None)
+        .await;
+    assert!(result.is_err());
+    let game = games.find_by_id(&earlier.id).await.unwrap().unwrap();
+    assert_eq!(game.status, GameStatus::Uncompiled);
+    assert_eq!(game.candidates.len(), 1);
+}
+
 struct EmptyCommitUpdateAi {
     repo: GameRepoInfo,
 }
@@ -931,6 +1065,7 @@ impl AiProvider for EmptyCommitUpdateAi {
             "Sample Game",
         );
         Ok(DiscoveryResult {
+            inconclusive: false,
             found: true,
             repo: Some(self.repo.clone()),
             strategy: None,
@@ -945,6 +1080,7 @@ impl AiProvider for EmptyCommitUpdateAi {
                 upstream: Some(upstream),
             }],
             candidates: vec![ProjectCandidate {
+                platform_verdicts: Vec::new(),
                 repo: self.repo.clone(),
                 strategy: None,
                 feasible: true,

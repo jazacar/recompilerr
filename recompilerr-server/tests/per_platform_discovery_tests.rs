@@ -167,6 +167,7 @@ impl AiProvider for DivergentAiProvider {
         }
 
         Ok(DiscoveryResult {
+            inconclusive: false,
             found: true,
             repo: Some(win_repo),
             strategy: assignments.first().and_then(|a| a.strategy.clone()),

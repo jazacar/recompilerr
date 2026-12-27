@@ -163,6 +163,7 @@ impl AiProvider for FakeAiProvider {
         if !self.should_find {
             logs.push(JobLog::now("info", "[FakeAI] 0 repos found"));
             return Ok(DiscoveryResult {
+                inconclusive: false,
                 found: false,
                 repo: None,
                 strategy: None,
@@ -207,6 +208,7 @@ impl AiProvider for FakeAiProvider {
             })
             .collect();
         let candidate = ProjectCandidate {
+            platform_verdicts: Vec::new(),
             releases_url: ProjectCandidate::default_releases_url(&repo.url),
             repo: repo.clone(),
             strategy: Some(strategy.clone()),
@@ -217,6 +219,7 @@ impl AiProvider for FakeAiProvider {
         };
         logs.push(JobLog::now("ok", "[FakeAI] Project matched"));
         Ok(DiscoveryResult {
+            inconclusive: false,
             found: true,
             repo: Some(repo),
             strategy: Some(strategy),

@@ -312,7 +312,7 @@ impl DiscoveryService {
         let final_game = if is_owner {
             self.game_repo
                 .update(game_id, &mut |game| {
-                    apply_discovery(game, &discovery, run.follow_up, &settings.target_os);
+                    apply_discovery(game, &discovery, run, &settings.target_os);
                     true
                 })
                 .await
@@ -324,7 +324,7 @@ impl DiscoveryService {
         let viable = discovery.has_viable_candidate();
         if !is_owner {
             let mut game = final_game;
-            apply_discovery(&mut game, &discovery, run.follow_up, &settings.target_os);
+            apply_discovery(&mut game, &discovery, run, &settings.target_os);
             return Ok(DiscoveryOutcome {
                 game,
                 found: discovery.found,
@@ -590,15 +590,66 @@ fn find_matching_prev_repo<'a>(
         .find_map(|p| p.repo.as_ref().filter(|r| normalize_repo_identity(&r.url) == norm))
 }
 
+/// Shows that the known projects cannot be built here. A game with builds stays usable.
+fn show_as_not_buildable(game: &mut Game, enabled: &TargetOsFlags) {
+    let summary = format_infeasible_candidates_summary(&game.title, &game.candidates);
+    JobLog::append_capped(
+        &mut game.logs,
+        [JobLog::now("warn", format!("[Discovery] {}", summary))],
+    );
+    if game.has_build {
+        game.settle_status(enabled);
+    } else {
+        game.status = GameStatus::Failed;
+        game.progress = 0;
+        game.progress_label = Some("Not buildable in this container".to_string());
+        game.phase_index = 1;
+        game.queue_position = None;
+        game.stalled_since = None;
+        game.build_activity = None;
+    }
+    game.error_diagnosis = Some(summary);
+}
+
+/// Ends a search that failed to look everywhere and found nothing: what an earlier search found
+/// is still the best answer.
+fn keep_earlier_projects(game: &mut Game, previous_status: GameStatus, enabled: &TargetOsFlags) {
+    JobLog::append_capped(
+        &mut game.logs,
+        [JobLog::now(
+            "warn",
+            "[Discovery] The search could not be completed and found nothing. The projects found earlier are kept.",
+        )],
+    );
+    if !game.candidates.is_empty() && game.candidates.iter().all(|c| !c.feasible) {
+        show_as_not_buildable(game, enabled);
+        return;
+    }
+    game.settle_status(enabled);
+    // Otherwise the periodic check would stop looking for it
+    if !game.has_build && previous_status == GameStatus::NoProjectFound {
+        game.status = GameStatus::NoProjectFound;
+        game.phase_index = 1;
+    }
+}
+
 fn apply_discovery(
     game: &mut Game,
     discovery: &DiscoveryResult,
-    follow_up: DiscoveryFollowUp,
+    run: &DiscoveryRun,
     enabled: &TargetOsFlags,
 ) {
     JobLog::append_capped(&mut game.logs, discovery.logs.iter().cloned());
     let now = Utc::now().to_rfc3339();
     game.last_search_at = Some(now.clone());
+    let knows_projects = game.has_any_project() || !game.candidates.is_empty();
+    if !discovery.found && discovery.inconclusive && knows_projects {
+        keep_earlier_projects(game, run.previous.status, enabled);
+        if let Some(repo) = game.repo.as_mut() {
+            repo.last_check_at = Some(now);
+        }
+        return;
+    }
     if !discovery.improvements.is_empty() {
         game.improvements = discovery.improvements.clone();
     }
@@ -642,7 +693,6 @@ fn apply_discovery(
                 preserve_repo_metadata(repo, prev_repo);
             }
         }
-        let summary = format_infeasible_candidates_summary(&game.title, &merged_candidates);
         game.candidates = merged_candidates;
         game.repo = new_repo;
         // Keep `strategy` unset so a subsequent manual retry re-checks discovery instead of
@@ -653,27 +703,13 @@ fn apply_discovery(
             game.platform_repos.clear();
         }
         game.update_summary = None;
-        JobLog::append_capped(
-            &mut game.logs,
-            [JobLog::now("warn", format!("[Discovery] {}", summary))],
-        );
-        if game.has_build {
-            game.settle_status(enabled);
-            game.error_diagnosis = Some(summary);
-        } else {
-            game.status = GameStatus::Failed;
-            game.progress = 0;
-            game.progress_label = Some("Not buildable in this container".to_string());
-            game.phase_index = 1;
-            game.queue_position = None;
-            game.stalled_since = None;
-            game.build_activity = None;
-            game.error_diagnosis = Some(summary);
-        }
+        show_as_not_buildable(game, enabled);
         return;
     }
 
     if !discovery.found {
+        // They came from an earlier search, and this one says that there are none
+        game.candidates.clear();
         if !discovery.platform_repos.is_empty() {
             game.platform_repos = discovery.platform_repos.clone();
         }
@@ -812,6 +848,7 @@ fn apply_discovery(
             feasibility_source: None,
             releases_url: ProjectCandidate::default_releases_url(&repo.url),
             discarded_reason: None,
+            platform_verdicts: Vec::new(),
         };
         if let Some(prev) = previous_candidates
             .iter()
@@ -831,7 +868,7 @@ fn apply_discovery(
         }
     });
     game.error_diagnosis = None;
-    let will_build = match follow_up {
+    let will_build = match run.follow_up {
         DiscoveryFollowUp::None => false,
         DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,
         DiscoveryFollowUp::BuildIfUpdated => game.is_build_outdated(enabled),

@@ -347,12 +347,21 @@ impl OpenCodeProvider {
         parse_opencode_stats_json(&stdout)
     }
 
-    async fn fetch_awesome_catalog_context(&self, game: &Game) -> (String, Vec<String>) {
+    /// Sets `incomplete` if a failure may have hidden projects.
+    async fn fetch_awesome_catalog_context(
+        &self,
+        game: &Game,
+        incomplete: &mut bool,
+    ) -> (String, Vec<String>) {
         let resp = match self.http.get(&self.awesome_catalog_url).send().await {
             Ok(r) if r.status().is_success() => r,
-            _ => return (String::new(), Vec::new()),
+            other => {
+                *incomplete |= other.map_or(true, |r| !is_definitive_miss(r.status()));
+                return (String::new(), Vec::new());
+            }
         };
         let Ok(body) = resp.text().await else {
+            *incomplete = true;
             return (String::new(), Vec::new());
         };
 
@@ -392,6 +401,7 @@ impl OpenCodeProvider {
         full_name: &str,
         github_token: Option<&str>,
         logs: &mut Vec<JobLog>,
+        incomplete: &mut bool,
     ) -> Option<CandidateDossier> {
         let mut req = self
             .http
@@ -406,12 +416,14 @@ impl OpenCodeProvider {
                     &format!("GitHub repo lookup failed for {}", full_name),
                     &e,
                 );
+                *incomplete = true;
                 app_logger::warn("OpenCodeProvider::fetch_repo_dossier", &msg);
                 logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
                 return None;
             }
         };
         if !resp.status().is_success() {
+            *incomplete |= !is_definitive_miss(resp.status());
             let msg = format_github_response_error(
                 &format!("GitHub repo lookup failed for {}", full_name),
                 &resp,
@@ -427,12 +439,13 @@ impl OpenCodeProvider {
                     "GitHub repo lookup returned invalid JSON for {}: {}",
                     full_name, e
                 );
+                *incomplete = true;
                 app_logger::warn("OpenCodeProvider::fetch_repo_dossier", &msg);
                 logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
                 return None;
             }
         };
-        Some(self.enrich_candidate(repo, github_token, logs).await)
+        Some(self.enrich_candidate(repo, github_token, logs, incomplete).await)
     }
 
     async fn enrich_candidate(
@@ -440,6 +453,7 @@ impl OpenCodeProvider {
         repo: GithubRepoItem,
         github_token: Option<&str>,
         logs: &mut Vec<JobLog>,
+        incomplete: &mut bool,
     ) -> CandidateDossier {
         let branch = repo
             .default_branch
@@ -557,7 +571,11 @@ impl OpenCodeProvider {
                 .chars()
                 .take(1800)
                 .collect::<String>(),
-            _ => String::new(),
+            other => {
+                // The README can be what tells that the project is for this game
+                *incomplete |= other.map_or(true, |r| !is_definitive_miss(r.status()));
+                String::new()
+            }
         };
 
         CandidateDossier {
@@ -582,6 +600,7 @@ impl OpenCodeProvider {
         catalog_repos: &[String],
         github_token: Option<&str>,
         logs: &mut Vec<JobLog>,
+        incomplete: &mut bool,
     ) -> Vec<CandidateDossier> {
         let mut by_name: HashMap<String, GithubRepoItem> = HashMap::new();
         let queries = build_search_queries_for_targets(game, enabled_targets);
@@ -599,6 +618,7 @@ impl OpenCodeProvider {
             let resp = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
+                    *incomplete = true;
                     let msg = format_github_network_error("GitHub API unreachable", &e);
                     app_logger::warn("OpenCodeProvider::gather_candidates", &msg);
                     logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
@@ -607,6 +627,7 @@ impl OpenCodeProvider {
             };
 
             if !resp.status().is_success() {
+                *incomplete |= !is_definitive_miss(resp.status());
                 let msg = format_github_response_error(
                     &format!("GitHub search failed for query '{}'", q),
                     &resp,
@@ -619,7 +640,9 @@ impl OpenCodeProvider {
                 continue;
             }
 
-            if let Ok(parsed) = resp.json::<GithubSearchResponse>().await {
+            let parsed = resp.json::<GithubSearchResponse>().await;
+            *incomplete |= parsed.as_ref().map_or(true, |p| p.incomplete_results);
+            if let Ok(parsed) = parsed {
                 for item in parsed.items {
                     if is_obvious_non_game_repo(&item) {
                         continue;
@@ -636,8 +659,11 @@ impl OpenCodeProvider {
         for slug in catalog_repos.iter().take(4) {
             if seen.insert(slug.to_ascii_lowercase()) {
                 if let Some(existing) = by_name.remove(slug) {
-                    dossiers.push(self.enrich_candidate(existing, github_token, logs).await);
-                } else if let Some(d) = self.fetch_repo_dossier(slug, github_token, logs).await {
+                    dossiers.push(self.enrich_candidate(existing, github_token, logs, incomplete).await);
+                } else if let Some(d) = self
+                    .fetch_repo_dossier(slug, github_token, logs, incomplete)
+                    .await
+                {
                     dossiers.push(d);
                 }
             }
@@ -655,7 +681,7 @@ impl OpenCodeProvider {
                 break;
             }
             if seen.insert(item.full_name.to_ascii_lowercase()) {
-                dossiers.push(self.enrich_candidate(item, github_token, logs).await);
+                dossiers.push(self.enrich_candidate(item, github_token, logs, incomplete).await);
             }
         }
 
@@ -740,7 +766,9 @@ impl OpenCodeProvider {
         )];
 
         // 1. Fetch community Switch recomp catalog + shared GitHub candidate pool ONCE per game
-        let (catalog_excerpt, catalog_repos) = self.fetch_awesome_catalog_context(game).await;
+        let mut incomplete = false;
+        let (catalog_excerpt, catalog_repos) =
+            self.fetch_awesome_catalog_context(game, &mut incomplete).await;
         if !catalog_repos.is_empty() {
             logs.push(JobLog::now(
                 "info",
@@ -752,7 +780,14 @@ impl OpenCodeProvider {
         }
 
         let candidates = self
-            .gather_candidates(game, &targets, &catalog_repos, github_token, &mut logs)
+            .gather_candidates(
+                game,
+                &targets,
+                &catalog_repos,
+                github_token,
+                &mut logs,
+                &mut incomplete,
+            )
             .await;
 
         logs.push(JobLog::now(
@@ -783,8 +818,9 @@ impl OpenCodeProvider {
             match all_candidates_map.get_mut(&key) {
                 Some((existing_cand, existing_meta)) => {
                     // Prefer feasible version if a repo is feasible on at least one enabled target.
-                    if cand.feasible && !existing_cand.feasible {
-                        *existing_cand = cand.clone();
+                    let becomes_feasible = cand.feasible && !existing_cand.feasible;
+                    existing_cand.merge_verdicts_from(cand);
+                    if becomes_feasible {
                         existing_meta.stars = existing_meta.stars.max(meta.stars);
                         existing_meta.has_release |= meta.has_release;
                     }
@@ -942,7 +978,7 @@ impl OpenCodeProvider {
                                 pushed_at: matched_cand.and_then(|c| c.pushed_at.clone()),
                                 original_order: cand_idx,
                             };
-                            let proj_cand = ProjectCandidate {
+                            let mut proj_cand = ProjectCandidate {
                                 repo: repo_info,
                                 strategy: Some(strategy),
                                 feasible,
@@ -952,7 +988,18 @@ impl OpenCodeProvider {
                                 ),
                                 releases_url,
                                 discarded_reason: None,
-                            };
+                                platform_verdicts: Vec::new(),
+                            }
+                            .evaluated_for(target_os);
+                            // The verdict of the AI is new, but a commit that was already blocked
+                            // for this platform ranks below the projects not tried yet.
+                            if let Some(prev) = game
+                                .candidates
+                                .iter()
+                                .find(|p| p.matches_url(&proj_cand.repo.url))
+                            {
+                                proj_cand.carry_forward_from(prev);
+                            }
                             record_candidate(&proj_cand, &meta);
                             to_rank.push((proj_cand, meta));
                         }
@@ -1097,6 +1144,7 @@ impl OpenCodeProvider {
                         }
                     }
                     Err(err) => {
+                        incomplete = true;
                         logs.push(JobLog::now(
                             "warn",
                             format!(
@@ -1167,7 +1215,9 @@ impl OpenCodeProvider {
                             ),
                             releases_url,
                             discarded_reason: None,
-                        };
+                            platform_verdicts: Vec::new(),
+                        }
+                        .evaluated_for(target_os);
                         // Carry forward prior AI infeasibility verdicts and same-commit discard
                         // reasons before recording and ranking so infeasible repos are not re-picked.
                         if let Some(prev) = game
@@ -1261,6 +1311,9 @@ impl OpenCodeProvider {
         // 3. Rank merged candidates across targets (feasible first) and pick primary repo
         let mut ranked_candidates =
             rank_candidates(all_candidates_map.into_values().collect());
+        for candidate in &mut ranked_candidates {
+            candidate.mark_unlisted_platforms(&targets);
+        }
 
         let priority = [
             TargetOs::Windows,
@@ -1299,6 +1352,7 @@ impl OpenCodeProvider {
             ));
             return Ok(DiscoveryResult {
                 found: true,
+                inconclusive: false,
                 repo: primary.repo.clone(),
                 strategy: primary.strategy.clone(),
                 platform_repos,
@@ -1334,6 +1388,7 @@ impl OpenCodeProvider {
             }
             return Ok(DiscoveryResult {
                 found: true,
+                inconclusive: false,
                 repo: Some(best.repo.clone()),
                 strategy: best.strategy.clone(),
                 platform_repos: Vec::new(),
@@ -1355,6 +1410,7 @@ impl OpenCodeProvider {
         ));
         Ok(DiscoveryResult {
             found: false,
+            inconclusive: incomplete,
             repo: None,
             strategy: None,
             platform_repos,
@@ -1373,6 +1429,12 @@ impl Default for OpenCodeProvider {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// True if a failed request says that there is nothing there, unlike a rate limit, a rejected token
+/// or a server error, which say nothing. GitHub answers 422 to a search that it cannot run.
+fn is_definitive_miss(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 404 | 410 | 422 | 451)
 }
 
 /// Formats a GitHub HTTP failure with status code and rate-limit headers when present.
@@ -1414,6 +1476,9 @@ fn format_github_network_error(context: &str, err: &reqwest::Error) -> String {
 
 #[derive(Debug, Deserialize)]
 struct GithubSearchResponse {
+    /// GitHub ran out of time and left out some results
+    #[serde(default)]
+    incomplete_results: bool,
     items: Vec<GithubRepoItem>,
 }
 
@@ -2991,10 +3056,12 @@ impl AiProvider for OpenCodeProvider {
                 ),
                 feasibility_source: None,
                 discarded_reason: None,
+                platform_verdicts: Vec::new(),
             };
 
             return Ok(DiscoveryResult {
                 found: true,
+                inconclusive: false,
                 repo: Some(shared_repo),
                 strategy: primary_strategy,
                 platform_repos,
