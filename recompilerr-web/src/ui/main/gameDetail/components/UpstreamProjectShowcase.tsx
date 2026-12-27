@@ -195,7 +195,7 @@ export function UpstreamProjectShowcase({
                 </p>
               ) : null}
               {activeAssignment.compatibility_note ? (
-                <p className="t-caption" style={{ color: 'var(--status-warning-text, var(--status-update-text))' }}>
+                <p className="t-caption" style={{ color: 'var(--status-update-text)' }}>
                   <strong>{`${t('main_game_detail_upstream_compat_note')}: `}</strong>
                   {activeAssignment.compatibility_note}
                 </p>

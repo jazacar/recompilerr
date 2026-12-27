@@ -371,7 +371,7 @@ export function AiSettingsTab({
                 onSelectTransport('cli');
               }}
             >
-              <div className="od-row" style={{ justifyContent: 'space-between', width: '100%' }}>
+              <div className="ai-transport-card__head">
                 <span className="od-row" style={{ '--od-gap': '6px' } as React.CSSProperties}>
                   <AppIcon name="terminal" size="15px" />
                   <strong className="t-title">{t('main_settings_ai_transport_cli_title')}</strong>
@@ -400,7 +400,7 @@ export function AiSettingsTab({
                 onSelectTransport('api');
               }}
             >
-              <div className="od-row" style={{ justifyContent: 'space-between', width: '100%' }}>
+              <div className="ai-transport-card__head">
                 <span className="od-row" style={{ '--od-gap': '6px' } as React.CSSProperties}>
                   <AppIcon name="globe" size="15px" />
                   <strong className="t-title">{t('main_settings_ai_transport_api_title')}</strong>
