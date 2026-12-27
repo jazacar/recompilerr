@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use crate::data::model::cloud_config::CloudConfig;
-use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::cloud::cloud_storage_provider::{CloudCredentials, CloudStorageProvider};
 use crate::engine::cloud::future_cloud_provider::FutureCloudProvider;
+use crate::engine::cloud::google_drive_credentials::GoogleDriveCredentials;
 use crate::engine::cloud::google_drive_provider::GoogleDriveProvider;
 
 pub struct CloudStorageRegistry {
@@ -78,84 +78,20 @@ impl CloudStorageRegistry {
             .collect()
     }
 
+    /// The credentials of the active provider, from the settings.
     pub fn credentials_for(&self, cloud: &CloudConfig) -> Result<CloudCredentials, CodedError> {
-        Self::credentials_from_config_with_broker(cloud, self.oauth_broker_url.as_deref())
-    }
-
-    pub fn credentials_from_config(cloud: &CloudConfig) -> Result<CloudCredentials, CodedError> {
-        Self::credentials_from_config_with_broker(cloud, None)
-    }
-
-    pub fn credentials_from_config_with_broker(
-        cloud: &CloudConfig,
-        broker_url: Option<&str>,
-    ) -> Result<CloudCredentials, CodedError> {
-        let refresh_token = cloud
-            .refresh_token_raw
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                CodedError::new(
-                    ErrorCode::CloudNotConnected,
-                    "The cloud provider is not connected yet. Complete the OAuth2 authorization in Settings → Storage.",
-                )
-            })?
-            .to_string();
-
-        match cloud.oauth_mode {
-            CloudOAuthMode::Broker => {
-                let normalized_broker = broker_url
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.trim_end_matches('/').to_string())
-                    .ok_or_else(|| {
-                        CodedError::new(
-                            ErrorCode::CloudOauthBrokerUnavailable,
-                            "The managed Google Drive OAuth broker is not configured on this server. Set RECOMPILERR_GDRIVE_OAUTH_BROKER_URL or reconnect with your own Google Cloud credentials.",
-                        )
-                    })?;
-                Ok(CloudCredentials {
-                    oauth_mode: CloudOAuthMode::Broker,
-                    client_id: cloud.client_id.clone().unwrap_or_default(),
-                    client_secret: String::new(),
-                    broker_url: Some(normalized_broker),
-                    refresh_token,
-                })
+        match cloud.active_provider {
+            CloudProviderId::GoogleDrive => {
+                GoogleDriveCredentials::from_config(cloud, self.oauth_broker_url())
+                    .map(CloudCredentials::GoogleDrive)
             }
-            CloudOAuthMode::Custom => {
-                let client_id = cloud
-                    .client_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        CodedError::new(
-                            ErrorCode::CloudClientIdMissing,
-                            "The OAuth Client ID of the cloud provider is not configured in Settings → Storage.",
-                        )
-                    })?
-                    .to_string();
-                let client_secret = cloud
-                    .client_secret_raw
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        CodedError::new(
-                            ErrorCode::CloudClientSecretMissing,
-                            "The OAuth Client Secret of the cloud provider is not configured in Settings → Storage.",
-                        )
-                    })?
-                    .to_string();
-
-                Ok(CloudCredentials {
-                    oauth_mode: CloudOAuthMode::Custom,
-                    client_id,
-                    client_secret,
-                    broker_url: None,
-                    refresh_token,
-                })
+            id @ (CloudProviderId::Dropbox | CloudProviderId::Onedrive) => {
+                let name = self.get(id).map_or(id.as_str(), |p| p.name());
+                Err(CodedError::new(
+                    ErrorCode::CloudProviderNotEnabled,
+                    format!("{} is not enabled yet", name),
+                )
+                .with("provider", name))
             }
         }
     }

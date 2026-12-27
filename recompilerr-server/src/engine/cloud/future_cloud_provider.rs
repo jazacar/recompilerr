@@ -6,7 +6,7 @@ use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::engine::cloud::cloud_storage_provider::{
     CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
-    CloudUploadedFile, OAuthTokens,
+    CloudUploadedFile,
 };
 
 pub struct FutureCloudProvider {
@@ -60,20 +60,6 @@ impl CloudStorageProvider for FutureCloudProvider {
 
     fn future(&self) -> bool {
         true
-    }
-
-    fn build_oauth_url(&self, _cid: &str, _ruri: &str, _state: &str) -> Result<String, String> {
-        Err(self.not_available())
-    }
-
-    async fn exchange_auth_code(
-        &self,
-        _cid: &str,
-        _secret: &str,
-        _code: &str,
-        _ruri: &str,
-    ) -> Result<OAuthTokens, String> {
-        Err(self.not_available())
     }
 
     async fn test_connection(&self, _creds: &CloudCredentials) -> Result<CloudAccountInfo, String> {

@@ -109,6 +109,12 @@ recompilerr-server/
 │   │   │   ├── egress_proxy.rs       # `egress-proxy` command: only way out to the internet
 │   │   │   ├── public_address.rs     # Which addresses the proxy accepts
 │   │   │   └── ...                   # Messages, sockets and timings
+│   │   ├── cloud/
+│   │   │   ├── cloud_storage_provider.rs # CloudStorageProvider trait (files of a provider) and CloudCredentials, typed per provider
+│   │   │   ├── cloud_oauth_provider.rs # CloudOAuthProvider: sign-in, only for the providers with OAuth
+│   │   │   ├── cloud_storage_registry.rs # The providers, and the credentials of the active one
+│   │   │   ├── cloud_path.rs         # `cloud://<provider>/<file>` references
+│   │   │   └── google_drive_*.rs     # Google Drive and its credentials
 │   │   ├── storage/
 │   │   │   ├── storage_scope.rs      # Storage of a game (local, or a cloud provider) and the active one
 │   │   │   ├── active_games.rs       # The games of the active storage: lists, counts and lookups by ID
@@ -127,6 +133,7 @@ recompilerr-server/
 │       ├── clock.rs                  # Clock trait for tests (system_clock.rs: real implementation)
 │       ├── cpu_count.rs              # CpuCountProvider trait for dynamic host/cgroup CPU core detection
 │       ├── cpu_usage.rs              # CPU time of a cgroup or of processes, `docker stats` parser and core math
+│       ├── secret.rs                 # Secret: a token or password that Debug does not show
 │       ├── password_worker.rs        # Runs Argon2 outside the async threads, two at a time
 │       ├── disk_space.rs             # Free space check before a build
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
@@ -135,6 +142,7 @@ recompilerr-server/
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
+    ├── cloud_credentials_tests.rs    # Connections stored by earlier versions, providers without OAuth, and secrets in errors and Debug
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
@@ -218,6 +226,7 @@ recompilerr-server/
 - **Change of mode:** save any setting that can change the active storage through `StorageSwitch::update_settings`. It answers 409 while a job is queued or running, a ROM is being uploaded, or a search, import, export, cover search, cancellation or deletion runs. An upload without activity for 10 minutes does not block it, and can be completed only in the mode it started in.
 - An operation that depends on the mode enters `StorageGate`, and only then reads the settings or calls `ActiveGames::require`. This includes every write to a game. Keep the entry until the last write, or a `StorageWork` if it takes long. Read the body of the request before. Take the gate before any other lock and never enter it twice in the same task.
 - Change settings with `SettingsRepository::update_settings`, which reads and writes them in one step. Saving a copy read before can undo the change of another request.
+- **Cloud providers (`src/engine/cloud/`):** each one has its own variant of `CloudCredentials`, which `CloudStorageRegistry::credentials_for` creates from `CloudConfig`. Keep passwords and tokens in `Secret`, and never in the text of an error. `CloudConfig` is both the REST contract and what the database stores: a new secret there needs its own key in `SettingsRepositoryImpl`, and must be added to `CloudConfig::secrets()`, which the build logs redact. A provider with OAuth also implements `CloudOAuthProvider` and returns itself in `oauth()`; handlers must accept `None`. Upload with `CloudFolder::publish`.
 - **Google Drive OAuth modes (`CloudOAuthMode`):** supports both `broker` (one-click sign-in via stateless `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` requesting the non-restricted `drive.file` scope, with sealed handoff redemption, one-time CSRF `state` consumption in `AppState::cloud_oauth_states`, broker token refresh, and admin-only `POST /api/v1/cloud/picker-session` returning short-lived access tokens for Google Picker without exposing `refresh_token`) and `custom` (BYOC Google Cloud credentials, default for backwards compatibility with existing databases). Setting `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL=""` disables broker mode completely.
 
 ---

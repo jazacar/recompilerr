@@ -1859,7 +1859,9 @@ fn test_cloud_credentials_for_broker_and_custom_modes() {
     use recompilerr_server::data::model::cloud_config::CloudConfig;
     use recompilerr_server::data::model::cloud_oauth_mode::CloudOAuthMode;
     use recompilerr_server::data::model::error_code::ErrorCode;
+    use recompilerr_server::engine::cloud::cloud_storage_provider::CloudCredentials;
     use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+    use recompilerr_server::engine::cloud::google_drive_credentials::GoogleOAuthClient;
 
     let broker_cfg = CloudConfig {
         oauth_mode: CloudOAuthMode::Broker,
@@ -1871,11 +1873,12 @@ fn test_cloud_credentials_for_broker_and_custom_modes() {
     // Works without client_id / client_secret when broker is enabled
     let reg_with_broker =
         CloudStorageRegistry::new_default_with_broker(Some("https://oauth.example.com/".to_string()));
-    let creds = reg_with_broker.credentials_for(&broker_cfg).unwrap();
-    assert_eq!(creds.oauth_mode, CloudOAuthMode::Broker);
-    assert_eq!(creds.broker_url.as_deref(), Some("https://oauth.example.com"));
-    assert_eq!(creds.refresh_token, "1//broker-refresh");
-    assert!(creds.client_secret.is_empty());
+    let CloudCredentials::GoogleDrive(creds) = reg_with_broker.credentials_for(&broker_cfg).unwrap();
+    assert_eq!(creds.refresh_token.expose(), "1//broker-refresh");
+    assert!(matches!(
+        &creds.client,
+        GoogleOAuthClient::Broker { broker_url } if broker_url == "https://oauth.example.com"
+    ));
 
     // Fails cleanly when broker is disabled on the server
     let reg_without_broker = CloudStorageRegistry::new_default_with_broker(None);
@@ -1903,9 +1906,17 @@ fn test_cloud_credentials_for_broker_and_custom_modes() {
         ErrorCode::CloudClientSecretMissing
     );
     custom_cfg.client_secret_raw = Some("GOCSPX-secret".to_string());
-    let custom_creds = reg_without_broker.credentials_for(&custom_cfg).unwrap();
-    assert_eq!(custom_creds.oauth_mode, CloudOAuthMode::Custom);
-    assert!(custom_creds.broker_url.is_none());
+    let CloudCredentials::GoogleDrive(custom_creds) =
+        reg_without_broker.credentials_for(&custom_cfg).unwrap();
+    assert_eq!(custom_creds.refresh_token.expose(), "1//custom-refresh");
+    assert!(matches!(
+        &custom_creds.client,
+        GoogleOAuthClient::Custom { client_id, client_secret }
+            if client_id == "my-client.apps.googleusercontent.com"
+                && client_secret.expose() == "GOCSPX-secret"
+    ));
+    assert!(custom_creds.is_same_authorization(&custom_creds.clone()));
+    assert!(!custom_creds.is_same_authorization(&creds));
 }
 
 #[test]

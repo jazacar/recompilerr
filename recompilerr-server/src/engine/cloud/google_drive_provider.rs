@@ -10,13 +10,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 
 use crate::data::model::cloud_file_entry::CloudFileEntry;
-use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_provider_id::CloudProviderId;
-use crate::engine::cloud::cloud_storage_provider::{
-    BrokerOAuthTokens, BrokerPickerConfig, CloudAccountInfo, CloudCredentials, CloudDownloadStream,
-    CloudStorageProvider, CloudUploadedFile, OAuthTokens,
+use crate::engine::cloud::cloud_oauth_provider::{
+    BrokerOAuthTokens, BrokerPickerConfig, CloudOAuthProvider, OAuthTokens,
 };
+use crate::engine::cloud::cloud_storage_provider::{
+    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
+    CloudUploadedFile,
+};
+use crate::engine::cloud::google_drive_credentials::{GoogleDriveCredentials, GoogleOAuthClient};
 use crate::util::app_logger;
+use crate::util::secret::Secret;
+use crate::util::secret_redactor::SecretRedactor;
 
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -30,11 +35,8 @@ const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
 struct CachedAccessToken {
-    oauth_mode: CloudOAuthMode,
-    broker_url: Option<String>,
-    client_id: String,
-    refresh_token: String,
-    access_token: String,
+    creds: GoogleDriveCredentials,
+    access_token: Secret,
     expires_at: Instant,
 }
 
@@ -80,21 +82,18 @@ impl GoogleDriveProvider {
 
     async fn get_access_token(&self, creds: &CloudCredentials) -> Result<String, String> {
         let (token, _) = self.get_access_token_with_ttl(creds).await?;
-        Ok(token)
+        Ok(token.expose().to_string())
     }
 
     async fn get_access_token_with_ttl(
         &self,
         creds: &CloudCredentials,
-    ) -> Result<(String, u64), String> {
+    ) -> Result<(Secret, u64), String> {
+        let creds = google_credentials(creds);
         {
             let guard = self.cached_token.read().await;
             if let Some(cached) = guard.as_ref() {
-                if cached.oauth_mode == creds.oauth_mode
-                    && cached.broker_url == creds.broker_url
-                    && cached.client_id == creds.client_id
-                    && cached.refresh_token == creds.refresh_token
-                {
+                if cached.creds.is_same_authorization(creds) {
                     let now = Instant::now();
                     if now + Duration::from_secs(60) < cached.expires_at {
                         let remaining = cached
@@ -108,24 +107,13 @@ impl GoogleDriveProvider {
             }
         }
 
-        let (parsed, ttl) = match creds.oauth_mode {
-            CloudOAuthMode::Broker => {
-                let broker_url = creds
-                    .broker_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        "Google Drive OAuth broker URL is not configured on this server."
-                            .to_string()
-                    })?
-                    .trim_end_matches('/');
-
+        let (parsed, ttl) = match &creds.client {
+            GoogleOAuthClient::Broker { broker_url } => {
                 let resp = self
                     .http
                     .post(format!("{}/google/refresh", broker_url))
                     .json(&serde_json::json!({
-                        "refresh_token": creds.refresh_token.as_str(),
+                        "refresh_token": creds.refresh_token.expose(),
                     }))
                     .send()
                     .await
@@ -137,7 +125,7 @@ impl GoogleDriveProvider {
                     return Err(format!(
                         "Google OAuth broker rejected the token refresh (HTTP {}): {}",
                         status.as_u16(),
-                        truncate_err(&body)
+                        rejection_text(&body, &[creds.refresh_token.expose()])
                     ));
                 }
 
@@ -146,14 +134,14 @@ impl GoogleDriveProvider {
                 let ttl = parsed.expires_in.unwrap_or(3600).max(120);
                 (parsed, ttl)
             }
-            CloudOAuthMode::Custom => {
+            GoogleOAuthClient::Custom { client_id, client_secret } => {
                 let resp = self
                     .http
                     .post(&self.google_token_url)
                     .form(&[
-                        ("client_id", creds.client_id.as_str()),
-                        ("client_secret", creds.client_secret.as_str()),
-                        ("refresh_token", creds.refresh_token.as_str()),
+                        ("client_id", client_id.as_str()),
+                        ("client_secret", client_secret.expose()),
+                        ("refresh_token", creds.refresh_token.expose()),
                         ("grant_type", "refresh_token"),
                     ])
                     .send()
@@ -166,7 +154,10 @@ impl GoogleDriveProvider {
                     return Err(format!(
                         "Google OAuth2 rejected the token refresh (HTTP {}): {}",
                         status.as_u16(),
-                        truncate_err(&body)
+                        rejection_text(
+                            &body,
+                            &[creds.refresh_token.expose(), client_secret.expose()]
+                        )
                     ));
                 }
 
@@ -177,16 +168,14 @@ impl GoogleDriveProvider {
             }
         };
 
+        let access_token = Secret::new(parsed.access_token);
         let mut guard = self.cached_token.write().await;
         *guard = Some(CachedAccessToken {
-            oauth_mode: creds.oauth_mode,
-            broker_url: creds.broker_url.clone(),
-            client_id: creds.client_id.clone(),
-            refresh_token: creds.refresh_token.clone(),
-            access_token: parsed.access_token.clone(),
+            creds: creds.clone(),
+            access_token: access_token.clone(),
             expires_at: Instant::now() + Duration::from_secs(ttl),
         });
-        Ok((parsed.access_token, ttl))
+        Ok((access_token, ttl))
     }
 
     async fn find_or_create_folder(
@@ -270,27 +259,7 @@ impl Default for GoogleDriveProvider {
 }
 
 #[async_trait]
-impl CloudStorageProvider for GoogleDriveProvider {
-    fn id(&self) -> CloudProviderId {
-        CloudProviderId::GoogleDrive
-    }
-
-    fn name(&self) -> &'static str {
-        "Google Drive"
-    }
-
-    fn short_name(&self) -> &'static str {
-        "Drive"
-    }
-
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn future(&self) -> bool {
-        false
-    }
-
+impl CloudOAuthProvider for GoogleDriveProvider {
     fn build_oauth_url(
         &self,
         client_id: &str,
@@ -355,7 +324,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
             return Err(format!(
                 "Google OAuth2 rejected the code (HTTP {}): {}",
                 status.as_u16(),
-                truncate_err(&body)
+                rejection_text(&body, &[client_secret, &clean_code])
             ));
         }
 
@@ -363,8 +332,8 @@ impl CloudStorageProvider for GoogleDriveProvider {
             .map_err(|e| format!("invalid token response: {}", e))?;
 
         Ok(OAuthTokens {
-            access_token: parsed.access_token,
-            refresh_token: parsed.refresh_token,
+            access_token: Secret::new(parsed.access_token),
+            refresh_token: parsed.refresh_token.map(Secret::new),
             expires_in_secs: parsed.expires_in.unwrap_or(3600),
         })
     }
@@ -413,7 +382,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
             return Err(format!(
                 "Google OAuth broker rejected the connection code (HTTP {}): {}",
                 status.as_u16(),
-                truncate_err(&body)
+                rejection_text(&body, &[&clean_token])
             ));
         }
 
@@ -424,8 +393,8 @@ impl CloudStorageProvider for GoogleDriveProvider {
         }
 
         Ok(BrokerOAuthTokens {
-            access_token: parsed.access_token,
-            refresh_token: parsed.refresh_token,
+            access_token: Secret::new(parsed.access_token),
+            refresh_token: Secret::new(parsed.refresh_token),
             expires_in_secs: parsed.expires_in.unwrap_or(3600),
             state: parsed.state,
         })
@@ -469,6 +438,33 @@ impl CloudStorageProvider for GoogleDriveProvider {
             app_id: parsed.app_id.filter(|s| !s.trim().is_empty()),
             api_key: parsed.api_key.filter(|s| !s.trim().is_empty()),
         })
+    }
+}
+
+#[async_trait]
+impl CloudStorageProvider for GoogleDriveProvider {
+    fn id(&self) -> CloudProviderId {
+        CloudProviderId::GoogleDrive
+    }
+
+    fn name(&self) -> &'static str {
+        "Google Drive"
+    }
+
+    fn short_name(&self) -> &'static str {
+        "Drive"
+    }
+
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn future(&self) -> bool {
+        false
+    }
+
+    fn oauth(&self) -> Option<&dyn CloudOAuthProvider> {
+        Some(self)
     }
 
     async fn test_connection(&self, creds: &CloudCredentials) -> Result<CloudAccountInfo, String> {
@@ -719,7 +715,11 @@ impl CloudStorageProvider for GoogleDriveProvider {
                 .body(chunk_bytes)
                 .send()
                 .await
-                .map_err(|e| format!("failed to upload chunk {} to Drive: {}", content_range, e))?;
+                .map_err(|e| {
+                    // Whoever has the address of the upload session can write to it
+                    let e = e.without_url();
+                    format!("failed to upload chunk {} to Drive: {}", content_range, e)
+                })?;
 
             let st = put_resp.status().as_u16();
             if st == 308 {
@@ -973,18 +973,31 @@ pub fn extract_oauth_code_from_input(raw: &str) -> String {
     trimmed.to_string()
 }
 
+/// The credentials of this provider. With more variants, the others are an error of the caller.
+fn google_credentials(creds: &CloudCredentials) -> &GoogleDriveCredentials {
+    match creds {
+        CloudCredentials::GoogleDrive(creds) => creds,
+    }
+}
+
+/// An answer that rejects a request with `secrets`, which it could repeat.
+fn rejection_text(body: &str, secrets: &[&str]) -> String {
+    let redactor = SecretRedactor::new(secrets.iter().copied().map(Some));
+    truncate_err(&redactor.redact(body))
+}
+
 fn truncate_err(raw: &str) -> String {
     raw.trim().chars().take(240).collect()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct BrokerRedeemResponse {
     access_token: String,
     refresh_token: String,
