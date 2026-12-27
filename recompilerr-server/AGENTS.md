@@ -199,6 +199,7 @@ recompilerr-server/
 - **`recompilerr-saves/` portable standard:**
   - The OpenCode prompt requires redirecting game saves/settings to `<exe_dir>/recompilerr-saves/` (by patching the source code or through a lightweight `.exe` launcher built with `mingw-w64`).
   - `portable_packager.rs` **always excludes any `recompilerr-saves/` file or folder** when creating the `.zip` (streaming `std::io::copy` + `.large_file(true)`), guaranteeing that extracting an update on top never overwrites the user's saves.
+  - The files of a build get mode 0755 if executable (by their bit or their content) and 0644 otherwise. Never copy their mode into the `.zip`: it depends on the umask of the server and of the build.
   - Read the output folder of a build (`staged-*`) only through `staged_files.rs`. A link is packaged as the content it leads to, and one that leads outside the folder fails the build. Links to missing files, loops, pipes and other special files are left out with a line in the job log.
 
 ### 4.4 Automatic Cover Art (`src/engine/cover/`)

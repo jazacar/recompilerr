@@ -239,25 +239,18 @@ fn is_elf_or_script(name: &str, file: &mut File) -> std::io::Result<bool> {
     Ok(read.is_ok() && (&magic == b"\x7fELF" || &magic[..2] == b"#!"))
 }
 
+/// Unpacking restores these modes, so only the executable bit of the file is kept: the others
+/// depend on the umask of the server and of the build.
 fn resolve_entry_permissions<'a>(
     name: &str,
     file: &mut File,
     base: FileOptions<'a, 'a, ()>,
 ) -> std::io::Result<FileOptions<'a, 'a, ()>> {
-    let executable = is_elf_or_script(name, file)?;
+    #[allow(unused_mut)]
+    let mut executable = is_elf_or_script(name, file)?;
     #[cfg(unix)]
     {
-        let mode = file.metadata()?.permissions().mode() & 0o777;
-        if mode & 0o111 != 0 || executable {
-            return Ok(base.unix_permissions(mode | 0o755));
-        }
-        if mode != 0 {
-            return Ok(base.unix_permissions(mode));
-        }
+        executable |= file.metadata()?.permissions().mode() & 0o111 != 0;
     }
-    Ok(if executable {
-        base.unix_permissions(0o755)
-    } else {
-        base
-    })
+    Ok(base.unix_permissions(if executable { 0o755 } else { 0o644 }))
 }

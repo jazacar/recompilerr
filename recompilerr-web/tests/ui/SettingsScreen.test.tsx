@@ -64,15 +64,14 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('shows all 6 tabs for ADMIN, updates CPU/quiet rules, and creates users', async () => {
+  it('shows all 6 tabs for ADMIN and updates CPU and quiet rules', async () => {
     const user = userEvent.setup();
     const settingsRepository = new FakeSettingsRepository();
-    const userRepository = new FakeUserRepository([ADMIN_USER, STANDARD_USER]);
     const container = {
       authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
       gameRepository: new FakeGameRepository(),
       settingsRepository,
-      userRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
     };
 
     renderWithProviders({ container, initialEntries: ['/settings/perf'] });
@@ -113,6 +112,22 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
     await waitFor(() => {
       expect(settingsRepository.settings.quiet_rules.length).toBe(2);
     });
+  });
+
+  it('creates users from the Users tab', async () => {
+    const user = userEvent.setup();
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository([ADMIN_USER, STANDARD_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/perf'] });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_SCREEN),
+    ).toBeInTheDocument();
 
     // Switch to Users tab and create a new user
     await user.click(
@@ -133,11 +148,24 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
         'Marcos Vega',
       );
     });
+  });
 
-    // Switch to AI tab and change OpenCode model via selector & custom input
-    await user.click(
-      screen.getByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_TAB_PREFIX}ai`),
-    );
+  it('changes the OpenCode model with the selector', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository();
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/ai'] });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_SCREEN),
+    ).toBeInTheDocument();
+
     const modelSelect = await screen.findByTestId(
       RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT,
     );
@@ -145,7 +173,27 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
     await waitFor(() => {
       expect(settingsRepository.settings.opencode_model).toBe('opencode-go/deepseek-v4.1-flash');
     });
+  });
 
+  it('saves a custom OpenCode model name', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository();
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/ai'] });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_SCREEN),
+    ).toBeInTheDocument();
+
+    const modelSelect = await screen.findByTestId(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_SELECT,
+    );
     await user.selectOptions(modelSelect, '__custom__');
     const customInput = await screen.findByTestId(
       RecompilerrTestTags.MAIN_SETTINGS_AI_MODEL_CUSTOM_INPUT,
@@ -156,10 +204,23 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
     await waitFor(() => {
       expect(settingsRepository.settings.opencode_model).toBe('anthropic/claude-sonnet-4-5');
     });
+  });
+
+  it('shows the OpenCode usage quotas and local stats in the AI tab', async () => {
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/ai'] });
 
     // Verify OpenCode Usage & Quotas card renders 5h, weekly, monthly remaining meters + local stats
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_QUOTA_5H),
+    ).toHaveTextContent('70%');
     expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_USAGE_CARD)).toBeInTheDocument();
-    expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_QUOTA_5H)).toHaveTextContent('70%');
     expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_QUOTA_WEEKLY)).toHaveTextContent(
       '55%',
     );
@@ -167,6 +228,23 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       '80%',
     );
     expect(screen.getByTestId(RecompilerrTestTags.MAIN_SETTINGS_AI_LOCAL_STATS)).toBeInTheDocument();
+  });
+
+  it('enables target OS in the Consoles tab and reports the enabled ones', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository();
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/perf'] });
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SETTINGS_SCREEN),
+    ).toBeInTheDocument();
 
     // Switch to Consoles & Target OS tab and enable Linux + Steam Deck
     await user.click(
@@ -330,7 +408,7 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
     );
   });
 
-  it('configures OpenCode fallback model (auto, specific model, none, and custom)', async () => {
+  it('offers the fallback models and selects a listed one or none', async () => {
     const user = userEvent.setup();
     const settingsRepository = new FakeSettingsRepository();
     const container = {
@@ -374,7 +452,23 @@ describe('SettingsScreen (RBAC, Performance & Users)', () => {
       expect(settingsRepository.settings.opencode_fallback_model).toBe('none');
       expect(fallbackSelect).toHaveValue('none');
     });
+  });
 
+  it('saves a custom fallback model and returns to automatic', async () => {
+    const user = userEvent.setup();
+    const settingsRepository = new FakeSettingsRepository();
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository(),
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/settings/ai'], lang: 'en' });
+
+    const fallbackSelect = await screen.findByTestId<HTMLSelectElement>(
+      RecompilerrTestTags.MAIN_SETTINGS_AI_FALLBACK_SELECT,
+    );
     // Enter a custom fallback model
     await user.selectOptions(fallbackSelect, '__custom__');
     const customInput = await screen.findByTestId(
