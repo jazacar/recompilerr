@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -18,14 +20,233 @@ use crate::engine::ai::opencode_provider::{
 use crate::util::app_logger;
 
 const OPENCODE_ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
+const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/inference/go";
+const OPENCODE_INFERENCE_BASE_URL: &str = "https://opencode.ai/inference";
 const ANTHROPIC_API_BASE_URL: &str = "https://api.anthropic.com/v1";
 const OPENAI_API_BASE_URL: &str = "https://api.openai.com/v1";
 const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenCodeWireProtocol {
+    OpenAiChatCompletions,
+    AnthropicMessages,
+    GeminiGenerateContent,
+    OpenAiResponses,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCodeRoute {
+    pub is_go: bool,
+    pub raw_model: String,
+    pub cache_key: String,
+    pub protocol: OpenCodeWireProtocol,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCodeCatalog {
+    pub models: Vec<String>,
+    pub protocols: Vec<(String, OpenCodeWireProtocol)>,
+}
+
+pub(crate) type OpenCodeProtocolCache = Arc<RwLock<HashMap<String, OpenCodeWireProtocol>>>;
+
+/// Shared protocol cache used by `AiProviderRegistry::new` and the Direct API build agent so
+/// builds resolve the same catalog-advertised protocols as `list_models` and `test_connection`.
+pub(crate) fn shared_opencode_protocol_cache() -> OpenCodeProtocolCache {
+    static CACHE: OnceLock<OpenCodeProtocolCache> = OnceLock::new();
+    Arc::clone(CACHE.get_or_init(|| Arc::new(RwLock::new(HashMap::new()))))
+}
+
+fn update_opencode_protocols_in_cache(
+    cache: &OpenCodeProtocolCache,
+    prefix: &str,
+    entries: Vec<(String, OpenCodeWireProtocol)>,
+) {
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|k, _| !k.starts_with(prefix));
+    for (model_id, protocol) in entries {
+        guard.insert(model_id, protocol);
+    }
+}
+
+fn cached_opencode_protocol_in_cache(
+    cache: &OpenCodeProtocolCache,
+    cache_key: &str,
+) -> Option<OpenCodeWireProtocol> {
+    cache
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(cache_key)
+        .copied()
+}
+
+pub fn new_opencode_session_id() -> String {
+    format!("ses_{}", uuid::Uuid::new_v4().simple())
+}
+
+pub fn parse_opencode_model(model: &str) -> Result<(bool, String, String), String> {
+    let trimmed = model.trim();
+    let (is_go, prefix, raw) = if let Some(rest) = trimmed.strip_prefix("opencode-go/") {
+        (true, "opencode-go/", rest.trim())
+    } else if let Some(rest) = trimmed.strip_prefix("opencode/") {
+        (false, "opencode/", rest.trim())
+    } else {
+        (false, "opencode/", trimmed)
+    };
+    if raw.is_empty() {
+        return Err("OpenCode model ID cannot be empty".to_string());
+    }
+    Ok((is_go, raw.to_string(), format!("{prefix}{raw}")))
+}
+
+pub fn infer_opencode_protocol(raw_model: &str) -> OpenCodeWireProtocol {
+    let normalized = raw_model.trim().to_ascii_lowercase();
+    let low = normalized.strip_prefix("models/").unwrap_or(&normalized);
+    if low.starts_with("claude-")
+        || low == "minimax-m3"
+        || low.starts_with("minimax-m3-")
+        || low.starts_with("minimax-m3.")
+        || low.starts_with("qwen3.7-")
+        || low.starts_with("qwen3.8-")
+        || low.starts_with("qwen4-")
+    {
+        OpenCodeWireProtocol::AnthropicMessages
+    } else if low.starts_with("gemini-") {
+        OpenCodeWireProtocol::GeminiGenerateContent
+    } else if low.starts_with("gpt-5")
+        || low.starts_with("gpt-6")
+        || low.starts_with("grok-")
+        || low.starts_with("muse-")
+        || low.starts_with("subq-")
+        || low.starts_with("codex")
+    {
+        OpenCodeWireProtocol::OpenAiResponses
+    } else {
+        OpenCodeWireProtocol::OpenAiChatCompletions
+    }
+}
+
+pub fn resolve_opencode_route(
+    model: &str,
+    base_urls: &AiApiBaseUrls,
+    cached_protocol: Option<OpenCodeWireProtocol>,
+) -> Result<OpenCodeRoute, String> {
+    let (is_go, raw_model, cache_key) = parse_opencode_model(model)?;
+    let protocol = cached_protocol.unwrap_or_else(|| infer_opencode_protocol(&raw_model));
+    let clean_gemini_model = raw_model.trim_start_matches("models/");
+    if protocol == OpenCodeWireProtocol::GeminiGenerateContent && clean_gemini_model.is_empty() {
+        return Err("OpenCode Gemini model ID cannot be empty".to_string());
+    }
+    let url = if is_go {
+        let base = base_urls.opencode_go.trim_end_matches('/');
+        match protocol {
+            OpenCodeWireProtocol::OpenAiChatCompletions => {
+                format!("{base}/openai/v1/chat/completions")
+            }
+            OpenCodeWireProtocol::AnthropicMessages => format!("{base}/anthropic/v1/messages"),
+            OpenCodeWireProtocol::GeminiGenerateContent => {
+                format!("{base}/google/v1beta/models/{clean_gemini_model}:generateContent")
+            }
+            OpenCodeWireProtocol::OpenAiResponses => format!("{base}/openai/v1/responses"),
+        }
+    } else {
+        match protocol {
+            OpenCodeWireProtocol::OpenAiChatCompletions => {
+                let base = base_urls.opencode_zen.trim_end_matches('/');
+                format!("{base}/chat/completions")
+            }
+            OpenCodeWireProtocol::AnthropicMessages => {
+                let base = base_urls.opencode_inference.trim_end_matches('/');
+                format!("{base}/anthropic/v1/messages")
+            }
+            OpenCodeWireProtocol::GeminiGenerateContent => {
+                let base = base_urls.opencode_inference.trim_end_matches('/');
+                format!("{base}/google/v1beta/models/{clean_gemini_model}:generateContent")
+            }
+            OpenCodeWireProtocol::OpenAiResponses => {
+                let base = base_urls.opencode_inference.trim_end_matches('/');
+                format!("{base}/openai/v1/responses")
+            }
+        }
+    };
+    Ok(OpenCodeRoute {
+        is_go,
+        raw_model,
+        cache_key,
+        protocol,
+        url,
+    })
+}
+
+async fn fetch_opencode_models_with_client(
+    http: &Client,
+    url: &str,
+    api_key: Option<&str>,
+    is_go: bool,
+    timeout: Option<Duration>,
+) -> Option<OpenCodeCatalog> {
+    let mut req = http.get(url);
+    if let Some(t) = timeout {
+        req = req.timeout(t);
+    }
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val = resp.json::<Value>().await.ok()?;
+    parse_opencode_models(&val, is_go)
+}
+
+/// Resolves an OpenCode route using the provided protocol cache, lazily fetching the matching
+/// `/models` (Zen) or `/v1/models` (Go) catalog once on cache miss before falling back to
+/// `infer_opencode_protocol`.
+pub(crate) async fn resolve_opencode_route_with_cache(
+    http: &Client,
+    model: &str,
+    base_urls: &AiApiBaseUrls,
+    api_key: Option<&str>,
+    cache: &OpenCodeProtocolCache,
+) -> Result<OpenCodeRoute, String> {
+    let (is_go, _, cache_key) = parse_opencode_model(model)?;
+    let mut cached = cached_opencode_protocol_in_cache(cache, &cache_key);
+    if cached.is_none() {
+        let (catalog_url, prefix) = if is_go {
+            (
+                format!("{}/v1/models", base_urls.opencode_go.trim_end_matches('/')),
+                "opencode-go/",
+            )
+        } else {
+            (
+                format!("{}/models", base_urls.opencode_zen.trim_end_matches('/')),
+                "opencode/",
+            )
+        };
+        if let Some(catalog) = fetch_opencode_models_with_client(
+            http,
+            &catalog_url,
+            api_key,
+            is_go,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+        {
+            update_opencode_protocols_in_cache(cache, prefix, catalog.protocols);
+            cached = cached_opencode_protocol_in_cache(cache, &cache_key);
+        }
+    }
+    resolve_opencode_route(model, base_urls, cached)
+}
+
 #[derive(Debug, Clone)]
 pub struct AiApiBaseUrls {
     pub opencode_zen: String,
+    pub opencode_go: String,
+    pub opencode_inference: String,
     pub anthropic: String,
     pub openai: String,
     pub gemini: String,
@@ -36,6 +257,8 @@ impl Default for AiApiBaseUrls {
     fn default() -> Self {
         Self {
             opencode_zen: OPENCODE_ZEN_BASE_URL.to_string(),
+            opencode_go: OPENCODE_GO_BASE_URL.to_string(),
+            opencode_inference: OPENCODE_INFERENCE_BASE_URL.to_string(),
             anthropic: ANTHROPIC_API_BASE_URL.to_string(),
             openai: OPENAI_API_BASE_URL.to_string(),
             gemini: GEMINI_API_BASE_URL.to_string(),
@@ -47,11 +270,12 @@ impl Default for AiApiBaseUrls {
 pub struct AiProviderRegistry {
     http: Client,
     base_urls: AiApiBaseUrls,
+    opencode_protocols: OpenCodeProtocolCache,
 }
 
 impl AiProviderRegistry {
     pub fn new(_opencode_home: PathBuf, _default_model: String, _simulate_mode: bool) -> Self {
-        Self::with_base_urls(_opencode_home, _default_model, _simulate_mode, AiApiBaseUrls::default())
+        Self::build(AiApiBaseUrls::default(), shared_opencode_protocol_cache())
     }
 
     pub fn with_base_urls(
@@ -60,12 +284,36 @@ impl AiProviderRegistry {
         _simulate_mode: bool,
         base_urls: AiApiBaseUrls,
     ) -> Self {
+        Self::build(base_urls, Arc::new(RwLock::new(HashMap::new())))
+    }
+
+    fn build(base_urls: AiApiBaseUrls, opencode_protocols: OpenCodeProtocolCache) -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(45))
             .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self { http, base_urls }
+        Self {
+            http,
+            base_urls,
+            opencode_protocols,
+        }
+    }
+
+    pub(crate) fn base_urls(&self) -> &AiApiBaseUrls {
+        &self.base_urls
+    }
+
+    pub(crate) fn opencode_protocol_cache(&self) -> OpenCodeProtocolCache {
+        Arc::clone(&self.opencode_protocols)
+    }
+
+    fn update_opencode_protocols(
+        &self,
+        prefix: &str,
+        entries: Vec<(String, OpenCodeWireProtocol)>,
+    ) {
+        update_opencode_protocols_in_cache(&self.opencode_protocols, prefix, entries);
     }
 
     pub async fn detect_binary(binary: &str) -> bool {
@@ -173,14 +421,26 @@ impl AiProviderRegistry {
                 provider.list_models(cfg.api_key.as_deref()).await
             }
             (AiProviderId::Opencode, AiTransportMode::Api) => {
-                if let Some(models) = self
-                    .fetch_openai_compat_models(
-                        &format!("{}/models", self.base_urls.opencode_zen.trim_end_matches('/')),
-                        cfg.api_key.as_deref(),
-                        None,
-                    )
-                    .await
-                {
+                let zen_url =
+                    format!("{}/models", self.base_urls.opencode_zen.trim_end_matches('/'));
+                let go_url =
+                    format!("{}/v1/models", self.base_urls.opencode_go.trim_end_matches('/'));
+                let (zen_res, go_res) = tokio::join!(
+                    self.fetch_opencode_models(&zen_url, cfg.api_key.as_deref(), false),
+                    self.fetch_opencode_models(&go_url, cfg.api_key.as_deref(), true),
+                );
+                let mut models = Vec::new();
+                if let Some(zen) = zen_res {
+                    self.update_opencode_protocols("opencode/", zen.protocols);
+                    models.extend(zen.models);
+                }
+                if let Some(go) = go_res {
+                    self.update_opencode_protocols("opencode-go/", go.protocols);
+                    models.extend(go.models);
+                }
+                models.sort();
+                models.dedup();
+                if !models.is_empty() {
                     return (models, "api".to_string());
                 }
                 (Self::curated_models(AiProviderId::Opencode), "fallback".to_string())
@@ -319,6 +579,15 @@ impl AiProviderRegistry {
         } else {
             Some(models)
         }
+    }
+
+    async fn fetch_opencode_models(
+        &self,
+        url: &str,
+        api_key: Option<&str>,
+        is_go: bool,
+    ) -> Option<OpenCodeCatalog> {
+        fetch_opencode_models_with_client(&self.http, url, api_key, is_go, None).await
     }
 
     async fn fetch_openrouter_models(
@@ -631,43 +900,9 @@ impl AiProviderRegistry {
         let timeout = Duration::from_secs(timeout_secs);
         match cfg.provider {
             AiProviderId::Claude => {
-                let body = json!({
-                    "model": cfg.model,
-                    "max_tokens": 1024,
-                    "messages": [{ "role": "user", "content": prompt }]
-                });
-                let resp = self
-                    .http
-                    .post(format!("{}/messages", self.base_urls.anthropic.trim_end_matches('/')))
-                    .timeout(timeout)
-                    .header("x-api-key", key)
-                    .header("anthropic-version", "2023-06-01")
-                    .json(&body)
-                    .send()
+                let url = format!("{}/messages", self.base_urls.anthropic.trim_end_matches('/'));
+                self.run_anthropic_text(&url, &cfg.model, key, prompt, timeout, "Anthropic", &[])
                     .await
-                    .map_err(|e| format!("Anthropic API request failed: {}", e))?;
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                if !status.is_success() {
-                    return Err(format!("Anthropic API HTTP {}: {}", status.as_u16(), text));
-                }
-                let val: Value =
-                    serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
-                let out = val
-                    .get("content")
-                    .and_then(|c| c.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
-                if out.trim().is_empty() {
-                    Err("Anthropic API returned empty content".to_string())
-                } else {
-                    Ok(out)
-                }
             }
             AiProviderId::Antigravity => {
                 let model = cfg.model.trim_start_matches("models/");
@@ -676,96 +911,282 @@ impl AiProviderRegistry {
                     self.base_urls.gemini.trim_end_matches('/'),
                     model
                 );
-                let body = json!({
-                    "contents": [{ "parts": [{ "text": prompt }] }]
-                });
-                let resp = self
-                    .http
-                    .post(url)
-                    .timeout(timeout)
-                    .header("x-goog-api-key", key)
-                    .json(&body)
-                    .send()
+                self.run_gemini_text(&url, key, prompt, timeout, "Gemini", &[])
                     .await
-                    .map_err(|e| format!("Gemini API request failed: {}", e))?;
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                if !status.is_success() {
-                    return Err(format!("Gemini API HTTP {}: {}", status.as_u16(), text));
-                }
-                let val: Value =
-                    serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
-                let out = val
-                    .pointer("/candidates/0/content/parts")
-                    .and_then(|p| p.as_array())
-                    .map(|parts| {
-                        parts
-                            .iter()
-                            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
-                if out.trim().is_empty() {
-                    Err("Gemini API returned empty content".to_string())
-                } else {
-                    Ok(out)
+            }
+            AiProviderId::Opencode => {
+                let route = resolve_opencode_route_with_cache(
+                    &self.http,
+                    &cfg.model,
+                    &self.base_urls,
+                    Some(key),
+                    &self.opencode_protocols,
+                )
+                .await?;
+                let session_id = new_opencode_session_id();
+                let extra_headers = [("x-opencode-session", session_id.as_str())];
+                match route.protocol {
+                    OpenCodeWireProtocol::OpenAiChatCompletions => {
+                        self.run_openai_chat_text(
+                            &route.url,
+                            &route.raw_model,
+                            key,
+                            prompt,
+                            timeout,
+                            "OpenCode",
+                            &extra_headers,
+                        )
+                        .await
+                    }
+                    OpenCodeWireProtocol::AnthropicMessages => {
+                        self.run_anthropic_text(
+                            &route.url,
+                            &route.raw_model,
+                            key,
+                            prompt,
+                            timeout,
+                            "OpenCode",
+                            &extra_headers,
+                        )
+                        .await
+                    }
+                    OpenCodeWireProtocol::GeminiGenerateContent => {
+                        self.run_gemini_text(
+                            &route.url,
+                            key,
+                            prompt,
+                            timeout,
+                            "OpenCode",
+                            &extra_headers,
+                        )
+                        .await
+                    }
+                    OpenCodeWireProtocol::OpenAiResponses => {
+                        self.run_openai_responses_text(
+                            &route.url,
+                            &route.raw_model,
+                            key,
+                            prompt,
+                            timeout,
+                            "OpenCode",
+                            &extra_headers,
+                        )
+                        .await
+                    }
                 }
             }
-            AiProviderId::Openai | AiProviderId::Openrouter | AiProviderId::Opencode => {
+            AiProviderId::Openai | AiProviderId::Openrouter => {
                 let base = match cfg.provider {
                     AiProviderId::Openai => self.base_urls.openai.trim_end_matches('/'),
                     AiProviderId::Openrouter => self.base_urls.openrouter.trim_end_matches('/'),
-                    AiProviderId::Opencode => self.base_urls.opencode_zen.trim_end_matches('/'),
                     _ => unreachable!(),
                 };
-                let body = json!({
-                    "model": cfg.model,
-                    "messages": [{ "role": "user", "content": prompt }],
-                    "temperature": 0.1
-                });
-                let mut req = self
-                    .http
-                    .post(format!("{}/chat/completions", base))
-                    .timeout(timeout)
-                    .bearer_auth(key)
-                    .json(&body);
-                if cfg.provider == AiProviderId::Openrouter {
-                    req = req
-                        .header("HTTP-Referer", "https://github.com/jazacar/recompilerr")
-                        .header("X-Title", "Recompilerr");
-                }
-                let resp = req
-                    .send()
-                    .await
-                    .map_err(|e| format!("{} API request failed: {}", cfg.provider.display_name(), e))?;
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                if !status.is_success() {
-                    return Err(format!(
-                        "{} API HTTP {}: {}",
-                        cfg.provider.display_name(),
-                        status.as_u16(),
-                        text
-                    ));
-                }
-                let val: Value =
-                    serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
-                let out = val
-                    .pointer("/choices/0/message/content")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if out.is_empty() {
-                    Err(format!(
-                        "{} API returned empty content",
-                        cfg.provider.display_name()
-                    ))
+                let url = format!("{}/chat/completions", base);
+                let extra_headers: &[(&str, &str)] = if cfg.provider == AiProviderId::Openrouter {
+                    &[
+                        ("HTTP-Referer", "https://github.com/jazacar/recompilerr"),
+                        ("X-Title", "Recompilerr"),
+                    ]
                 } else {
-                    Ok(out)
-                }
+                    &[]
+                };
+                self.run_openai_chat_text(
+                    &url,
+                    &cfg.model,
+                    key,
+                    prompt,
+                    timeout,
+                    cfg.provider.display_name(),
+                    extra_headers,
+                )
+                .await
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_anthropic_text(
+        &self,
+        url: &str,
+        model: &str,
+        key: &str,
+        prompt: &str,
+        timeout: Duration,
+        label: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<String, String> {
+        let body = json!({
+            "model": model,
+            "max_tokens": 1024,
+            "messages": [{ "role": "user", "content": prompt }]
+        });
+        let mut req = self
+            .http
+            .post(url)
+            .timeout(timeout)
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body);
+        for (name, value) in extra_headers {
+            req = req.header(*name, *value);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("{} API request failed: {}", label, e))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("{} API HTTP {}: {}", label, status.as_u16(), text));
+        }
+        let val: Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
+        let out = val
+            .get("content")
+            .and_then(|c| c.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        if out.trim().is_empty() {
+            Err(format!("{} API returned empty content", label))
+        } else {
+            Ok(out)
+        }
+    }
+
+    async fn run_gemini_text(
+        &self,
+        url: &str,
+        key: &str,
+        prompt: &str,
+        timeout: Duration,
+        label: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<String, String> {
+        let body = json!({
+            "contents": [{ "parts": [{ "text": prompt }] }]
+        });
+        let mut req = self
+            .http
+            .post(url)
+            .timeout(timeout)
+            .header("x-goog-api-key", key)
+            .json(&body);
+        for (name, value) in extra_headers {
+            req = req.header(*name, *value);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("{} API request failed: {}", label, e))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("{} API HTTP {}: {}", label, status.as_u16(), text));
+        }
+        let val: Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
+        let out = val
+            .pointer("/candidates/0/content/parts")
+            .and_then(|p| p.as_array())
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        if out.trim().is_empty() {
+            Err(format!("{} API returned empty content", label))
+        } else {
+            Ok(out)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_openai_chat_text(
+        &self,
+        url: &str,
+        model: &str,
+        key: &str,
+        prompt: &str,
+        timeout: Duration,
+        label: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<String, String> {
+        let body = json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": prompt }],
+            "temperature": 0.1
+        });
+        let mut req = self.http.post(url).timeout(timeout).bearer_auth(key).json(&body);
+        for (name, value) in extra_headers {
+            req = req.header(*name, *value);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("{} API request failed: {}", label, e))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("{} API HTTP {}: {}", label, status.as_u16(), text));
+        }
+        let val: Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
+        let out = val
+            .pointer("/choices/0/message/content")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if out.is_empty() {
+            Err(format!("{} API returned empty content", label))
+        } else {
+            Ok(out)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_openai_responses_text(
+        &self,
+        url: &str,
+        model: &str,
+        key: &str,
+        prompt: &str,
+        timeout: Duration,
+        label: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<String, String> {
+        let body = json!({
+            "model": model,
+            "input": prompt
+        });
+        let mut req = self.http.post(url).timeout(timeout).bearer_auth(key).json(&body);
+        for (name, value) in extra_headers {
+            req = req.header(*name, *value);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("{} API request failed: {}", label, e))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("{} API HTTP {}: {}", label, status.as_u16(), text));
+        }
+        let val: Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {}", e))?;
+        let out = extract_responses_text(&val);
+        if out.is_empty() {
+            Err(format!("{} API returned empty content", label))
+        } else {
+            Ok(out)
         }
     }
 
@@ -825,6 +1246,166 @@ impl AiProviderRegistry {
             Err(_) => Err(format!("`{}` timed out after {}s", bin, timeout_secs)),
         }
     }
+}
+
+pub fn parse_opencode_protocol_name(raw: &str) -> Option<OpenCodeWireProtocol> {
+    let norm = raw.trim().to_ascii_lowercase().replace('_', "-");
+    match norm.as_str() {
+        "chat-completions"
+        | "openai-chat"
+        | "openai-chat-completions"
+        | "openai"
+        | "chat/completions"
+        | "openai/chat/completions" => Some(OpenCodeWireProtocol::OpenAiChatCompletions),
+        "messages" | "anthropic-messages" | "anthropic" | "anthropic/messages" => {
+            Some(OpenCodeWireProtocol::AnthropicMessages)
+        }
+        "generate-content"
+        | "google-generate-content"
+        | "google"
+        | "gemini"
+        | "generatecontent"
+        | "google/generatecontent" => Some(OpenCodeWireProtocol::GeminiGenerateContent),
+        "responses" | "openai-responses" | "openai/responses" => {
+            Some(OpenCodeWireProtocol::OpenAiResponses)
+        }
+        _ => None,
+    }
+}
+
+pub fn select_opencode_protocol(entry: &Value) -> Option<OpenCodeWireProtocol> {
+    let recommended = entry
+        .get("recommended_api")
+        .and_then(Value::as_str)
+        .and_then(parse_opencode_protocol_name);
+
+    let mut supported = Vec::new();
+    match entry.get("api") {
+        Some(Value::Object(map)) => {
+            for (key, value) in map {
+                if !matches!(value, Value::Bool(false) | Value::Null) {
+                    if let Some(proto) = parse_opencode_protocol_name(key) {
+                        if !supported.contains(&proto) {
+                            supported.push(proto);
+                        }
+                    }
+                }
+            }
+        }
+        Some(Value::Array(items)) => {
+            for item in items {
+                if let Some(name) = item.as_str() {
+                    if let Some(proto) = parse_opencode_protocol_name(name) {
+                        if !supported.contains(&proto) {
+                            supported.push(proto);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(proto) = recommended {
+        if proto != OpenCodeWireProtocol::OpenAiResponses {
+            return Some(proto);
+        }
+    }
+
+    for preferred in [
+        OpenCodeWireProtocol::OpenAiChatCompletions,
+        OpenCodeWireProtocol::AnthropicMessages,
+        OpenCodeWireProtocol::GeminiGenerateContent,
+    ] {
+        if supported.contains(&preferred) {
+            return Some(preferred);
+        }
+    }
+
+    recommended.or_else(|| {
+        supported
+            .contains(&OpenCodeWireProtocol::OpenAiResponses)
+            .then_some(OpenCodeWireProtocol::OpenAiResponses)
+    })
+}
+
+pub fn opencode_model_is_chat_with_tools(entry: &Value) -> bool {
+    if let Some(model_type) = entry.get("type").and_then(Value::as_str) {
+        if !model_type.eq_ignore_ascii_case("chat") {
+            return false;
+        }
+    }
+    entry
+        .pointer("/capabilities/tools/supported")
+        .and_then(Value::as_bool)
+        != Some(false)
+}
+
+pub fn parse_opencode_models(val: &Value, is_go: bool) -> Option<OpenCodeCatalog> {
+    let prefix = if is_go { "opencode-go/" } else { "opencode/" };
+    let mut models = Vec::new();
+    let mut protocols = Vec::new();
+
+    for entry in val.get("data").and_then(Value::as_array)? {
+        if !opencode_model_is_chat_with_tools(entry) {
+            continue;
+        }
+        let Some(raw_id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let stripped = raw_id
+            .trim()
+            .strip_prefix(prefix)
+            .unwrap_or_else(|| raw_id.trim())
+            .trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let prefixed = format!("{prefix}{stripped}");
+        if let Some(proto) = select_opencode_protocol(entry) {
+            protocols.push((prefixed.clone(), proto));
+        }
+        models.push(prefixed);
+    }
+
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        None
+    } else {
+        Some(OpenCodeCatalog { models, protocols })
+    }
+}
+
+pub fn extract_responses_text(val: &Value) -> String {
+    if let Some(text) = val.get("output_text").and_then(Value::as_str) {
+        if !text.trim().is_empty() {
+            return text.trim().to_string();
+        }
+    }
+    let mut parts = Vec::new();
+    if let Some(items) = val.get("output").and_then(Value::as_array) {
+        for item in items {
+            if item.get("type").and_then(Value::as_str) != Some("message") {
+                continue;
+            }
+            if let Some(content) = item.get("content").and_then(Value::as_array) {
+                for block in content {
+                    if matches!(
+                        block.get("type").and_then(Value::as_str),
+                        Some("output_text") | Some("text")
+                    ) {
+                        if let Some(t) = block.get("text").and_then(Value::as_str) {
+                            if !t.is_empty() {
+                                parts.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parts.join("\n").trim().to_string()
 }
 
 /// Keeps models that explicitly advertise `"tools"` support, or omit `supported_parameters`
