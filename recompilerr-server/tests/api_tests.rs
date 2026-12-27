@@ -386,6 +386,9 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
         ("auto", StatusCode::OK, Some("auto")),
         ("   ", StatusCode::BAD_REQUEST, None),
         ("bad model", StatusCode::BAD_REQUEST, None),
+        ("no-slash", StatusCode::BAD_REQUEST, None),
+        ("/foo", StatusCode::BAD_REQUEST, None),
+        ("foo/", StatusCode::BAD_REQUEST, None),
     ] {
         let (st, body) = send_json(
             &app,

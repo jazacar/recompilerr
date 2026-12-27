@@ -9,12 +9,27 @@ pub const DEFAULT_FALLBACK_PRIMARY_ALT: &str = "opencode-go/deepseek-v4.1-flash"
 pub const DEFAULT_FALLBACK_GENERAL: &str = DEFAULT_OPENCODE_MODEL;
 const MAX_MODEL_ID_LEN: usize = 120;
 
+/// Validates an OpenCode model identifier in `provider/model` format.
+/// Nested model IDs such as `openrouter/anthropic/claude-sonnet-4.5` are allowed.
+pub fn is_valid_opencode_model_id(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > MAX_MODEL_ID_LEN
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some((provider, model)) = value.split_once('/') else {
+        return false;
+    };
+    !provider.is_empty() && !model.is_empty() && !model.starts_with('/') && !model.ends_with('/')
+}
+
 /// Normalizes and validates an `opencode_fallback_model` setting value.
 /// - `""` or `"auto"` (case-insensitive) -> `"auto"`
 /// - `"none"` (case-insensitive) -> `"none"`
-/// - Trimmed model identifier without spaces or control characters (matching `opencode_model`
-///   validation) -> kept as-is
-/// - Blank whitespace-only strings or identifiers with spaces/control characters -> `Err`
+/// - Trimmed `provider/model` identifier without spaces or control characters (matching
+///   `opencode_model` validation) -> kept as-is
+/// - Blank whitespace-only strings or invalid identifiers -> `Err`
 pub fn normalize_fallback_setting(raw: &str) -> Result<String, &'static str> {
     if raw.is_empty() {
         return Ok(FALLBACK_AUTO.to_string());
@@ -29,11 +44,9 @@ pub fn normalize_fallback_setting(raw: &str) -> Result<String, &'static str> {
     if trimmed.eq_ignore_ascii_case(FALLBACK_NONE) {
         return Ok(FALLBACK_NONE.to_string());
     }
-    if trimmed.len() > MAX_MODEL_ID_LEN
-        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    if !is_valid_opencode_model_id(trimmed) {
         return Err(
-            "opencode_fallback_model must be \"auto\", \"none\", or a model identifier without spaces",
+            "opencode_fallback_model must be \"auto\", \"none\", or a provider/model identifier without spaces",
         );
     }
     Ok(trimmed.to_string())

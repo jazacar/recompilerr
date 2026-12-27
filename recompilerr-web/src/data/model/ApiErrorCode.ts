@@ -61,6 +61,7 @@ export const API_ERROR_CODES = [
   'target_os_required',
   'zip_password_too_short',
   'api_token_name_empty',
+  'api_token_name_too_long',
   'api_token_expiration_invalid',
   'api_token_not_found',
   'api_auth_locked_by_config',

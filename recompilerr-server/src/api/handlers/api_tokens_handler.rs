@@ -16,6 +16,8 @@ use crate::di::app_state::AppState;
 use crate::util::app_logger;
 use crate::util::crypto::generate_api_token;
 
+pub const MAX_API_TOKEN_NAME_LEN: usize = 100;
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ApiTokenRevokedResponse {
     pub revoked: bool,
@@ -42,7 +44,7 @@ pub async fn list_api_tokens(
     request_body = CreateApiTokenRequest,
     responses(
         (status = 201, description = "Created admin API token (secret revealed once)", body = CreateApiTokenResponse),
-        (status = 400, description = "Empty token name or invalid expiration")
+        (status = 400, description = "Empty, oversized, or invalid token name, or invalid expiration")
     )
 )]
 pub async fn create_api_token(
@@ -55,6 +57,22 @@ pub async fn create_api_token(
         return Err(ApiError::new(
             ErrorCode::ApiTokenNameEmpty,
             "API token name cannot be empty",
+        ));
+    }
+    if name.chars().count() > MAX_API_TOKEN_NAME_LEN {
+        return Err(ApiError::new(
+            ErrorCode::ApiTokenNameTooLong,
+            format!(
+                "API token name must be at most {} characters",
+                MAX_API_TOKEN_NAME_LEN
+            ),
+        )
+        .with("max", MAX_API_TOKEN_NAME_LEN));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "API token name cannot contain control characters",
         ));
     }
 

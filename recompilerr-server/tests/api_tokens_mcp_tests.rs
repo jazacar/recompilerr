@@ -17,8 +17,10 @@ use recompilerr_server::data::model::api_token::ApiToken;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
+use recompilerr_server::data::model::game_repo_info::GameRepoInfo;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::job_log::JobLog;
+use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::sse_event::SseEvent;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
@@ -1101,4 +1103,159 @@ async fn test_mcp_all_tools_return_object_structured_content() {
     .await;
     assert_eq!(deleted["deleted"], true);
     assert_eq!(deleted["id"], "cloud-game-1");
+}
+
+#[tokio::test]
+async fn test_mcp_rejects_unknown_args_invalid_filters_types_and_model_formats() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
+    let state = AppState::from_config(cfg).await.unwrap();
+    let mut sse_rx = state.sse_tx.subscribe();
+
+    let mut game = sample_game("g-mcp-valid");
+    game.status = GameStatus::Uncompiled;
+    game.logs = vec![JobLog::now("info", "line 1")];
+    game.candidates = vec![ProjectCandidate {
+        repo: GameRepoInfo {
+            name: "game-recomp".to_string(),
+            url: "https://github.com/example/game-recomp".to_string(),
+            commit_hash: "abc1234".to_string(),
+            version: "v1.0.0".to_string(),
+            last_check_at: None,
+            next_check_at: None,
+        },
+        strategy: None,
+        feasible: true,
+        feasibility_reason: None,
+        releases_url: None,
+        discarded_reason: None,
+    }];
+    state.game_repo.upsert(&game).await.unwrap();
+
+    let app = build_router(state.clone());
+    let (st, setup) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        Some(json!({ "username": "strictadmin", "password": "AdminPassword123!" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let admin_jwt = format!("Bearer {}", setup["token"].as_str().unwrap());
+    let auth = ("authorization", admin_jwt.as_str());
+
+    // Schema contract checks across all 15 tools
+    let (st, tools_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(auth),
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 15);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(
+            tool["inputSchema"]["additionalProperties"], false,
+            "tool {name} must set additionalProperties=false"
+        );
+    }
+    let update_game_tool = tools.iter().find(|t| t["name"] == "update_game").unwrap();
+    assert!(
+        update_game_tool["inputSchema"]["properties"]
+            .get("selected_candidate_url")
+            .is_some(),
+        "update_game must declare selected_candidate_url"
+    );
+    let update_settings_tool = tools.iter().find(|t| t["name"] == "update_settings").unwrap();
+    assert_eq!(
+        update_settings_tool["inputSchema"]["properties"]["check_frequency"]["enum"],
+        json!(["daily", "3days", "weekly", "biweekly", "manual"])
+    );
+
+    // Drain any setup SSE events before verifying rejected update_settings emits none
+    while sse_rx.try_recv().is_ok() {}
+    let before_settings = state.settings_repo.get_settings().await.unwrap();
+
+    // Helper for expecting isError: true
+    let cases = vec![
+        ("list_games", json!({ "console": "unknown" })),
+        ("list_games", json!({ "console": 123 })),
+        ("list_games", json!({ "status": "unknown" })),
+        ("list_games", json!({ "status": 123 })),
+        ("list_games", json!({ "extra": 1 })),
+        ("get_server_status", json!({ "extra": 1 })),
+        ("get_server_status", json!("bad")),
+        ("get_game_logs", json!({ "id": "g-mcp-valid", "limit": "bad" })),
+        ("recompile_game", json!({ "id": "g-mcp-valid", "force": "yes" })),
+        ("update_settings", json!({ "unknown_field": 123 })),
+        ("update_settings", json!({ "cpu_assigned": "bad" })),
+        ("update_settings", json!({ "opencode_model": "no-slash" })),
+        ("update_settings", json!({ "opencode_model": "/foo" })),
+        ("update_settings", json!({ "opencode_model": "foo/" })),
+    ];
+    for (idx, (tool, arguments)) in cases.into_iter().enumerate() {
+        let (st, resp) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/mcp",
+            Some(auth),
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": 100 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{tool}");
+        assert_eq!(
+            resp["result"]["isError"], true,
+            "expected isError=true for {tool} with {arguments}, got {resp}"
+        );
+    }
+
+    // Rejected calls must not change settings, emit SSE events, or enqueue the game
+    let after_settings = state.settings_repo.get_settings().await.unwrap();
+    assert_eq!(after_settings.cpu_assigned, before_settings.cpu_assigned);
+    assert_eq!(after_settings.opencode_model, before_settings.opencode_model);
+    assert!(sse_rx.try_recv().is_err(), "rejected MCP calls must not emit SSE events");
+    let stored = state.game_repo.find_by_id("g-mcp-valid").await.unwrap().unwrap();
+    assert_eq!(stored.status, GameStatus::Uncompiled);
+
+    // Valid calls continue to succeed
+    call_mcp_tool(&app, auth, 200, "get_server_status", Value::Null).await;
+    call_mcp_tool(&app, auth, 201, "list_games", json!({ "console": "switch", "status": "working" })).await;
+    call_mcp_tool(&app, auth, 202, "list_games", json!({ "status": "all" })).await;
+    call_mcp_tool(&app, auth, 203, "list_games", json!({ "status": "ALL" })).await;
+    call_mcp_tool(&app, auth, 204, "list_games", json!({ "status": "in_progress" })).await;
+    call_mcp_tool(&app, auth, 205, "list_games", json!({ "status": "error" })).await;
+    call_mcp_tool(&app, auth, 206, "list_games", json!({ "status": "update" })).await;
+    call_mcp_tool(&app, auth, 207, "list_games", json!({ "console": null, "status": null })).await;
+    let updated_model = call_mcp_tool(
+        &app,
+        auth,
+        208,
+        "update_settings",
+        json!({ "opencode_model": "openrouter/anthropic/claude-sonnet-4.5" }),
+    )
+    .await;
+    assert_eq!(updated_model["opencode_model"], "openrouter/anthropic/claude-sonnet-4.5");
+
+    let selected = call_mcp_tool(
+        &app,
+        auth,
+        209,
+        "update_game",
+        json!({
+            "id": "g-mcp-valid",
+            "selected_candidate_url": "https://github.com/example/game-recomp"
+        }),
+    )
+    .await;
+    assert_eq!(selected["repo"]["url"], "https://github.com/example/game-recomp");
 }

@@ -10,14 +10,18 @@ use crate::api::error::ApiError;
 use crate::api::handlers::games_handler;
 use crate::api::handlers::settings_handler;
 use crate::config::APP_VERSION;
+use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::game_status::GameStatus;
 use crate::data::model::target_os::TargetOs;
 use crate::di::app_state::AppState;
+use crate::engine::ai::opencode_fallback::is_valid_opencode_model_id;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::util::app_logger;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const ALLOWED_STATUS_FILTERS: &str = "all, uncompiled, searching, preparing, queued, recompiling, ready, update_available, no_project_found, failed, working, in_progress, error, update";
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -76,6 +80,39 @@ fn tool_err(message: impl Into<String>) -> Value {
     })
 }
 
+fn validate_tool_args<'a>(
+    args: &'a Value,
+    allowed: &[&str],
+) -> Result<Option<&'a serde_json::Map<String, Value>>, String> {
+    if args.is_null() {
+        return Ok(None);
+    }
+    let Some(map) = args.as_object() else {
+        return Err("Tool arguments must be a JSON object".to_string());
+    };
+    let mut unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !allowed.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return if allowed.is_empty() {
+            Err(format!(
+                "Unknown argument(s): {}. This tool accepts no arguments.",
+                unknown.join(", ")
+            ))
+        } else {
+            Err(format!(
+                "Unknown argument(s): {}. Allowed arguments: {}",
+                unknown.join(", "),
+                allowed.join(", ")
+            ))
+        };
+    }
+    Ok(Some(map))
+}
+
 fn tool_definitions() -> Value {
     json!([
         {
@@ -100,7 +137,8 @@ fn tool_definitions() -> Value {
                     "status": { "type": "string", "description": "Status filter (e.g. ready, uncompiled, failed, working)" },
                     "q": { "type": "string", "description": "Search query matching title or TitleID" },
                     "sort": { "type": "string", "description": "Sort order (updated, alpha, status)" }
-                }
+                },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
@@ -110,7 +148,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
-                "properties": { "id": { "type": "string" } }
+                "properties": { "id": { "type": "string" } },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
@@ -123,7 +162,8 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "id": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
-                }
+                },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
@@ -150,7 +190,8 @@ fn tool_definitions() -> Value {
             "description": "Browse remote files in the connected cloud storage ROMs folder.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "q": { "type": "string", "description": "Optional filename search filter" } }
+                "properties": { "q": { "type": "string", "description": "Optional filename search filter" } },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
@@ -160,7 +201,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
-                "properties": { "id": { "type": "string" } }
+                "properties": { "id": { "type": "string" } },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
         },
@@ -174,21 +216,24 @@ fn tool_definitions() -> Value {
                     "id": { "type": "string" },
                     "force": { "type": "boolean" },
                     "targets": { "type": "array", "items": { "type": "string", "enum": ["windows", "linux", "steamdeck", "macos"] } }
-                }
+                },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
         },
         {
             "name": "update_game",
-            "description": "Update a game's display title or clear its cover.",
+            "description": "Update a game's display title, clear its cover, or select a project candidate.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "id": { "type": "string" },
                     "title": { "type": "string" },
-                    "clear_cover": { "type": "boolean" }
-                }
+                    "clear_cover": { "type": "boolean" },
+                    "selected_candidate_url": { "type": "string", "description": "Repository URL of a candidate in game.candidates to select as the active project" }
+                },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         },
@@ -198,7 +243,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
-                "properties": { "id": { "type": "string" } }
+                "properties": { "id": { "type": "string" } },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
         },
@@ -208,7 +254,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
-                "properties": { "id": { "type": "string" } }
+                "properties": { "id": { "type": "string" } },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true }
         },
@@ -220,12 +267,13 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "cpu_assigned": { "type": "integer", "minimum": 1 },
                     "concurrency": { "type": "integer", "minimum": 1, "maximum": 4 },
-                    "check_frequency": { "type": "string", "enum": ["daily", "weekly", "manual"] },
+                    "check_frequency": { "type": "string", "enum": ["daily", "3days", "weekly", "biweekly", "manual"] },
                     "auto_recompile": { "type": "boolean" },
                     "retention": { "type": "string", "enum": ["last1", "last2", "last3", "all"] },
                     "quiet_enabled": { "type": "boolean" },
                     "opencode_model": { "type": "string" }
-                }
+                },
+                "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         }
@@ -391,6 +439,33 @@ async fn read_resource(state: &AppState, uri: &str) -> Result<Value, String> {
 }
 
 async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &Value) -> Value {
+    let allowed: &[&str] = match name {
+        "get_server_status"
+        | "list_consoles"
+        | "get_settings"
+        | "list_opencode_models"
+        | "get_opencode_usage" => &[],
+        "list_games" => &["console", "status", "q", "sort"],
+        "get_game" | "search_game_projects" | "fetch_online_cover" | "delete_game" => &["id"],
+        "get_game_logs" => &["id", "limit"],
+        "list_cloud_files" => &["q"],
+        "recompile_game" => &["id", "force", "targets"],
+        "update_game" => &["id", "title", "clear_cover", "selected_candidate_url"],
+        "update_settings" => &[
+            "cpu_assigned",
+            "concurrency",
+            "check_frequency",
+            "auto_recompile",
+            "retention",
+            "quiet_enabled",
+            "opencode_model",
+        ],
+        unknown => return tool_err(format!("Unknown tool: {}", unknown)),
+    };
+    if let Err(msg) = validate_tool_args(args, allowed) {
+        return tool_err(msg);
+    }
+
     match name {
         "get_server_status" => match state.scheduler.server_status().await {
             Ok(status) => tool_ok(serde_json::to_value(status).unwrap_or_default()),
@@ -405,14 +480,62 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             Err(e) => tool_err(e.to_string()),
         },
         "list_games" => {
-            let console = args
-                .get("console")
-                .and_then(|v| v.as_str())
-                .and_then(ConsoleId::from_storage_value);
-            let status = args.get("status").and_then(|v| v.as_str());
+            let console = match args.get("console") {
+                Some(v) if !v.is_null() => {
+                    let Some(raw) = v.as_str() else {
+                        return tool_err("console must be a string");
+                    };
+                    if raw.is_empty() {
+                        None
+                    } else {
+                        match ConsoleId::from_storage_value(raw) {
+                            Some(c) => Some(c),
+                            None => {
+                                let allowed = ConsoleId::ALL.map(|c| c.as_str()).join(", ");
+                                return tool_err(format!(
+                                    "Unknown console '{}'. Allowed values: {}",
+                                    raw, allowed
+                                ));
+                            }
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let status: Option<String> = match args.get("status") {
+                Some(v) if !v.is_null() => {
+                    let Some(raw) = v.as_str() else {
+                        return tool_err("status must be a string");
+                    };
+                    if raw.is_empty() {
+                        None
+                    } else {
+                        let low = raw.trim().to_lowercase();
+                        if low == "all" {
+                            None
+                        } else if matches!(
+                            low.as_str(),
+                            "working" | "in_progress" | "error" | "update"
+                        ) || GameStatus::from_filter_value(&low).is_some()
+                        {
+                            Some(low)
+                        } else {
+                            return tool_err(format!(
+                                "Unknown status '{}'. Allowed values: {}",
+                                raw, ALLOWED_STATUS_FILTERS
+                            ));
+                        }
+                    }
+                }
+                _ => None,
+            };
             let q = args.get("q").and_then(|v| v.as_str());
             let sort = args.get("sort").and_then(|v| v.as_str());
-            match state.active_games.list(console, status, q, sort).await {
+            match state
+                .active_games
+                .list(console, status.as_deref(), q, sort)
+                .await
+            {
                 Ok(games) => tool_ok(json!({ "games": games })),
                 Err(e) => tool_err(e.to_string()),
             }
@@ -430,11 +553,13 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                 return tool_err("Missing required argument: id");
             };
-            let limit = args
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .map(|n| n.clamp(1, 500) as usize)
-                .unwrap_or(100);
+            let limit = match args.get("limit") {
+                Some(v) if !v.is_null() => match v.as_u64() {
+                    Some(n) => n.clamp(1, 500) as usize,
+                    None => return tool_err("limit must be a positive integer"),
+                },
+                _ => 100,
+            };
             match state.active_games.require(id).await {
                 Ok(game) => {
                     let start = game.logs.len().saturating_sub(limit);
@@ -564,7 +689,13 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             {
                 return tool_err(e.message);
             }
-            let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            let force = match args.get("force") {
+                Some(v) if !v.is_null() => match v.as_bool() {
+                    Some(b) => b,
+                    None => return tool_err("force must be a boolean"),
+                },
+                _ => false,
+            };
             let res = match args.get("targets") {
                 Some(raw_targets) if !raw_targets.is_null() => {
                     let parsed: Vec<TargetOs> = match serde_json::from_value(raw_targets.clone()) {
@@ -710,10 +841,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                         return tool_err("opencode_model must be a string");
                     };
                     let trimmed = s.trim().to_string();
-                    if trimmed.is_empty()
-                        || trimmed.len() > 120
-                        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-                    {
+                    if !is_valid_opencode_model_id(&trimmed) {
                         return tool_err(
                             "opencode_model must be a valid provider/model identifier without spaces",
                         );
@@ -747,6 +875,13 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                     }
                     if let Some(ref model) = opencode_model {
                         settings.opencode_model = model.clone();
+                        settings
+                            .ai
+                            .provider_models
+                            .insert(AiProviderId::Opencode.as_str().to_string(), model.clone());
+                        if settings.ai.provider == AiProviderId::Opencode {
+                            settings.ai.model = model.clone();
+                        }
                     }
                     true
                 })

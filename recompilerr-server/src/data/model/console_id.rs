@@ -14,6 +14,13 @@ pub enum ConsoleId {
 }
 
 impl ConsoleId {
+    pub const ALL: [ConsoleId; 4] = [
+        ConsoleId::Switch,
+        ConsoleId::Switch2,
+        ConsoleId::N64,
+        ConsoleId::Xbox360,
+    ];
+
     pub fn default_switch() -> Self {
         ConsoleId::Switch
     }

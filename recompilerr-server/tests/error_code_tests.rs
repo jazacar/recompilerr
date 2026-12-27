@@ -407,3 +407,136 @@ async fn test_openapi_documents_the_error_of_every_operation() {
     assert_eq!(body["properties"]["code"]["$ref"], "#/components/schemas/ErrorCode");
     assert_eq!(body["required"], json!(["error", "code"]));
 }
+
+#[tokio::test]
+async fn test_invalid_query_params_model_formats_and_api_token_names() {
+    use Method as M;
+    let server = Server::new().await;
+    let none = Value::Null;
+    let settings = "/api/v1/settings";
+    let tokens = "/api/v1/api-tokens";
+
+    // Invalid AI scope query params on global endpoints
+    for uri in [
+        "/api/v1/settings/ai/models?provider=unknown",
+        "/api/v1/settings/ai/models?transport=unknown",
+        "/api/v1/settings/ai/models?provider=%20%20",
+        "/api/v1/settings/ai/usage?provider=unknown",
+        "/api/v1/settings/ai/usage?transport=unknown",
+    ] {
+        server.check(server.send(M::GET, uri, Value::Null).await, 400, "invalid_request", none.clone());
+    }
+    let (st, _) = server
+        .send(M::GET, "/api/v1/settings/ai/models?provider=&transport=", Value::Null)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Invalid AI scope query params on per-user endpoints (in per_user mode)
+    let (st, _) = server
+        .send(M::PUT, settings, json!({ "ai_config_mode": "per_user" }))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    for uri in [
+        "/api/v1/me/ai/models?provider=unknown",
+        "/api/v1/me/ai/models?transport=unknown",
+        "/api/v1/me/ai/usage?provider=unknown",
+        "/api/v1/me/ai/usage?transport=unknown",
+    ] {
+        server.check(server.send(M::GET, uri, Value::Null).await, 400, "invalid_request", none.clone());
+    }
+    let (st, _) = server
+        .send(M::GET, "/api/v1/me/ai/models?provider=&transport=", Value::Null)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Invalid console query filter on GET /api/v1/games
+    for uri in [
+        "/api/v1/games?console=unknown",
+        "/api/v1/games?console=%20%20",
+    ] {
+        server.check(server.send(M::GET, uri, Value::Null).await, 400, "invalid_request", none.clone());
+    }
+    for uri in ["/api/v1/games?console=", "/api/v1/games?console=switch"] {
+        let (st, _) = server.send(M::GET, uri, Value::Null).await;
+        assert_eq!(st, StatusCode::OK, "{uri}");
+    }
+
+    // OpenCode model and fallback model require provider/model format
+    for body in [
+        json!({ "opencode_fallback_model": "no-slash" }),
+        json!({ "opencode_fallback_model": "/foo" }),
+        json!({ "opencode_fallback_model": "foo/" }),
+        json!({ "opencode_fallback_model": "foo//bar" }),
+        json!({ "opencode_fallback_model": "foo/bar/" }),
+        json!({ "opencode_model": "no-slash" }),
+        json!({ "opencode_model": "/foo" }),
+        json!({ "opencode_model": "foo/" }),
+        json!({ "opencode_model": "foo//bar" }),
+        json!({ "opencode_model": "foo/bar/" }),
+    ] {
+        server.check(
+            server.send(M::PUT, settings, body).await,
+            400,
+            "opencode_model_invalid",
+            none.clone(),
+        );
+    }
+    for (body, field, expected) in [
+        (json!({ "opencode_fallback_model": "auto" }), "opencode_fallback_model", "auto"),
+        (json!({ "opencode_fallback_model": "none" }), "opencode_fallback_model", "none"),
+        (json!({ "opencode_fallback_model": "" }), "opencode_fallback_model", "auto"),
+        (
+            json!({ "opencode_fallback_model": "openrouter/anthropic/claude-sonnet-4.5" }),
+            "opencode_fallback_model",
+            "openrouter/anthropic/claude-sonnet-4.5",
+        ),
+        (
+            json!({ "opencode_model": "openrouter/anthropic/claude-sonnet-4.5" }),
+            "opencode_model",
+            "openrouter/anthropic/claude-sonnet-4.5",
+        ),
+    ] {
+        let (st, saved) = server.send(M::PUT, settings, body).await;
+        assert_eq!(st, StatusCode::OK, "{field}={expected}");
+        assert_eq!(saved[field], expected);
+    }
+
+    // Non-OpenCode providers keep accepting model IDs without a slash
+    let (st, saved) = server
+        .send(M::PUT, settings, json!({ "ai_provider": "claude", "ai_model": "claude-sonnet-4-5" }))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(saved["ai"]["model"], "claude-sonnet-4-5");
+
+    // API token name max length (100 chars) and control character rejection
+    server.check(
+        server.send(M::POST, tokens, json!({ "name": "a".repeat(5000) })).await,
+        400,
+        "api_token_name_too_long",
+        json!({ "max": 100 }),
+    );
+    server.check(
+        server.send(M::POST, tokens, json!({ "name": "a".repeat(101) })).await,
+        400,
+        "api_token_name_too_long",
+        json!({ "max": 100 }),
+    );
+    for bad_name in ["bad\nname", "bad\tname", "bad\0name"] {
+        server.check(
+            server.send(M::POST, tokens, json!({ "name": bad_name })).await,
+            400,
+            "invalid_request",
+            none.clone(),
+        );
+    }
+    let (st, created) = server
+        .send(M::POST, tokens, json!({ "name": "a".repeat(100) }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(created["api_token"]["name"].as_str().unwrap().chars().count(), 100);
+    let (st, created_utf8) = server
+        .send(M::POST, tokens, json!({ "name": "é".repeat(100) }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(created_utf8["api_token"]["name"].as_str().unwrap().chars().count(), 100);
+}

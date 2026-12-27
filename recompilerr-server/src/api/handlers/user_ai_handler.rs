@@ -213,6 +213,7 @@ pub async fn list_my_ai_providers(
     params(AiScopeQuery),
     responses(
         (status = 200, description = "Available AI models for the current user's personal configuration", body = AiModelsResponse),
+        (status = 400, description = "Unknown provider or transport query parameter"),
         (status = 403, description = "Per-user AI configuration is disabled by administrator policy")
     )
 )]
@@ -222,13 +223,10 @@ pub async fn list_my_ai_models(
     Query(query): Query<AiScopeQuery>,
 ) -> Result<Json<AiModelsResponse>, ApiError> {
     require_per_user_mode(&state).await?;
+    let (provider_override, transport_override) = query.resolve()?;
     let ai = state.user_ai_repo.get(&user.id).await?.unwrap_or_default();
     let mut cfg = AiRuntimeConfig::from_user_ai(&user.id, &ai, &state.config);
-    if let Some(p) = query
-        .provider
-        .as_deref()
-        .and_then(AiProviderId::from_storage_value)
-    {
+    if let Some(p) = provider_override {
         cfg.provider = p;
         cfg.api_key = ai.key_for(p).map(String::from);
         cfg.agent_home_dir = user_agent_home_dir(&state.config, &user.id, p);
@@ -238,11 +236,7 @@ pub async fn list_my_ai_models(
             .cloned()
             .unwrap_or_else(|| p.default_model().to_string());
     }
-    if let Some(t) = query
-        .transport
-        .as_deref()
-        .and_then(AiTransportMode::from_storage_value)
-    {
+    if let Some(t) = transport_override {
         cfg.transport = t;
     }
 
@@ -263,6 +257,7 @@ pub async fn list_my_ai_models(
     params(AiScopeQuery),
     responses(
         (status = 200, description = "Usage and quota metrics strictly for the current user's personal configuration", body = AiUsageResponse),
+        (status = 400, description = "Unknown provider or transport query parameter"),
         (status = 403, description = "Per-user AI configuration is disabled by administrator policy")
     )
 )]
@@ -272,22 +267,15 @@ pub async fn get_my_ai_usage(
     Query(query): Query<AiScopeQuery>,
 ) -> Result<Json<AiUsageResponse>, ApiError> {
     require_per_user_mode(&state).await?;
+    let (provider_override, transport_override) = query.resolve()?;
     let ai = state.user_ai_repo.get(&user.id).await?.unwrap_or_default();
     let mut cfg = AiRuntimeConfig::from_user_ai(&user.id, &ai, &state.config);
-    if let Some(p) = query
-        .provider
-        .as_deref()
-        .and_then(AiProviderId::from_storage_value)
-    {
+    if let Some(p) = provider_override {
         cfg.provider = p;
         cfg.api_key = ai.key_for(p).map(String::from);
         cfg.agent_home_dir = user_agent_home_dir(&state.config, &user.id, p);
     }
-    if let Some(t) = query
-        .transport
-        .as_deref()
-        .and_then(AiTransportMode::from_storage_value)
-    {
+    if let Some(t) = transport_override {
         cfg.transport = t;
     }
 
