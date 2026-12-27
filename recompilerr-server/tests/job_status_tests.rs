@@ -414,6 +414,70 @@ async fn cancelling_a_job_keeps_a_game_without_a_project_in_the_periodic_check()
 }
 
 #[tokio::test]
+async fn cancelling_a_job_keeps_a_failed_game_without_a_project_failed() {
+    for cancel_while_queued in [true, false] {
+        for last_search_at in [None, days_ago(20)] {
+            let gate = Arc::new(Semaphore::new(0));
+            let lab = Lab::new(not_found_when_released(&gate), settings(true));
+            lab.add(Game { last_search_at: last_search_at.clone(), ..failed_game(8) }).await;
+
+            let scheduler = &lab.state.scheduler;
+            let working = if cancel_while_queued {
+                GameStatus::Queued
+            } else {
+                scheduler.start_background_loops();
+                GameStatus::Searching
+            };
+            scheduler.enqueue_recompile("g".to_string(), true).await.unwrap();
+            lab.wait_until("g", |g| g.status == working).await;
+
+            let cancelled = scheduler.cancel_build("g").await.unwrap().unwrap();
+            assert_eq!(cancelled.status, GameStatus::Failed, "from {working:?}");
+            assert_eq!(cancelled.error_diagnosis.as_deref(), Some(DIAGNOSIS));
+            assert_eq!(cancelled.last_search_at, last_search_at);
+            assert_eq!((cancelled.progress, cancelled.queue_position), (0, None));
+            assert!(lab.games.list_jobs().await.unwrap().is_empty());
+
+            // Still in the periodic check: not due yet, and searched once when it is
+            gate.add_permits(10);
+            scheduler.run_periodic_check(7).await;
+            assert_eq!(searches(&lab.game("g").await), 0);
+            lab.add(Game { updated_at: days_ago(8).unwrap(), ..lab.game("g").await }).await;
+            assert_searched_once_by_the_periodic_check(&lab, &gate).await;
+            assert_eq!(lab.game("g").await.error_diagnosis, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_restart_and_a_cancellation_keep_a_queued_failed_game_failed() {
+    let lab = Lab::new(FakeAiProvider::not_found(), settings(true));
+    lab.add(failed_game(8)).await;
+    let scheduler = &lab.state.scheduler;
+    scheduler.enqueue_recompile("g".to_string(), true).await.unwrap();
+    scheduler.recover_interrupted_jobs().await.unwrap();
+    assert_eq!(lab.game("g").await.status, GameStatus::Queued);
+    let cancelled = scheduler.cancel_build("g").await.unwrap().unwrap();
+    assert_still_failed(&cancelled, 0);
+}
+
+/// Older versions left the diagnosis in games that they took out of `failed`.
+#[tokio::test]
+async fn only_the_diagnosis_of_a_failed_game_without_a_project_survives_a_cancelled_job() {
+    let stale = Game { status: GameStatus::Uncompiled, ..failed_game(8) };
+    let with_project = Game { repo: built_game("g", LATEST).repo, ..failed_game(8) };
+    for game in [stale, with_project] {
+        let lab = Lab::new(FakeAiProvider::not_found(), settings(true));
+        lab.add(game).await;
+        let scheduler = &lab.state.scheduler;
+        scheduler.enqueue_recompile("g".to_string(), true).await.unwrap();
+        let cancelled = scheduler.cancel_build("g").await.unwrap().unwrap();
+        assert_eq!(cancelled.status, GameStatus::Uncompiled);
+        assert_eq!(cancelled.error_diagnosis, None);
+    }
+}
+
+#[tokio::test]
 async fn cancelling_a_recent_search_does_not_bring_the_next_check_forward() {
     let lab = Lab::new(FakeAiProvider::not_found(), settings(true));
     lab.add(unknown_game(days_ago(6))).await;

@@ -163,8 +163,8 @@ impl DiscoveryService {
                     return false;
                 }
                 previous = Some(game.clone());
-                // Kept for a restart during the search, which has to show the game as failed again
-                if !game.is_failed_without_project() {
+                // Kept for a cancellation or a restart, which have to show the game as failed again
+                if !game.has_failure_to_keep() {
                     game.error_diagnosis = None;
                 }
                 game.status = GameStatus::Searching;
