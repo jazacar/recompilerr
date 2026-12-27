@@ -1127,6 +1127,7 @@ async fn test_mcp_rejects_unknown_args_invalid_filters_types_and_model_formats()
         strategy: None,
         feasible: true,
         feasibility_reason: None,
+        feasibility_source: None,
         releases_url: None,
         discarded_reason: None,
     }];

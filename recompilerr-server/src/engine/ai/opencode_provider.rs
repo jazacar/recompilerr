@@ -13,7 +13,10 @@ use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::console_id::ConsoleId;
-use crate::data::model::game::{normalize_repo_identity, Game};
+use crate::data::model::game::{
+    format_version_and_commit, is_real_commit_hash, normalize_repo_identity, sanitize_commit_hash,
+    Game,
+};
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::opencode_local_stats::OpenCodeLocalStats;
@@ -35,8 +38,10 @@ use crate::engine::ai::opencode_fallback::{
 use crate::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
 use crate::util::app_logger;
 
-const AWESOME_SWITCH_RECOMP_URL: &str =
+const DEFAULT_AWESOME_SWITCH_RECOMP_URL: &str =
     "https://raw.githubusercontent.com/AIshihzong/awesome-switch-recomp/main/README.md";
+const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+const DEFAULT_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
 const OPENCODE_GO_USAGE_URLS: [&str; 2] = [
     "https://opencode.ai/inference/go/v1/usage",
     "https://opencode.ai/zen/go/v1/usage",
@@ -48,6 +53,9 @@ pub struct OpenCodeProvider {
     default_model: String,
     simulate_mode: bool,
     opencode_bin: String,
+    github_api_base: String,
+    github_raw_base: String,
+    awesome_catalog_url: String,
 }
 
 impl OpenCodeProvider {
@@ -75,11 +83,26 @@ impl OpenCodeProvider {
             default_model,
             simulate_mode,
             opencode_bin: "opencode".to_string(),
+            github_api_base: DEFAULT_GITHUB_API_BASE.to_string(),
+            github_raw_base: DEFAULT_GITHUB_RAW_BASE.to_string(),
+            awesome_catalog_url: DEFAULT_AWESOME_SWITCH_RECOMP_URL.to_string(),
         }
     }
 
     pub fn with_binary(mut self, bin: impl Into<String>) -> Self {
         self.opencode_bin = bin.into();
+        self
+    }
+
+    pub fn with_github_endpoints(
+        mut self,
+        api_base: impl Into<String>,
+        raw_base: impl Into<String>,
+        catalog_url: impl Into<String>,
+    ) -> Self {
+        self.github_api_base = api_base.into().trim_end_matches('/').to_string();
+        self.github_raw_base = raw_base.into().trim_end_matches('/').to_string();
+        self.awesome_catalog_url = catalog_url.into();
         self
     }
 
@@ -325,7 +348,7 @@ impl OpenCodeProvider {
     }
 
     async fn fetch_awesome_catalog_context(&self, game: &Game) -> (String, Vec<String>) {
-        let resp = match self.http.get(AWESOME_SWITCH_RECOMP_URL).send().await {
+        let resp = match self.http.get(&self.awesome_catalog_url).send().await {
             Ok(r) if r.status().is_success() => r,
             _ => return (String::new(), Vec::new()),
         };
@@ -368,25 +391,55 @@ impl OpenCodeProvider {
         &self,
         full_name: &str,
         github_token: Option<&str>,
+        logs: &mut Vec<JobLog>,
     ) -> Option<CandidateDossier> {
         let mut req = self
             .http
-            .get(format!("https://api.github.com/repos/{}", full_name));
+            .get(format!("{}/repos/{}", self.github_api_base, full_name));
         if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
             req = req.bearer_auth(tok.trim());
         }
-        let resp = req.send().await.ok()?;
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format_github_network_error(
+                    &format!("GitHub repo lookup failed for {}", full_name),
+                    &e,
+                );
+                app_logger::warn("OpenCodeProvider::fetch_repo_dossier", &msg);
+                logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
+                return None;
+            }
+        };
         if !resp.status().is_success() {
+            let msg = format_github_response_error(
+                &format!("GitHub repo lookup failed for {}", full_name),
+                &resp,
+            );
+            app_logger::warn("OpenCodeProvider::fetch_repo_dossier", &msg);
+            logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
             return None;
         }
-        let repo = resp.json::<GithubRepoItem>().await.ok()?;
-        Some(self.enrich_candidate(repo, github_token).await)
+        let repo = match resp.json::<GithubRepoItem>().await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!(
+                    "GitHub repo lookup returned invalid JSON for {}: {}",
+                    full_name, e
+                );
+                app_logger::warn("OpenCodeProvider::fetch_repo_dossier", &msg);
+                logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
+                return None;
+            }
+        };
+        Some(self.enrich_candidate(repo, github_token, logs).await)
     }
 
     async fn enrich_candidate(
         &self,
         repo: GithubRepoItem,
         github_token: Option<&str>,
+        logs: &mut Vec<JobLog>,
     ) -> CandidateDossier {
         let branch = repo
             .default_branch
@@ -397,14 +450,14 @@ impl OpenCodeProvider {
         let mut release_tag = None;
         let mut release_assets = Vec::new();
         let mut rel_req = self.http.get(format!(
-            "https://api.github.com/repos/{}/releases/latest",
-            repo.full_name
+            "{}/repos/{}/releases/latest",
+            self.github_api_base, repo.full_name
         ));
         if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
             rel_req = rel_req.bearer_auth(tok.trim());
         }
-        if let Ok(resp) = rel_req.send().await {
-            if resp.status().is_success() {
+        match rel_req.send().await {
+            Ok(resp) if resp.status().is_success() => {
                 if let Ok(rel) = resp.json::<GithubRelease>().await {
                     release_tag = Some(rel.tag_name);
                     release_assets = rel
@@ -415,37 +468,86 @@ impl OpenCodeProvider {
                         .collect();
                 }
             }
+            Ok(resp) if resp.status().as_u16() == 404 => {}
+            Ok(resp) => {
+                let msg = format_github_response_error(
+                    &format!("GitHub latest release lookup failed for {}", repo.full_name),
+                    &resp,
+                );
+                app_logger::warn("OpenCodeProvider::enrich_candidate", &msg);
+                logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
+            }
+            Err(e) => {
+                let msg = format_github_network_error(
+                    &format!("GitHub latest release lookup failed for {}", repo.full_name),
+                    &e,
+                );
+                app_logger::warn("OpenCodeProvider::enrich_candidate", &msg);
+                logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
+            }
         }
 
-        // Fetch latest commit SHA on default branch
-        let mut commit_sha = repo
-            .pushed_at
-            .as_deref()
-            .unwrap_or("main")
-            .chars()
-            .take(10)
-            .collect::<String>();
+        // Fetch latest commit SHA on default branch (never fall back to pushed_at date or branch name)
+        let mut commit_sha = String::new();
         let mut commit_req = self.http.get(format!(
-            "https://api.github.com/repos/{}/commits/{}",
-            repo.full_name, branch
+            "{}/repos/{}/commits/{}",
+            self.github_api_base, repo.full_name, branch
         ));
         if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
             commit_req = commit_req.bearer_auth(tok.trim());
         }
-        if let Ok(resp) = commit_req.send().await {
-            if resp.status().is_success() {
-                if let Ok(c) = resp.json::<GithubCommit>().await {
-                    if c.sha.len() >= 7 {
-                        commit_sha = c.sha[..7].to_string();
+        match commit_req.send().await {
+            Ok(resp) if resp.status().is_success() => match resp.json::<GithubCommit>().await {
+                Ok(c) => {
+                    let sha = c.sha.trim();
+                    if is_real_commit_hash(sha) {
+                        commit_sha = sha[..7].to_string();
+                    } else {
+                        let msg = format!(
+                            "GitHub commit lookup for {}@{} returned invalid SHA '{}'",
+                            repo.full_name, branch, c.sha
+                        );
+                        app_logger::warn("OpenCodeProvider::enrich_candidate", &msg);
+                        logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
                     }
                 }
+                Err(e) => {
+                    let msg = format!(
+                        "GitHub commit lookup for {}@{} returned invalid JSON: {}",
+                        repo.full_name, branch, e
+                    );
+                    app_logger::warn("OpenCodeProvider::enrich_candidate", &msg);
+                    logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
+                }
+            },
+            Ok(resp) => {
+                let msg = format_github_response_error(
+                    &format!(
+                        "GitHub commit lookup failed for {}@{}",
+                        repo.full_name, branch
+                    ),
+                    &resp,
+                );
+                app_logger::warn("OpenCodeProvider::enrich_candidate", &msg);
+                logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
+            }
+            Err(e) => {
+                let msg = format_github_network_error(
+                    &format!(
+                        "GitHub commit lookup failed for {}@{}",
+                        repo.full_name, branch
+                    ),
+                    &e,
+                );
+                app_logger::warn("OpenCodeProvider::enrich_candidate", &msg);
+                logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
             }
         }
 
         // Fetch README excerpt from raw GitHub
         let readme_url = format!(
-            "https://raw.githubusercontent.com/{}/{}/README.md",
-            repo.full_name, branch
+            "{}/{}/{}/README.md",
+            self.github_raw_base, repo.full_name, branch
         );
         let readme_excerpt = match self.http.get(&readme_url).send().await {
             Ok(r) if r.status().is_success() => r
@@ -479,6 +581,7 @@ impl OpenCodeProvider {
         enabled_targets: &[TargetOs],
         catalog_repos: &[String],
         github_token: Option<&str>,
+        logs: &mut Vec<JobLog>,
     ) -> Vec<CandidateDossier> {
         let mut by_name: HashMap<String, GithubRepoItem> = HashMap::new();
         let queries = build_search_queries_for_targets(game, enabled_targets);
@@ -486,7 +589,7 @@ impl OpenCodeProvider {
         for q in queries {
             let mut req = self
                 .http
-                .get("https://api.github.com/search/repositories")
+                .get(format!("{}/search/repositories", self.github_api_base))
                 .query(&[("q", q.as_str()), ("sort", "stars"), ("per_page", "5")]);
 
             if let Some(tok) = github_token.filter(|t| !t.trim().is_empty()) {
@@ -496,19 +599,20 @@ impl OpenCodeProvider {
             let resp = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    app_logger::warn(
-                        "OpenCodeProvider::gather_candidates",
-                        &format!("GitHub API unreachable: {}", e),
-                    );
+                    let msg = format_github_network_error("GitHub API unreachable", &e);
+                    app_logger::warn("OpenCodeProvider::gather_candidates", &msg);
+                    logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
                     break;
                 }
             };
 
             if !resp.status().is_success() {
-                app_logger::warn(
-                    "OpenCodeProvider::gather_candidates",
-                    &format!("GitHub API status {} for query '{}'", resp.status(), q),
+                let msg = format_github_response_error(
+                    &format!("GitHub search failed for query '{}'", q),
+                    &resp,
                 );
+                app_logger::warn("OpenCodeProvider::gather_candidates", &msg);
+                logs.push(JobLog::now("warn", format!("[GitHub] {}", msg)));
                 if resp.status().as_u16() == 403 {
                     break;
                 }
@@ -532,8 +636,8 @@ impl OpenCodeProvider {
         for slug in catalog_repos.iter().take(4) {
             if seen.insert(slug.to_ascii_lowercase()) {
                 if let Some(existing) = by_name.remove(slug) {
-                    dossiers.push(self.enrich_candidate(existing, github_token).await);
-                } else if let Some(d) = self.fetch_repo_dossier(slug, github_token).await {
+                    dossiers.push(self.enrich_candidate(existing, github_token, logs).await);
+                } else if let Some(d) = self.fetch_repo_dossier(slug, github_token, logs).await {
                     dossiers.push(d);
                 }
             }
@@ -551,7 +655,7 @@ impl OpenCodeProvider {
                 break;
             }
             if seen.insert(item.full_name.to_ascii_lowercase()) {
-                dossiers.push(self.enrich_candidate(item, github_token).await);
+                dossiers.push(self.enrich_candidate(item, github_token, logs).await);
             }
         }
 
@@ -648,7 +752,7 @@ impl OpenCodeProvider {
         }
 
         let candidates = self
-            .gather_candidates(game, &targets, &catalog_repos, github_token)
+            .gather_candidates(game, &targets, &catalog_repos, github_token, &mut logs)
             .await;
 
         logs.push(JobLog::now(
@@ -757,9 +861,15 @@ impl OpenCodeProvider {
                             });
                             let commit_hash = ai_cand
                                 .commit_hash
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| matched_cand.map(|c| c.commit_sha.clone()))
-                                .unwrap_or_else(|| "main".to_string());
+                                .as_deref()
+                                .map(sanitize_commit_hash)
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    matched_cand
+                                        .map(|c| sanitize_commit_hash(&c.commit_sha))
+                                        .filter(|s| !s.is_empty())
+                                })
+                                .unwrap_or_default();
                             let version = ai_cand
                                 .version
                                 .filter(|s| !s.trim().is_empty())
@@ -837,6 +947,9 @@ impl OpenCodeProvider {
                                 strategy: Some(strategy),
                                 feasible,
                                 feasibility_reason,
+                                feasibility_source: Some(
+                                    ProjectCandidate::FEASIBILITY_SOURCE_AI.to_string(),
+                                ),
                                 releases_url,
                                 discarded_reason: None,
                             };
@@ -859,13 +972,15 @@ impl OpenCodeProvider {
                             logs.push(JobLog::now(
                                 if cand.feasible { "info" } else { "warn" },
                                 format!(
-                                    "[{}/{}] Candidate #{}: {} ({} @ {}) [{}]{}",
+                                    "[{}/{}] Candidate #{}: {} ({}) [{}]{}",
                                     provider_label,
                                     target_os.short_label(),
                                     r_idx + 1,
                                     cand.repo.name,
-                                    cand.repo.version,
-                                    cand.repo.commit_hash,
+                                    format_version_and_commit(
+                                        &cand.repo.version,
+                                        &cand.repo.commit_hash
+                                    ),
                                     status_tag,
                                     detail
                                 ),
@@ -890,12 +1005,14 @@ impl OpenCodeProvider {
                                 logs.push(JobLog::now(
                                     "ok",
                                     format!(
-                                        "[{}/{}] Selected buildable project: {} ({} @ {}).",
+                                        "[{}/{}] Selected buildable project: {} ({}).",
                                         provider_label,
                                         target_os.short_label(),
                                         selected.repo.name,
-                                        selected.repo.version,
-                                        selected.repo.commit_hash
+                                        format_version_and_commit(
+                                            &selected.repo.version,
+                                            &selected.repo.commit_hash
+                                        )
                                     ),
                                 ));
                                 if let Some(ref warn) = compat_note {
@@ -1015,7 +1132,7 @@ impl OpenCodeProvider {
                         let repo_info = GameRepoInfo {
                             name: cand.full_name.clone(),
                             url: cand.html_url.clone(),
-                            commit_hash: cand.commit_sha.clone(),
+                            commit_hash: sanitize_commit_hash(&cand.commit_sha),
                             version,
                             last_check_at: Some(now.to_rfc3339()),
                             next_check_at: Some(next_check.clone()),
@@ -1040,14 +1157,26 @@ impl OpenCodeProvider {
                             pushed_at: cand.pushed_at.clone(),
                             original_order: cand_idx,
                         };
-                        let proj_cand = ProjectCandidate {
+                        let mut proj_cand = ProjectCandidate {
                             repo: repo_info,
                             strategy: Some(strategy),
                             feasible,
                             feasibility_reason,
+                            feasibility_source: Some(
+                                ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC.to_string(),
+                            ),
                             releases_url,
                             discarded_reason: None,
                         };
+                        // Carry forward prior AI infeasibility verdicts and same-commit discard
+                        // reasons before recording and ranking so infeasible repos are not re-picked.
+                        if let Some(prev) = game
+                            .candidates
+                            .iter()
+                            .find(|p| p.matches_url(&proj_cand.repo.url))
+                        {
+                            proj_cand.carry_forward_from(prev);
+                        }
                         record_candidate(&proj_cand, &meta);
                         to_rank.push((proj_cand, meta));
                     }
@@ -1062,11 +1191,13 @@ impl OpenCodeProvider {
                             logs.push(JobLog::now(
                                 "ok",
                                 format!(
-                                    "[Discovery/{}] Compatible candidate selected: {} ({} @ {}).",
+                                    "[Discovery/{}] Compatible candidate selected: {} ({}).",
                                     target_os.short_label(),
                                     best.repo.name,
-                                    best.repo.version,
-                                    best.repo.commit_hash
+                                    format_version_and_commit(
+                                        &best.repo.version,
+                                        &best.repo.commit_hash
+                                    )
                                 ),
                             ));
                             let imp = if !desc.trim().is_empty() {
@@ -1244,6 +1375,43 @@ impl Default for OpenCodeProvider {
     }
 }
 
+/// Formats a GitHub HTTP failure with status code and rate-limit headers when present.
+pub fn format_github_http_failure(
+    context: &str,
+    status: u16,
+    ratelimit_remaining: Option<&str>,
+    ratelimit_reset: Option<&str>,
+) -> String {
+    let mut details = Vec::new();
+    if let Some(rem) = ratelimit_remaining.map(str::trim).filter(|s| !s.is_empty()) {
+        details.push(format!("x-ratelimit-remaining={}", rem));
+    }
+    if let Some(rst) = ratelimit_reset.map(str::trim).filter(|s| !s.is_empty()) {
+        details.push(format!("x-ratelimit-reset={}", rst));
+    }
+    if details.is_empty() {
+        format!("{}: HTTP {}", context, status)
+    } else {
+        format!("{}: HTTP {} ({})", context, status, details.join(", "))
+    }
+}
+
+fn format_github_response_error(context: &str, resp: &reqwest::Response) -> String {
+    let remaining = resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok());
+    let reset = resp
+        .headers()
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok());
+    format_github_http_failure(context, resp.status().as_u16(), remaining, reset)
+}
+
+fn format_github_network_error(context: &str, err: &reqwest::Error) -> String {
+    format!("{}: network error ({})", context, err)
+}
+
 #[derive(Debug, Deserialize)]
 struct GithubSearchResponse {
     items: Vec<GithubRepoItem>,
@@ -1339,7 +1507,11 @@ fn build_candidate_evaluation_prompt_inner(
             c.language,
             c.stars,
             c.pushed_at.as_deref().unwrap_or("unknown"),
-            c.commit_sha,
+            if c.commit_sha.is_empty() {
+                "unknown"
+            } else {
+                c.commit_sha.as_str()
+            },
             c.release_tag,
             c.release_assets,
             c.description,
@@ -2817,6 +2989,7 @@ impl AiProvider for OpenCodeProvider {
                     "Compatible with the Debian Linux server container (Clang, CMake, Ninja, mingw-w64)."
                         .to_string(),
                 ),
+                feasibility_source: None,
                 discarded_reason: None,
             };
 

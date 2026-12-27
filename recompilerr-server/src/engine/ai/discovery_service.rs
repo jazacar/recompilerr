@@ -8,7 +8,10 @@ use tokio::sync::{broadcast, mpsc, Mutex, MutexGuard};
 
 use crate::config::ServerConfig;
 use crate::data::model::coded_error::CodedError;
-use crate::data::model::game::{is_same_commit, normalize_repo_identity, Game};
+use crate::data::model::game::{
+    is_placeholder_version, is_real_commit_hash, is_same_commit, normalize_repo_identity, Game,
+};
+use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
@@ -547,6 +550,46 @@ fn format_infeasible_candidates_summary(
     )
 }
 
+fn preserve_repo_metadata(new_repo: &mut GameRepoInfo, prev_repo: &GameRepoInfo) {
+    if normalize_repo_identity(&prev_repo.url) != normalize_repo_identity(&new_repo.url) {
+        return;
+    }
+    if new_repo.commit_hash.trim().is_empty() && is_real_commit_hash(&prev_repo.commit_hash) {
+        new_repo.commit_hash = prev_repo.commit_hash.clone();
+    }
+    if is_placeholder_version(&new_repo.version) && !is_placeholder_version(&prev_repo.version) {
+        new_repo.version = prev_repo.version.clone();
+    }
+}
+
+fn find_matching_prev_repo<'a>(
+    target_os: Option<TargetOs>,
+    new_url: &str,
+    previous_platform_repos: &'a [PlatformRepoAssignment],
+    previous_legacy_repo: Option<&'a GameRepoInfo>,
+) -> Option<&'a GameRepoInfo> {
+    let norm = normalize_repo_identity(new_url);
+    if norm.is_empty() {
+        return None;
+    }
+    if let Some(os) = target_os {
+        if let Some(repo) = previous_platform_repos
+            .iter()
+            .find(|p| p.target_os == os)
+            .and_then(|p| p.repo.as_ref())
+            .filter(|r| normalize_repo_identity(&r.url) == norm)
+        {
+            return Some(repo);
+        }
+    }
+    if let Some(repo) = previous_legacy_repo.filter(|r| normalize_repo_identity(&r.url) == norm) {
+        return Some(repo);
+    }
+    previous_platform_repos
+        .iter()
+        .find_map(|p| p.repo.as_ref().filter(|r| normalize_repo_identity(&r.url) == norm))
+}
+
 fn apply_discovery(
     game: &mut Game,
     discovery: &DiscoveryResult,
@@ -562,13 +605,46 @@ fn apply_discovery(
 
     let previous_platform_repos = game.platform_repos.clone();
     let previous_legacy_repo = game.repo.clone();
+    let previous_candidates = game.candidates.clone();
 
-    if discovery.has_only_infeasible_candidates() {
-        game.candidates = discovery.candidates.clone();
-        game.repo = discovery
+    let mut merged_candidates = discovery.candidates.clone();
+    for cand in &mut merged_candidates {
+        if let Some(prev) = previous_candidates
+            .iter()
+            .find(|p| p.matches_url(&cand.repo.url))
+        {
+            preserve_repo_metadata(&mut cand.repo, &prev.repo);
+            cand.carry_forward_from(prev);
+        } else if let Some(prev_repo) = find_matching_prev_repo(
+            None,
+            &cand.repo.url,
+            &previous_platform_repos,
+            previous_legacy_repo.as_ref(),
+        ) {
+            preserve_repo_metadata(&mut cand.repo, prev_repo);
+        }
+    }
+    let only_infeasible =
+        !merged_candidates.is_empty() && merged_candidates.iter().all(|c| !c.feasible);
+
+    if only_infeasible {
+        let mut new_repo = discovery
             .repo
             .clone()
-            .or_else(|| discovery.candidates.first().map(|c| c.repo.clone()));
+            .or_else(|| merged_candidates.first().map(|c| c.repo.clone()));
+        if let Some(ref mut repo) = new_repo {
+            if let Some(prev_repo) = find_matching_prev_repo(
+                None,
+                &repo.url,
+                &previous_platform_repos,
+                previous_legacy_repo.as_ref(),
+            ) {
+                preserve_repo_metadata(repo, prev_repo);
+            }
+        }
+        let summary = format_infeasible_candidates_summary(&game.title, &merged_candidates);
+        game.candidates = merged_candidates;
+        game.repo = new_repo;
         // Keep `strategy` unset so a subsequent manual retry re-checks discovery instead of
         // wasting a full build attempt on a known-infeasible candidate (an admin can still opt in
         // explicitly via `selected_candidate_url` in `PATCH /api/v1/games/{id}`).
@@ -577,7 +653,6 @@ fn apply_discovery(
             game.platform_repos.clear();
         }
         game.update_summary = None;
-        let summary = format_infeasible_candidates_summary(&game.title, &discovery.candidates);
         JobLog::append_capped(
             &mut game.logs,
             [JobLog::now("warn", format!("[Discovery] {}", summary))],
@@ -618,7 +693,16 @@ fn apply_discovery(
     let mut seen_notes: HashSet<TargetOs> = HashSet::new();
 
     for assignment in &mut updated_platforms {
-        if let Some(ref new_repo) = assignment.repo {
+        if let Some(ref mut new_repo) = assignment.repo {
+            if let Some(prev_matching) = find_matching_prev_repo(
+                Some(assignment.target_os),
+                &new_repo.url,
+                &previous_platform_repos,
+                previous_legacy_repo.as_ref(),
+            ) {
+                preserve_repo_metadata(new_repo, prev_matching);
+            }
+
             let prev_repo = previous_platform_repos
                 .iter()
                 .find(|p| p.target_os == assignment.target_os)
@@ -645,7 +729,15 @@ fn apply_discovery(
                 url_diff || !is_same_commit(&b.commit_hash, &new_repo.commit_hash)
             });
 
-            if older_than_build || (game.has_build && (repo_changed_vs_prev || commit_changed_vs_prev)) {
+            // When a build already exists for this target OS, compare strictly against that build
+            // so a stale or corrupted `prev_repo` cannot trigger a false update.
+            let is_updated = if build_for_os.is_some() {
+                older_than_build
+            } else {
+                game.has_build && (repo_changed_vs_prev || commit_changed_vs_prev)
+            };
+
+            if is_updated {
                 assignment.status = PlatformRepoStatus::UpdateAvailable;
                 if seen_notes.insert(assignment.target_os) {
                     if repo_changed_vs_prev {
@@ -655,6 +747,21 @@ fn apply_discovery(
                             new_repo.name,
                             new_repo.version
                         ));
+                    } else if new_repo.commit_hash.trim().is_empty() {
+                        if new_repo.version.trim().is_empty() {
+                            updated_notes.push(format!(
+                                "{}: {}",
+                                assignment.target_os.short_label(),
+                                new_repo.name
+                            ));
+                        } else {
+                            updated_notes.push(format!(
+                                "{}: {} ({})",
+                                assignment.target_os.short_label(),
+                                new_repo.name,
+                                new_repo.version
+                            ));
+                        }
                     } else {
                         updated_notes.push(format!(
                             "{}: {} @ {}",
@@ -673,27 +780,46 @@ fn apply_discovery(
     }
 
     game.platform_repos = updated_platforms;
-    game.repo = discovery.repo.clone().or_else(|| {
+    let mut new_primary_repo = discovery.repo.clone().or_else(|| {
         game.platform_repos
             .iter()
             .find_map(|p| p.repo.clone())
     });
+    if let Some(ref mut primary_repo) = new_primary_repo {
+        if let Some(prev_repo) = find_matching_prev_repo(
+            None,
+            &primary_repo.url,
+            &previous_platform_repos,
+            previous_legacy_repo.as_ref(),
+        ) {
+            preserve_repo_metadata(primary_repo, prev_repo);
+        }
+    }
+    game.repo = new_primary_repo;
     game.strategy = discovery.strategy.clone().or_else(|| {
         game.platform_repos
             .iter()
             .find_map(|p| p.strategy.clone())
     });
-    game.candidates = if !discovery.candidates.is_empty() {
-        discovery.candidates.clone()
+    game.candidates = if !merged_candidates.is_empty() {
+        merged_candidates
     } else if let Some(repo) = &game.repo {
-        vec![ProjectCandidate {
+        let mut fallback_cand = ProjectCandidate {
             repo: repo.clone(),
             strategy: game.strategy.clone(),
             feasible: true,
             feasibility_reason: None,
+            feasibility_source: None,
             releases_url: ProjectCandidate::default_releases_url(&repo.url),
             discarded_reason: None,
-        }]
+        };
+        if let Some(prev) = previous_candidates
+            .iter()
+            .find(|p| p.matches_url(&fallback_cand.repo.url))
+        {
+            fallback_cand.carry_forward_from(prev);
+        }
+        vec![fallback_cand]
     } else {
         Vec::new()
     };

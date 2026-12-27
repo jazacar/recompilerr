@@ -15,7 +15,10 @@ use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::error_code::ErrorCode;
-use recompilerr_server::data::model::game::{is_same_commit, Game};
+use recompilerr_server::data::model::game::{
+    format_version_and_commit, is_placeholder_version, is_real_commit_hash, is_same_commit,
+    sanitize_commit_hash, Game,
+};
 use recompilerr_server::data::model::game_repo_info::GameRepoInfo;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::project_candidate::ProjectCandidate;
@@ -37,9 +40,9 @@ use recompilerr_server::engine::ai::opencode_fallback::{
 };
 use recompilerr_server::engine::ai::opencode_provider::{
     assess_candidate_feasibility, assess_readme_feasibility, build_candidate_evaluation_prompt,
-    build_game_keywords, build_search_queries, extract_json_object, parse_ai_triage_decision,
-    parse_opencode_go_usage_json, parse_opencode_models_output, parse_opencode_stats_json,
-    rank_candidates, text_matches_game, CandidateDossier, CandidateMeta,
+    build_game_keywords, build_search_queries, extract_json_object, format_github_http_failure,
+    parse_ai_triage_decision, parse_opencode_go_usage_json, parse_opencode_models_output,
+    parse_opencode_stats_json, rank_candidates, text_matches_game, CandidateDossier, CandidateMeta,
 };
 use recompilerr_server::engine::builder::build_runner::{
     extract_build_blocked_reason, is_same_git_repo, strip_ansi_codes, BUILD_CANCELLED,
@@ -1415,6 +1418,7 @@ fn test_rank_candidates_always_prefers_feasible_then_releases_stars_and_activity
         strategy: None,
         feasible,
         feasibility_reason: None,
+        feasibility_source: None,
         releases_url: ProjectCandidate::default_releases_url(&format!("https://github.com/{}", name)),
         discarded_reason: discarded.map(String::from),
     };
@@ -2417,4 +2421,159 @@ fn test_read_safe_git_origin_url_security() {
         symlink(&real_outside_repo, &sym_repo_dir).unwrap();
         assert_eq!(read_safe_git_origin_url(&game_dir, &sym_repo_dir), None);
     }
+}
+
+#[test]
+fn real_commit_hash_and_sanitize_reject_dates_and_placeholders() {
+    for valid in [
+        "abc1234",
+        "  ABCDEF0  ",
+        "0123456789abcdef0123456789abcdef01234567",
+    ] {
+        assert!(is_real_commit_hash(valid), "expected valid: {valid:?}");
+        assert_eq!(sanitize_commit_hash(valid), valid.trim());
+    }
+    for invalid in [
+        "",
+        "   ",
+        "abc123",
+        "0123456789abcdef0123456789abcdef012345678",
+        "main",
+        "master",
+        "unknown",
+        "local01",
+        "2026-12-23",
+        "abc123z",
+    ] {
+        assert!(!is_real_commit_hash(invalid), "expected invalid: {invalid:?}");
+        assert_eq!(sanitize_commit_hash(invalid), "");
+    }
+}
+
+#[test]
+fn placeholder_version_and_format_version_and_commit() {
+    for placeholder in ["", "  ", "main", "MAIN", "master", "Master"] {
+        assert!(is_placeholder_version(placeholder), "{placeholder:?}");
+    }
+    for real in ["v1.6.0", "1.0.0", "nightly-2026-12-23"] {
+        assert!(!is_placeholder_version(real), "{real:?}");
+    }
+
+    assert_eq!(format_version_and_commit("v1.6.0", "abc1234"), "v1.6.0 @ abc1234");
+    assert_eq!(format_version_and_commit("v1.6.0", ""), "v1.6.0");
+    assert_eq!(format_version_and_commit("  ", "abc1234"), "abc1234");
+    assert_eq!(format_version_and_commit("", ""), "unknown");
+}
+
+#[test]
+fn project_candidate_carry_forward_preserves_ai_verdicts_and_same_commit_discards() {
+    let make = |url: &str, commit: &str, feasible: bool, reason: Option<&str>, source: Option<&str>, discarded: Option<&str>| {
+        ProjectCandidate {
+            repo: GameRepoInfo {
+                name: "owner/repo".to_string(),
+                url: url.to_string(),
+                commit_hash: commit.to_string(),
+                version: "v1.0.0".to_string(),
+                last_check_at: None,
+                next_check_at: None,
+            },
+            strategy: None,
+            feasible,
+            feasibility_reason: reason.map(String::from),
+            feasibility_source: source.map(String::from),
+            releases_url: None,
+            discarded_reason: discarded.map(String::from),
+        }
+    };
+
+    let prev_ai_infeasible = make(
+        "https://github.com/owner/repo.git",
+        "abc1234",
+        false,
+        Some("Requires Visual Studio 2022"),
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_AI),
+        Some("BUILD_BLOCKED"),
+    );
+
+    // Deterministic feasible candidate at the same commit inherits AI infeasibility + discard.
+    let mut det = make(
+        "https://github.com/OWNER/REPO/",
+        "abc1234",
+        true,
+        None,
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC),
+        None,
+    );
+    det.carry_forward_from(&prev_ai_infeasible);
+    assert!(!det.feasible);
+    assert_eq!(det.feasibility_reason.as_deref(), Some("Requires Visual Studio 2022"));
+    assert_eq!(det.feasibility_source.as_deref(), Some(ProjectCandidate::FEASIBILITY_SOURCE_AI));
+    assert_eq!(det.discarded_reason.as_deref(), Some("BUILD_BLOCKED"));
+
+    // Empty incoming commit still counts as the same commit for discarded_reason.
+    let mut det_empty = make(
+        "https://github.com/owner/repo",
+        "",
+        true,
+        None,
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC),
+        None,
+    );
+    det_empty.carry_forward_from(&prev_ai_infeasible);
+    assert_eq!(det_empty.discarded_reason.as_deref(), Some("BUILD_BLOCKED"));
+
+    // New real commit clears discarded_reason while still preserving AI infeasibility.
+    let mut det_new = make(
+        "https://github.com/owner/repo",
+        "def5678",
+        true,
+        None,
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC),
+        None,
+    );
+    det_new.carry_forward_from(&prev_ai_infeasible);
+    assert!(!det_new.feasible);
+    assert!(det_new.discarded_reason.is_none());
+
+    // A fresh AI evaluation claiming feasibility is NOT overridden by an older AI verdict.
+    let mut ai_new = make(
+        "https://github.com/owner/repo",
+        "def5678",
+        true,
+        Some("Linux support added"),
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_AI),
+        None,
+    );
+    ai_new.carry_forward_from(&prev_ai_infeasible);
+    assert!(ai_new.feasible);
+    assert_eq!(ai_new.feasibility_reason.as_deref(), Some("Linux support added"));
+
+    // Mismatched repo URL is untouched.
+    let mut other = make(
+        "https://github.com/owner/other",
+        "abc1234",
+        true,
+        None,
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC),
+        None,
+    );
+    other.carry_forward_from(&prev_ai_infeasible);
+    assert!(other.feasible);
+    assert!(other.discarded_reason.is_none());
+}
+
+#[test]
+fn format_github_http_failure_includes_status_and_rate_limit_headers() {
+    assert_eq!(
+        format_github_http_failure("commit lookup", 403, Some("0"), Some("1735000000")),
+        "commit lookup: HTTP 403 (x-ratelimit-remaining=0, x-ratelimit-reset=1735000000)"
+    );
+    assert_eq!(
+        format_github_http_failure("commit lookup", 429, Some("0"), None),
+        "commit lookup: HTTP 429 (x-ratelimit-remaining=0)"
+    );
+    assert_eq!(
+        format_github_http_failure("release lookup", 502, None, Some("  ")),
+        "release lookup: HTTP 502"
+    );
 }

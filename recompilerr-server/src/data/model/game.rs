@@ -279,6 +279,44 @@ pub fn is_same_commit(old: &str, new: &str) -> bool {
             && (old.starts_with(new) || new.starts_with(old)))
 }
 
+/// True when `s` looks like a Git commit SHA (7 to 40 ASCII hexadecimal characters).
+/// Rejects placeholders such as `"main"`, `"unknown"`, and ISO dates such as `"2026-12-23"`.
+pub fn is_real_commit_hash(s: &str) -> bool {
+    let trimmed = s.trim();
+    (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Returns the trimmed commit hash if it is a real Git SHA, otherwise an empty string.
+pub fn sanitize_commit_hash(s: &str) -> String {
+    let trimmed = s.trim();
+    if is_real_commit_hash(trimmed) {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// True when a repository version is absent or just a default branch name (`main`/`master`).
+pub fn is_placeholder_version(version: &str) -> bool {
+    let trimmed = version.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("main")
+        || trimmed.eq_ignore_ascii_case("master")
+}
+
+/// Formats a repository version and commit hash without leaving a trailing `"@ "` when the commit
+/// hash is empty.
+pub fn format_version_and_commit(version: &str, commit_hash: &str) -> String {
+    let v = version.trim();
+    let c = commit_hash.trim();
+    match (v.is_empty(), c.is_empty()) {
+        (false, false) => format!("{} @ {}", v, c),
+        (false, true) => v.to_string(),
+        (true, false) => c.to_string(),
+        (true, true) => "unknown".to_string(),
+    }
+}
+
 pub fn normalize_repo_identity(url: &str) -> String {
     url.trim()
         .trim_end_matches('/')

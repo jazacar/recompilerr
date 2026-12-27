@@ -1,0 +1,1060 @@
+//! Integration tests for Issue #133:
+//! - GitHub commit lookup failures never store a pushed date or branch name as `commit_hash`.
+//! - GitHub HTTP failures log status code and `x-ratelimit-remaining` / `x-ratelimit-reset` headers
+//!   into `discovery.logs` (and `game.logs`).
+//! - Deterministic fallback and `apply_discovery` preserve prior real commit SHAs, real release
+//!   tags, prior AI infeasibility verdicts (`feasibility_source: Some("ai")`), and same-commit
+//!   `discarded_reason`.
+//! - Update detection trusts `build_for_os` when present so a stale/date `prev_repo.commit_hash`
+//!   never triggers a false `update_available` or auto-recompile.
+//! - `update_summary` and discovery logs never emit `"@ "` with an empty commit hash.
+
+#[allow(dead_code)]
+mod fakes;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use chrono::Utc;
+use recompilerr_server::config::ServerConfig;
+use recompilerr_server::data::model::ai_provider_id::AiProviderId;
+use recompilerr_server::data::model::ai_transport_mode::AiTransportMode;
+use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::build_artifact::BuildArtifact;
+use recompilerr_server::data::model::build_strategy::BuildStrategy;
+use recompilerr_server::data::model::game::Game;
+use recompilerr_server::data::model::game_repo_info::GameRepoInfo;
+use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::job_log::JobLog;
+use recompilerr_server::data::model::opencode_usage_response::OpenCodeUsageResponse;
+use recompilerr_server::data::model::platform_repo_assignment::PlatformRepoAssignment;
+use recompilerr_server::data::model::platform_repo_status::PlatformRepoStatus;
+use recompilerr_server::data::model::project_candidate::ProjectCandidate;
+use recompilerr_server::data::model::target_os::TargetOs;
+use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
+use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::di::app_state::AppState;
+use recompilerr_server::engine::ai::ai_provider::{
+    AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
+};
+use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
+use recompilerr_server::engine::ai::opencode_provider::{
+    build_candidate_evaluation_prompt_for_target, CandidateDossier, OpenCodeProvider,
+};
+use recompilerr_server::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
+use recompilerr_server::engine::builder::build_runner::BuildRunner;
+use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+use fakes::fake_artifact_repository::FakeArtifactRepository;
+use fakes::fake_build_runner::FakeBuildRunner;
+use fakes::fake_game_repository::FakeGameRepository;
+use fakes::fake_settings_repository::FakeSettingsRepository;
+use fakes::fake_user_repository::FakeUserRepository;
+use fakes::sample_game::sample_game;
+
+#[derive(Clone)]
+struct MockRepo {
+    full_name: String,
+    description: String,
+    language: String,
+    stars: u64,
+    default_branch: String,
+    pushed_at: String,
+    readme: String,
+}
+
+#[derive(Clone)]
+enum MockStatus {
+    Json(serde_json::Value),
+    RateLimited {
+        status: u16,
+        remaining: &'static str,
+        reset: &'static str,
+    },
+    NotFound,
+}
+
+#[derive(Clone, Default)]
+struct MockGithubState {
+    catalog_body: String,
+    repos: Vec<MockRepo>,
+    repo_lookup: HashMap<String, MockStatus>,
+    releases: HashMap<String, MockStatus>,
+    commits: HashMap<String, MockStatus>,
+}
+
+fn mock_status_response(status: MockStatus) -> Response {
+    match status {
+        MockStatus::Json(body) => (StatusCode::OK, Json(body)).into_response(),
+        MockStatus::RateLimited {
+            status,
+            remaining,
+            reset,
+        } => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
+            [
+                ("x-ratelimit-remaining", remaining),
+                ("x-ratelimit-reset", reset),
+            ],
+            Json(json!({ "message": "API rate limit exceeded" })),
+        )
+            .into_response(),
+        MockStatus::NotFound => (StatusCode::NOT_FOUND, Json(json!({ "message": "Not Found" })))
+            .into_response(),
+    }
+}
+
+async fn start_mock_github(state: MockGithubState) -> String {
+    async fn catalog(State(st): State<MockGithubState>) -> Response {
+        (StatusCode::OK, st.catalog_body).into_response()
+    }
+
+    async fn search(State(st): State<MockGithubState>) -> Response {
+        let items: Vec<_> = st
+            .repos
+            .iter()
+            .map(|r| {
+                json!({
+                    "full_name": r.full_name,
+                    "html_url": format!("https://github.com/{}", r.full_name),
+                    "description": r.description,
+                    "language": r.language,
+                    "stargazers_count": r.stars,
+                    "default_branch": r.default_branch,
+                    "pushed_at": r.pushed_at,
+                })
+            })
+            .collect();
+        (StatusCode::OK, Json(json!({ "items": items }))).into_response()
+    }
+
+    async fn repo_lookup(
+        State(st): State<MockGithubState>,
+        Path((owner, repo)): Path<(String, String)>,
+    ) -> Response {
+        let key = format!("{}/{}", owner, repo);
+        match st.repo_lookup.get(&key).cloned() {
+            Some(status) => mock_status_response(status),
+            None => mock_status_response(MockStatus::NotFound),
+        }
+    }
+
+    async fn release_latest(
+        State(st): State<MockGithubState>,
+        Path((owner, repo)): Path<(String, String)>,
+    ) -> Response {
+        let key = format!("{}/{}", owner, repo);
+        match st.releases.get(&key).cloned() {
+            Some(status) => mock_status_response(status),
+            None => mock_status_response(MockStatus::NotFound),
+        }
+    }
+
+    async fn commit_latest(
+        State(st): State<MockGithubState>,
+        Path((owner, repo, branch)): Path<(String, String, String)>,
+    ) -> Response {
+        let key = format!("{}/{}@{}", owner, repo, branch);
+        match st.commits.get(&key).cloned() {
+            Some(status) => mock_status_response(status),
+            None => mock_status_response(MockStatus::NotFound),
+        }
+    }
+
+    async fn readme(
+        State(st): State<MockGithubState>,
+        Path((owner, repo, _branch)): Path<(String, String, String)>,
+    ) -> Response {
+        let key = format!("{}/{}", owner, repo);
+        match st.repos.iter().find(|r| r.full_name == key) {
+            Some(r) => (StatusCode::OK, r.readme.clone()).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    let app = Router::new()
+        .route("/catalog/README.md", get(catalog))
+        .route("/api/search/repositories", get(search))
+        .route("/api/repos/{owner}/{repo}", get(repo_lookup))
+        .route(
+            "/api/repos/{owner}/{repo}/releases/latest",
+            get(release_latest),
+        )
+        .route(
+            "/api/repos/{owner}/{repo}/commits/{branch}",
+            get(commit_latest),
+        )
+        .route("/raw/{owner}/{repo}/{branch}/README.md", get(readme))
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{}", addr)
+}
+
+fn make_provider(tmp: &TempDir, base_url: &str) -> Arc<OpenCodeProvider> {
+    Arc::new(
+        OpenCodeProvider::with_config(
+            tmp.path().join("opencode"),
+            "opencode/big-pickle".to_string(),
+            false,
+        )
+        .with_binary(tmp.path().join("missing-opencode").to_string_lossy().into_owned())
+        .with_github_endpoints(
+            format!("{}/api", base_url),
+            format!("{}/raw", base_url),
+            format!("{}/catalog/README.md", base_url),
+        ),
+    )
+}
+
+fn make_ready_game(id: &str, repo_name: &str, repo_commit: &str, build_commit: &str, version: &str) -> Game {
+    let url = format!("https://github.com/{}", repo_name);
+    let now = Utc::now().to_rfc3339();
+    let repo = GameRepoInfo {
+        name: repo_name.to_string(),
+        url: url.clone(),
+        commit_hash: repo_commit.to_string(),
+        version: version.to_string(),
+        last_check_at: Some(now.clone()),
+        next_check_at: None,
+    };
+    let strategy = BuildStrategy {
+        deps: "Rust, mingw-w64".to_string(),
+        command: "opencode-agent".to_string(),
+        packaging: "Portable zip".to_string(),
+    };
+    let mut game = sample_game(id);
+    game.status = GameStatus::Ready;
+    game.has_build = true;
+    game.os_ready = TargetOsFlags::default();
+    game.repo = Some(repo.clone());
+    game.strategy = Some(strategy.clone());
+    game.platform_repos = vec![PlatformRepoAssignment {
+        target_os: TargetOs::Windows,
+        status: PlatformRepoStatus::Found,
+        repo: Some(repo.clone()),
+        strategy: Some(strategy.clone()),
+        selection_reason: Some("Initial match".to_string()),
+        compatibility_note: None,
+        improvements: vec![],
+        upstream: None,
+    }];
+    game.candidates = vec![ProjectCandidate {
+        repo,
+        strategy: Some(strategy),
+        feasible: true,
+        feasibility_reason: None,
+        feasibility_source: Some(ProjectCandidate::FEASIBILITY_SOURCE_AI.to_string()),
+        releases_url: ProjectCandidate::default_releases_url(&url),
+        discarded_reason: None,
+    }];
+    game.builds = vec![BuildArtifact {
+        id: format!("{}-win", id),
+        game_id: id.to_string(),
+        version: version.to_string(),
+        commit_hash: build_commit.to_string(),
+        target_os: TargetOs::Windows,
+        file_name: "sample-win64.zip".to_string(),
+        file_path: "/tmp/sample-win64.zip".to_string(),
+        size_bytes: 1024,
+        sha256: "deadbeef".to_string(),
+        is_current: true,
+        created_at: now,
+        repo_name: Some(repo_name.to_string()),
+        repo_url: Some(url),
+    }];
+    game
+}
+
+#[tokio::test]
+async fn rate_limited_commit_and_missing_ai_keep_commit_empty_log_headers_and_preserve_ready_state() {
+    let tmp = TempDir::new().unwrap();
+    let mock = MockGithubState {
+        repos: vec![MockRepo {
+            full_name: "owner/sample-recomp".to_string(),
+            description: "Nintendo Switch static recompilation for Sample Game (Windows PC)"
+                .to_string(),
+            language: "Rust".to_string(),
+            stars: 120,
+            default_branch: "main".to_string(),
+            pushed_at: "2026-12-23T12:00:00Z".to_string(),
+            readme: "# Sample Game Recomp\nCross-platform Windows PC static recompilation using Rust and Cargo.\n".to_string(),
+        }],
+        releases: HashMap::from([(
+            "owner/sample-recomp".to_string(),
+            MockStatus::RateLimited {
+                status: 403,
+                remaining: "0",
+                reset: "1735000000",
+            },
+        )]),
+        commits: HashMap::from([(
+            "owner/sample-recomp@main".to_string(),
+            MockStatus::RateLimited {
+                status: 403,
+                remaining: "0",
+                reset: "1735000000",
+            },
+        )]),
+        ..Default::default()
+    };
+    let base_url = start_mock_github(mock).await;
+    let provider = make_provider(&tmp, &base_url);
+
+    // 1. Direct provider check: commit_hash stays empty (never pushed_at date or "main").
+    let sample = sample_game("g-direct");
+    let res = provider
+        .discover_project(
+            &sample,
+            &[TargetOs::Windows],
+            Some("dummy-token"),
+            Some("opencode/big-pickle"),
+            None,
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(res.found);
+    let found_repo = res.repo.as_ref().unwrap();
+    assert_eq!(found_repo.commit_hash, "");
+    assert_ne!(found_repo.commit_hash, "2026-12-23");
+    assert_eq!(found_repo.version, "main");
+    assert_eq!(
+        res.candidates[0].feasibility_source.as_deref(),
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC)
+    );
+    assert!(res.logs.iter().any(|l| {
+        l.level == "warn"
+            && l.msg.contains("commit lookup failed")
+            && l.msg.contains("403")
+            && l.msg.contains("x-ratelimit-remaining=0")
+            && l.msg.contains("x-ratelimit-reset=1735000000")
+    }));
+    assert!(res.logs.iter().any(|l| {
+        l.level == "warn"
+            && l.msg.contains("latest release lookup failed")
+            && l.msg.contains("403")
+            && l.msg.contains("x-ratelimit-remaining=0")
+            && l.msg.contains("x-ratelimit-reset=1735000000")
+    }));
+    assert!(res.logs.iter().all(|l| !l.msg.contains("@ )") && !l.msg.contains("@ .")));
+
+    // 2. Full DiscoveryService flow on a Ready game: preserves abc1234 and v1.6.0, no false update.
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let runner = Arc::new(FakeBuildRunner::succeeding());
+    let settings = AppSettings {
+        opencode_token_raw: Some("dummy-token".to_string()),
+        target_os: TargetOsFlags::default(),
+        ..Default::default()
+    };
+
+    let state = AppState::from_parts(
+        config,
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(settings)),
+        Arc::new(ConsoleRegistry::new_default()),
+        provider,
+        Arc::clone(&runner) as Arc<dyn BuildRunner>,
+    );
+
+    let ready = make_ready_game("g-ready", "owner/sample-recomp", "abc1234", "abc1234", "v1.6.0");
+    game_repo.upsert(&ready).await.unwrap();
+
+    let outcome = state
+        .discovery_service
+        .run_discovery("g-ready", DiscoveryFollowUp::BuildIfUpdated)
+        .await
+        .unwrap();
+    assert!(!outcome.build_requested);
+    assert_eq!(outcome.game.status, GameStatus::Ready);
+    assert_eq!(
+        outcome.game.repo.as_ref().map(|r| r.commit_hash.as_str()),
+        Some("abc1234"),
+        "found={} viable={} logs={:?} candidates={:?}",
+        outcome.found,
+        outcome.viable,
+        outcome.game.logs,
+        outcome.game.candidates
+    );
+    assert_eq!(
+        outcome.game.repo.as_ref().map(|r| r.version.as_str()),
+        Some("v1.6.0")
+    );
+    assert_eq!(
+        outcome.game.platform_repos[0]
+            .repo
+            .as_ref()
+            .map(|r| r.commit_hash.as_str()),
+        Some("abc1234")
+    );
+    assert_eq!(
+        outcome.game.platform_repos[0]
+            .repo
+            .as_ref()
+            .map(|r| r.version.as_str()),
+        Some("v1.6.0")
+    );
+    assert_eq!(
+        outcome.game.platform_repos[0].status,
+        PlatformRepoStatus::Found
+    );
+    assert!(outcome.game.update_summary.is_none());
+    assert!(runner.requested.lock().unwrap().is_empty());
+    assert!(outcome.game.logs.iter().any(|l| {
+        l.level == "warn"
+            && l.msg.contains("commit lookup failed")
+            && l.msg.contains("403")
+            && l.msg.contains("x-ratelimit-remaining=0")
+            && l.msg.contains("x-ratelimit-reset=1735000000")
+    }));
+}
+
+#[tokio::test]
+async fn ready_game_recovers_from_corrupted_date_commit_when_build_matches_real_commit() {
+    let tmp = TempDir::new().unwrap();
+    let mock = MockGithubState {
+        repos: vec![MockRepo {
+            full_name: "owner/sample-recomp".to_string(),
+            description: "Nintendo Switch static recompilation for Sample Game (Windows PC)"
+                .to_string(),
+            language: "Rust".to_string(),
+            stars: 120,
+            default_branch: "main".to_string(),
+            pushed_at: "2026-12-23T12:00:00Z".to_string(),
+            readme: "# Sample Game Recomp\nCross-platform Windows PC static recompilation using Rust and Cargo.\n".to_string(),
+        }],
+        releases: HashMap::from([(
+            "owner/sample-recomp".to_string(),
+            MockStatus::Json(json!({ "tag_name": "v1.6.0", "assets": [] })),
+        )]),
+        commits: HashMap::from([(
+            "owner/sample-recomp@main".to_string(),
+            MockStatus::Json(json!({ "sha": "abc1234567890abcdef1234567890abcdef12345" })),
+        )]),
+        ..Default::default()
+    };
+    let base_url = start_mock_github(mock).await;
+    let provider = make_provider(&tmp, &base_url);
+
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let state = AppState::from_parts(
+        config,
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(AppSettings::default())),
+        Arc::new(ConsoleRegistry::new_default()),
+        provider,
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+
+    // prev_repo is corrupted with a pushed_at date, while the build already matches real commit abc1234.
+    let corrupted = make_ready_game(
+        "g-recover",
+        "owner/sample-recomp",
+        "2026-12-23",
+        "abc1234",
+        "v1.6.0",
+    );
+    game_repo.upsert(&corrupted).await.unwrap();
+
+    let outcome = state
+        .discovery_service
+        .run_discovery("g-recover", DiscoveryFollowUp::BuildIfUpdated)
+        .await
+        .unwrap();
+    assert!(!outcome.build_requested);
+    assert_eq!(outcome.game.status, GameStatus::Ready);
+    assert_eq!(
+        outcome.game.repo.as_ref().map(|r| r.commit_hash.as_str()),
+        Some("abc1234"),
+        "found={} viable={} logs={:?} candidates={:?}",
+        outcome.found,
+        outcome.viable,
+        outcome.game.logs,
+        outcome.game.candidates
+    );
+    assert_eq!(
+        outcome.game.platform_repos[0]
+            .repo
+            .as_ref()
+            .map(|r| r.commit_hash.as_str()),
+        Some("abc1234")
+    );
+    assert_eq!(
+        outcome.game.platform_repos[0].status,
+        PlatformRepoStatus::Found
+    );
+    assert!(outcome.game.update_summary.is_none());
+
+    // Also verify a corrupted date prev_repo is NOT preserved when commit fetch fails with 403.
+    let mock_403 = MockGithubState {
+        repos: vec![MockRepo {
+            full_name: "owner/sample-recomp".to_string(),
+            description: "Nintendo Switch static recompilation for Sample Game (Windows PC)"
+                .to_string(),
+            language: "Rust".to_string(),
+            stars: 120,
+            default_branch: "main".to_string(),
+            pushed_at: "2026-12-23T12:00:00Z".to_string(),
+            readme: "# Sample Game Recomp\nCross-platform Windows PC static recompilation using Rust and Cargo.\n".to_string(),
+        }],
+        commits: HashMap::from([(
+            "owner/sample-recomp@main".to_string(),
+            MockStatus::RateLimited {
+                status: 403,
+                remaining: "0",
+                reset: "1735000000",
+            },
+        )]),
+        ..Default::default()
+    };
+    let base_url_403 = start_mock_github(mock_403).await;
+    let provider_403 = make_provider(&tmp, &base_url_403);
+    let config_403 = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo_403 = Arc::new(FakeGameRepository::new());
+    let state_403 = AppState::from_parts(
+        config_403,
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo_403) as Arc<dyn GameRepository>,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(AppSettings::default())),
+        Arc::new(ConsoleRegistry::new_default()),
+        provider_403,
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+    game_repo_403.upsert(&corrupted).await.unwrap();
+
+    let outcome_403 = state_403
+        .discovery_service
+        .run_discovery("g-recover", DiscoveryFollowUp::BuildIfUpdated)
+        .await
+        .unwrap();
+    assert!(!outcome_403.build_requested);
+    assert_eq!(outcome_403.game.status, GameStatus::Ready);
+    assert_eq!(
+        outcome_403
+            .game
+            .repo
+            .as_ref()
+            .map(|r| r.commit_hash.as_str()),
+        Some("")
+    );
+}
+
+#[tokio::test]
+async fn deterministic_fallback_preserves_prior_ai_infeasibility_and_skips_infeasible_repo() {
+    let tmp = TempDir::new().unwrap();
+    let bad_repo = MockRepo {
+        full_name: "owner/popular-sample-recomp".to_string(),
+        description: "Nintendo Switch static recompilation for Sample Game (Windows PC)"
+            .to_string(),
+        language: "Rust".to_string(),
+        stars: 5000,
+        default_branch: "main".to_string(),
+        pushed_at: "2026-12-23T12:00:00Z".to_string(),
+        // Intentionally avoids regex blocker words so deterministic check alone says feasible = true.
+        readme: "# Sample Game Recomp\nCross-platform Windows PC static recompilation built with Cargo.\n"
+            .to_string(),
+    };
+    let good_repo = MockRepo {
+        full_name: "owner/small-sample-recomp".to_string(),
+        description: "Nintendo Switch static recompilation for Sample Game (Windows PC)"
+            .to_string(),
+        language: "Rust".to_string(),
+        stars: 20,
+        default_branch: "main".to_string(),
+        pushed_at: "2026-12-01T12:00:00Z".to_string(),
+        readme: "# Sample Game Recomp\nCross-platform Windows PC static recompilation using Cargo.\n"
+            .to_string(),
+    };
+
+    // 1. Both candidates returned: popular AI-infeasible repo MUST NOT be picked over small feasible repo.
+    let mock_both = MockGithubState {
+        repos: vec![bad_repo.clone(), good_repo],
+        commits: HashMap::from([
+            (
+                "owner/popular-sample-recomp@main".to_string(),
+                MockStatus::Json(json!({ "sha": "1111111abcdef" })),
+            ),
+            (
+                "owner/small-sample-recomp@main".to_string(),
+                MockStatus::Json(json!({ "sha": "2222222abcdef" })),
+            ),
+        ]),
+        ..Default::default()
+    };
+    let base_both = start_mock_github(mock_both).await;
+    let provider_both = make_provider(&tmp, &base_both);
+
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let state = AppState::from_parts(
+        Arc::clone(&config),
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(AppSettings::default())),
+        Arc::new(ConsoleRegistry::new_default()),
+        provider_both,
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+
+    let mut game = sample_game("g-preserve-verdict");
+    game.candidates = vec![ProjectCandidate {
+        repo: GameRepoInfo {
+            name: "owner/popular-sample-recomp".to_string(),
+            url: "https://github.com/owner/popular-sample-recomp".to_string(),
+            commit_hash: "1111111".to_string(),
+            version: "v2.0.0".to_string(),
+            last_check_at: None,
+            next_check_at: None,
+        },
+        strategy: None,
+        feasible: false,
+        feasibility_reason: Some("Requires Visual Studio 2022 and WebView2 SDK.".to_string()),
+        feasibility_source: Some(ProjectCandidate::FEASIBILITY_SOURCE_AI.to_string()),
+        releases_url: Some("https://github.com/owner/popular-sample-recomp/releases".to_string()),
+        discarded_reason: None,
+    }];
+    game_repo.upsert(&game).await.unwrap();
+
+    let outcome = state
+        .discovery_service
+        .run_discovery("g-preserve-verdict", DiscoveryFollowUp::None)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.game.repo.as_ref().map(|r| r.name.as_str()),
+        Some("owner/small-sample-recomp")
+    );
+    let preserved = outcome
+        .game
+        .candidates
+        .iter()
+        .find(|c| c.repo.name == "owner/popular-sample-recomp")
+        .unwrap();
+    assert!(!preserved.feasible);
+    assert_eq!(
+        preserved.feasibility_reason.as_deref(),
+        Some("Requires Visual Studio 2022 and WebView2 SDK.")
+    );
+    assert_eq!(
+        preserved.feasibility_source.as_deref(),
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_AI)
+    );
+    let selected = outcome
+        .game
+        .candidates
+        .iter()
+        .find(|c| c.repo.name == "owner/small-sample-recomp")
+        .unwrap();
+    assert!(selected.feasible);
+    assert_eq!(
+        selected.feasibility_source.as_deref(),
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC)
+    );
+
+    // 2. Sole candidate is AI-infeasible: auto-build discovery must NOT enqueue or run a build.
+    let mock_sole = MockGithubState {
+        repos: vec![bad_repo],
+        commits: HashMap::from([(
+            "owner/popular-sample-recomp@main".to_string(),
+            MockStatus::Json(json!({ "sha": "1111111abcdef" })),
+        )]),
+        ..Default::default()
+    };
+    let base_sole = start_mock_github(mock_sole).await;
+    let provider_sole = make_provider(&tmp, &base_sole);
+    let runner_sole = Arc::new(FakeBuildRunner::succeeding());
+    let game_repo_sole = Arc::new(FakeGameRepository::new());
+    let state_sole = AppState::from_parts(
+        config,
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo_sole) as Arc<dyn GameRepository>,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(AppSettings::default())),
+        Arc::new(ConsoleRegistry::new_default()),
+        provider_sole,
+        Arc::clone(&runner_sole) as Arc<dyn BuildRunner>,
+    );
+
+    let mut sole_game = sample_game("g-sole-infeasible");
+    sole_game.candidates = game.candidates.clone();
+    game_repo_sole.upsert(&sole_game).await.unwrap();
+
+    state_sole
+        .scheduler
+        .trigger_discovery("g-sole-infeasible".to_string(), true)
+        .await
+        .unwrap();
+
+    let mut settled = None;
+    for _ in 0..200 {
+        let g = game_repo_sole
+            .find_by_id("g-sole-infeasible")
+            .await
+            .unwrap()
+            .unwrap();
+        if g.status != GameStatus::Searching {
+            settled = Some(g);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let finished = settled.expect("discovery should settle");
+    assert_eq!(finished.status, GameStatus::Failed);
+    assert!(finished.strategy.is_none());
+    assert!(runner_sole.requested.lock().unwrap().is_empty());
+    assert!(!finished.candidates[0].feasible);
+    assert_eq!(
+        finished.candidates[0].feasibility_source.as_deref(),
+        Some(ProjectCandidate::FEASIBILITY_SOURCE_AI)
+    );
+}
+
+#[tokio::test]
+async fn discarded_reason_carries_forward_only_for_same_commit() {
+    let tmp = TempDir::new().unwrap();
+    let repo = MockRepo {
+        full_name: "owner/sample-recomp".to_string(),
+        description: "Nintendo Switch static recompilation for Sample Game (Windows PC)"
+            .to_string(),
+        language: "Rust".to_string(),
+        stars: 100,
+        default_branch: "main".to_string(),
+        pushed_at: "2026-12-23T12:00:00Z".to_string(),
+        readme: "# Sample Game Recomp\nCross-platform Windows PC static recompilation using Cargo.\n"
+            .to_string(),
+    };
+
+    let make_game_with_discard = |id: &str| {
+        let mut g = sample_game(id);
+        g.candidates = vec![ProjectCandidate {
+            repo: GameRepoInfo {
+                name: "owner/sample-recomp".to_string(),
+                url: "https://github.com/owner/sample-recomp".to_string(),
+                commit_hash: "abc1234".to_string(),
+                version: "v1.0.0".to_string(),
+                last_check_at: None,
+                next_check_at: None,
+            },
+            strategy: None,
+            feasible: true,
+            feasibility_reason: None,
+            feasibility_source: Some(ProjectCandidate::FEASIBILITY_SOURCE_AI.to_string()),
+            releases_url: None,
+            discarded_reason: Some("missing proprietary SDK".to_string()),
+        }];
+        g
+    };
+
+    // 1. Same commit (or 403 empty commit): discarded_reason persists.
+    for commit_status in [
+        MockStatus::Json(json!({ "sha": "abc1234567890abcdef" })),
+        MockStatus::RateLimited {
+            status: 403,
+            remaining: "0",
+            reset: "1735000000",
+        },
+    ] {
+        let base_url = start_mock_github(MockGithubState {
+            repos: vec![repo.clone()],
+            commits: HashMap::from([("owner/sample-recomp@main".to_string(), commit_status)]),
+            ..Default::default()
+        })
+        .await;
+        let provider = make_provider(&tmp, &base_url);
+        let res = provider
+            .discover_project(
+                &make_game_with_discard("g-same"),
+                &[TargetOs::Windows],
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.candidates[0].discarded_reason.as_deref(),
+            Some("missing proprietary SDK")
+        );
+    }
+
+    // 2. New real commit: discarded_reason is cleared so the new commit can be tried.
+    let base_new = start_mock_github(MockGithubState {
+        repos: vec![repo],
+        commits: HashMap::from([(
+            "owner/sample-recomp@main".to_string(),
+            MockStatus::Json(json!({ "sha": "def5678901234abcdef" })),
+        )]),
+        ..Default::default()
+    })
+    .await;
+    let provider_new = make_provider(&tmp, &base_new);
+    let res_new = provider_new
+        .discover_project(
+            &make_game_with_discard("g-new"),
+            &[TargetOs::Windows],
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(res_new.candidates[0].discarded_reason.is_none());
+}
+
+#[tokio::test]
+async fn fetch_repo_dossier_logs_rate_limit_headers_for_catalog_only_repo() {
+    let tmp = TempDir::new().unwrap();
+    let base_url = start_mock_github(MockGithubState {
+        catalog_body: "| Sample Game | https://github.com/owner/catalog-only |\n".to_string(),
+        repo_lookup: HashMap::from([(
+            "owner/catalog-only".to_string(),
+            MockStatus::RateLimited {
+                status: 403,
+                remaining: "0",
+                reset: "1735000099",
+            },
+        )]),
+        ..Default::default()
+    })
+    .await;
+    let provider = make_provider(&tmp, &base_url);
+    let res = provider
+        .discover_project(
+            &sample_game("g-catalog"),
+            &[TargetOs::Windows],
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!res.found);
+    assert!(res.logs.iter().any(|l| {
+        l.level == "warn"
+            && l.msg.contains("owner/catalog-only")
+            && l.msg.contains("403")
+            && l.msg.contains("x-ratelimit-remaining=0")
+            && l.msg.contains("x-ratelimit-reset=1735000099")
+    }));
+}
+
+struct EmptyCommitUpdateAi {
+    repo: GameRepoInfo,
+}
+
+#[async_trait]
+impl AiProvider for EmptyCommitUpdateAi {
+    fn name(&self) -> &'static str {
+        "EmptyCommitUpdateAi"
+    }
+
+    async fn list_models(&self, _opencode_token: Option<&str>) -> (Vec<String>, String) {
+        (vec![], "fallback".to_string())
+    }
+
+    async fn get_usage(&self, _opencode_token: Option<&str>) -> OpenCodeUsageResponse {
+        OpenCodeUsageResponse {
+            quota_available: false,
+            quota_source: "unavailable".to_string(),
+            quota_message: None,
+            rolling_5h: None,
+            weekly: None,
+            monthly: None,
+            local_stats: None,
+            fetched_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    async fn test_connection(
+        &self,
+        _opencode_token: Option<&str>,
+        _opencode_model: Option<&str>,
+    ) -> AiConnectionTest {
+        AiConnectionTest {
+            ok: true,
+            latency_ms: 1,
+            message: "ok".to_string(),
+            cli_detected: true,
+            provider: AiProviderId::Opencode,
+            transport: AiTransportMode::Cli,
+        }
+    }
+
+    async fn discover_project(
+        &self,
+        _game: &Game,
+        _enabled_targets: &[TargetOs],
+        _opencode_token: Option<&str>,
+        _opencode_model: Option<&str>,
+        _opencode_fallback_model: Option<&str>,
+        _github_token: Option<&str>,
+        _simulate: bool,
+        _progress_tx: Option<mpsc::Sender<String>>,
+    ) -> Result<DiscoveryResult, String> {
+        let upstream = build_simulated_upstream_metadata(
+            &self.repo.name,
+            &self.repo.url,
+            "Sample Game",
+        );
+        Ok(DiscoveryResult {
+            found: true,
+            repo: Some(self.repo.clone()),
+            strategy: None,
+            platform_repos: vec![PlatformRepoAssignment {
+                target_os: TargetOs::Windows,
+                status: PlatformRepoStatus::Found,
+                repo: Some(self.repo.clone()),
+                strategy: None,
+                selection_reason: None,
+                compatibility_note: None,
+                improvements: vec![],
+                upstream: Some(upstream),
+            }],
+            candidates: vec![ProjectCandidate {
+                repo: self.repo.clone(),
+                strategy: None,
+                feasible: true,
+                feasibility_reason: None,
+                feasibility_source: Some(ProjectCandidate::FEASIBILITY_SOURCE_AI.to_string()),
+                releases_url: ProjectCandidate::default_releases_url(&self.repo.url),
+                discarded_reason: None,
+            }],
+            improvements: vec![],
+            update_summary: None,
+            logs: vec![],
+        })
+    }
+
+    async fn diagnose_error(
+        &self,
+        _game: &Game,
+        _error_logs: &[JobLog],
+        _opencode_token: Option<&str>,
+        _opencode_model: Option<&str>,
+        _opencode_fallback_model: Option<&str>,
+    ) -> DiagnosisResult {
+        DiagnosisResult {
+            message: "ok".to_string(),
+            logs: vec![],
+        }
+    }
+}
+
+#[tokio::test]
+async fn update_summary_never_contains_at_with_empty_commit_and_prompt_uses_unknown() {
+    let tmp = TempDir::new().unwrap();
+    for version in ["v2.0.0", ""] {
+        let new_repo = GameRepoInfo {
+            name: "owner/repo-b".to_string(),
+            url: "https://github.com/owner/repo-b".to_string(),
+            commit_hash: String::new(),
+            version: version.to_string(),
+            last_check_at: None,
+            next_check_at: None,
+        };
+        let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+        let game_repo = Arc::new(FakeGameRepository::new());
+        let state = AppState::from_parts(
+            config,
+            Arc::new(FakeUserRepository::new()),
+            Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+            Arc::new(FakeArtifactRepository::new()),
+            Arc::new(FakeSettingsRepository::new(AppSettings::default())),
+            Arc::new(ConsoleRegistry::new_default()),
+            Arc::new(EmptyCommitUpdateAi { repo: new_repo }),
+            Arc::new(FakeBuildRunner::succeeding()),
+        );
+
+        // prev_repo matches new_repo URL (so `repo_changed_vs_prev` is false), while the existing
+        // build points at repo-a (so `url_diff` triggers an update with an empty commit hash).
+        let mut game = make_ready_game("g-empty-summary", "owner/repo-b", "", "abc1234", version);
+        game.builds[0].repo_url = Some("https://github.com/owner/repo-a".to_string());
+        game_repo.upsert(&game).await.unwrap();
+
+        let outcome = state
+            .discovery_service
+            .run_discovery("g-empty-summary", DiscoveryFollowUp::None)
+            .await
+            .unwrap();
+        let summary = outcome.game.update_summary.as_deref().unwrap_or("");
+        assert!(!summary.is_empty(), "expected update summary for url_diff");
+        assert!(!summary.contains("@ "), "summary must omit empty commit: {summary}");
+        assert!(!summary.contains("()"), "summary must omit empty parens: {summary}");
+    }
+
+    // AI prompt must print "unknown" when commit_sha is empty (never empty or a date).
+    let prompt = build_candidate_evaluation_prompt_for_target(
+        &sample_game("g-prompt"),
+        TargetOs::Windows,
+        "",
+        &[CandidateDossier {
+            full_name: "owner/sample-recomp".to_string(),
+            html_url: "https://github.com/owner/sample-recomp".to_string(),
+            description: "Sample".to_string(),
+            language: "Rust".to_string(),
+            stars: 10,
+            default_branch: "main".to_string(),
+            pushed_at: Some("2026-12-23T12:00:00Z".to_string()),
+            release_tag: None,
+            release_assets: vec![],
+            commit_sha: String::new(),
+            readme_excerpt: String::new(),
+        }],
+    );
+    assert!(prompt.contains("Commit: unknown"), "{prompt}");
+
+    // ProjectCandidate deserializes legacy JSON lacking feasibility_source and omits None on write.
+    let legacy_json = json!({
+        "repo": {
+            "name": "owner/sample-recomp",
+            "url": "https://github.com/owner/sample-recomp",
+            "commit_hash": "abc1234",
+            "version": "v1.0.0",
+            "last_check_at": null,
+            "next_check_at": null
+        },
+        "strategy": null,
+        "feasible": false,
+        "feasibility_reason": "Requires MSVC",
+        "releases_url": null,
+        "discarded_reason": null
+    });
+    let cand: ProjectCandidate = serde_json::from_value(legacy_json).unwrap();
+    assert!(cand.feasibility_source.is_none());
+    let serialized = serde_json::to_value(&cand).unwrap();
+    assert!(serialized.get("feasibility_source").is_none());
+}
