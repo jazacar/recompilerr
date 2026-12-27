@@ -2677,6 +2677,37 @@ fn test_upload_session_is_in_progress_states() {
 }
 
 #[test]
+fn test_pending_upload_commit_recognizes_its_rom() {
+    use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
+    use recompilerr_server::data::model::upload_session::PendingUploadCommit;
+
+    use fakes::sample_game::sample_game;
+
+    let local = PendingUploadCommit::Local {
+        game_id: "game".to_string(),
+        final_rom_path: "/roms/switch/game_rom.zip".into(),
+        moved_by_rename: true,
+    };
+    let cloud = PendingUploadCommit::Cloud {
+        game_id: "game".to_string(),
+        provider_id: CloudProviderId::GoogleDrive,
+        file_id: "rom-1".to_string(),
+    };
+    let mut game = sample_game("game");
+    for (rom_path, is_local, is_cloud) in [
+        (None, false, false),
+        (Some("/roms/switch/game_rom.zip"), true, false),
+        (Some("/roms/switch/game_other.zip"), false, false),
+        (Some("cloud://google_drive/rom-1"), false, true),
+        (Some("cloud://google_drive/rom-2"), false, false),
+    ] {
+        game.rom_path = rom_path.map(String::from);
+        assert_eq!(local.is_rom_of(&game), is_local, "{rom_path:?}");
+        assert_eq!(cloud.is_rom_of(&game), is_cloud, "{rom_path:?}");
+    }
+}
+
+#[test]
 fn test_format_local_ingest_log_variants() {
     use recompilerr_server::api::handlers::upload_handler::format_local_ingest_log;
 

@@ -46,6 +46,7 @@ export function UploadFloatingWidget() {
             iconSize="14px"
             aria-label={activeUpload.paused ? t('common_resume') : t('common_pause')}
             style={{ minHeight: '30px', padding: '0 6px' }}
+            disabled={activeUpload.completing || activeUpload.canceling}
             onClick={activeUpload.paused ? resumeUpload : pauseUpload}
           />
           <AppButton
@@ -64,6 +65,8 @@ export function UploadFloatingWidget() {
             iconSize="14px"
             aria-label={t('common_cancel')}
             style={{ minHeight: '30px', padding: '0 6px' }}
+            disabled={activeUpload.completing}
+            loading={activeUpload.canceling}
             onClick={() => void cancelUpload()}
           />
         </div>

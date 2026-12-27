@@ -13,5 +13,7 @@ export interface ActiveUploadState {
   minimized: boolean;
   auto_recompile: boolean;
   completing: boolean;
+  /** The server has not confirmed the cancellation yet. */
+  canceling: boolean;
   error?: string | null;
 }
