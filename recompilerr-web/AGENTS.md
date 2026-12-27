@@ -118,7 +118,8 @@ recompilerr-web/
 - HTML5 `pattern` attributes: in JSX, escape the hyphen inside character classes (`[a-zA-Z0-9._\\-]{3,24}`) to avoid Unicode `/v` regex errors in modern browsers.
 
 ### 4.5 Real Time (SSE) and Large Uploads
-- `SessionProvider` keeps the `/api/v1/events` (SSE) subscription and forwards `game_updated`, `game_deleted` and `server_status` to the active screens.
+- `SessionProvider` keeps the `/api/v1/events` (SSE) subscription and forwards `game_updated`, `game_deleted`, `server_status` and `build_metrics` to the active screens. `EventStreamClient` needs a listener for each event name.
+- `build_metrics` (`BuildMetrics`) is the live CPU use of a running build, sent only to `ADMIN` and never stored: it is not part of `Game`. The game page keeps the last sample of the open game, also while it reloads that game, and drops it when the game changes or stops being `recompiling`.
 - The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.

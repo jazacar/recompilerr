@@ -56,7 +56,13 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const loadGame = useCallback(async () => {
     AppLogger.debug(TAG, `loadGame - fetching gameId=${gameId}`);
     const isCurrent = startRequest('game');
-    setState((prev) => ({ ...prev, isLoading: true, buildMetrics: null, errorMessage: null }));
+    setState((prev) => ({
+      ...prev,
+      isLoading: true,
+      // A reload of the same game keeps the CPU use until the next sample
+      buildMetrics: isAdmin && prev.buildMetrics?.game_id === gameId ? prev.buildMetrics : null,
+      errorMessage: null,
+    }));
     try {
       const game = await gameRepository.getGame(gameId);
       if (!isCurrent()) return;

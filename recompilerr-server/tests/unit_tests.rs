@@ -2736,3 +2736,14 @@ fn test_is_orphan_upload_file_name_patterns() {
     assert!(!is_orphan_upload_file_name("other.part"));
     assert!(!is_orphan_upload_file_name("game.zip"));
 }
+
+#[test]
+fn test_parse_docker_stats_cpu_cores() {
+    use recompilerr_server::util::cpu_usage::parse_docker_stats_cpu_cores;
+
+    assert_eq!(parse_docker_stats_cpu_cores("250.00%\n"), Some(2.5));
+    assert_eq!(parse_docker_stats_cpu_cores("0.00%"), Some(0.0));
+    for bad in ["", "--", "--%", "50", "-1%", "NaN%", "inf%", "1%\n2%"] {
+        assert_eq!(parse_docker_stats_cpu_cores(bad), None, "{bad:?}");
+    }
+}

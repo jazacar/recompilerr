@@ -1,14 +1,17 @@
-import { act, screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { Link } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import type { Game } from '../../src/data/model/Game';
 import type { GameStatus } from '../../src/data/model/GameStatus';
 import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { User } from '../../src/data/model/User';
+import { AppRouter } from '../../src/ui/main/route/AppRouter';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
 import { FakeGameRepository } from '../fakes/FakeGameRepository';
 import { FakeSettingsRepository } from '../fakes/FakeSettingsRepository';
 import { FakeUserRepository } from '../fakes/FakeUserRepository';
+import { HeldDetailGameRepository } from '../fakes/HeldDetailGameRepository';
 import { renderWithProviders } from '../fakes/renderWithProviders';
 
 const ADMIN: User = {
@@ -68,7 +71,97 @@ function renderGameDetail(game: Game, user: User = ADMIN, lang: LanguageCode = '
   return { gameRepository };
 }
 
+function emitCpu(gameRepository: FakeGameRepository, gameId: string) {
+  act(() => {
+    gameRepository.emitEvent({
+      type: 'build_metrics',
+      payload: { game_id: gameId, cpu_percent: 78, cpu_cores_used: 3.1, cpu_cores_assigned: 4 },
+    });
+  });
+}
+
+/** Shows the game page of an admin with a build in progress and one CPU sample. */
+async function renderCompilingGame(gameRepository: HeldDetailGameRepository) {
+  const settingsRepository = new FakeSettingsRepository();
+  const [first] = gameRepository.games;
+  renderWithProviders({
+    container: {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN }),
+      gameRepository,
+      settingsRepository,
+      userRepository: new FakeUserRepository([ADMIN]),
+    },
+    initialEntries: [`/games/${first.id}`],
+    // The app routes wait for the session, so the page knows from the start that it is an admin
+    ui: (
+      <>
+        <Link to="/games/game-cpu-2">other game</Link>
+        <AppRouter />
+      </>
+    ),
+  });
+  await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_ACTIVITY);
+  emitCpu(gameRepository, first.id);
+  screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_CPU);
+
+  /** A change of storage mode makes the page load the same game again. */
+  const reload = async () => {
+    const held = gameRepository.holdDetail();
+    const before = gameRepository.detailRequests;
+    const status = await settingsRepository.getServerStatus();
+    act(() => {
+      gameRepository.emitEvent({
+        type: 'server_status',
+        payload: { ...status, storage_backend: 'cloud', active_cloud_provider: 'google_drive' },
+      });
+    });
+    await waitFor(() => expect(gameRepository.detailRequests).toBe(before + 1));
+    return held;
+  };
+  return { reload };
+}
+
 describe('Real-time build CPU usage indicator', () => {
+  it('keeps the last sample while it reloads the same compiling game', async () => {
+    const gameRepository = new HeldDetailGameRepository({ games: [makeGame('recompiling')] });
+    const { reload } = await renderCompilingGame(gameRepository);
+
+    const held = await reload();
+    await act(async () => held.resolve());
+
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_CPU),
+    ).toHaveTextContent('CPU: 78% (3.1 / 4 cores)');
+  });
+
+  it('drops the sample when the reloaded game no longer compiles', async () => {
+    const gameRepository = new HeldDetailGameRepository({ games: [makeGame('recompiling')] });
+    const { reload } = await renderCompilingGame(gameRepository);
+
+    const held = await reload();
+    gameRepository.games = [makeGame('ready')];
+    await act(async () => held.resolve());
+
+    await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN);
+    expect(
+      screen.queryByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_CPU),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not carry the sample over to another compiling game', async () => {
+    const gameRepository = new HeldDetailGameRepository({
+      games: [makeGame('recompiling'), makeGame('recompiling', 'game-cpu-2')],
+    });
+    await renderCompilingGame(gameRepository);
+
+    fireEvent.click(screen.getByRole('link', { name: 'other game' }));
+
+    await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_ACTIVITY);
+    expect(
+      screen.queryByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_CPU),
+    ).not.toBeInTheDocument();
+  });
+
   it('stays hidden for standard USER accounts even if build_metrics arrives', async () => {
     const game = makeGame('recompiling');
     const { gameRepository } = renderGameDetail(game, PLAYER);

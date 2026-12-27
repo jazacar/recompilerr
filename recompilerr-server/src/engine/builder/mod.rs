@@ -4,6 +4,7 @@ pub mod build_log_store;
 pub mod build_output_reader;
 pub mod build_phase;
 pub mod build_runner;
+pub mod container_cpu_sampler;
 pub mod docker_containers;
 pub mod output_level;
 pub mod portable_packager;
