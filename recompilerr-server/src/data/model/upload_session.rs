@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,6 +8,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Mutex};
 use utoipa::ToSchema;
 
+use super::cloud_provider_id::CloudProviderId;
 use super::coded_error::CodedError;
 use super::console_id::ConsoleId;
 use super::error_code::ErrorCode;
@@ -123,6 +125,30 @@ pub enum UploadFinalizationState {
     },
 }
 
+/// Recorded when `game_repo.upsert` failed and follow-up lookups could not determine whether the
+/// row was persisted, allowing a subsequent `/complete` retry to reconcile safely.
+#[derive(Debug, Clone)]
+pub enum PendingUploadCommit {
+    Local {
+        game_id: String,
+        final_rom_path: PathBuf,
+        moved_by_rename: bool,
+    },
+    Cloud {
+        game_id: String,
+        provider_id: CloudProviderId,
+        file_id: String,
+    },
+}
+
+impl PendingUploadCommit {
+    pub fn game_id(&self) -> &str {
+        match self {
+            Self::Local { game_id, .. } | Self::Cloud { game_id, .. } => game_id,
+        }
+    }
+}
+
 /// Serializes concurrent chunk writes (type alias avoids a `utoipa` derive limitation on `()`).
 pub type SessionChunkLock = Arc<Mutex<()>>;
 
@@ -158,10 +184,17 @@ pub struct UploadSession {
     #[serde(skip)]
     #[schema(ignore)]
     pub finalization: UploadFinalizationState,
+    /// Tracks an ambiguous DB commit so `/complete` can reconcile on retry without losing the ROM.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub pending_commit: Option<PendingUploadCommit>,
 }
 
 impl UploadSession {
     pub fn is_in_progress(&self, now: Instant) -> bool {
+        if self.pending_commit.is_some() {
+            return true;
+        }
         match &self.finalization {
             UploadFinalizationState::Completing(_) => true,
             UploadFinalizationState::Completed { .. } => false,

@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
+use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
@@ -27,8 +28,11 @@ use crate::data::model::job_log::JobLog;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::upload_session::{
-    IncrementalSha256, UploadFinalizationError, UploadFinalizationState, UploadSession,
+    IncrementalSha256, PendingUploadCommit, UploadFinalizationError, UploadFinalizationState,
+    UploadSession,
 };
+use crate::data::repo::game_repository::GameRepository;
+use crate::data::repo::repo_error::RepoError;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::format_cloud_uri;
 use crate::engine::storage::cloud_folder::CloudFolder;
@@ -54,6 +58,8 @@ pub struct CancelUploadResponse {
     pub canceled: bool,
 }
 
+const LOOKUP_RETRY_DELAYS_MS: [u64; 3] = [25, 50, 100];
+
 #[derive(Debug, Clone)]
 struct FinalizationSnapshot {
     id: String,
@@ -65,12 +71,46 @@ struct FinalizationSnapshot {
     temp_path: PathBuf,
     storage_scope: StorageScope,
     rom_sha256: Option<String>,
+    pending_commit: Option<PendingUploadCommit>,
+}
+
+struct FinalizeFailure {
+    error: ApiError,
+    pending_commit: Option<Box<PendingUploadCommit>>,
+}
+
+impl From<ApiError> for FinalizeFailure {
+    fn from(error: ApiError) -> Self {
+        Self {
+            error,
+            pending_commit: None,
+        }
+    }
+}
+
+impl From<RepoError> for FinalizeFailure {
+    fn from(error: RepoError) -> Self {
+        Self::from(ApiError::from(error))
+    }
+}
+
+impl From<CodedError> for FinalizeFailure {
+    fn from(error: CodedError) -> Self {
+        Self::from(ApiError::from(error))
+    }
 }
 
 enum LocalMoveOutcome {
     MovedByRename,
     CopiedFromTemp,
 }
+
+type CloudRollbackTarget = (
+    CloudProviderId,
+    Arc<dyn crate::engine::cloud::cloud_storage_provider::CloudStorageProvider>,
+    crate::engine::cloud::cloud_storage_provider::CloudCredentials,
+    String,
+);
 
 /// Removes a temporary staging file unless explicitly kept, holding `StorageWork` until cleanup
 /// completes so a storage mode switch cannot observe half-cleaned files.
@@ -247,6 +287,7 @@ pub async fn create_upload(
         chunk_lock: Arc::new(Mutex::new(())),
         incremental_sha256: Some(IncrementalSha256::new()),
         finalization: UploadFinalizationState::Idle,
+        pending_commit: None,
     };
 
     state
@@ -309,69 +350,77 @@ pub async fn upload_chunk(
     let chunk_lock = {
         let sessions = state.upload_sessions.read().await;
         let session = sessions.get(&id).ok_or_else(|| upload_not_found(&id))?;
-        ensure_upload_mutable(&session.finalization)?;
+        ensure_upload_mutable(session)?;
         Arc::clone(&session.chunk_lock)
     };
 
-    // Lock order: chunk_lock -> upload_sessions.
-    let _chunk_guard = chunk_lock.lock().await;
-
-    let (temp_path, offset, hasher) = {
-        let mut sessions = state.upload_sessions.write().await;
-        let session = sessions.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
-        ensure_upload_mutable(&session.finalization)?;
-        session.last_activity = Instant::now();
-        let current_uploaded = session.uploaded_bytes;
-        let offset = explicit_offset.unwrap_or(current_uploaded);
-        if offset > current_uploaded {
-            return Err(ApiError::new(
-                ErrorCode::ChunkOffsetInvalid,
-                format!(
-                    "chunk offset {} exceeds current uploaded_bytes {}",
-                    offset, current_uploaded
-                ),
+    // Lock order: chunk_lock -> upload_sessions. Hold an owned guard inside a detached task so
+    // disconnecting mid-write never unlocks the file early or drops the incremental digest.
+    let chunk_guard = chunk_lock.lock_owned().await;
+    let sessions = Arc::clone(&state.upload_sessions);
+    let task = tokio::spawn(async move {
+        let (temp_path, offset, hasher) = {
+            let mut guard = sessions.write().await;
+            let session = guard.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
+            ensure_upload_mutable(session)?;
+            session.last_activity = Instant::now();
+            let current_uploaded = session.uploaded_bytes;
+            let offset = explicit_offset.unwrap_or(current_uploaded);
+            if offset > current_uploaded {
+                return Err(ApiError::new(
+                    ErrorCode::ChunkOffsetInvalid,
+                    format!(
+                        "chunk offset {} exceeds current uploaded_bytes {}",
+                        offset, current_uploaded
+                    ),
+                )
+                .with("offset", offset)
+                .with("uploaded_bytes", current_uploaded));
+            }
+            (
+                PathBuf::from(&session.temp_path),
+                offset,
+                session.incremental_sha256.take(),
             )
-            .with("offset", offset)
-            .with("uploaded_bytes", current_uploaded));
-        }
-        (
-            PathBuf::from(&session.temp_path),
-            offset,
-            session.incremental_sha256.take(),
-        )
-    };
+        };
 
-    let chunk_len = body.len() as u64;
-    let next_hasher = tokio::task::spawn_blocking(move || -> Result<Option<IncrementalSha256>, String> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&temp_path)
-            .map_err(|e| format!("failed to open temp upload file: {}", e))?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|e| format!("seek failed: {}", e))?;
-        file.write_all(&body)
-            .map_err(|e| format!("write chunk failed: {}", e))?;
-        file.flush()
-            .map_err(|e| format!("flush chunk failed: {}", e))?;
-        Ok(hasher.and_then(|mut h| h.update_at(offset, &body).then_some(h)))
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("chunk write task failed: {}", e)))?
-    .map_err(ApiError::internal)?;
+        let chunk_len = body.len() as u64;
+        let next_hasher =
+            tokio::task::spawn_blocking(move || -> Result<Option<IncrementalSha256>, String> {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&temp_path)
+                    .map_err(|e| format!("failed to open temp upload file: {}", e))?;
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|e| format!("seek failed: {}", e))?;
+                file.write_all(&body)
+                    .map_err(|e| format!("write chunk failed: {}", e))?;
+                file.flush()
+                    .map_err(|e| format!("flush chunk failed: {}", e))?;
+                Ok(hasher.and_then(|mut h| h.update_at(offset, &body).then_some(h)))
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("chunk write task failed: {}", e)))?
+            .map_err(ApiError::internal)?;
 
-    let new_end = offset.saturating_add(chunk_len);
+        let new_end = offset.saturating_add(chunk_len);
 
-    let updated = {
-        let mut sessions = state.upload_sessions.write().await;
-        let session = sessions.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
-        ensure_upload_mutable(&session.finalization)?;
-        session.uploaded_bytes = session.uploaded_bytes.max(new_end);
-        session.incremental_sha256 = next_hasher;
-        session.last_activity = Instant::now();
-        session.clone()
-    };
+        let updated = {
+            let mut guard = sessions.write().await;
+            let session = guard.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
+            ensure_upload_mutable(session)?;
+            session.uploaded_bytes = session.uploaded_bytes.max(new_end);
+            session.incremental_sha256 = next_hasher;
+            session.last_activity = Instant::now();
+            session.clone()
+        };
 
-    Ok(Json(updated))
+        drop(chunk_guard);
+        Ok(Json(updated))
+    });
+
+    task.await
+        .map_err(|e| ApiError::internal(format!("chunk write task failed: {}", e)))?
 }
 
 #[utoipa::path(
@@ -381,7 +430,7 @@ pub async fn upload_chunk(
     params(("id" = String, Path, description = "Upload session ID")),
     responses(
         (status = 201, description = "Upload completed and game created", body = Game),
-        (status = 409, description = "The storage mode changed since the upload started")
+        (status = 409, description = "The storage mode changed since the upload started, or the upload is already finalizing or completed")
     )
 )]
 pub async fn complete_upload(
@@ -476,6 +525,7 @@ pub async fn complete_upload(
             temp_path: PathBuf::from(&session.temp_path),
             storage_scope: session.storage_scope,
             rom_sha256,
+            pending_commit: session.pending_commit.clone(),
         };
         let work = entry.start_work();
         ((tx, rx), snapshot, work)
@@ -494,13 +544,20 @@ pub async fn complete_upload(
             finished: false,
         };
 
-        let result = finalize_upload_task(state.clone(), snapshot.clone(), settings, work.clone()).await;
+        let result = finalize_or_reconcile_upload(
+            state.clone(),
+            snapshot.clone(),
+            settings,
+            work.clone(),
+        )
+        .await;
 
         match result {
             Ok(mut created) => {
                 {
                     let mut sessions = state.upload_sessions.write().await;
                     if let Some(session) = sessions.get_mut(&snapshot.id) {
+                        session.pending_commit = None;
                         session.finalization = UploadFinalizationState::Completed {
                             game: Box::new(created.clone()),
                             completed_at: Instant::now(),
@@ -546,12 +603,14 @@ pub async fn complete_upload(
                 reset_guard.finished = true;
                 let _ = tx.send(Some(Ok(created)));
             }
-            Err(err) => {
-                let finalization_err = UploadFinalizationError::from(err.into_coded_error());
+            Err(failure) => {
+                let finalization_err =
+                    UploadFinalizationError::from(failure.error.into_coded_error());
                 {
                     let mut sessions = state.upload_sessions.write().await;
                     if let Some(session) = sessions.get_mut(&snapshot.id) {
                         if matches!(session.finalization, UploadFinalizationState::Completing(_)) {
+                            session.pending_commit = failure.pending_commit.map(|p| *p);
                             session.finalization = UploadFinalizationState::Idle;
                             session.last_activity = Instant::now();
                         }
@@ -570,12 +629,46 @@ pub async fn complete_upload(
     await_finalization(rx).await
 }
 
+async fn finalize_or_reconcile_upload(
+    state: AppState,
+    mut snapshot: FinalizationSnapshot,
+    settings: crate::data::model::app_settings::AppSettings,
+    work: StorageWork,
+) -> Result<Game, FinalizeFailure> {
+    if let Some(pending) = snapshot.pending_commit.take() {
+        match find_game_with_retries(state.game_repo.as_ref(), pending.game_id()).await {
+            Ok(Some(persisted)) => {
+                remove_temp_upload_async(snapshot.temp_path, work).await;
+                return Ok(persisted);
+            }
+            Ok(None) => {
+                rollback_pending_commit(&state, &settings, pending, &snapshot.temp_path, &work)
+                    .await;
+                {
+                    let mut sessions = state.upload_sessions.write().await;
+                    if let Some(session) = sessions.get_mut(&snapshot.id) {
+                        session.pending_commit = None;
+                    }
+                }
+            }
+            Err(err) => {
+                return Err(FinalizeFailure {
+                    error: err.into(),
+                    pending_commit: Some(Box::new(pending)),
+                });
+            }
+        }
+    }
+
+    finalize_upload_task(state, snapshot, settings, work).await
+}
+
 async fn finalize_upload_task(
     state: AppState,
     snapshot: FinalizationSnapshot,
     settings: crate::data::model::app_settings::AppSettings,
     work: StorageWork,
-) -> Result<Game, ApiError> {
+) -> Result<Game, FinalizeFailure> {
     let adapter = state
         .console_registry
         .get(snapshot.console_id)
@@ -633,11 +726,7 @@ async fn finalize_upload_task(
         .collect();
 
     let mut local_rollback: Option<(PathBuf, LocalMoveOutcome)> = None;
-    let mut cloud_rollback: Option<(
-        Arc<dyn crate::engine::cloud::cloud_storage_provider::CloudStorageProvider>,
-        crate::engine::cloud::cloud_storage_provider::CloudCredentials,
-        String,
-    )> = None;
+    let mut cloud_rollback: Option<CloudRollbackTarget> = None;
 
     let (stored_rom_path, storage_log) =
         if let Some(provider_id) = snapshot.storage_scope.cloud_provider() {
@@ -686,7 +775,12 @@ async fn finalize_upload_task(
             let _ = tokio::task::spawn_blocking(move || drop(enc_guard)).await;
             // If upload failed, `temp_path` stays intact so the client can retry `/complete`.
             let uploaded = uploaded.map_err(ApiError::cloud_provider)?;
-            cloud_rollback = Some((Arc::clone(&provider), creds, uploaded.file_id.clone()));
+            cloud_rollback = Some((
+                provider_id,
+                Arc::clone(&provider),
+                creds,
+                uploaded.file_id.clone(),
+            ));
 
             (
                 format_cloud_uri(provider_id, &uploaded.file_id),
@@ -765,44 +859,160 @@ async fn finalize_upload_task(
 
     let created = match state.game_repo.upsert(&game).await {
         Ok(created) => created,
-        Err(err) => {
-            if matches!(state.game_repo.find_by_id(&game.id).await, Ok(None)) {
-                if let Some((final_rom_path, outcome)) = local_rollback {
-                    let temp_path = snapshot.temp_path.clone();
-                    let hold = work.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        rollback_local_rom(&final_rom_path, &temp_path, outcome);
-                        drop(hold);
-                    })
-                    .await;
-                }
-                if let Some((provider, creds, file_id)) = cloud_rollback {
-                    if let Err(del_err) = provider.delete_file(&creds, &file_id).await {
-                        app_logger::warn(
-                            "upload_handler::complete_upload",
-                            &format!(
-                                "failed to roll back cloud upload file_id={} after DB error: {}",
-                                file_id, del_err
-                            ),
-                        );
-                    }
-                }
+        Err(err) => match find_game_with_retries(state.game_repo.as_ref(), &game.id).await {
+            Ok(Some(persisted)) => {
+                app_logger::warn(
+                    "upload_handler::complete_upload",
+                    &format!(
+                        "upsert returned error for game={} ({}), but row is persisted; completing normally",
+                        game.id, err
+                    ),
+                );
+                persisted
             }
-            return Err(err.into());
-        }
+            Ok(None) => {
+                rollback_staged_rom(local_rollback, cloud_rollback, &snapshot.temp_path, &work)
+                    .await;
+                return Err(err.into());
+            }
+            Err(lookup_err) => {
+                app_logger::warn(
+                    "upload_handler::complete_upload",
+                    &format!(
+                        "upsert failed ({}) and follow-up lookup failed ({}) for game={}; preserving staged ROM for recovery",
+                        err, lookup_err, game.id
+                    ),
+                );
+                let pending_commit =
+                    build_pending_commit(&game.id, local_rollback, cloud_rollback).map(Box::new);
+                return Err(FinalizeFailure {
+                    error: err.into(),
+                    pending_commit,
+                });
+            }
+        },
     };
 
     // Only delete `temp_path` after the game row is persisted.
-    let _ = tokio::task::spawn_blocking({
-        let temp_path = snapshot.temp_path;
-        move || {
-            remove_file_if_present(&temp_path, "temp upload file");
-            drop(work);
-        }
-    })
-    .await;
+    remove_temp_upload_async(snapshot.temp_path, work).await;
 
     Ok(created)
+}
+
+async fn find_game_with_retries(
+    repo: &dyn GameRepository,
+    game_id: &str,
+) -> Result<Option<Game>, RepoError> {
+    let mut last_err = None;
+    for delay_ms in std::iter::once(0).chain(LOOKUP_RETRY_DELAYS_MS) {
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        match repo.find_by_id(game_id).await {
+            Ok(found) => return Ok(found),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.expect("at least one lookup attempt runs"))
+}
+
+fn build_pending_commit(
+    game_id: &str,
+    local_rollback: Option<(PathBuf, LocalMoveOutcome)>,
+    cloud_rollback: Option<CloudRollbackTarget>,
+) -> Option<PendingUploadCommit> {
+    if let Some((final_rom_path, outcome)) = local_rollback {
+        return Some(PendingUploadCommit::Local {
+            game_id: game_id.to_string(),
+            final_rom_path,
+            moved_by_rename: matches!(outcome, LocalMoveOutcome::MovedByRename),
+        });
+    }
+    cloud_rollback.map(|(provider_id, _provider, _creds, file_id)| PendingUploadCommit::Cloud {
+        game_id: game_id.to_string(),
+        provider_id,
+        file_id,
+    })
+}
+
+async fn rollback_staged_rom(
+    local_rollback: Option<(PathBuf, LocalMoveOutcome)>,
+    cloud_rollback: Option<CloudRollbackTarget>,
+    temp_path: &Path,
+    work: &StorageWork,
+) {
+    if let Some((final_rom_path, outcome)) = local_rollback {
+        let temp_path = temp_path.to_path_buf();
+        let hold = work.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            rollback_local_rom(&final_rom_path, &temp_path, outcome);
+            drop(hold);
+        })
+        .await;
+    }
+    if let Some((_provider_id, provider, creds, file_id)) = cloud_rollback {
+        if let Err(del_err) = provider.delete_file(&creds, &file_id).await {
+            app_logger::warn(
+                "upload_handler::complete_upload",
+                &format!(
+                    "failed to roll back cloud upload file_id={} after DB error: {}",
+                    file_id, del_err
+                ),
+            );
+        }
+    }
+}
+
+async fn rollback_pending_commit(
+    state: &AppState,
+    settings: &crate::data::model::app_settings::AppSettings,
+    pending: PendingUploadCommit,
+    temp_path: &Path,
+    work: &StorageWork,
+) {
+    match pending {
+        PendingUploadCommit::Local {
+            final_rom_path,
+            moved_by_rename,
+            ..
+        } => {
+            let outcome = if moved_by_rename {
+                LocalMoveOutcome::MovedByRename
+            } else {
+                LocalMoveOutcome::CopiedFromTemp
+            };
+            rollback_staged_rom(Some((final_rom_path, outcome)), None, temp_path, work).await;
+        }
+        PendingUploadCommit::Cloud {
+            provider_id,
+            file_id,
+            ..
+        } => {
+            let Some(provider) = state.cloud_registry.get(provider_id) else {
+                return;
+            };
+            let Ok(creds) = state.cloud_registry.credentials_for(&settings.cloud) else {
+                return;
+            };
+            if let Err(del_err) = provider.delete_file(&creds, &file_id).await {
+                app_logger::warn(
+                    "upload_handler::complete_upload",
+                    &format!(
+                        "failed to roll back pending cloud upload file_id={} after ambiguous DB error: {}",
+                        file_id, del_err
+                    ),
+                );
+            }
+        }
+    }
+}
+
+async fn remove_temp_upload_async(temp_path: PathBuf, work: StorageWork) {
+    let _ = tokio::task::spawn_blocking(move || {
+        remove_file_if_present(&temp_path, "temp upload file");
+        drop(work);
+    })
+    .await;
 }
 
 fn move_rom_atomically(
@@ -886,7 +1096,9 @@ pub async fn cancel_upload(
     let chunk_lock = {
         let sessions = state.upload_sessions.read().await;
         let session = sessions.get(&id).ok_or_else(|| upload_not_found(&id))?;
-        if matches!(session.finalization, UploadFinalizationState::Completing(_)) {
+        if matches!(session.finalization, UploadFinalizationState::Completing(_))
+            || session.pending_commit.is_some()
+        {
             return Err(upload_already_completing());
         }
         Arc::clone(&session.chunk_lock)
@@ -900,6 +1112,9 @@ pub async fn cancel_upload(
         let Some(session) = sessions.get(&id) else {
             return Err(upload_not_found(&id));
         };
+        if session.pending_commit.is_some() {
+            return Err(upload_already_completing());
+        }
         match &session.finalization {
             UploadFinalizationState::Completing(_) => {
                 return Err(upload_already_completing());
@@ -963,7 +1178,8 @@ pub async fn sweep_expired_uploads(
                 }
             }
             UploadFinalizationState::Idle => {
-                if now.saturating_duration_since(session.last_activity) >= abandoned_ttl
+                if session.pending_commit.is_none()
+                    && now.saturating_duration_since(session.last_activity) >= abandoned_ttl
                     && session.chunk_lock.try_lock().is_ok()
                 {
                     expired_part_paths.push(PathBuf::from(&session.temp_path));
@@ -1069,8 +1285,11 @@ async fn await_finalization(
     }
 }
 
-fn ensure_upload_mutable(state: &UploadFinalizationState) -> Result<(), ApiError> {
-    match state {
+fn ensure_upload_mutable(session: &UploadSession) -> Result<(), ApiError> {
+    if session.pending_commit.is_some() {
+        return Err(upload_already_completing());
+    }
+    match &session.finalization {
         UploadFinalizationState::Idle => Ok(()),
         UploadFinalizationState::Completing(_) => Err(upload_already_completing()),
         UploadFinalizationState::Completed { .. } => Err(ApiError::new(

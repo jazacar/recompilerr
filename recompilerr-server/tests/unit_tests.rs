@@ -2647,6 +2647,7 @@ fn test_upload_session_is_in_progress_states() {
         chunk_lock: Arc::new(Mutex::new(())),
         incremental_sha256: Some(IncrementalSha256::new()),
         finalization,
+        pending_commit: None,
     };
 
     const { assert!(UPLOAD_IDLE_LIMIT.as_secs() < UPLOAD_ABANDONED_TTL.as_secs()) };

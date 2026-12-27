@@ -68,6 +68,9 @@ struct InterceptingGameRepo {
     release_upsert: Semaphore,
     pause_next_upsert: AtomicBool,
     fail_next_upsert: AtomicBool,
+    commit_then_fail_next_upsert: AtomicBool,
+    upsert_attempted: AtomicBool,
+    fail_find_after_upsert: AtomicUsize,
 }
 
 impl InterceptingGameRepo {
@@ -79,6 +82,9 @@ impl InterceptingGameRepo {
             release_upsert: Semaphore::new(0),
             pause_next_upsert: AtomicBool::new(false),
             fail_next_upsert: AtomicBool::new(false),
+            commit_then_fail_next_upsert: AtomicBool::new(false),
+            upsert_attempted: AtomicBool::new(false),
+            fail_find_after_upsert: AtomicUsize::new(0),
         }
     }
 
@@ -88,6 +94,14 @@ impl InterceptingGameRepo {
 
     fn fail_next_upsert(&self) {
         self.fail_next_upsert.store(true, Ordering::SeqCst);
+    }
+
+    fn commit_then_fail_next_upsert(&self) {
+        self.commit_then_fail_next_upsert.store(true, Ordering::SeqCst);
+    }
+
+    fn fail_next_finds_after_upsert(&self, count: usize) {
+        self.fail_find_after_upsert.store(count, Ordering::SeqCst);
     }
 
     fn release_upsert(&self) {
@@ -112,14 +126,30 @@ impl GameRepository for InterceptingGameRepo {
     }
 
     async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError> {
+        if self.upsert_attempted.load(Ordering::SeqCst) {
+            let remaining = self.fail_find_after_upsert.load(Ordering::SeqCst);
+            if remaining > 0
+                && self
+                    .fail_find_after_upsert
+                    .compare_exchange(remaining, remaining - 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                return Err(RepoError::Busy("simulated lookup lock".to_string()));
+            }
+        }
         self.inner.find_by_id(id).await
     }
 
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
         self.upsert_calls.fetch_add(1, Ordering::SeqCst);
+        self.upsert_attempted.store(true, Ordering::SeqCst);
         if self.pause_next_upsert.swap(false, Ordering::SeqCst) {
             self.entered_upsert.add_permits(1);
             self.release_upsert.acquire().await.unwrap().forget();
+        }
+        if self.commit_then_fail_next_upsert.swap(false, Ordering::SeqCst) {
+            let _ = self.inner.upsert(game).await?;
+            return Err(RepoError::Busy("simulated post-commit failure".to_string()));
         }
         if self.fail_next_upsert.swap(false, Ordering::SeqCst) {
             return Err(RepoError::Busy("simulated database lock".to_string()));
@@ -342,6 +372,7 @@ fn make_session(
         chunk_lock: Arc::new(Mutex::new(())),
         incremental_sha256: Some(IncrementalSha256::new()),
         finalization,
+        pending_commit: None,
     }
 }
 
@@ -856,4 +887,257 @@ fn test_clean_on_startup_removes_rom_part_files_only() {
     assert!(!enc_temp.exists());
     #[cfg(unix)]
     assert!(external.exists());
+}
+
+#[tokio::test]
+async fn test_upload_chunk_cancellation_keeps_lock_and_digest_consistent() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    // Large enough that the unoptimized debug write + SHA-256 stays in flight briefly.
+    let payload = vec![0xABu8; 8 * 1024 * 1024];
+    let rom = sample_switch_zip("010093801237C000/exefs/main.nso", &payload);
+    let expected_prefix = hex::encode(Sha256::digest(&rom))[..12].to_string();
+    let split = rom.len() - 64;
+    let upload_id = lab
+        .create_upload("Chunk_Cancel.zip", rom.len(), "Chunk Cancel")
+        .await;
+
+    let chunk_lock = {
+        let sessions = lab.state.upload_sessions.read().await;
+        Arc::clone(&sessions.get(&upload_id).unwrap().chunk_lock)
+    };
+
+    let app = lab.app.clone();
+    let token = lab.admin.clone();
+    let patch_uri = format!("/api/v1/uploads/{upload_id}");
+    let chunk1 = rom[..split].to_vec();
+    let req1 = Request::builder()
+        .method(Method::PATCH)
+        .uri(&patch_uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/octet-stream")
+        .header("x-chunk-offset", "0")
+        .body(Body::from(chunk1))
+        .unwrap();
+    let patch_task = tokio::spawn(async move { app.oneshot(req1).await });
+
+    // Wait until the detached chunk task holds `chunk_lock` (or completes fast on fast storage).
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if chunk_lock.try_lock().is_err() || patch_task.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    patch_task.abort();
+    let _ = patch_task.await;
+
+    // Acquiring `chunk_lock` must wait until the detached write and session update complete.
+    let _guard = chunk_lock.lock().await;
+    let (uploaded_bytes, has_digest) = {
+        let sessions = lab.state.upload_sessions.read().await;
+        let session = sessions.get(&upload_id).unwrap();
+        (session.uploaded_bytes, session.incremental_sha256.is_some())
+    };
+    drop(_guard);
+
+    // If the abort raced before the detached task acquired the lock, re-send chunk 1 so the test
+    // always verifies the full upload checksum cleanly; once acquired, both fields must be intact.
+    if uploaded_bytes == 0 {
+        assert_eq!(
+            lab.send_chunk(&upload_id, 0, rom[..split].to_vec()).await,
+            StatusCode::OK
+        );
+    } else {
+        assert_eq!(uploaded_bytes, split as u64);
+        assert!(has_digest, "incremental SHA-256 must survive dropped PATCH future");
+    }
+
+    assert_eq!(
+        lab.send_chunk(&upload_id, split as u64, rom[split..].to_vec())
+            .await,
+        StatusCode::OK
+    );
+    let (st, game) = lab
+        .send_json(
+            Method::POST,
+            &format!("/api/v1/uploads/{upload_id}/complete"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{game}");
+    let logs = game["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["msg"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        logs.contains(&format!("SHA-256 {expected_prefix}...")),
+        "expected exact SHA-256 prefix in log, got: {logs}"
+    );
+}
+
+#[tokio::test]
+async fn test_upsert_error_after_commit_completes_normally() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0committed-err");
+    let upload_id = lab
+        .create_upload("Committed_Err.zip", rom.len(), "Committed Err")
+        .await;
+    assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
+
+    lab.games.commit_then_fail_next_upsert();
+    let (st, game) = lab
+        .send_json(
+            Method::POST,
+            &format!("/api/v1/uploads/{upload_id}/complete"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{game}");
+    assert_eq!(game["id"], "committed-err");
+
+    assert!(dir_file_names(&lab.state.config.uploads_dir()).is_empty());
+    assert_eq!(
+        dir_file_names(&lab.state.config.roms_dir.join("switch")).len(),
+        1
+    );
+    let sessions = lab.state.upload_sessions.read().await;
+    let session = sessions.get(&upload_id).unwrap();
+    assert!(session.pending_commit.is_none());
+    assert!(matches!(
+        session.finalization,
+        UploadFinalizationState::Completed { .. }
+    ));
+}
+
+#[tokio::test]
+async fn test_ambiguous_upsert_failure_recovers_when_row_was_persisted() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0ambiguous-yes");
+    let upload_id = lab
+        .create_upload("Ambiguous_Yes.zip", rom.len(), "Ambiguous Yes")
+        .await;
+    assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
+
+    lab.games.commit_then_fail_next_upsert();
+    // Initial lookup + 3 retries = 4 failures.
+    lab.games.fail_next_finds_after_upsert(4);
+
+    let complete_uri = format!("/api/v1/uploads/{upload_id}/complete");
+    let (st, body) = lab
+        .send_json(Method::POST, &complete_uri, Value::Null)
+        .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    // Staged ROM must stay in place and session must preserve `pending_commit`.
+    assert_eq!(
+        dir_file_names(&lab.state.config.roms_dir.join("switch")).len(),
+        1
+    );
+    {
+        let sessions = lab.state.upload_sessions.read().await;
+        let session = sessions.get(&upload_id).unwrap();
+        assert!(session.pending_commit.is_some());
+        assert!(session.is_in_progress(Instant::now()));
+    }
+
+    // Mutating or canceling while commit state is unresolved must be rejected.
+    let (patch_st, patch_body) = lab
+        .send_raw(
+            Method::PATCH,
+            &format!("/api/v1/uploads/{upload_id}"),
+            "application/octet-stream",
+            Some(0),
+            b"x".to_vec(),
+        )
+        .await;
+    assert_eq!(patch_st, StatusCode::CONFLICT, "{patch_body}");
+    assert_eq!(patch_body["code"], "upload_already_completing");
+
+    let (del_st, del_body) = lab
+        .send_json(
+            Method::DELETE,
+            &format!("/api/v1/uploads/{upload_id}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(del_st, StatusCode::CONFLICT, "{del_body}");
+    assert_eq!(del_body["code"], "upload_already_completing");
+
+    // Once lookups recover, retrying `/complete` reconciles to 201 Created without re-upserting.
+    let (retry_st, game) = lab
+        .send_json(Method::POST, &complete_uri, Value::Null)
+        .await;
+    assert_eq!(retry_st, StatusCode::CREATED, "{game}");
+    assert_eq!(game["id"], "ambiguous-yes");
+    assert_eq!(lab.games.upsert_calls(), 1);
+    assert!(dir_file_names(&lab.state.config.uploads_dir()).is_empty());
+    assert_eq!(
+        dir_file_names(&lab.state.config.roms_dir.join("switch")).len(),
+        1
+    );
+    let sessions = lab.state.upload_sessions.read().await;
+    let session = sessions.get(&upload_id).unwrap();
+    assert!(session.pending_commit.is_none());
+    assert!(matches!(
+        session.finalization,
+        UploadFinalizationState::Completed { .. }
+    ));
+}
+
+#[tokio::test]
+async fn test_ambiguous_upsert_failure_rolls_back_and_retries_when_row_missing() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0ambiguous-no");
+    let upload_id = lab
+        .create_upload("Ambiguous_No.zip", rom.len(), "Ambiguous No")
+        .await;
+    assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
+
+    lab.games.fail_next_upsert();
+    // Initial lookup + 3 retries = 4 failures.
+    lab.games.fail_next_finds_after_upsert(4);
+
+    let complete_uri = format!("/api/v1/uploads/{upload_id}/complete");
+    let (st, body) = lab
+        .send_json(Method::POST, &complete_uri, Value::Null)
+        .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    // Do not delete a possibly committed ROM while lookup status is ambiguous.
+    assert_eq!(
+        dir_file_names(&lab.state.config.roms_dir.join("switch")).len(),
+        1
+    );
+    assert!(lab
+        .state
+        .upload_sessions
+        .read()
+        .await
+        .get(&upload_id)
+        .unwrap()
+        .pending_commit
+        .is_some());
+
+    // Once lookups recover and report `Ok(None)`, retry rolls back and completes cleanly.
+    let (retry_st, game) = lab
+        .send_json(Method::POST, &complete_uri, Value::Null)
+        .await;
+    assert_eq!(retry_st, StatusCode::CREATED, "{game}");
+    assert_eq!(game["id"], "ambiguous-no");
+    assert_eq!(lab.games.upsert_calls(), 2);
+    assert!(dir_file_names(&lab.state.config.uploads_dir()).is_empty());
+    assert_eq!(
+        dir_file_names(&lab.state.config.roms_dir.join("switch")).len(),
+        1
+    );
+    let sessions = lab.state.upload_sessions.read().await;
+    let session = sessions.get(&upload_id).unwrap();
+    assert!(session.pending_commit.is_none());
+    assert!(matches!(
+        session.finalization,
+        UploadFinalizationState::Completed { .. }
+    ));
 }
