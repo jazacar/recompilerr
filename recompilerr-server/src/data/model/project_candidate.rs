@@ -41,12 +41,17 @@ impl ProjectCandidate {
     }
 
     /// The verdict for a platform. One that was never evaluated (for example, enabled after the
-    /// search) gets the general verdict, but not what the builds of other platforms discarded.
+    /// search) gets the general verdict, but not what the builds of other platforms discarded. One
+    /// without a strategy gets the general one of this project.
     pub fn verdict_for(&self, target_os: TargetOs) -> PlatformVerdict {
         self.platform_verdicts
             .iter()
             .find(|v| v.target_os == target_os)
             .cloned()
+            .map(|mut verdict| {
+                verdict.strategy = verdict.strategy.or_else(|| self.strategy.clone());
+                verdict
+            })
             .unwrap_or_else(|| PlatformVerdict {
                 target_os,
                 feasible: self.feasible,

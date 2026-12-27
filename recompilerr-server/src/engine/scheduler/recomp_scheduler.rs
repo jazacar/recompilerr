@@ -1127,7 +1127,12 @@ impl RecompScheduler {
         // Ensure discovery/strategy exists before building
         let has_no_viable_candidates =
             !game.candidates.is_empty() && !game.candidates.iter().any(|c| c.feasible);
+        let requested = self.running_job(&game_id).and_then(|job| job.request.targets);
+        let targets = job_targets(&settings.target_os, requested.as_deref());
+        let has_no_project =
+            !targets.is_empty() && targets.iter().all(|os| game.repo_for_target(*os).is_none());
         if !game.has_any_project()
+            || has_no_project
             || (game.platform_repos.is_empty() && game.strategy.is_none())
             || (game.strategy.is_none() && has_no_viable_candidates)
         {
@@ -1159,23 +1164,18 @@ impl RecompScheduler {
 
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
         let requested = self.running_job(&game_id).and_then(|job| job.request.targets);
-        let mut target_oses = settings.target_os.enabled_targets();
-        if let Some(requested) = &requested {
-            target_oses.retain(|os| requested.contains(os));
-            if target_oses.is_empty() {
-                game.settle_status(&settings.target_os);
-                game.log(
-                    "warn",
-                    format!(
-                        "[Scheduler] Nothing to build: {} is no longer enabled in Settings.",
-                        platform_names(requested)
-                    ),
-                );
-                self.save_build_state(&mut game).await;
-                return;
-            }
-        } else if target_oses.is_empty() {
-            target_oses.push(TargetOs::Windows);
+        let target_oses = job_targets(&settings.target_os, requested.as_deref());
+        if target_oses.is_empty() {
+            game.settle_status(&settings.target_os);
+            game.log(
+                "warn",
+                format!(
+                    "[Scheduler] Nothing to build: {} is no longer enabled in Settings.",
+                    platform_names(requested.as_deref().unwrap_or_default())
+                ),
+            );
+            self.save_build_state(&mut game).await;
+            return;
         }
         let cpu_total = self.available_cpus();
         let cpu_cores = settings.cpu_assigned.clamp(1, cpu_total);
@@ -2207,6 +2207,17 @@ impl RecompScheduler {
             }
         }
     }
+}
+
+/// Platforms that a job builds. Empty if none of the requested ones is enabled anymore.
+fn job_targets(enabled: &TargetOsFlags, requested: Option<&[TargetOs]>) -> Vec<TargetOs> {
+    let mut targets = enabled.enabled_targets();
+    if let Some(requested) = requested {
+        targets.retain(|os| requested.contains(os));
+    } else if targets.is_empty() {
+        targets.push(TargetOs::Windows);
+    }
+    targets
 }
 
 /// Deletes a file or folder of a job unless it is kept, and holds the job until then.

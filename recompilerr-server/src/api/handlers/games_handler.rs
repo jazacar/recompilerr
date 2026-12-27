@@ -15,9 +15,12 @@ use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
+use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::platform_repo_status::PlatformRepoStatus;
+use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os::TargetOs;
+use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
@@ -127,6 +130,32 @@ pub async fn get_game(
     Ok(Json(out))
 }
 
+/// Before `chosen` becomes the main project, gives an assignment to the platforms that only follow
+/// the main project and cannot build `chosen`: the current project, if they can build that one.
+fn keep_main_project_where_infeasible(
+    game: &mut Game,
+    chosen: &ProjectCandidate,
+    enabled: &TargetOsFlags,
+) {
+    for target_os in enabled.enabled_targets() {
+        let follows_main = game.assignment_for_target(target_os).is_none();
+        if !follows_main || !chosen.feasible || chosen.verdict_for(target_os).feasible {
+            continue;
+        }
+        let mut assignment = PlatformRepoAssignment::without_project(target_os);
+        let current = game.repo.clone().filter(|repo| {
+            let known = game.candidates.iter().find(|c| c.matches_url(&repo.url));
+            known.is_none_or(|c| c.verdict_for(target_os).feasible)
+        });
+        if let Some(repo) = current {
+            assignment.status = PlatformRepoStatus::Found;
+            assignment.repo = Some(repo);
+            assignment.strategy = game.strategy.clone();
+        }
+        game.platform_repos.push(assignment);
+    }
+}
+
 pub async fn perform_update_game(
     state: &AppState,
     id: &str,
@@ -172,6 +201,9 @@ pub async fn perform_update_game(
                 };
                 game.candidates[idx].clear_discards();
                 let chosen = game.candidates[idx].clone();
+                if let Some(enabled) = &enabled_targets {
+                    keep_main_project_where_infeasible(game, &chosen, enabled);
+                }
                 game.repo = Some(chosen.repo.clone());
                 game.strategy = chosen.strategy.clone();
                 for assignment in &mut game.platform_repos {

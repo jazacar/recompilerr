@@ -20,3 +20,18 @@ pub struct PlatformRepoAssignment {
     #[serde(default)]
     pub upstream: Option<UpstreamProjectMetadata>,
 }
+
+impl PlatformRepoAssignment {
+    pub fn without_project(target_os: TargetOs) -> Self {
+        Self {
+            target_os,
+            status: PlatformRepoStatus::NoProjectFound,
+            repo: None,
+            strategy: None,
+            selection_reason: None,
+            compatibility_note: None,
+            improvements: Vec::new(),
+            upstream: None,
+        }
+    }
+}

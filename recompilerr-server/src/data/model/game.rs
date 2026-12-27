@@ -148,10 +148,19 @@ impl Game {
         }
     }
 
-    /// Build strategy assigned to `os`, falling back to `self.strategy` when not overridden.
+    /// Build strategy assigned to `os`. Without one, falls back to `self.strategy`, unless that is
+    /// for another project.
     pub fn strategy_for_target(&self, os: TargetOs) -> Option<&BuildStrategy> {
         match self.assignment_for_target(os) {
-            Some(assignment) => assignment.strategy.as_ref().or(self.strategy.as_ref()),
+            Some(assignment) => assignment.strategy.as_ref().or_else(|| {
+                let is_other_project = match (&assignment.repo, &self.repo) {
+                    (Some(own), Some(main)) => {
+                        normalize_repo_identity(&own.url) != normalize_repo_identity(&main.url)
+                    }
+                    _ => false,
+                };
+                self.strategy.as_ref().filter(|_| !is_other_project)
+            }),
             None => self.strategy.as_ref(),
         }
     }

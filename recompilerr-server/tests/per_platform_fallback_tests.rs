@@ -22,6 +22,7 @@ use recompilerr_server::data::model::target_os::TargetOs::{self, Linux, Windows}
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::di::app_state::AppState;
+use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
 use recompilerr_server::engine::builder::build_runner::{
     BuildOutput, BuildProgress, BuildRequest, BuildRunner,
 };
@@ -174,6 +175,10 @@ struct Lab {
 
 impl Lab {
     async fn new(game: Game, runner: PlatformRunner) -> Self {
+        Self::with_ai(game, runner, FakeAiProvider::failing()).await
+    }
+
+    async fn with_ai(game: Game, runner: PlatformRunner, ai: FakeAiProvider) -> Self {
         let tmp = TempDir::new().unwrap();
         let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
         let games = Arc::new(FakeGameRepository::new());
@@ -190,7 +195,7 @@ impl Lab {
             Arc::new(FakeArtifactRepository::new()),
             Arc::new(FakeSettingsRepository::new(settings)),
             Arc::new(ConsoleRegistry::new_default()),
-            Arc::new(FakeAiProvider::failing()),
+            Arc::new(ai),
             runner.clone(),
         );
         Self { tmp, state, games, runner }
@@ -409,6 +414,99 @@ async fn selecting_a_candidate_skips_the_platforms_that_cannot_build_it() {
     assert!(verdict_of(&game, "b", Windows).is_viable(), "it can be tried again");
     let windows = game.assignment_for_target(Windows).unwrap();
     assert_eq!(windows.strategy.as_ref().unwrap().packaging, "b windows");
+}
+
+/// Without assignments, every platform follows the main project of the game.
+#[tokio::test]
+async fn selecting_a_candidate_does_not_give_it_to_a_platform_without_assignment_that_cannot_build_it()
+{
+    let candidates = vec![candidate("a", &[Windows, Linux]), candidate("b", &[Windows])];
+    let mut game = game_with("a", "a", candidates);
+    game.platform_repos.clear();
+    let mut without_project = game.clone();
+    without_project.repo = None;
+    let mut infeasible_too = game.clone();
+    infeasible_too.candidates[0] = candidate("a", &[Windows]);
+
+    for (game, expected) in [
+        (game, Some("owner/a")),
+        (without_project, None),
+        (infeasible_too, None),
+    ] {
+        let lab = Lab::new(game, PlatformRunner::default()).await;
+        let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+            .await
+            .unwrap();
+        assert_eq!(project_of(&game, Windows), "owner/b");
+        assert_eq!(game.repo_for_target(Linux).map(|r| r.name.as_str()), expected);
+        if expected.is_some() {
+            assert_eq!(game.strategy_for_target(Linux).unwrap().packaging, "assigned");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_verdict_without_strategy_never_uses_the_one_of_another_project() {
+    for (general, expected) in [(Some(strategy("general")), "general"), (None, "")] {
+        let mut next = candidate("b", &[Linux]);
+        next.strategy = general;
+        next.platform_verdicts[1].strategy = None;
+        let game = game_with("a", "a", vec![candidate("a", &[Windows, Linux]), next]);
+        let runner = PlatformRunner::failing(&[(Linux, "a", "BUILD_BLOCKED: needs an SDK")]);
+        let lab = Lab::new(game, runner).await;
+        lab.build().await;
+
+        assert_eq!(lab.built(), builds(&[(Windows, "a"), (Linux, "a"), (Linux, "b")]));
+        assert_eq!(lab.runner.packaging.lock().unwrap()[2], expected);
+    }
+}
+
+async fn search(lab: &Lab) -> Game {
+    let service = &lab.state.discovery_service;
+    service.run_discovery(GAME_ID, DiscoveryFollowUp::None).await.unwrap().game
+}
+
+#[tokio::test]
+async fn a_build_after_a_search_without_results_searches_again() {
+    let earlier = game_with("a", "a", vec![candidate("a", &[Windows, Linux])]);
+    let lab = Lab::with_ai(earlier.clone(), PlatformRunner::default(), FakeAiProvider::not_found());
+    let searched = search(&lab.await).await;
+    assert_eq!(searched.status, GameStatus::NoProjectFound);
+
+    // Older versions kept the main project, although no platform had one
+    let mut stored = earlier;
+    stored.status = GameStatus::NoProjectFound;
+    stored.platform_repos = [Windows, Linux].map(PlatformRepoAssignment::without_project).to_vec();
+
+    for game in [searched, stored] {
+        let ai = FakeAiProvider::not_found();
+        let lab = Lab::with_ai(game.clone(), PlatformRunner::default(), ai).await;
+        let still_nothing = lab.build().await;
+        assert_eq!(still_nothing.status, GameStatus::NoProjectFound);
+        assert!(still_nothing.error_diagnosis.is_none());
+        assert!(!still_nothing.has_any_project() && lab.built().is_empty());
+
+        let lab = Lab::with_ai(game, PlatformRunner::default(), FakeAiProvider::found()).await;
+        let found = lab.build().await;
+        assert_eq!(found.status, GameStatus::Ready, "{:?}", found.error_diagnosis);
+        assert!(found.os_ready.windows && found.os_ready.linux);
+        assert_eq!(lab.built().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_built_game_can_be_built_again_after_a_search_without_results() {
+    let game = game_with("a", "a", vec![candidate("a", &[Windows, Linux])]);
+    let lab = Lab::with_ai(game, PlatformRunner::default(), FakeAiProvider::not_found()).await;
+    lab.build().await;
+    let searched = search(&lab).await;
+    assert_eq!(searched.status, GameStatus::Ready);
+    assert!(searched.has_build && searched.candidates.is_empty());
+
+    let game = lab.build().await;
+    assert_eq!(game.status, GameStatus::Ready);
+    let twice = [(Windows, "a"), (Linux, "a"), (Windows, "a"), (Linux, "a")];
+    assert_eq!(lab.built(), builds(&twice));
 }
 
 #[test]

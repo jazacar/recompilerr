@@ -627,7 +627,8 @@ impl OpenCodeProvider {
             };
 
             if !resp.status().is_success() {
-                *incomplete |= !is_definitive_miss(resp.status());
+                // A search without results is a 200, so any error hides them
+                *incomplete = true;
                 let msg = format_github_response_error(
                     &format!("GitHub search failed for query '{}'", q),
                     &resp,
@@ -1431,10 +1432,10 @@ impl Default for OpenCodeProvider {
     }
 }
 
-/// True if a failed request says that there is nothing there, unlike a rate limit, a rejected token
-/// or a server error, which say nothing. GitHub answers 422 to a search that it cannot run.
+/// True if a failed request for one repository or file says that it is not there, unlike a rate
+/// limit, a rejected token or a server error, which say nothing. Not for searches.
 fn is_definitive_miss(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 404 | 410 | 422 | 451)
+    matches!(status.as_u16(), 404 | 410 | 451)
 }
 
 /// Formats a GitHub HTTP failure with status code and rate-limit headers when present.

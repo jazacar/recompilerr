@@ -885,6 +885,11 @@ async fn fetch_repo_dossier_logs_rate_limit_headers_for_catalog_only_repo() {
 async fn search_again(game: &Game, github: MockGithubState, token: Option<&str>) -> Game {
     let tmp = TempDir::new().unwrap();
     let base_url = start_mock_github(github).await;
+    search_again_with(make_provider(&tmp, &base_url), game, token).await
+}
+
+async fn search_again_with(ai: Arc<dyn AiProvider>, game: &Game, token: Option<&str>) -> Game {
+    let tmp = TempDir::new().unwrap();
     let games = Arc::new(FakeGameRepository::new());
     games.upsert(game).await.unwrap();
     let settings = AppSettings {
@@ -898,7 +903,7 @@ async fn search_again(game: &Game, github: MockGithubState, token: Option<&str>)
         Arc::new(FakeArtifactRepository::new()),
         Arc::new(FakeSettingsRepository::new(settings)),
         Arc::new(ConsoleRegistry::new_default()),
-        make_provider(&tmp, &base_url),
+        ai,
         Arc::new(FakeBuildRunner::succeeding()),
     );
     let outcome = state
@@ -921,19 +926,47 @@ fn unbuilt_game() -> Game {
 }
 
 #[tokio::test]
-async fn a_search_that_finds_nothing_removes_the_candidates_of_an_earlier_one() {
-    for earlier in [
-        unbuilt_game(),
-        make_ready_game("g-built", "owner/sample-recomp", "abc1234", "abc1234", "v1.0.0"),
+async fn a_search_that_finds_nothing_removes_the_project_of_a_game_without_builds() {
+    // The catalog lists a repository that does not exist anymore
+    let deleted = MockGithubState {
+        catalog_body: "| Sample Game | https://github.com/owner/deleted |\n".to_string(),
+        ..Default::default()
+    };
+    let earlier = unbuilt_game();
+    for game in [
+        search_again(&earlier, MockGithubState::default(), None).await,
+        search_again(&earlier, deleted, None).await,
+        // This provider returns no assignments at all
+        search_again_with(Arc::new(FakeAiProvider::not_found()), &earlier, None).await,
     ] {
-        let game = search_again(&earlier, MockGithubState::default(), None).await;
+        assert_eq!(game.status, GameStatus::NoProjectFound);
+        assert!(!game.has_any_project());
+        assert!(game.repo.is_none() && game.strategy.is_none());
         assert!(game.candidates.is_empty(), "{:?}", game.candidates);
-        let expected = if earlier.has_build {
-            GameStatus::Ready
-        } else {
-            GameStatus::NoProjectFound
-        };
-        assert_eq!(game.status, expected);
+        assert_eq!(game.platform_repos.len(), 1);
+        let windows = &game.platform_repos[0];
+        assert_eq!(windows.target_os, TargetOs::Windows);
+        assert_eq!(windows.status, PlatformRepoStatus::NoProjectFound);
+        assert!(windows.repo.is_none() && windows.strategy.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_finds_nothing_keeps_the_project_of_the_builds() {
+    let earlier = make_ready_game("g-built", "owner/sample-recomp", "abc1234", "abc1234", "v1.0.0");
+    for game in [
+        search_again(&earlier, MockGithubState::default(), None).await,
+        search_again_with(Arc::new(FakeAiProvider::not_found()), &earlier, None).await,
+    ] {
+        assert_eq!(game.status, GameStatus::Ready);
+        assert!(game.candidates.is_empty(), "{:?}", game.candidates);
+        assert_eq!(game.repo.as_ref().unwrap().version, "v1.0.0");
+        assert!(game.strategy.is_some());
+        let windows = &game.platform_repos[0];
+        assert_eq!(windows.status, PlatformRepoStatus::Found);
+        assert_eq!(windows.repo.as_ref().unwrap().name, "owner/sample-recomp");
+        assert!(windows.strategy.is_some());
+        assert_eq!(game.builds.len(), 1);
     }
 }
 
@@ -948,8 +981,16 @@ async fn an_inconclusive_search_keeps_what_an_earlier_one_found() {
         search: Some(MockStatus::Json(json!({ "incomplete_results": true, "items": [] }))),
         ..Default::default()
     };
+    // GitHub rejects the query, or the search itself does not answer
+    let rejected = MockStatus::RateLimited { status: 422, remaining: "29", reset: "1735000000" };
+    let search_error = |status: MockStatus| MockGithubState {
+        search: Some(status),
+        ..Default::default()
+    };
     // With a token, the AI evaluation fails: `make_provider` has no CLI
     for (github, token) in [
+        (search_error(rejected), None),
+        (search_error(MockStatus::NotFound), None),
         (rate_limited(), None),
         (cut_short, None),
         (MockGithubState::default(), Some("dummy-token")),
@@ -961,6 +1002,16 @@ async fn an_inconclusive_search_keeps_what_an_earlier_one_found() {
         assert!(game.repo_for_target(TargetOs::Windows).is_some());
         assert!(game.logs.iter().any(|l| l.msg.contains("projects found earlier are kept")));
     }
+
+    // The date of the check counts also for a project that only a platform has
+    let mut assigned = unbuilt_game();
+    assigned.repo = None;
+    assigned.platform_repos[0].repo.as_mut().unwrap().last_check_at =
+        Some("2026-01-02T03:04:05+00:00".to_string());
+    let last_week = Utc::now() - chrono::Duration::days(7);
+    assert!(assigned.is_check_due(last_week));
+    let game = search_again(&assigned, rate_limited(), None).await;
+    assert!(game.repo.is_none() && !game.is_check_due(last_week));
 
     // The reason why a project cannot be built stays visible
     let mut infeasible = unbuilt_game();

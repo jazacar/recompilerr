@@ -296,6 +296,14 @@ impl DiscoveryService {
             }
         }
 
+        // The same for one that found nothing
+        if discovery.platform_repos.is_empty() && !discovery.found {
+            discovery.platform_repos = enabled_targets
+                .iter()
+                .map(|&target_os| PlatformRepoAssignment::without_project(target_os))
+                .collect();
+        }
+
         // Enrich each distinct discovered repository once (deduplicated by normalized URL)
         self.enrich_assignments(
             &mut discovery.platform_repos,
@@ -633,6 +641,14 @@ fn keep_earlier_projects(game: &mut Game, previous_status: GameStatus, enabled: 
     }
 }
 
+/// Records when the projects of the game were last looked for.
+fn mark_checked(game: &mut Game, now: &str) {
+    let assigned = game.platform_repos.iter_mut().filter_map(|p| p.repo.as_mut());
+    for repo in game.repo.iter_mut().chain(assigned) {
+        repo.last_check_at = Some(now.to_string());
+    }
+}
+
 fn apply_discovery(
     game: &mut Game,
     discovery: &DiscoveryResult,
@@ -645,9 +661,7 @@ fn apply_discovery(
     let knows_projects = game.has_any_project() || !game.candidates.is_empty();
     if !discovery.found && discovery.inconclusive && knows_projects {
         keep_earlier_projects(game, run.previous.status, enabled);
-        if let Some(repo) = game.repo.as_mut() {
-            repo.last_check_at = Some(now);
-        }
+        mark_checked(game, &now);
         return;
     }
     if !discovery.improvements.is_empty() {
@@ -710,17 +724,20 @@ fn apply_discovery(
     if !discovery.found {
         // They came from an earlier search, and this one says that there are none
         game.candidates.clear();
-        if !discovery.platform_repos.is_empty() {
-            game.platform_repos = discovery.platform_repos.clone();
+        if game.has_build {
+            // The builds came from its project: their downloads show its version and credits, and
+            // it can still be built again
+            game.settle_status(enabled);
+            mark_checked(game, &now);
+            return;
         }
+        game.repo = None;
+        game.strategy = None;
+        game.update_summary = None;
+        game.platform_repos = discovery.platform_repos.clone();
         game.settle_status(enabled);
-        if !game.has_build {
-            game.status = GameStatus::NoProjectFound;
-            game.phase_index = 1;
-        }
-        if let Some(repo) = game.repo.as_mut() {
-            repo.last_check_at = Some(now);
-        }
+        game.status = GameStatus::NoProjectFound;
+        game.phase_index = 1;
         return;
     }
 
