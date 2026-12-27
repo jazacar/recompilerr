@@ -274,14 +274,13 @@ impl AiProviderRegistry {
             }
             (AiProviderId::Openrouter, AiTransportMode::Api) => {
                 if let Some(models) = self
-                    .fetch_openai_compat_models(
+                    .fetch_openrouter_models(
                         &format!("{}/models", self.base_urls.openrouter.trim_end_matches('/')),
                         cfg.api_key.as_deref(),
-                        None,
                     )
                     .await
                 {
-                    return (models.into_iter().take(60).collect(), "api".to_string());
+                    return (models, "api".to_string());
                 }
                 (Self::curated_models(AiProviderId::Openrouter), "fallback".to_string())
             }
@@ -320,6 +319,23 @@ impl AiProviderRegistry {
         } else {
             Some(models)
         }
+    }
+
+    async fn fetch_openrouter_models(
+        &self,
+        url: &str,
+        api_key: Option<&str>,
+    ) -> Option<Vec<String>> {
+        let mut req = self.http.get(url);
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            req = req.bearer_auth(key);
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val = resp.json::<Value>().await.ok()?;
+        parse_openrouter_models(&val)
     }
 
     pub async fn get_usage(&self, cfg: &AiRuntimeConfig) -> AiUsageResponse {
@@ -808,6 +824,35 @@ impl AiProviderRegistry {
             Ok(Err(e)) => Err(format!("failed to spawn `{}`: {}", bin, e)),
             Err(_) => Err(format!("`{}` timed out after {}s", bin, timeout_secs)),
         }
+    }
+}
+
+/// Keeps models that explicitly advertise `"tools"` support, or omit `supported_parameters`
+/// (preserving compatibility with minimal responses/fixtures). Models with an explicit array
+/// lacking `"tools"` are excluded because the Direct API build agent sends tool definitions
+/// with `tool_choice: "auto"`.
+fn openrouter_model_supports_tools(entry: &Value) -> bool {
+    match entry.get("supported_parameters").and_then(Value::as_array) {
+        Some(params) => params.iter().any(|p| p.as_str() == Some("tools")),
+        None => true,
+    }
+}
+
+fn parse_openrouter_models(val: &Value) -> Option<Vec<String>> {
+    let mut models: Vec<String> = val
+        .get("data")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|entry| openrouter_model_supports_tools(entry))
+        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+        .map(String::from)
+        .collect();
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        None
+    } else {
+        Some(models)
     }
 }
 

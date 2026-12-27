@@ -681,3 +681,115 @@ async fn test_real_http_openrouter_usage_anthropic_connection_and_cli_models_iso
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_openrouter_models_returns_all_tool_capable_models_sorted_and_deduped() {
+    let tmp = TempDir::new().unwrap();
+
+    // Serve >80 models in unsorted order across a..z, including duplicates, tool-capable models,
+    // non-tool models with explicit supported_parameters lacking "tools", and a minimal model
+    // omitting supported_parameters altogether.
+    let mut entries = vec![
+        json!({ "id": "z-vendor/tool-model", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "z-vendor/minimal-model" }),
+        json!({ "id": "qwen/qwen3-coder", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "openai/gpt-5", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "openai/gpt-5", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "openai/no-tools-legacy", "supported_parameters": ["temperature"] }),
+        json!({ "id": "google/gemini-2.5-pro", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "deepseek/deepseek-r1", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "deepseek/deepseek-r1", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "cohere/command-r-plus", "supported_parameters": ["tools", "temperature"] }),
+        json!({ "id": "a-vendor/no-tools-model", "supported_parameters": ["temperature"] }),
+    ];
+    for i in (0..75).rev() {
+        let vendor = match i / 25 {
+            0 => "a-vendor",
+            1 => "b-vendor",
+            _ => "c-vendor",
+        };
+        entries.push(json!({
+            "id": format!("{vendor}/model-{i:02}"),
+            "supported_parameters": ["tools", "temperature"]
+        }));
+    }
+    assert!(entries.len() > 80);
+
+    let payload = Arc::new(json!({ "data": entries }));
+    let payload_state = Arc::clone(&payload);
+
+    let app = Router::new()
+        .route(
+            "/openrouter/models",
+            get(|AxumState(body): AxumState<Arc<Value>>| async move { Json((*body).clone()) }),
+        )
+        .with_state(payload_state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_urls = AiApiBaseUrls {
+        openrouter: format!("http://{}/openrouter", addr),
+        ..AiApiBaseUrls::default()
+    };
+    let registry = AiProviderRegistry::with_base_urls(
+        tmp.path().to_path_buf(),
+        "openai/gpt-5".to_string(),
+        false,
+        base_urls,
+    );
+    let or_cfg = AiRuntimeConfig {
+        provider: AiProviderId::Openrouter,
+        transport: AiTransportMode::Api,
+        model: "openai/gpt-5".to_string(),
+        opencode_fallback_model: "auto".to_string(),
+        api_key: Some("sk-or-v1-live-test".to_string()),
+        agent_home_dir: tmp.path().to_path_buf(),
+        simulate_mode: false,
+    };
+
+    let (models, source) = registry.list_models(&or_cfg).await;
+    server.abort();
+
+    assert_eq!(source, "api");
+    // 75 early + cohere + deepseek + google + openai + qwen + z-vendor/minimal + z-vendor/tool = 82
+    assert_eq!(models.len(), 82);
+
+    // Verify models past position 60 are returned
+    for expected in [
+        "cohere/command-r-plus",
+        "deepseek/deepseek-r1",
+        "google/gemini-2.5-pro",
+        "openai/gpt-5",
+        "qwen/qwen3-coder",
+        "z-vendor/tool-model",
+        "z-vendor/minimal-model",
+    ] {
+        assert!(
+            models.iter().any(|m| m == expected),
+            "expected model {expected} to be returned"
+        );
+    }
+    for past_60 in [
+        "deepseek/deepseek-r1",
+        "google/gemini-2.5-pro",
+        "openai/gpt-5",
+        "qwen/qwen3-coder",
+    ] {
+        let idx = models.iter().position(|m| m == past_60).unwrap();
+        assert!(idx >= 60, "expected {past_60} past position 60, got index {idx}");
+    }
+
+    // Verify explicit non-tool models are excluded
+    assert!(!models.iter().any(|m| m == "a-vendor/no-tools-model"));
+    assert!(!models.iter().any(|m| m == "openai/no-tools-legacy"));
+
+    // Verify sorted and deduplicated
+    let mut normalized = models.clone();
+    normalized.sort();
+    normalized.dedup();
+    assert_eq!(models, normalized);
+}
