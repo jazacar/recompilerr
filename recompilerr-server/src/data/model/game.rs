@@ -87,9 +87,18 @@ impl Game {
 
     /// True if the periodic check has to look for this game's project again. A game without a
     /// project and without a date was last searched before the date was stored, so it is due.
+    ///
+    /// A failed search leaves no date in `last_search_at`. For a game that failed without a project,
+    /// `updated_at` takes its place: every attempt sets it when it starts and when it fails, so it is
+    /// never older than the last one. Another change of the game can only delay the next attempt.
     pub fn is_check_due(&self, cutoff: DateTime<Utc>) -> bool {
-        let without_project = self.status == GameStatus::NoProjectFound;
-        let last_search = self.last_search_at.as_deref().filter(|_| without_project);
+        let failed_without_project = self.is_failed_without_project();
+        let without_project = failed_without_project || self.status == GameStatus::NoProjectFound;
+        let last_search = if failed_without_project {
+            Some(self.updated_at.as_str())
+        } else {
+            self.last_search_at.as_deref().filter(|_| without_project)
+        };
         let last_check = self
             .repo
             .as_ref()
@@ -169,6 +178,12 @@ impl Game {
         self.repo.is_some() || self.platform_repos.iter().any(|p| p.repo.is_some())
     }
 
+    /// True if the game failed before it had a project to build, for example because the AI did not
+    /// answer. False if it failed while building a known project.
+    pub fn is_failed_without_project(&self) -> bool {
+        self.status == GameStatus::Failed && !self.has_build && !self.has_any_project()
+    }
+
     /// True if the last search that ended found no project. It only uses stored data, so it also
     /// works for a job that a restart interrupted. False for a game that was never searched.
     fn is_known_without_project(&self) -> bool {
@@ -226,7 +241,8 @@ impl Game {
 
     /// Sets the stable status that matches the game's data, for when no job is behind it. A game
     /// without builds or a project stays in `no_project_found`, or the periodic check would stop
-    /// looking for one.
+    /// looking for one. A game without builds that already is in `no_project_found` also stays in it,
+    /// even with a known project: older versions left games like that.
     pub fn settle_status(&mut self, enabled: &TargetOsFlags) {
         self.progress_label = None;
         self.queue_position = None;

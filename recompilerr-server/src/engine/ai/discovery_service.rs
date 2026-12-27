@@ -163,12 +163,15 @@ impl DiscoveryService {
                     return false;
                 }
                 previous = Some(game.clone());
+                // Kept for a restart during the search, which has to show the game as failed again
+                if !game.is_failed_without_project() {
+                    game.error_diagnosis = None;
+                }
                 game.status = GameStatus::Searching;
                 game.progress = 15;
                 game.progress_label = Some("Searching projects...".to_string());
                 game.phase_index = 1;
                 game.queue_position = None;
-                game.error_diagnosis = None;
                 game.logs.push(JobLog::now(
                     "info",
                     format!(
@@ -713,6 +716,7 @@ fn apply_discovery(
     JobLog::append_capped(&mut game.logs, discovery.logs.iter().cloned());
     let now = Utc::now().to_rfc3339();
     game.last_search_at = Some(now.clone());
+    game.error_diagnosis = None;
     let knows_projects = game.has_any_project() || !game.candidates.is_empty();
     if !discovery.found && discovery.inconclusive && knows_projects {
         keep_earlier_projects(game, run.previous.status, enabled);
@@ -951,7 +955,6 @@ fn apply_discovery(
             Some(updated_notes.join(" · "))
         }
     });
-    game.error_diagnosis = None;
     let will_build = match run.follow_up {
         DiscoveryFollowUp::None => false,
         DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,
