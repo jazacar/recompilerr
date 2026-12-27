@@ -600,7 +600,12 @@ impl RecompScheduler {
             } else {
                 self.discovery_service
                     .release_status(&game.id, |g| {
-                        g.settle_status(&enabled);
+                        // Only the search of a game that failed without a project has a diagnosis
+                        let failed = g.status == GameStatus::Searching && !g.has_build;
+                        match g.error_diagnosis.clone().filter(|_| failed) {
+                            Some(diagnosis) => show_as_failed(g, None, diagnosis, &enabled),
+                            None => g.settle_status(&enabled),
+                        }
                         g.logs.push(JobLog::now(
                             "warn",
                             "[Scheduler] A server restart interrupted the project search.",
@@ -2147,7 +2152,8 @@ impl RecompScheduler {
     }
 
     /// Looks for project updates in the games whose last check is older than `interval_days`, and
-    /// for a project in the ones that still have none. Only in the active storage mode.
+    /// for a project in the ones that still have none, also if their last search failed. Only in the
+    /// active storage mode.
     pub async fn run_periodic_check(self: &Arc<Self>, interval_days: i64) {
         let Ok(games) = self.active_games.list(None, None, None, None).await else {
             return;
@@ -2166,6 +2172,8 @@ impl RecompScheduler {
                 GameStatus::Ready | GameStatus::NoProjectFound => true,
                 // A platform can be behind the others, for example because its last build failed
                 GameStatus::UpdateAvailable => settings.auto_recompile,
+                // Not the ones that failed while building a known project
+                GameStatus::Failed => game.is_failed_without_project(),
                 _ => false,
             };
             if !checked {

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use recompilerr_server::config::ServerConfig;
+use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
@@ -17,9 +18,11 @@ use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_repo_info::GameRepoInfo;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::discovery_service::DiscoveryFollowUp;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
@@ -466,6 +469,163 @@ async fn manual_frequency_never_searches_by_itself() {
         tokio::time::sleep(Duration::from_secs(48 * 3600)).await;
         assert_eq!(searches(&lab.game("g").await), expected, "{frequency}");
     }
+}
+
+const DIAGNOSIS: &str = "The AI did not answer";
+
+/// A game whose search failed as a whole, last changed some days ago.
+fn failed_game(days: i64) -> Game {
+    Game {
+        status: GameStatus::Failed,
+        error_diagnosis: Some(DIAGNOSIS.to_string()),
+        updated_at: days_ago(days).unwrap(),
+        ..new_game("g")
+    }
+}
+
+fn failed_searches(game: &Game) -> usize {
+    let logs = game.logs.iter();
+    logs.filter(|l| l.msg.contains("Search failed")).count()
+}
+
+fn assert_still_failed(game: &Game, attempts: usize) {
+    assert_eq!(failed_searches(game), attempts);
+    assert_eq!(game.status, GameStatus::Failed);
+    assert_eq!(game.error_diagnosis.as_deref(), Some(DIAGNOSIS));
+    assert_eq!(game.last_search_at, None); // only for searches that ended
+}
+
+#[tokio::test]
+async fn failed_games_without_a_project_are_searched_again_once_per_interval() {
+    let lab = Lab::new(FakeAiProvider::failing(), settings(true));
+    let scheduler = &lab.state.scheduler;
+    lab.add(failed_game(6)).await;
+    scheduler.run_periodic_check(7).await;
+    assert_still_failed(&lab.game("g").await, 0);
+
+    lab.add(failed_game(8)).await;
+    for attempts in 1..=3 {
+        for _ in 0..3 {
+            scheduler.run_periodic_check(7).await;
+        }
+        let game = lab.game("g").await;
+        assert_still_failed(&game, attempts);
+        assert_eq!(game.logs.len(), attempts * 2); // the start and the error of each attempt
+        // The next interval
+        lab.add(Game { updated_at: days_ago(8).unwrap(), ..game }).await;
+    }
+    assert_eq!(lab.queue_len().await, 0);
+}
+
+#[tokio::test]
+async fn a_failed_game_gets_the_status_of_a_search_that_ends() {
+    for auto_recompile in [false, true] {
+        for (ai, expected) in [
+            (FakeAiProvider::not_found(), GameStatus::NoProjectFound),
+            (FakeAiProvider::found(), GameStatus::Uncompiled),
+        ] {
+            let lab = Lab::new(ai, settings(auto_recompile));
+            lab.add(failed_game(8)).await;
+            for _ in 0..3 {
+                lab.state.scheduler.run_periodic_check(7).await;
+            }
+            let game = lab.game("g").await;
+            let was_found = expected == GameStatus::Uncompiled;
+            assert_eq!(game.status, expected);
+            assert_eq!(game.repo.is_some(), was_found);
+            assert_eq!(searches(&game), usize::from(!was_found));
+            assert_eq!(game.error_diagnosis, None);
+            assert!(game.last_search_at.is_some());
+            // Only games that already have a build are built automatically
+            assert_eq!(lab.queue_len().await, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn games_that_failed_with_a_project_or_a_build_are_not_searched_again() {
+    let built = built_game("g", LATEST);
+    let with_project = Game { repo: built.repo.clone(), ..failed_game(8) };
+    let assignment = PlatformRepoAssignment {
+        repo: built.repo.clone(),
+        ..PlatformRepoAssignment::without_project(TargetOs::Linux)
+    };
+    let with_platform_project = Game { platform_repos: vec![assignment], ..failed_game(8) };
+    let with_build = Game { has_build: true, builds: built.builds, ..failed_game(8) };
+
+    let lab = Lab::new(FakeAiProvider::found(), settings(true));
+    for game in [with_project, with_platform_project, with_build] {
+        lab.add(game).await;
+        lab.state.scheduler.run_periodic_check(7).await;
+        let game = lab.game("g").await;
+        assert_still_failed(&game, 0);
+        assert!(game.logs.is_empty());
+    }
+}
+
+/// Runs the real loop, with its hourly waits skipped by the paused clock.
+#[tokio::test(start_paused = true)]
+async fn failed_games_follow_the_check_frequency_and_quiet_hours() {
+    let frequency = |value: &str| AppSettings {
+        check_frequency: value.to_string(),
+        ..Default::default()
+    };
+    for (settings, attempts) in [(frequency("manual"), 0), (always_quiet(), 0), (frequency("weekly"), 1)] {
+        let lab = Lab::new(FakeAiProvider::failing(), settings);
+        lab.add(failed_game(8)).await;
+        lab.state.scheduler.start_background_loops();
+        tokio::time::sleep(Duration::from_secs(48 * 3600)).await;
+        assert_still_failed(&lab.game("g").await, attempts);
+    }
+}
+
+#[tokio::test]
+async fn a_restart_does_not_bring_the_next_search_of_a_failed_game_forward() {
+    let tmp = TempDir::new().unwrap();
+    let start = || async {
+        let pool = init_database(&tmp.path().join("test.db")).await.unwrap();
+        let state = AppState::from_parts(
+            Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
+            Arc::new(FakeUserRepository::new()),
+            Arc::new(GameRepositoryImpl::new(pool)),
+            Arc::new(FakeArtifactRepository::new()),
+            Arc::new(FakeSettingsRepository::new(settings(true))),
+            Arc::new(ConsoleRegistry::new_default()),
+            Arc::new(FakeAiProvider::failing()),
+            Arc::new(FakeBuildRunner::succeeding()),
+        );
+        state.scheduler.recover_interrupted_jobs().await.unwrap();
+        state
+    };
+    let game = |state: AppState| async move {
+        state.game_repo.find_by_id("g").await.unwrap().unwrap()
+    };
+
+    let state = start().await;
+    state.game_repo.upsert(&failed_game(8)).await.unwrap();
+    state.scheduler.run_periodic_check(7).await;
+    drop(state);
+    let state = start().await;
+    state.scheduler.run_periodic_check(7).await;
+    assert_still_failed(&game(state.clone()).await, 1);
+
+    // The server stops in the middle of an attempt, which counts too
+    state.game_repo.upsert(&failed_game(8)).await.unwrap();
+    let follow_up = DiscoveryFollowUp::BuildIfUpdated;
+    let (searching, _) = state.discovery_service.begin("g", follow_up).await.unwrap();
+    assert_eq!(searching.status, GameStatus::Searching);
+    drop(state);
+    let state = start().await;
+    state.scheduler.run_periodic_check(7).await;
+    let interrupted = game(state.clone()).await;
+    assert_still_failed(&interrupted, 0);
+    assert!(interrupted.logs.last().unwrap().msg.contains("restart"));
+
+    // It is still in the periodic check
+    let next_interval = Game { updated_at: days_ago(8).unwrap(), ..interrupted };
+    state.game_repo.upsert(&next_interval).await.unwrap();
+    state.scheduler.run_periodic_check(7).await;
+    assert_still_failed(&game(state).await, 1);
 }
 
 #[tokio::test]
