@@ -23,6 +23,13 @@ export class FakeGameRepository implements GameRepository {
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
   refreshProjectCalls: string[] = [];
   uploadRequests: UploadSessionInitRequest[] = [];
+  /** Error of the next completions of an upload. */
+  completeError: Error | null = null;
+  canceledUploads: string[] = [];
+  /** Error of the next cancellations of an upload. */
+  cancelError: Error | null = null;
+  /** The next cancellations wait for it. */
+  cancelGate: Promise<void> | null = null;
   private listeners = new Set<(event: ServerEvent) => void>();
   private uploads = new Map<string, UploadSession>();
 
@@ -202,6 +209,7 @@ export class FakeGameRepository implements GameRepository {
   }
 
   async completeUpload(uploadId: string): Promise<Game> {
+    if (this.completeError) throw this.completeError;
     const session = this.uploads.get(uploadId);
     if (!session) throw new ApiError(404, 'Upload not found');
     const game: Game = {
@@ -224,6 +232,9 @@ export class FakeGameRepository implements GameRepository {
   }
 
   async cancelUpload(uploadId: string): Promise<void> {
+    this.canceledUploads.push(uploadId);
+    await this.cancelGate;
+    if (this.cancelError) throw this.cancelError;
     this.uploads.delete(uploadId);
   }
 

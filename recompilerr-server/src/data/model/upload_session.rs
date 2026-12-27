@@ -14,6 +14,7 @@ use super::console_id::ConsoleId;
 use super::error_code::ErrorCode;
 use super::error_param::ErrorParam;
 use super::game::Game;
+use crate::engine::cloud::cloud_path::format_cloud_uri;
 use crate::engine::storage::storage_scope::StorageScope;
 
 /// An upload without new data for this long does not block a change of storage mode: its client may
@@ -126,7 +127,7 @@ pub enum UploadFinalizationState {
 }
 
 /// Recorded when `game_repo.upsert` failed and follow-up lookups could not determine whether the
-/// row was persisted, allowing a subsequent `/complete` retry to reconcile safely.
+/// row was persisted. A `/complete` retry, a cancellation or the periodic cleanup reconciles it.
 #[derive(Debug, Clone)]
 pub enum PendingUploadCommit {
     Local {
@@ -145,6 +146,21 @@ impl PendingUploadCommit {
     pub fn game_id(&self) -> &str {
         match self {
             Self::Local { game_id, .. } | Self::Cloud { game_id, .. } => game_id,
+        }
+    }
+
+    /// Whether `game` uses the ROM of this commit, so that it must never be deleted.
+    pub fn is_rom_of(&self, game: &Game) -> bool {
+        let Some(rom_path) = game.rom_path.as_deref() else {
+            return false;
+        };
+        match self {
+            Self::Local { final_rom_path, .. } => final_rom_path.to_string_lossy() == rom_path,
+            Self::Cloud {
+                provider_id,
+                file_id,
+                ..
+            } => format_cloud_uri(*provider_id, file_id) == rom_path,
         }
     }
 }
