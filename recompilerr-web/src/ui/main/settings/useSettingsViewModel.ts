@@ -266,10 +266,14 @@ export function useSettingsViewModel(isAdmin: boolean) {
     const isCurrent = startRequest('user-ai');
     setState((prev) => ({ ...prev, userAiLoading: true }));
     try {
-      const [userAiSettings, providers] = await Promise.all([
-        settingsRepository.getMyAiSettings(),
-        isAdmin ? Promise.resolve(null) : settingsRepository.listMyAiProviders().catch(() => []),
-      ]);
+      const userAiSettings = await settingsRepository.getMyAiSettings();
+      if (!isCurrent()) return;
+      const providers =
+        !isAdmin && userAiSettings.mode === 'per_user'
+          ? await settingsRepository.listMyAiProviders().catch(() => [])
+          : isAdmin
+            ? null
+            : [];
       if (!isCurrent()) return;
       setState((prev) => ({
         ...prev,
@@ -605,6 +609,21 @@ export function useSettingsViewModel(isAdmin: boolean) {
       });
     });
   }, [isAdmin, subscribeEvents]);
+
+  // Another administrator can change the AI configuration mode while this screen is open
+  const serverAiConfigMode = sessionState.serverStatus?.ai_config_mode;
+  const loadedUserAiModeRef = useRef(state.userAiSettings?.mode);
+  loadedUserAiModeRef.current = state.userAiSettings?.mode;
+  const userAiLoadingRef = useRef(state.userAiLoading);
+  userAiLoadingRef.current = state.userAiLoading;
+  const loadUserAiDataRef = useRef(loadUserAiData);
+  loadUserAiDataRef.current = loadUserAiData;
+  useEffect(() => {
+    const loadedMode = loadedUserAiModeRef.current;
+    if (!loadedMode || !serverAiConfigMode || userAiLoadingRef.current) return;
+    if (loadedMode === serverAiConfigMode) return;
+    void loadUserAiDataRef.current();
+  }, [serverAiConfigMode]);
 
   // Another administrator can change the storage while this screen is open
   const storageBackend = sessionState.serverStatus?.storage_backend;
