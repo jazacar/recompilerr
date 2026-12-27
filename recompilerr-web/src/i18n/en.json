@@ -731,6 +731,7 @@
   "main_upload_toast_canceled": "Upload canceled",
   "main_upload_error_not_zip": "Only .zip files can be uploaded. Compress .nsp and .xci files into a .zip first.",
   "main_upload_error_failed": "Upload failed.",
+  "main_upload_error_cancel_failed": "The upload could not be canceled. {{reason}}",
   "common_show_password": "Show or hide key",
   "main_settings_ai_provider_title": "AI provider",
   "main_settings_ai_transport_title": "Execution transport",

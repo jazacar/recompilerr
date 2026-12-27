@@ -170,6 +170,7 @@ export function UploadRomModal() {
               size="sm"
               onClick={() => void cancelUpload()}
               disabled={activeUpload.completing}
+              loading={activeUpload.canceling}
             >
               <span>{t('common_cancel')}</span>
             </AppButton>
@@ -177,7 +178,7 @@ export function UploadRomModal() {
               variant="secondary"
               icon={activeUpload.paused ? 'play' : 'pause'}
               iconSize="15px"
-              disabled={activeUpload.completing}
+              disabled={activeUpload.completing || activeUpload.canceling}
               onClick={activeUpload.paused ? resumeUpload : pauseUpload}
             >
               <span>{activeUpload.paused ? t('common_resume') : t('common_pause')}</span>

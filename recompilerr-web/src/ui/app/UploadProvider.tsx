@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ActiveUploadState } from '../../data/model/ActiveUploadState';
 import type { Game } from '../../data/model/Game';
+import { ApiError } from '../../data/remote/ApiError';
 import { useAppContainer } from '../../di/useAppContainer';
 import { useErrorMessage } from '../../i18n/useErrorMessage';
 import { useI18n } from '../../i18n/useI18n';
@@ -165,6 +166,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         minimized: false,
         auto_recompile: autoRecompile,
         completing: false,
+        canceling: false,
         error: null,
       };
 
@@ -175,7 +177,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   );
 
   const pauseUpload = useCallback(() => {
-    if (!uploadRef.current) return;
+    if (!uploadRef.current || uploadRef.current.canceling) return;
     AppLogger.debug(TAG, `pauseUpload - id=${uploadRef.current.id}`);
     pausedRef.current = true;
     abortControllerRef.current?.abort();
@@ -188,7 +190,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   }, [updateUpload]);
 
   const resumeUpload = useCallback(() => {
-    if (!uploadRef.current) return;
+    if (!uploadRef.current || uploadRef.current.canceling) return;
     AppLogger.debug(TAG, `resumeUpload - id=${uploadRef.current.id}`);
     updateUpload({
       ...uploadRef.current,
@@ -200,19 +202,40 @@ export function UploadProvider({ children }: { children: ReactNode }) {
 
   const cancelUpload = useCallback(async () => {
     const current = uploadRef.current;
-    if (!current) return;
+    if (!current || current.completing || current.canceling) return;
     AppLogger.debug(TAG, `cancelUpload - id=${current.id}`);
     canceledRef.current = true;
     abortControllerRef.current?.abort();
-    updateUpload(null);
-    setModalOpen(false);
+    updateUpload({ ...current, canceling: true });
+
+    let toast = t('main_upload_toast_canceled');
     try {
       await gameRepository.cancelUpload(current.id);
     } catch (err) {
-      AppLogger.warn(TAG, `cancelUpload - remote cleanup failed: ${String(err)}`);
+      AppLogger.warn(TAG, `cancelUpload - failed: ${String(err)}`);
+      const code = err instanceof ApiError ? err.code : undefined;
+      if (code === 'upload_already_completed') {
+        // Too late: its game is in the library
+        toast = errorMessage(err);
+      } else if (code !== 'upload_not_found') {
+        // The server still has the upload, so keep it here to cancel it again or resume it
+        const message = t('main_upload_error_cancel_failed', { reason: errorMessage(err) });
+        updateUpload({
+          ...(uploadRef.current ?? current),
+          canceling: false,
+          paused: true,
+          speed_bytes_per_sec: 0,
+          eta_seconds: null,
+          error: message,
+        });
+        showToast(message, 'error');
+        return;
+      }
     }
-    showToast(t('main_upload_toast_canceled'), 'warning');
-  }, [gameRepository, showToast, t, updateUpload]);
+    updateUpload(null);
+    setModalOpen(false);
+    showToast(toast, 'warning');
+  }, [errorMessage, gameRepository, showToast, t, updateUpload]);
 
   const openModal = useCallback(() => {
     if (uploadRef.current) {

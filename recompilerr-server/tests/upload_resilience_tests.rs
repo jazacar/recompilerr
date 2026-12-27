@@ -1,6 +1,6 @@
 //! Resilience tests for chunked ROM uploads: detached cancellation-safe finalization, idempotent
 //! concurrent `/complete` calls, incremental SHA-256 handling, cloud/local failure rollback,
-//! abandoned upload sweeping, and startup cleanup of leftover `*.part` staging files.
+//! unconfirmed commit reconciliation, abandoned upload sweeping, and startup cleanup of leftover `*.part` staging files.
 
 #[allow(dead_code)]
 mod fakes;
@@ -16,7 +16,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use recompilerr_server::api::handlers::upload_handler::sweep_expired_uploads;
+use recompilerr_server::api::handlers::upload_handler::{reap_uploads, sweep_expired_uploads};
 use recompilerr_server::api::router::build_router;
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::local::database::init_database;
@@ -30,7 +30,7 @@ use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::upload_session::{
     IncrementalSha256, UploadFinalizationState, UploadSession, UPLOAD_ABANDONED_TTL,
-    UPLOAD_COMPLETED_CACHE_TTL,
+    UPLOAD_COMPLETED_CACHE_TTL, UPLOAD_IDLE_LIMIT,
 };
 use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use recompilerr_server::data::repo::game_repository::{GameChange, GameRepository};
@@ -71,6 +71,11 @@ struct InterceptingGameRepo {
     commit_then_fail_next_upsert: AtomicBool,
     upsert_attempted: AtomicBool,
     fail_find_after_upsert: AtomicUsize,
+    entered_update: Semaphore,
+    release_update: Semaphore,
+    pause_next_update: AtomicBool,
+    fail_next_update: AtomicBool,
+    panic_next_update: AtomicBool,
 }
 
 impl InterceptingGameRepo {
@@ -85,6 +90,11 @@ impl InterceptingGameRepo {
             commit_then_fail_next_upsert: AtomicBool::new(false),
             upsert_attempted: AtomicBool::new(false),
             fail_find_after_upsert: AtomicUsize::new(0),
+            entered_update: Semaphore::new(0),
+            release_update: Semaphore::new(0),
+            pause_next_update: AtomicBool::new(false),
+            fail_next_update: AtomicBool::new(false),
+            panic_next_update: AtomicBool::new(false),
         }
     }
 
@@ -101,6 +111,7 @@ impl InterceptingGameRepo {
     }
 
     fn fail_next_finds_after_upsert(&self, count: usize) {
+        self.upsert_attempted.store(false, Ordering::SeqCst);
         self.fail_find_after_upsert.store(count, Ordering::SeqCst);
     }
 
@@ -162,6 +173,17 @@ impl GameRepository for InterceptingGameRepo {
         id: &str,
         change: &mut GameChange<'_>,
     ) -> Result<Option<Game>, RepoError> {
+        // The first update after an upload is the start of its discovery
+        if self.pause_next_update.swap(false, Ordering::SeqCst) {
+            self.entered_update.add_permits(1);
+            self.release_update.acquire().await.unwrap().forget();
+        }
+        if self.panic_next_update.swap(false, Ordering::SeqCst) {
+            panic!("simulated panic while the discovery starts");
+        }
+        if self.fail_next_update.swap(false, Ordering::SeqCst) {
+            return Err(RepoError::Busy("simulated database lock".to_string()));
+        }
         self.inner.update(id, change).await
     }
 
@@ -302,12 +324,22 @@ impl Lab {
     }
 
     async fn create_upload(&self, file_name: &str, total_bytes: usize, game_name: &str) -> String {
+        self.create_upload_with(file_name, total_bytes, game_name, false).await
+    }
+
+    async fn create_upload_with(
+        &self,
+        file_name: &str,
+        total_bytes: usize,
+        game_name: &str,
+        auto_recompile: bool,
+    ) -> String {
         let body = json!({
             "file_name": file_name,
             "total_bytes": total_bytes,
             "console_id": "switch",
             "game_name": game_name,
-            "auto_recompile": false,
+            "auto_recompile": auto_recompile,
         });
         let (st, resp) = self.send_json(Method::POST, "/api/v1/uploads", body).await;
         assert_eq!(st, StatusCode::CREATED, "{resp}");
@@ -325,6 +357,75 @@ impl Lab {
         .await
         .0
     }
+
+    async fn complete(&self, upload_id: &str) -> (StatusCode, Value) {
+        let uri = format!("/api/v1/uploads/{upload_id}/complete");
+        self.send_json(Method::POST, &uri, Value::Null).await
+    }
+
+    async fn cancel(&self, upload_id: &str) -> (StatusCode, Value) {
+        let uri = format!("/api/v1/uploads/{upload_id}");
+        self.send_json(Method::DELETE, &uri, Value::Null).await
+    }
+
+    async fn switch_to(&self, mode: &str) -> StatusCode {
+        let body = json!({ "cloud_storage_backend": mode });
+        self.send_json(Method::PUT, "/api/v1/settings", body).await.0
+    }
+
+    /// An upload that has all its data and is ready for `/complete`.
+    async fn full_upload(&self, file_name: &str, title: &str, auto_recompile: bool) -> String {
+        let rom = sample_switch_zip("010093801237C000/exefs/main.nso", title.as_bytes());
+        let id = self
+            .create_upload_with(file_name, rom.len(), title, auto_recompile)
+            .await;
+        assert_eq!(self.send_chunk(&id, 0, rom).await, StatusCode::OK);
+        id
+    }
+
+    /// An upload whose `/complete` failed without knowing if the game was saved. The database fails
+    /// `more_failures` lookups more after that.
+    async fn unconfirmed_upload(
+        &self,
+        title: &str,
+        saved: bool,
+        auto_recompile: bool,
+        more_failures: usize,
+    ) -> String {
+        let id = self.full_upload("Unconfirmed.zip", title, auto_recompile).await;
+        if saved {
+            self.games.commit_then_fail_next_upsert();
+        } else {
+            self.games.fail_next_upsert();
+        }
+        self.games
+            .fail_next_finds_after_upsert(LOOKUPS_PER_ATTEMPT + more_failures);
+        let (status, body) = self.complete(&id).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(self.session(&id).await.unwrap().pending_commit.is_some());
+        id
+    }
+
+    async fn session(&self, upload_id: &str) -> Option<UploadSession> {
+        self.state.upload_sessions.read().await.get(upload_id).cloned()
+    }
+
+    fn rom_files(&self) -> Vec<String> {
+        dir_file_names(&self.state.config.roms_dir.join("switch"))
+    }
+
+    fn upload_files(&self) -> Vec<String> {
+        dir_file_names(&self.state.config.uploads_dir())
+    }
+}
+
+/// The first lookup of a game and its 3 retries.
+const LOOKUPS_PER_ATTEMPT: usize = 4;
+
+fn ingest_logs(game: &Value) -> String {
+    let logs = game["logs"].as_array().unwrap();
+    let lines: Vec<_> = logs.iter().map(|l| l["msg"].as_str().unwrap()).collect();
+    lines.join("\n")
 }
 
 fn sample_switch_zip(entry: &str, payload: &[u8]) -> Vec<u8> {
@@ -1043,7 +1144,7 @@ async fn test_ambiguous_upsert_failure_recovers_when_row_was_persisted() {
         assert!(session.is_in_progress(Instant::now()));
     }
 
-    // Mutating or canceling while commit state is unresolved must be rejected.
+    // Mutating while commit state is unresolved must be rejected.
     let (patch_st, patch_body) = lab
         .send_raw(
             Method::PATCH,
@@ -1055,16 +1156,6 @@ async fn test_ambiguous_upsert_failure_recovers_when_row_was_persisted() {
         .await;
     assert_eq!(patch_st, StatusCode::CONFLICT, "{patch_body}");
     assert_eq!(patch_body["code"], "upload_already_completing");
-
-    let (del_st, del_body) = lab
-        .send_json(
-            Method::DELETE,
-            &format!("/api/v1/uploads/{upload_id}"),
-            Value::Null,
-        )
-        .await;
-    assert_eq!(del_st, StatusCode::CONFLICT, "{del_body}");
-    assert_eq!(del_body["code"], "upload_already_completing");
 
     // Once lookups recover, retrying `/complete` reconciles to 201 Created without re-upserting.
     let (retry_st, game) = lab
@@ -1140,4 +1231,304 @@ async fn test_ambiguous_upsert_failure_rolls_back_and_retries_when_row_missing()
         session.finalization,
         UploadFinalizationState::Completed { .. }
     ));
+}
+
+/// Makes the next writes to a file fail while it exists, and then puts the file back.
+struct BrokenFile {
+    path: PathBuf,
+    backup: PathBuf,
+}
+
+impl BrokenFile {
+    /// With `full_disk`, the file opens but has no space for the data (Linux only).
+    fn new(path: PathBuf, full_disk: bool) -> Self {
+        let backup = path.with_extension("backup");
+        std::fs::rename(&path, &backup).unwrap();
+        #[cfg(target_os = "linux")]
+        if full_disk {
+            std::os::unix::fs::symlink("/dev/full", &path).unwrap();
+        }
+        let _ = full_disk;
+        Self { path, backup }
+    }
+
+    fn repair(self) {
+        let _ = std::fs::remove_file(&self.path);
+        std::fs::rename(&self.backup, &self.path).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_failed_chunk_write_keeps_the_digest_for_the_retry() {
+    for full_disk in [false, true] {
+        let lab = Lab::new(StorageBackendMode::Local).await;
+        let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0failed-chunk");
+        let expected_prefix = hex::encode(Sha256::digest(&rom))[..12].to_string();
+        let split = rom.len() / 2;
+        let id = lab.create_upload("Failed_Chunk.zip", rom.len(), "Failed Chunk").await;
+        assert_eq!(lab.send_chunk(&id, 0, rom[..split].to_vec()).await, StatusCode::OK);
+
+        let part = PathBuf::from(lab.session(&id).await.unwrap().temp_path);
+        let broken = BrokenFile::new(part, full_disk);
+        let status = lab.send_chunk(&id, split as u64, rom[split..].to_vec()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let session = lab.session(&id).await.unwrap();
+        assert_eq!(session.uploaded_bytes, split as u64);
+        let digest = session.incremental_sha256.expect("the digest must survive the error");
+        assert_eq!(digest.hashed_bytes(), split as u64);
+
+        broken.repair();
+        let status = lab.send_chunk(&id, split as u64, rom[split..].to_vec()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, game) = lab.complete(&id).await;
+        assert_eq!(status, StatusCode::CREATED, "{game}");
+        let logs = ingest_logs(&game);
+        assert!(logs.contains(&format!("SHA-256 {expected_prefix}...")), "{logs}");
+    }
+}
+
+/// The failed write can have replaced some bytes that the digest covers.
+#[tokio::test]
+async fn test_failed_rewind_drops_the_digest() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0failed-rewind");
+    let split = rom.len() / 2;
+    let id = lab.create_upload("Failed_Rewind.zip", rom.len(), "Failed Rewind").await;
+    assert_eq!(lab.send_chunk(&id, 0, rom[..split].to_vec()).await, StatusCode::OK);
+
+    let part = PathBuf::from(lab.session(&id).await.unwrap().temp_path);
+    let broken = BrokenFile::new(part, true);
+    let status = lab.send_chunk(&id, 0, rom[..split].to_vec()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    broken.repair();
+
+    let status = lab.send_chunk(&id, split as u64, rom[split..].to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, game) = lab.complete(&id).await;
+    assert_eq!(status, StatusCode::CREATED, "{game}");
+    let logs = ingest_logs(&game);
+    assert!(!logs.contains("SHA-256"), "{logs}");
+}
+
+#[tokio::test]
+async fn test_concurrent_complete_during_discovery_gets_the_updated_game() {
+    let lab = Arc::new(Lab::new(StorageBackendMode::Local).await);
+    let id = lab.full_upload("Discovery.zip", "Discovery Game", true).await;
+    let complete = || {
+        let (lab, id) = (Arc::clone(&lab), id.clone());
+        tokio::spawn(async move { lab.complete(&id).await })
+    };
+
+    lab.games.pause_next_update.store(true, Ordering::SeqCst);
+    let first = complete();
+    lab.games.entered_update.acquire().await.unwrap().forget();
+    // The game is committed, but its discovery has not started yet
+    let second = complete();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    lab.games.release_update.add_permits(1);
+
+    let (status, game) = first.await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{game}");
+    assert_eq!(game["status"], "searching");
+    let (status, same_game) = second.await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{same_game}");
+    assert_eq!(same_game, game);
+    assert_eq!(lab.complete(&id).await, (StatusCode::CREATED, game));
+}
+
+#[tokio::test]
+async fn test_discovery_that_cannot_start_does_not_undo_the_upload() {
+    for panics in [false, true] {
+        let lab = Lab::new(StorageBackendMode::Local).await;
+        let id = lab.full_upload("No_Discovery.zip", "No Discovery", true).await;
+        let failure = if panics {
+            &lab.games.panic_next_update
+        } else {
+            &lab.games.fail_next_update
+        };
+        failure.store(true, Ordering::SeqCst);
+
+        let (status, game) = lab.complete(&id).await;
+        assert_eq!(status, StatusCode::CREATED, "panics={panics}: {game}");
+        assert_eq!(game["id"], "no-discovery");
+        assert_eq!(game["status"], "uncompiled");
+        let session = lab.session(&id).await.unwrap();
+        assert!(matches!(session.finalization, UploadFinalizationState::Completed { .. }));
+        assert!(!session.is_in_progress(Instant::now()));
+        assert_eq!(lab.complete(&id).await, (StatusCode::CREATED, game));
+        assert_eq!(lab.games.upsert_calls(), 1);
+        assert_eq!(lab.rom_files().len(), 1);
+        assert!(lab.upload_files().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn test_cancel_of_an_unconfirmed_upload_waits_for_the_database_and_cleans_up() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let id = lab
+        .unconfirmed_upload("Lost Commit", false, false, LOOKUPS_PER_ATTEMPT)
+        .await;
+
+    // The database still cannot answer: nothing is lost, and the client can try again
+    let (status, body) = lab.cancel(&id).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "database_busy");
+    assert!(lab.session(&id).await.unwrap().pending_commit.is_some());
+    assert_eq!(lab.rom_files().len(), 1);
+
+    let (status, body) = lab.cancel(&id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(lab.session(&id).await.is_none());
+    assert!(lab.rom_files().is_empty());
+    assert!(lab.upload_files().is_empty());
+    assert_eq!(lab.switch_to("cloud").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_cancel_of_an_unconfirmed_upload_keeps_a_saved_game() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    // `auto_recompile`, which a cancellation must not start
+    let id = lab.unconfirmed_upload("Saved Commit", true, true, 0).await;
+
+    let (status, body) = lab.cancel(&id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "upload_already_completed");
+    assert_eq!(lab.rom_files().len(), 1);
+    assert!(lab.upload_files().is_empty());
+    let session = lab.session(&id).await.unwrap();
+    assert!(session.pending_commit.is_none());
+    assert!(!session.is_in_progress(Instant::now()));
+
+    let (status, game) = lab.complete(&id).await;
+    assert_eq!(status, StatusCode::CREATED, "{game}");
+    assert_eq!(game["id"], "saved-commit");
+    assert_eq!(game["status"], "uncompiled");
+    assert_eq!(lab.games.upsert_calls(), 1);
+    assert_eq!(lab.switch_to("cloud").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_cancel_of_an_unconfirmed_cloud_upload_deletes_its_file() {
+    let lab = Lab::new(StorageBackendMode::Cloud).await;
+    let id = lab.unconfirmed_upload("Lost In The Cloud", false, false, 0).await;
+    assert_eq!(lab.drive.uploaded_count(), 1);
+    assert_eq!(lab.cancel(&id).await.0, StatusCode::OK);
+    assert_eq!(lab.drive.uploaded_count(), 0);
+    assert!(lab.upload_files().is_empty());
+
+    let id = lab.unconfirmed_upload("Saved In The Cloud", true, false, 0).await;
+    let (status, body) = lab.cancel(&id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(lab.drive.uploaded_count(), 1);
+}
+
+#[tokio::test]
+async fn test_reaper_completes_a_saved_upload_whose_client_left() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let id = lab
+        .unconfirmed_upload("Reaped Saved", true, true, LOOKUPS_PER_ATTEMPT)
+        .await;
+
+    // The database cannot answer, so not even an expired upload is touched
+    reap_uploads(&lab.state, Instant::now() + UPLOAD_ABANDONED_TTL).await;
+    assert!(lab.session(&id).await.unwrap().pending_commit.is_some());
+    assert_eq!(lab.rom_files().len(), 1);
+    assert_eq!(lab.switch_to("cloud").await, StatusCode::CONFLICT);
+
+    reap_uploads(&lab.state, Instant::now()).await;
+    let session = lab.session(&id).await.unwrap();
+    assert!(session.pending_commit.is_none());
+    let UploadFinalizationState::Completed { game, .. } = session.finalization else {
+        panic!("the saved game must complete its upload");
+    };
+    // The user asked for it when the upload ended
+    assert_eq!(game.status.as_str(), "searching");
+    assert_eq!(lab.rom_files().len(), 1);
+    assert!(lab.upload_files().is_empty());
+
+    let mut switched = false;
+    for _ in 0..100 {
+        // The discovery must end before
+        switched = lab.switch_to("cloud").await == StatusCode::OK;
+        if switched {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(switched, "a settled upload must not block the storage mode");
+}
+
+#[tokio::test]
+async fn test_reaper_expires_a_lost_upload_whose_client_left() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let id = lab.unconfirmed_upload("Reaped Lost", false, false, 0).await;
+
+    reap_uploads(&lab.state, Instant::now()).await;
+    let session = lab.session(&id).await.expect("its client can still come back");
+    assert!(session.pending_commit.is_none());
+    assert!(!session.is_in_progress(Instant::now() + UPLOAD_IDLE_LIMIT));
+    assert!(lab.rom_files().is_empty());
+    assert_eq!(lab.upload_files(), vec![format!("{id}.part")]);
+
+    reap_uploads(&lab.state, Instant::now() + UPLOAD_ABANDONED_TTL).await;
+    assert!(lab.session(&id).await.is_none());
+    assert!(lab.upload_files().is_empty());
+    assert_eq!(lab.switch_to("cloud").await, StatusCode::OK);
+}
+
+/// Whoever is first wins, and the library never has a game without its ROM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_cancel_reaper_and_complete_at_the_same_time() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    for round in 0..60u64 {
+        let saved = round % 2 == 0;
+        let title = format!("Raced Game {round}");
+        let id = lab.unconfirmed_upload(&title, saved, false, 0).await;
+        let delay = |step: u64| tokio::time::sleep(Duration::from_micros(step * 200));
+
+        let ((completed, body), (canceled, _), ()) = tokio::join!(
+            async {
+                delay(round % 5).await;
+                lab.complete(&id).await
+            },
+            async {
+                delay(round % 3).await;
+                lab.cancel(&id).await
+            },
+            async {
+                delay(round % 4).await;
+                reap_uploads(&lab.state, Instant::now()).await;
+            }
+        );
+
+        let slug = Game::slugify(&title);
+        let in_library = lab.games.find_by_id(&slug).await.unwrap().is_some();
+        let roms = lab.rom_files();
+        let roms = roms.iter().filter(|name| name.starts_with(&format!("{slug}_"))).count();
+        let context = format!("round {round}: complete={completed} cancel={canceled} {body}");
+        assert_eq!(in_library, saved || completed == StatusCode::CREATED, "{context}");
+        assert_eq!(roms, usize::from(in_library), "{context}");
+        assert!(lab.upload_files().is_empty(), "{context}");
+        if !in_library {
+            assert_eq!(completed, StatusCode::NOT_FOUND, "{context}");
+            assert_eq!(canceled, StatusCode::OK, "{context}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_unconfirmed_upload_never_shares_its_rom_with_a_new_one() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let lost = lab.unconfirmed_upload("Same Game", false, false, 0).await;
+    // The user uploads the same file again instead of retrying
+    let again = lab.full_upload("Unconfirmed.zip", "Same Game", false).await;
+    let (status, game) = lab.complete(&again).await;
+    assert_eq!(status, StatusCode::CREATED, "{game}");
+    assert_eq!(lab.rom_files().len(), 2);
+
+    assert_eq!(lab.cancel(&lost).await.0, StatusCode::OK);
+    let id = game["id"].as_str().unwrap();
+    let stored = lab.games.find_by_id(id).await.unwrap().unwrap();
+    assert!(Path::new(stored.rom_path.as_deref().unwrap()).exists());
+    assert_eq!(lab.rom_files().len(), 1);
 }

@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{watch, Mutex, RwLock};
+use tokio::sync::{watch, Mutex, OwnedMutexGuard, RwLock};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -29,7 +29,7 @@ use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::upload_session::{
     IncrementalSha256, PendingUploadCommit, UploadFinalizationError, UploadFinalizationState,
-    UploadSession,
+    UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_COMPLETED_CACHE_TTL,
 };
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
@@ -148,12 +148,37 @@ impl Drop for UploadRemoveOnDrop {
     }
 }
 
-/// Guarantees that a session never stays stuck in `Completing` if the detached task unwinds.
+/// Guarantees that a session never stays stuck in `Completing` if the detached task unwinds: it ends
+/// as `Completed` if its game was already committed, and otherwise goes back to `Idle`.
 struct FinalizationResetGuard {
     sessions: Arc<RwLock<HashMap<String, UploadSession>>>,
     id: String,
     tx: watch::Sender<Option<Result<Game, UploadFinalizationError>>>,
+    committed: Option<Game>,
     finished: bool,
+}
+
+impl FinalizationResetGuard {
+    fn new(
+        state: &AppState,
+        id: &str,
+        tx: watch::Sender<Option<Result<Game, UploadFinalizationError>>>,
+    ) -> Self {
+        Self {
+            sessions: Arc::clone(&state.upload_sessions),
+            id: id.to_string(),
+            tx,
+            committed: None,
+            finished: false,
+        }
+    }
+
+    /// Stores the result in the session, and then gives it to every waiting `/complete`.
+    async fn finish(mut self, outcome: Result<Game, UploadFinalizationError>) {
+        settle_finalization(&mut *self.sessions.write().await, &self.id, &outcome);
+        self.finished = true;
+        let _ = self.tx.send(Some(outcome));
+    }
 }
 
 impl Drop for FinalizationResetGuard {
@@ -161,37 +186,53 @@ impl Drop for FinalizationResetGuard {
         if self.finished {
             return;
         }
-        let err = UploadFinalizationError::from(CodedError::internal(
-            "upload finalization task terminated unexpectedly",
-        ));
+        let outcome = self.committed.take().ok_or_else(|| {
+            UploadFinalizationError::from(CodedError::internal(
+                "upload finalization task terminated unexpectedly",
+            ))
+        });
         if let Ok(mut guard) = self.sessions.try_write() {
-            if let Some(session) = guard.get_mut(&self.id) {
-                if matches!(session.finalization, UploadFinalizationState::Completing(_)) {
-                    session.finalization = UploadFinalizationState::Idle;
-                    session.last_activity = Instant::now();
-                }
-            }
+            settle_finalization(&mut guard, &self.id, &outcome);
             drop(guard);
-            let _ = self.tx.send(Some(Err(err)));
+            let _ = self.tx.send(Some(outcome));
         } else {
             let sessions = Arc::clone(&self.sessions);
             let id = self.id.clone();
             let tx = self.tx.clone();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    let mut guard = sessions.write().await;
-                    if let Some(session) = guard.get_mut(&id) {
-                        if matches!(session.finalization, UploadFinalizationState::Completing(_)) {
-                            session.finalization = UploadFinalizationState::Idle;
-                            session.last_activity = Instant::now();
-                        }
-                    }
-                    drop(guard);
-                    let _ = tx.send(Some(Err(err)));
+                    settle_finalization(&mut *sessions.write().await, &id, &outcome);
+                    let _ = tx.send(Some(outcome));
                 });
             } else {
-                let _ = self.tx.send(Some(Err(err)));
+                let _ = self.tx.send(Some(outcome));
             }
+        }
+    }
+}
+
+fn settle_finalization(
+    sessions: &mut HashMap<String, UploadSession>,
+    id: &str,
+    outcome: &Result<Game, UploadFinalizationError>,
+) {
+    let Some(session) = sessions.get_mut(id) else {
+        return;
+    };
+    if !matches!(session.finalization, UploadFinalizationState::Completing(_)) {
+        return;
+    }
+    match outcome {
+        Ok(game) => {
+            session.pending_commit = None;
+            session.finalization = UploadFinalizationState::Completed {
+                game: Box::new(game.clone()),
+                completed_at: Instant::now(),
+            };
+        }
+        Err(_) => {
+            session.finalization = UploadFinalizationState::Idle;
+            session.last_activity = Instant::now();
         }
     }
 }
@@ -377,10 +418,15 @@ pub async fn upload_chunk(
                 .with("offset", offset)
                 .with("uploaded_bytes", current_uploaded));
             }
+            // The session keeps its digest until the chunk is written, so that a failed write can be
+            // retried. A rewind can damage bytes that it already covers, even if the write fails.
+            if offset < current_uploaded {
+                session.incremental_sha256 = None;
+            }
             (
                 PathBuf::from(&session.temp_path),
                 offset,
-                session.incremental_sha256.take(),
+                session.incremental_sha256.clone(),
             )
         };
 
@@ -537,12 +583,7 @@ pub async fn complete_upload(
 
     // Run finalization in a detached task so HTTP timeouts/disconnects never orphan files or DB rows.
     tokio::spawn(async move {
-        let mut reset_guard = FinalizationResetGuard {
-            sessions: Arc::clone(&state.upload_sessions),
-            id: snapshot.id.clone(),
-            tx: tx.clone(),
-            finished: false,
-        };
+        let reset_guard = FinalizationResetGuard::new(&state, &snapshot.id, tx);
 
         let result = finalize_or_reconcile_upload(
             state.clone(),
@@ -553,80 +594,63 @@ pub async fn complete_upload(
         .await;
 
         match result {
-            Ok(mut created) => {
-                {
-                    let mut sessions = state.upload_sessions.write().await;
-                    if let Some(session) = sessions.get_mut(&snapshot.id) {
-                        session.pending_commit = None;
-                        session.finalization = UploadFinalizationState::Completed {
-                            game: Box::new(created.clone()),
-                            completed_at: Instant::now(),
-                        };
-                    }
-                }
-
-                let _ = state
-                    .sse_tx
-                    .send(SseEvent::GameUpdated(Box::new(created.clone())));
-                state.scheduler.broadcast_server_status().await;
-                state
-                    .cover_fetcher
-                    .spawn_fetch_if_missing(created.id.clone());
-
-                if snapshot.auto_recompile {
-                    // Safe to call here: `entry` was already dropped and only `StorageWork` is held.
-                    if let Ok(searching_game) = state
-                        .scheduler
-                        .trigger_discovery(created.id.clone(), true)
-                        .await
-                    {
-                        created = searching_game;
-                        let mut sessions = state.upload_sessions.write().await;
-                        if let Some(session) = sessions.get_mut(&snapshot.id) {
-                            if let UploadFinalizationState::Completed { game, .. } =
-                                &mut session.finalization
-                            {
-                                **game = created.clone();
-                            }
-                        }
-                    }
-                }
-
-                app_logger::info(
-                    "upload_handler::complete_upload",
-                    &format!(
-                        "completed upload id={} -> game={} title_id={}",
-                        snapshot.id, created.id, created.title_id
-                    ),
-                );
-
-                reset_guard.finished = true;
-                let _ = tx.send(Some(Ok(created)));
+            Ok(created) => {
+                publish_completed_upload(&state, reset_guard, created, snapshot.auto_recompile)
+                    .await;
             }
             Err(failure) => {
-                let finalization_err =
-                    UploadFinalizationError::from(failure.error.into_coded_error());
-                {
-                    let mut sessions = state.upload_sessions.write().await;
-                    if let Some(session) = sessions.get_mut(&snapshot.id) {
-                        if matches!(session.finalization, UploadFinalizationState::Completing(_)) {
-                            session.pending_commit = failure.pending_commit.map(|p| *p);
-                            session.finalization = UploadFinalizationState::Idle;
-                            session.last_activity = Instant::now();
-                        }
-                    }
+                if let Some(session) = state.upload_sessions.write().await.get_mut(&snapshot.id) {
+                    session.pending_commit = failure.pending_commit.map(|p| *p);
                 }
-                reset_guard.finished = true;
-                let _ = tx.send(Some(Err(finalization_err)));
+                let error = UploadFinalizationError::from(failure.error.into_coded_error());
+                reset_guard.finish(Err(error)).await;
             }
         }
 
         // Release the storage-mode hold last, after session state and follow-up notifications settle.
-        drop(reset_guard);
         drop(work);
     });
 
     await_finalization(rx).await
+}
+
+/// Announces a committed upload and ends its session as `Completed`. The session stays `Completing`
+/// until the discovery has started, so that every `/complete` gets the same updated game. From here
+/// on nothing can turn the upload into a failed one: see `FinalizationResetGuard`.
+///
+/// Call it without `StorageEntry` or `chunk_lock`: the discovery enters the storage gate.
+async fn publish_completed_upload(
+    state: &AppState,
+    mut reset_guard: FinalizationResetGuard,
+    mut game: Game,
+    auto_recompile: bool,
+) {
+    reset_guard.committed = Some(game.clone());
+
+    let _ = state
+        .sse_tx
+        .send(SseEvent::GameUpdated(Box::new(game.clone())));
+    state.scheduler.broadcast_server_status().await;
+    state.cover_fetcher.spawn_fetch_if_missing(game.id.clone());
+
+    if auto_recompile {
+        match state.scheduler.trigger_discovery(game.id.clone(), true).await {
+            Ok(searching_game) => game = searching_game,
+            Err(err) => app_logger::warn(
+                "upload_handler::publish_completed_upload",
+                &format!("could not start the discovery of game={}: {}", game.id, err.message),
+            ),
+        }
+    }
+
+    app_logger::info(
+        "upload_handler::publish_completed_upload",
+        &format!(
+            "completed upload id={} -> game={} title_id={}",
+            reset_guard.id, game.id, game.title_id
+        ),
+    );
+    reset_guard.finish(Ok(game)).await;
 }
 
 async fn finalize_or_reconcile_upload(
@@ -636,7 +660,7 @@ async fn finalize_or_reconcile_upload(
     work: StorageWork,
 ) -> Result<Game, FinalizeFailure> {
     if let Some(pending) = snapshot.pending_commit.take() {
-        match find_game_with_retries(state.game_repo.as_ref(), pending.game_id()).await {
+        match find_committed_game(state.game_repo.as_ref(), &pending).await {
             Ok(Some(persisted)) => {
                 remove_temp_upload_async(snapshot.temp_path, work).await;
                 return Ok(persisted);
@@ -653,7 +677,7 @@ async fn finalize_or_reconcile_upload(
             }
             Err(err) => {
                 return Err(FinalizeFailure {
-                    error: err.into(),
+                    error: commit_unconfirmed(&snapshot.id, &err),
                     pending_commit: Some(Box::new(pending)),
                 });
             }
@@ -705,14 +729,6 @@ async fn finalize_upload_task(
         .or(inspection.inferred_title)
         .unwrap_or_else(|| snapshot.file_name.clone());
 
-    // IDs are unique among the games of every storage mode.
-    let base_slug = Game::slugify(&title);
-    let game_id = if state.game_repo.find_by_id(&base_slug).await?.is_none() {
-        base_slug
-    } else {
-        format!("{}-{}", base_slug, &Uuid::new_v4().simple().to_string()[..6])
-    };
-
     let safe_name: String = snapshot
         .file_name
         .chars()
@@ -724,6 +740,20 @@ async fn finalize_upload_task(
             }
         })
         .collect();
+    let console_roms_dir = state.config.roms_dir.join(snapshot.console_id.as_str());
+
+    // IDs are unique among the games of every storage mode. A ROM without a game can belong to an
+    // upload with an unconfirmed commit, whose rollback would take the file of this one.
+    let base_slug = Game::slugify(&title);
+    let base_rom_path = console_roms_dir.join(format!("{}_{}", base_slug, safe_name));
+    let is_taken = state.game_repo.find_by_id(&base_slug).await?.is_some()
+        || (snapshot.storage_scope == StorageScope::Local
+            && tokio::fs::try_exists(&base_rom_path).await.unwrap_or(true));
+    let game_id = if is_taken {
+        format!("{}-{}", base_slug, &Uuid::new_v4().simple().to_string()[..6])
+    } else {
+        base_slug
+    };
 
     let mut local_rollback: Option<(PathBuf, LocalMoveOutcome)> = None;
     let mut cloud_rollback: Option<CloudRollbackTarget> = None;
@@ -792,7 +822,6 @@ async fn finalize_upload_task(
                 ),
             )
         } else {
-            let console_roms_dir = state.config.roms_dir.join(snapshot.console_id.as_str());
             let final_rom_path = console_roms_dir.join(format!("{}_{}", game_id, safe_name));
             let outcome = tokio::task::spawn_blocking({
                 let temp_path = snapshot.temp_path.clone();
@@ -914,6 +943,94 @@ async fn find_game_with_retries(
         }
     }
     Err(last_err.expect("at least one lookup attempt runs"))
+}
+
+/// The game of an unconfirmed commit, or `None` if it was certainly not saved. A game with the same
+/// ID but another ROM came from a different upload.
+async fn find_committed_game(
+    repo: &dyn GameRepository,
+    pending: &PendingUploadCommit,
+) -> Result<Option<Game>, RepoError> {
+    let found = find_game_with_retries(repo, pending.game_id()).await?;
+    Ok(found.filter(|game| pending.is_rom_of(game)))
+}
+
+/// The database cannot tell yet if the game of an upload was saved. The client can try again.
+fn commit_unconfirmed(upload_id: &str, err: &RepoError) -> ApiError {
+    app_logger::warn(
+        "upload_handler::commit_unconfirmed",
+        &format!("cannot confirm the commit of upload id={}: {}", upload_id, err),
+    );
+    ApiError::new(
+        ErrorCode::DatabaseBusy,
+        "the database cannot confirm yet whether this upload was saved, please try again in a few seconds",
+    )
+}
+
+/// Settles an upload whose commit was left unconfirmed, without its client: as `Completed` if the
+/// game was saved, or else back to a plain `Idle` upload, with its ROM returned to `temp_path`. If
+/// the database cannot answer, it changes nothing and fails with a retryable error.
+///
+/// Holds `chunk_lock` while it decides, so a concurrent `/complete` waits and then sees the result.
+/// It runs in its own task, so that it reaches its end even if the client goes away.
+async fn reconcile_pending_commit(
+    state: &AppState,
+    id: &str,
+    work: StorageWork,
+    chunk_guard: OwnedMutexGuard<()>,
+    start_discovery: bool,
+) -> Result<(), ApiError> {
+    let state = state.clone();
+    let id = id.to_string();
+    let task = tokio::spawn(async move {
+        let (pending, temp_path, auto_recompile) = {
+            let sessions = state.upload_sessions.read().await;
+            let session = sessions.get(&id).ok_or_else(|| upload_not_found(&id))?;
+            match (&session.finalization, &session.pending_commit) {
+                (UploadFinalizationState::Idle, Some(pending)) => (
+                    pending.clone(),
+                    PathBuf::from(&session.temp_path),
+                    session.auto_recompile,
+                ),
+                // Somebody else settled it, or is doing it now
+                _ => return Ok(()),
+            }
+        };
+
+        let unconfirmed = |err: RepoError| commit_unconfirmed(&id, &err);
+        let committed = find_committed_game(state.game_repo.as_ref(), &pending)
+            .await
+            .map_err(unconfirmed)?;
+
+        let Some(game) = committed else {
+            let settings = state.settings_repo.get_settings().await.map_err(unconfirmed)?;
+            rollback_pending_commit(&state, &settings, pending, &temp_path, &work).await;
+            if let Some(session) = state.upload_sessions.write().await.get_mut(&id) {
+                session.pending_commit = None;
+            }
+            app_logger::info(
+                "upload_handler::reconcile_pending_commit",
+                &format!("upload id={} was not saved; its ROM was rolled back", id),
+            );
+            return Ok(());
+        };
+
+        let (tx, rx) = watch::channel(None);
+        {
+            let mut sessions = state.upload_sessions.write().await;
+            let session = sessions.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
+            session.finalization = UploadFinalizationState::Completing(rx);
+        }
+        let reset_guard = FinalizationResetGuard::new(&state, &id, tx);
+        drop(chunk_guard);
+        remove_temp_upload_async(temp_path, work.clone()).await;
+        let auto_recompile = auto_recompile && start_discovery;
+        publish_completed_upload(&state, reset_guard, game, auto_recompile).await;
+        drop(work);
+        Ok(())
+    });
+    task.await
+        .map_err(|e| ApiError::internal(format!("upload reconciliation task failed: {}", e)))?
 }
 
 fn build_pending_commit(
@@ -1085,7 +1202,8 @@ fn is_cross_device_error(err: &std::io::Error) -> bool {
     params(("id" = String, Path, description = "Upload session ID")),
     responses(
         (status = 200, description = "Upload canceled", body = CancelUploadResponse),
-        (status = 409, description = "The upload is currently finalizing")
+        (status = 409, description = "The upload is currently finalizing, or its game turned out to be saved already"),
+        (status = 503, description = "The database cannot confirm yet whether the game was saved; retry after the seconds in Retry-After")
     )
 )]
 pub async fn cancel_upload(
@@ -1093,16 +1211,22 @@ pub async fn cancel_upload(
     AdminUser(_admin): AdminUser,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<CancelUploadResponse>, ApiError> {
-    let chunk_lock = {
+    let (chunk_lock, was_pending) = {
         let sessions = state.upload_sessions.read().await;
         let session = sessions.get(&id).ok_or_else(|| upload_not_found(&id))?;
-        if matches!(session.finalization, UploadFinalizationState::Completing(_))
-            || session.pending_commit.is_some()
-        {
+        if matches!(session.finalization, UploadFinalizationState::Completing(_)) {
             return Err(upload_already_completing());
         }
-        Arc::clone(&session.chunk_lock)
+        (Arc::clone(&session.chunk_lock), session.pending_commit.is_some())
     };
+
+    if was_pending {
+        // Lock order: storage_gate -> chunk_lock -> upload_sessions.
+        let work = state.storage_gate.enter().await.start_work();
+        let chunk_guard = Arc::clone(&chunk_lock).lock_owned().await;
+        // The user does not want this upload any more, so it must not start a build
+        reconcile_pending_commit(&state, &id, work, chunk_guard, false).await?;
+    }
 
     // Lock order: chunk_lock -> upload_sessions.
     let _chunk_guard = chunk_lock.lock().await;
@@ -1112,16 +1236,21 @@ pub async fn cancel_upload(
         let Some(session) = sessions.get(&id) else {
             return Err(upload_not_found(&id));
         };
-        if session.pending_commit.is_some() {
-            return Err(upload_already_completing());
-        }
         match &session.finalization {
             UploadFinalizationState::Completing(_) => {
                 return Err(upload_already_completing());
             }
+            // Its game is in the library, which is not what the user asked for
+            UploadFinalizationState::Completed { .. } if was_pending => {
+                return Err(upload_already_completed());
+            }
             UploadFinalizationState::Completed { .. } => {
                 sessions.remove(&id);
                 None
+            }
+            // A `/complete` in between left its commit unconfirmed again
+            UploadFinalizationState::Idle if session.pending_commit.is_some() => {
+                return Err(upload_already_completing());
             }
             UploadFinalizationState::Idle => {
                 sessions
@@ -1145,9 +1274,44 @@ pub async fn cancel_upload(
     Ok(Json(CancelUploadResponse { canceled: true }))
 }
 
+/// Periodic cleanup of the uploads. Settles the ones with an unconfirmed commit first, because their
+/// clients may never come back, so that they can expire and stop blocking a storage mode switch.
+pub async fn reap_uploads(state: &AppState, now: Instant) {
+    let pending: Vec<_> = state
+        .upload_sessions
+        .read()
+        .await
+        .values()
+        .filter(|session| session.pending_commit.is_some())
+        .map(|session| (session.id.clone(), Arc::clone(&session.chunk_lock)))
+        .collect();
+    for (id, chunk_lock) in pending {
+        // Lock order: storage_gate -> chunk_lock -> upload_sessions.
+        let work = state.storage_gate.enter().await.start_work();
+        let Ok(chunk_guard) = chunk_lock.try_lock_owned() else {
+            continue; // a client is completing or canceling it now
+        };
+        if let Err(err) = reconcile_pending_commit(state, &id, work, chunk_guard, true).await {
+            app_logger::warn(
+                "upload_handler::reap_uploads",
+                &format!("upload id={} stays unconfirmed: {}", id, err.message()),
+            );
+        }
+    }
+
+    sweep_expired_uploads(
+        &state.upload_sessions,
+        &state.config.uploads_dir(),
+        now,
+        UPLOAD_ABANDONED_TTL,
+        UPLOAD_COMPLETED_CACHE_TTL,
+    )
+    .await;
+}
+
 /// Evicts stale `Completed` cache entries, removes abandoned `Idle` sessions and their `.part`
 /// files, and sweeps unreferenced orphaned temp artifacts older than `abandoned_ttl` from
-/// `uploads_dir`. Never touches sessions currently in `Completing`.
+/// `uploads_dir`. Never touches sessions in `Completing` or with an unconfirmed commit.
 pub async fn sweep_expired_uploads(
     upload_sessions: &RwLock<HashMap<String, UploadSession>>,
     uploads_dir: &Path,
@@ -1292,11 +1456,15 @@ fn ensure_upload_mutable(session: &UploadSession) -> Result<(), ApiError> {
     match &session.finalization {
         UploadFinalizationState::Idle => Ok(()),
         UploadFinalizationState::Completing(_) => Err(upload_already_completing()),
-        UploadFinalizationState::Completed { .. } => Err(ApiError::new(
-            ErrorCode::UploadAlreadyCompleted,
-            "upload has already been completed",
-        )),
+        UploadFinalizationState::Completed { .. } => Err(upload_already_completed()),
     }
+}
+
+fn upload_already_completed() -> ApiError {
+    ApiError::new(
+        ErrorCode::UploadAlreadyCompleted,
+        "upload has already been completed",
+    )
 }
 
 fn upload_already_completing() -> ApiError {

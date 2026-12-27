@@ -731,6 +731,7 @@
   "main_upload_toast_canceled": "Subida cancelada",
   "main_upload_error_not_zip": "Solo se pueden subir archivos .zip. Comprime antes los .nsp y .xci en un .zip.",
   "main_upload_error_failed": "Error durante la subida del archivo.",
+  "main_upload_error_cancel_failed": "No se ha podido cancelar la subida. {{reason}}",
   "common_show_password": "Mostrar u ocultar clave",
   "main_settings_ai_provider_title": "Proveedor AI",
   "main_settings_ai_transport_title": "Modo de ejecución",

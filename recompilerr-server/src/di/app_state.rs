@@ -6,16 +6,14 @@ use tokio::sync::{broadcast, RwLock, Semaphore};
 
 use crate::api::client::system_host_resolver::SystemHostResolver;
 use crate::api::client::trusted_proxies::TrustedProxies;
-use crate::api::handlers::upload_handler::sweep_expired_uploads;
+use crate::api::handlers::upload_handler::reap_uploads;
 use crate::api::login::login_throttle::LoginThrottle;
 use crate::config::ServerConfig;
 use crate::data::local::database::init_database;
 use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::sse_event::SseEvent;
-use crate::data::model::upload_session::{
-    UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_COMPLETED_CACHE_TTL,
-};
+use crate::data::model::upload_session::UploadSession;
 
 const UPLOAD_REAPER_INTERVAL: Duration = Duration::from_secs(5 * 60);
 use crate::data::repo::api_token_repository::ApiTokenRepository;
@@ -188,28 +186,22 @@ impl AppState {
         Ok(state)
     }
 
-    /// Periodically sweeps expired completed cache entries, abandoned upload sessions, and
-    /// unreferenced temporary files in `uploads_dir`. Stops automatically when `AppState` drops.
+    /// Periodically settles uploads with an unconfirmed commit, and sweeps expired completed cache
+    /// entries, abandoned upload sessions, and unreferenced temporary files in `uploads_dir`. Stops
+    /// automatically when every other `AppState` drops.
     fn spawn_upload_reaper(&self) {
-        let weak_sessions = Arc::downgrade(&self.upload_sessions);
-        let uploads_dir = self.config.uploads_dir();
+        let state = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(UPLOAD_REAPER_INTERVAL);
             // Skip the immediate first tick because `clean_leftovers` just ran on startup.
             interval.tick().await;
             loop {
                 interval.tick().await;
-                let Some(upload_sessions) = weak_sessions.upgrade() else {
+                // Only `AppState` holds the switch, so this copy is the last one
+                if Arc::strong_count(&state.storage_switch) == 1 {
                     break;
-                };
-                sweep_expired_uploads(
-                    &upload_sessions,
-                    &uploads_dir,
-                    Instant::now(),
-                    UPLOAD_ABANDONED_TTL,
-                    UPLOAD_COMPLETED_CACHE_TTL,
-                )
-                .await;
+                }
+                reap_uploads(&state, Instant::now()).await;
             }
         });
     }
