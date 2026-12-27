@@ -33,7 +33,7 @@ use crate::engine::builder::docker_containers::{
     container_label, load_or_create_server_id, remove_leftover_containers,
 };
 use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, list_staged_files};
-use crate::engine::builder::work_cleaner::{CACHE_DIR, TMP_DIR};
+use crate::engine::builder::work_cleaner::{self, CACHE_DIR, REPO_DIR, REPOS_DIR, TMP_DIR};
 use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
 use crate::util::cpu_usage::{compute_cpu_cores_used, read_pids_cpu_usage_usec};
@@ -491,27 +491,16 @@ pub fn repo_workspace_slug(repo_url: &str) -> String {
 /// repositories never collide.
 pub fn repo_checkout_dir(job_dir: &Path, repo_url: Option<&str>) -> PathBuf {
     match repo_url.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(url) => job_dir.join("repos").join(repo_workspace_slug(url)),
-        None => job_dir.join("repo"),
+        Some(url) => job_dir.join(REPOS_DIR).join(repo_workspace_slug(url)),
+        None => job_dir.join(REPO_DIR),
     }
 }
 
-async fn is_same_git_repo(repo_dir: &Path, expected_url: &str) -> bool {
-    if !repo_dir.join(".git").exists() {
-        return false;
-    }
-    let Ok(out) = Command::new("git")
-        .args(["-C", &repo_dir.to_string_lossy(), "remote", "get-url", "origin"])
-        .output()
-        .await
-    else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let actual = String::from_utf8_lossy(&out.stdout);
-    normalize_git_url(&actual) == normalize_git_url(expected_url)
+/// Checks whether `repo_dir` has an `origin` remote matching `expected_url` by reading
+/// `.git/config` in pure Rust without invoking `git` or following symlinks.
+pub fn is_same_git_repo(game_dir: &Path, repo_dir: &Path, expected_url: &str) -> bool {
+    work_cleaner::read_safe_git_origin_url(game_dir, repo_dir)
+        .is_some_and(|actual| normalize_git_url(&actual) == normalize_git_url(expected_url))
 }
 
 const CPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -1107,7 +1096,45 @@ impl LocalSubprocessRunner {
             .await;
 
         if let Some(repo_url) = req.repo_url.as_deref().filter(|s| !s.trim().is_empty()) {
-            let reused_repo = if is_same_git_repo(&repo_dir, repo_url).await {
+            let legacy_repo = job_dir.join(REPO_DIR);
+            if std::fs::symlink_metadata(&legacy_repo).is_ok() {
+                if std::fs::symlink_metadata(&repo_dir).is_err()
+                    && is_same_git_repo(&job_dir, &legacy_repo, repo_url)
+                {
+                    if let Some(parent) = repo_dir.parent() {
+                        match std::fs::symlink_metadata(parent) {
+                            Ok(meta) if meta.is_dir() => {}
+                            Ok(_) => {
+                                let _ = work_cleaner::remove_path(parent);
+                                let _ = std::fs::create_dir(parent);
+                            }
+                            Err(_) => {
+                                let _ = std::fs::create_dir(parent);
+                            }
+                        }
+                    }
+                    match std::fs::rename(&legacy_repo, &repo_dir) {
+                        Ok(()) => {
+                            if let Err(err) = work_cleaner::remove_stale_cmake_caches(&repo_dir) {
+                                app_logger::warn("LocalSubprocessRunner::migrate_legacy_repo", &err);
+                            }
+                        }
+                        Err(err) => {
+                            app_logger::warn(
+                                "LocalSubprocessRunner::migrate_legacy_repo",
+                                &format!(
+                                    "failed to move {:?} to {:?}: {}",
+                                    legacy_repo, repo_dir, err
+                                ),
+                            );
+                        }
+                    }
+                } else if let Err(err) = work_cleaner::remove_path(&legacy_repo) {
+                    app_logger::warn("LocalSubprocessRunner::remove_legacy_repo", &err);
+                }
+            }
+
+            let reused_repo = if is_same_git_repo(&job_dir, &repo_dir, repo_url) {
                 let _ = progress_tx
                     .send(BuildProgress {
                         progress: 25,

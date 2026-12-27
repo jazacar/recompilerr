@@ -12,9 +12,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crate::config::ServerConfig;
+use crate::engine::builder::build_runner::repo_workspace_slug;
 use crate::util::app_logger;
 
-const REPO_DIR: &str = "repo";
+pub const REPO_DIR: &str = "repo";
 pub const REPOS_DIR: &str = "repos";
 pub const CACHE_DIR: &str = "cache";
 pub const TMP_DIR: &str = "tmp";
@@ -68,6 +69,7 @@ pub fn prepare_job_in(root: &WorkRoot, game_id: &str) -> Result<(), String> {
             remove_path(&entry.path)?;
         }
     }
+    migrate_or_remove_legacy_repo(&dir)?;
     for name in [TMP_DIR, ROM_DIR, CACHE_DIR] {
         let path = dir.join(name);
         match std::fs::create_dir(&path) {
@@ -90,6 +92,9 @@ pub fn clean_game_in(root: &WorkRoot, game_id: &str) -> Result<(), String> {
         return Ok(());
     };
     let mut errors = Vec::new();
+    if let Err(err) = migrate_or_remove_legacy_repo(&dir) {
+        errors.push(err);
+    }
     for entry in read_dir(&dir)? {
         let path = &entry.path;
         let result = match entry.name.as_str() {
@@ -390,17 +395,264 @@ fn tracked_files(game_dir: &Path, repo: &Path) -> Result<TrackedFiles, String> {
     Ok(tracked)
 }
 
-/// The index of a repository. In a submodule `.git` is a file that says where its data is, which
-/// must be in the same game folder.
-fn index_path(game_dir: &Path, repo: &Path) -> Result<PathBuf, String> {
+/// Migrates a legacy `<game>/repo` checkout into `<game>/repos/<owner--repo>` when its origin
+/// URL can be read safely without running `git` or following symlinks, or deletes it when
+/// `repos/` already holds that target (or is already non-empty and `repo/` has no origin URL).
+/// If `repo/` has no origin URL and `repos/` is absent or empty, leaves `repo/` in place for
+/// backwards compatibility with `repo_url: None` builds.
+fn migrate_or_remove_legacy_repo(game_dir: &Path) -> Result<(), String> {
+    let repo = game_dir.join(REPO_DIR);
+    if !std::fs::symlink_metadata(&repo).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let repos_dir = game_dir.join(REPOS_DIR);
+    let repos_non_empty = is_non_empty_real_dir(&repos_dir);
+    if let Some(url) = read_safe_git_origin_url(game_dir, &repo) {
+        ensure_real_dir(&repos_dir)?;
+        let target = repos_dir.join(repo_workspace_slug(&url));
+        if std::fs::symlink_metadata(&target).is_ok() {
+            remove_path(&repo)?;
+        } else {
+            std::fs::rename(&repo, &target).map_err(|e| {
+                format!("failed to move legacy repo {:?} to {:?}: {}", repo, target, e)
+            })?;
+            remove_stale_cmake_caches(&target)?;
+        }
+    } else if repos_non_empty {
+        remove_path(&repo)?;
+    }
+    Ok(())
+}
+
+fn is_non_empty_real_dir(dir: &Path) -> bool {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    std::fs::read_dir(dir)
+        .ok()
+        .and_then(|mut entries| entries.next())
+        .is_some()
+}
+
+fn ensure_real_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => {
+            remove_path(dir)?;
+            std::fs::create_dir(dir).map_err(|e| format!("failed to create {:?}: {}", dir, e))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            std::fs::create_dir(dir).map_err(|e| format!("failed to create {:?}: {}", dir, e))
+        }
+        Err(e) => Err(format!("failed to inspect {:?}: {}", dir, e)),
+    }
+}
+
+/// Removes `CMakeCache.txt` entries inside a relocated repository so CMake does not fail on stale
+/// absolute paths pointing at the old `repo/` directory. Walks real directories iteratively and
+/// never follows symlinks.
+pub(crate) fn remove_stale_cmake_caches(dir: &Path) -> Result<(), String> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let entries = match read_dir(&current) {
+            Ok(entries) => entries,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
+        for entry in entries {
+            if is_dir(&entry) {
+                if entry.name != ".git" {
+                    pending.push(entry.path);
+                }
+            } else if entry.name == "CMakeCache.txt" {
+                errors.extend(remove_path(&entry.path).err());
+            }
+        }
+    }
+    joined(errors)
+}
+
+/// Reads `[remote "origin"]` `url` from a repository's `.git/config` in pure Rust without running
+/// `git`, following symlinks, honoring `[include]`/`[includeIf]`, or leaving `game_dir`.
+pub fn read_safe_git_origin_url(game_dir: &Path, repo_dir: &Path) -> Option<String> {
+    const MAX_GIT_CONFIG_BYTES: u64 = 64 * 1024;
+    if !std::fs::symlink_metadata(repo_dir).ok()?.is_dir() {
+        return None;
+    }
+    let canonical_game_dir = std::fs::canonicalize(game_dir).ok()?;
+    let canonical_repo_dir = std::fs::canonicalize(repo_dir).ok()?;
+    if !canonical_repo_dir.starts_with(&canonical_game_dir) {
+        return None;
+    }
+    let git_dir = resolve_git_dir(&canonical_game_dir, &canonical_repo_dir).ok()?;
+    let config_path = git_dir.join("config");
+    let config_meta = std::fs::symlink_metadata(&config_path).ok()?;
+    if !config_meta.is_file() || config_meta.len() > MAX_GIT_CONFIG_BYTES {
+        return None;
+    }
+    let canonical_config = std::fs::canonicalize(&config_path).ok()?;
+    if !canonical_config.starts_with(&canonical_game_dir) {
+        return None;
+    }
+    let bytes = read_bounded_regular_file(&config_path, MAX_GIT_CONFIG_BYTES).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    parse_git_origin_url(text)
+}
+
+/// Pure-Rust parser for `[remote "origin"]` `url` in a git config file. Handles `#`/`;` comments,
+/// case-insensitive section and key names, optional double quotes, and ignores `[include]` and
+/// `[includeIf]`.
+pub fn parse_git_origin_url(config: &str) -> Option<String> {
+    let mut in_origin_remote = false;
+    for raw_line in config.lines() {
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_origin_remote = matches!(
+                parse_git_section_header(line),
+                Some((section, Some(subsection)))
+                    if section.eq_ignore_ascii_case("remote") && subsection == "origin"
+            );
+            continue;
+        }
+        if !in_origin_remote {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("url") {
+            continue;
+        }
+        if let Some(url) = parse_git_config_value(value) {
+            return Some(url);
+        }
+    }
+    None
+}
+
+fn parse_git_section_header(line: &str) -> Option<(String, Option<String>)> {
+    let rest = line.strip_prefix('[')?;
+    let name_end = rest
+        .find(|c: char| c.is_ascii_whitespace() || c == ']')
+        .unwrap_or(rest.len());
+    let section = &rest[..name_end];
+    if section.is_empty()
+        || !section
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        return None;
+    }
+    let mut tail = rest[name_end..].trim_start();
+    let subsection = if let Some(after_open) = tail.strip_prefix('"') {
+        let mut sub = String::new();
+        let mut chars = after_open.char_indices();
+        let mut closed_at = None;
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                '\\' => {
+                    let (_, escaped) = chars.next()?;
+                    sub.push(escaped);
+                }
+                '"' => {
+                    closed_at = Some(idx + ch.len_utf8());
+                    break;
+                }
+                _ => sub.push(ch),
+            }
+        }
+        tail = after_open[closed_at?..].trim_start();
+        Some(sub)
+    } else {
+        None
+    };
+    let after_bracket = tail.strip_prefix(']')?.trim_start();
+    if !after_bracket.is_empty()
+        && !after_bracket.starts_with('#')
+        && !after_bracket.starts_with(';')
+    {
+        return None;
+    }
+    Some((section.to_string(), subsection))
+}
+
+fn parse_git_config_value(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in raw.trim_start().chars() {
+        if escaped {
+            match ch {
+                '\\' | '"' => out.push(ch),
+                'n' | 't' | 'b' => return None,
+                other => out.push(other),
+            }
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+        } else if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes && (ch == '#' || ch == ';') {
+            break;
+        } else {
+            out.push(ch);
+        }
+    }
+    if in_quotes || escaped {
+        return None;
+    }
+    let value = out.trim().to_string();
+    if value.is_empty() || value.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(value)
+}
+
+fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| format!("{:?}: {}", path, e))?;
+    let meta = file.metadata().map_err(|e| format!("{:?}: {}", path, e))?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return Err(format!("{:?} is not a small regular file", path));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{:?}: {}", path, e))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("{:?} exceeds {} bytes", path, max_bytes));
+    }
+    Ok(buf)
+}
+
+/// Resolves the `.git` directory of `repo`, ensuring it stays inside `game_dir`. In a submodule
+/// `.git` is a small regular file whose `gitdir:` target must resolve inside the same game folder.
+fn resolve_git_dir(game_dir: &Path, repo: &Path) -> Result<PathBuf, String> {
     const MAX_GIT_FILE_BYTES: u64 = 4096;
-    let refuse = |why: &str| Err(format!("not reading the git index of {:?}: {}", repo, why));
+    let refuse = |why: &str| Err(format!("not reading the git data of {:?}: {}", repo, why));
     let dot_git = repo.join(".git");
     let meta = std::fs::symlink_metadata(&dot_git).map_err(|e| format!("{:?}: {}", dot_git, e))?;
     let git_dir = if meta.is_dir() {
         dot_git
     } else if meta.is_file() && meta.len() <= MAX_GIT_FILE_BYTES {
-        let text = std::fs::read(&dot_git).map_err(|e| format!("{:?}: {}", dot_git, e))?;
+        let text = read_bounded_regular_file(&dot_git, MAX_GIT_FILE_BYTES)?;
         let Some(target) = text.trim_ascii().strip_prefix(b"gitdir: ") else {
             return refuse("invalid .git file");
         };
@@ -412,6 +664,14 @@ fn index_path(game_dir: &Path, repo: &Path) -> Result<PathBuf, String> {
     if !git_dir.starts_with(game_dir) {
         return refuse("it is outside the game folder");
     }
+    Ok(git_dir)
+}
+
+/// The index of a repository. In a submodule `.git` is a file that says where its data is, which
+/// must be in the same game folder.
+fn index_path(game_dir: &Path, repo: &Path) -> Result<PathBuf, String> {
+    let refuse = |why: &str| Err(format!("not reading the git index of {:?}: {}", repo, why));
+    let git_dir = resolve_git_dir(game_dir, repo)?;
     let index = git_dir.join("index");
     match std::fs::symlink_metadata(&index) {
         Ok(meta) if !meta.is_file() => refuse("the index is not a file"),

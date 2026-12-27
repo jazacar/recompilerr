@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::net::UnixListener;
 
-use crate::engine::builder::work_cleaner::{is_plain_name, remove_path};
+use crate::engine::builder::work_cleaner::{is_plain_name, remove_path, REPO_DIR};
 
 /// User and group of the worker in `docker-compose.yml`, with the same number
 pub const WORKER_USER: u32 = 10001;
@@ -204,6 +204,30 @@ impl WorkerLayout {
 
     pub fn mark_clean(&self, game_id: &str) -> Result<(), String> {
         remove_path(&self.game_root(game_id).join(UNCLEAN_MARK))
+    }
+
+    /// Marks any game folder that still has a legacy `repo` entry as unclean so the next worker
+    /// migrates or removes it automatically on server startup. Checks via `symlink_metadata` only
+    /// and never follows symlinks.
+    pub fn mark_legacy_repos_unclean(&self) -> Result<(), String> {
+        for game_id in self.games()? {
+            if !is_plain_name(&game_id) {
+                continue;
+            }
+            let root = self.game_root(&game_id);
+            if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let own = root.join(&game_id);
+            if !std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            if std::fs::symlink_metadata(own.join(REPO_DIR)).is_ok() {
+                let mark = root.join(UNCLEAN_MARK);
+                std::fs::write(&mark, "").map_err(|e| self.error(&mark, e))?;
+            }
+        }
+        Ok(())
     }
 
     /// Only while the folder is closed or no build is running.
