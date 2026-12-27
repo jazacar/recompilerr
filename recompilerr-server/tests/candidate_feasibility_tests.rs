@@ -84,6 +84,7 @@ fn make_candidate(
         }),
         feasible,
         feasibility_reason: reason.map(String::from),
+        feasibility_source: None,
         discarded_reason: None,
     }
 }

@@ -212,6 +212,7 @@ impl AiProvider for FakeAiProvider {
             strategy: Some(strategy.clone()),
             feasible: true,
             feasibility_reason: Some("Builds with Clang and Ninja in Debian container.".to_string()),
+            feasibility_source: None,
             discarded_reason: None,
         };
         logs.push(JobLog::now("ok", "[FakeAI] Project matched"));
