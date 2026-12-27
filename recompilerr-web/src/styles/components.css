@@ -179,14 +179,17 @@
 .status-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
+  max-width: 100%;
   padding: 4px 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
   font-size: 0.75rem;
   font-weight: 600;
-  line-height: 1.2;
-  white-space: nowrap;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
   letter-spacing: 0.01em;
 }
 .status-badge--lg {

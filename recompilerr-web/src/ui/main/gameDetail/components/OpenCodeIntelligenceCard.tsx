@@ -92,7 +92,7 @@ export function OpenCodeIntelligenceCard({
                       ? 'update'
                       : item.status === 'found'
                         ? 'ready'
-                        : 'muted'
+                        : 'idle'
                   }
                 >
                   {t(`main_game_detail_platform_status_${item.status}`)}
