@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 mod fakes;
 
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
@@ -10,17 +12,32 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use recompilerr_server::api::router::build_router;
 use recompilerr_server::config::ServerConfig;
+use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::api_token::ApiToken;
+use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
+use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::job_log::JobLog;
 use recompilerr_server::data::model::sse_event::SseEvent;
+use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
+use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
+use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
+use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
+use recompilerr_server::data::repo::user_repository_impl::UserRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
+use recompilerr_server::engine::cloud::cloud_storage_provider::CloudStorageProvider;
+use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use recompilerr_server::util::crypto::hash_api_token;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+use crate::fakes::fake_ai_provider::FakeAiProvider;
+use crate::fakes::fake_build_runner::FakeBuildRunner;
+use crate::fakes::fake_cloud_provider::FakeCloudStorageProvider;
 use crate::fakes::sample_game::sample_game;
 
 async fn send_req(
@@ -327,7 +344,7 @@ async fn test_unauthenticated_flag_semantics_force_auth_and_mcp_server() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(call_resp["result"]["isError"], false);
-    assert_eq!(call_resp["result"]["structuredContent"][0]["id"], "zelda-mcp");
+    assert_eq!(call_resp["result"]["structuredContent"]["games"][0]["id"], "zelda-mcp");
 
     let (st, res_resp) = send_req(
         &app,
@@ -797,4 +814,291 @@ async fn test_mcp_update_settings_broadcasts_server_status() {
         sse_rx.try_recv().is_err(),
         "invalid MCP update_settings must not emit ServerStatus SSE events"
     );
+}
+
+async fn call_mcp_tool(
+    app: &Router,
+    auth_header: (&str, &str),
+    id: u64,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    let (st, resp) = send_req(
+        app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(auth_header),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "tool {name} HTTP status");
+    assert_eq!(
+        resp["result"]["isError"], false,
+        "tool {name} returned error: {resp}"
+    );
+    let structured = resp["result"]["structuredContent"].clone();
+    assert!(
+        structured.is_object(),
+        "tool {name} structuredContent must be a JSON object, got: {structured}"
+    );
+    let text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("tool {name} missing content[0].text"));
+    let parsed: Value = serde_json::from_str(text)
+        .unwrap_or_else(|e| panic!("tool {name} content[0].text is not valid JSON: {e}"));
+    assert_eq!(
+        structured, parsed,
+        "tool {name} structuredContent must match parsed content[0].text"
+    );
+    structured
+}
+
+#[tokio::test]
+async fn test_mcp_all_tools_return_object_structured_content() {
+    let tmp = TempDir::new().unwrap();
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let pool = init_database(&config.db_path()).await.unwrap();
+    let drive = Arc::new(FakeCloudStorageProvider::new());
+    drive.seed_file("cloud-rom-1", "mario.zip", "roms", b"fake-rom-1".to_vec());
+    drive.seed_file("cloud-rom-2", "metroid.zip", "roms", b"fake-rom-2".to_vec());
+
+    let state = AppState::from_parts_with_cloud(
+        config,
+        Arc::new(UserRepositoryImpl::new(pool.clone())),
+        Arc::new(GameRepositoryImpl::new(pool.clone())),
+        Arc::new(ArtifactRepositoryImpl::new(pool.clone())),
+        Arc::new(SettingsRepositoryImpl::new(pool.clone())),
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(CloudStorageRegistry::with_providers(vec![
+            Arc::clone(&drive) as Arc<dyn CloudStorageProvider>
+        ])),
+        Arc::new(FakeAiProvider::found()),
+        Arc::new(FakeBuildRunner::succeeding()),
+    );
+
+    let settings = AppSettings {
+        opencode_connected: true,
+        opencode_token_raw: Some("fake-opencode-key".to_string()),
+        cloud: CloudConfig {
+            storage_backend: StorageBackendMode::Cloud,
+            connected: true,
+            account_email: Some("admin@example.com".to_string()),
+            client_id: Some("fake-client-id".to_string()),
+            client_secret_raw: Some("fake-secret".to_string()),
+            refresh_token_raw: Some("fake-refresh".to_string()),
+            zip_password_raw: Some("SampleZip99!".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    state.settings_repo.save_settings(&settings).await.unwrap();
+
+    let cover_path = state.config.covers_dir().join("cloud-game-1.png");
+    std::fs::write(&cover_path, b"fake cover").unwrap();
+    let mut game1 = sample_game("cloud-game-1");
+    game1.rom_path = Some("cloud://google_drive/cloud-rom-1".to_string());
+    game1.cover_path = Some(cover_path.to_string_lossy().to_string());
+    game1.status = GameStatus::Uncompiled;
+    game1.logs = vec![JobLog::now("info", "initialized")];
+    state.game_repo.upsert(&game1).await.unwrap();
+
+    let mut game2 = sample_game("cloud-game-2");
+    game2.rom_path = Some("cloud://google_drive/cloud-rom-2".to_string());
+    game2.status = GameStatus::Uncompiled;
+    state.game_repo.upsert(&game2).await.unwrap();
+
+    let app = build_router(state.clone());
+    let (_, setup) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        Some(json!({ "username": "mcpowner", "password": "AdminPassword123!" })),
+    )
+    .await;
+    let admin_jwt = format!("Bearer {}", setup["token"].as_str().unwrap());
+    let auth = ("authorization", admin_jwt.as_str());
+
+    // Ensure every registered tool is accounted for here.
+    let (st, tools_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/mcp",
+        Some(auth),
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let mut registered: Vec<String> = tools_resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    registered.sort();
+
+    // `fetch_online_cover` calls external cover APIs (Nintendo EU / Wikipedia),
+    // so it is excluded from offline execution; it returns a `Game` object via
+    // `tool_ok`, whose non-object guard is covered by unit tests in `mcp_handler`.
+    let mut expected = vec![
+        "delete_game",
+        "fetch_online_cover",
+        "get_game",
+        "get_game_logs",
+        "get_opencode_usage",
+        "get_server_status",
+        "get_settings",
+        "list_cloud_files",
+        "list_consoles",
+        "list_games",
+        "list_opencode_models",
+        "recompile_game",
+        "search_game_projects",
+        "update_game",
+        "update_settings",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(
+        registered, expected,
+        "update this test when MCP tools are added or removed"
+    );
+
+    let status = call_mcp_tool(&app, auth, 10, "get_server_status", json!({})).await;
+    assert!(status["cpu_total"].as_u64().unwrap() >= 1);
+
+    let consoles = call_mcp_tool(&app, auth, 11, "list_consoles", json!({})).await;
+    assert!(!consoles["consoles"].as_array().unwrap().is_empty());
+
+    let games = call_mcp_tool(&app, auth, 12, "list_games", json!({})).await;
+    let game_ids: Vec<&str> = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["id"].as_str().unwrap())
+        .collect();
+    assert!(game_ids.contains(&"cloud-game-1"));
+
+    let empty_games = call_mcp_tool(
+        &app,
+        auth,
+        13,
+        "list_games",
+        json!({ "q": "no-such-game-xyz" }),
+    )
+    .await;
+    assert_eq!(empty_games["games"].as_array().unwrap().len(), 0);
+
+    let game = call_mcp_tool(
+        &app,
+        auth,
+        14,
+        "get_game",
+        json!({ "id": "cloud-game-1" }),
+    )
+    .await;
+    assert_eq!(game["id"], "cloud-game-1");
+
+    let logs = call_mcp_tool(
+        &app,
+        auth,
+        15,
+        "get_game_logs",
+        json!({ "id": "cloud-game-1", "limit": 10 }),
+    )
+    .await;
+    assert_eq!(logs["game_id"], "cloud-game-1");
+    assert_eq!(logs["total_lines"], 1);
+
+    let got_settings = call_mcp_tool(&app, auth, 16, "get_settings", json!({})).await;
+    assert_eq!(got_settings["cloud"]["storage_backend"], "cloud");
+
+    let models = call_mcp_tool(&app, auth, 17, "list_opencode_models", json!({})).await;
+    assert!(!models["models"].as_array().unwrap().is_empty());
+
+    let usage = call_mcp_tool(&app, auth, 18, "get_opencode_usage", json!({})).await;
+    assert_eq!(usage["quota_available"], true);
+
+    let files = call_mcp_tool(&app, auth, 19, "list_cloud_files", json!({})).await;
+    assert_eq!(files["files"].as_array().unwrap().len(), 2);
+
+    let empty_files = call_mcp_tool(
+        &app,
+        auth,
+        20,
+        "list_cloud_files",
+        json!({ "q": "no-such-file-xyz" }),
+    )
+    .await;
+    assert_eq!(empty_files["files"].as_array().unwrap().len(), 0);
+
+    let updated_settings = call_mcp_tool(
+        &app,
+        auth,
+        21,
+        "update_settings",
+        json!({ "auto_recompile": true }),
+    )
+    .await;
+    assert_eq!(updated_settings["auto_recompile"], true);
+
+    let updated_game = call_mcp_tool(
+        &app,
+        auth,
+        22,
+        "update_game",
+        json!({ "id": "cloud-game-1", "title": "Renamed Cloud Game" }),
+    )
+    .await;
+    assert_eq!(updated_game["title"], "Renamed Cloud Game");
+
+    let searched = call_mcp_tool(
+        &app,
+        auth,
+        23,
+        "search_game_projects",
+        json!({ "id": "cloud-game-2" }),
+    )
+    .await;
+    assert_eq!(searched["id"], "cloud-game-2");
+
+    let mut settled = false;
+    for _ in 0..200 {
+        let g = state.game_repo.find_by_id("cloud-game-2").await.unwrap().unwrap();
+        if g.status != GameStatus::Searching {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(settled, "cloud-game-2 discovery should finish");
+
+    let queued = call_mcp_tool(
+        &app,
+        auth,
+        24,
+        "recompile_game",
+        json!({ "id": "cloud-game-2" }),
+    )
+    .await;
+    assert_eq!(queued["id"], "cloud-game-2");
+    assert_eq!(queued["status"], "queued");
+
+    let deleted = call_mcp_tool(
+        &app,
+        auth,
+        25,
+        "delete_game",
+        json!({ "id": "cloud-game-1" }),
+    )
+    .await;
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["id"], "cloud-game-1");
 }

@@ -59,11 +59,14 @@ fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
 
 fn tool_ok(payload: Value) -> Value {
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
-    json!({
+    let mut result = json!({
         "content": [{ "type": "text", "text": text }],
-        "structuredContent": payload,
         "isError": false
-    })
+    });
+    if payload.is_object() {
+        result["structuredContent"] = payload;
+    }
+    result
 }
 
 fn tool_err(message: impl Into<String>) -> Value {
@@ -398,7 +401,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             .list_console_infos(&state.active_games, state.settings_repo.as_ref())
             .await
         {
-            Ok(consoles) => tool_ok(serde_json::to_value(consoles).unwrap_or_default()),
+            Ok(consoles) => tool_ok(json!({ "consoles": consoles })),
             Err(e) => tool_err(e.to_string()),
         },
         "list_games" => {
@@ -410,7 +413,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             let q = args.get("q").and_then(|v| v.as_str());
             let sort = args.get("sort").and_then(|v| v.as_str());
             match state.active_games.list(console, status, q, sort).await {
-                Ok(games) => tool_ok(serde_json::to_value(games).unwrap_or_default()),
+                Ok(games) => tool_ok(json!({ "games": games })),
                 Err(e) => tool_err(e.to_string()),
             }
         }
@@ -508,7 +511,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             };
             let query = args.get("q").and_then(|v| v.as_str());
             match provider.list_files(&creds, Some(&folder_id), query).await {
-                Ok(files) => tool_ok(serde_json::to_value(files).unwrap_or_default()),
+                Ok(files) => tool_ok(json!({ "files": files })),
                 Err(e) => tool_err(e),
             }
         }
@@ -759,5 +762,39 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             }
         }
         unknown => tool_err(format!("Unknown tool: {}", unknown)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_ok_emits_structured_content_only_for_objects() {
+        let obj = json!({ "games": [{ "id": "g1" }] });
+        let res = tool_ok(obj.clone());
+        assert_eq!(res["isError"], false);
+        assert_eq!(res["structuredContent"], obj);
+        let parsed: Value =
+            serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed, obj);
+
+        for non_object in [
+            json!([1, 2, 3]),
+            Value::Null,
+            json!("plain text"),
+            json!(42),
+            json!(true),
+        ] {
+            let res = tool_ok(non_object.clone());
+            assert_eq!(res["isError"], false);
+            assert!(
+                res.as_object().unwrap().get("structuredContent").is_none(),
+                "expected structuredContent to be omitted for non-object payload {non_object}"
+            );
+            let parsed: Value =
+                serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(parsed, non_object);
+        }
     }
 }
