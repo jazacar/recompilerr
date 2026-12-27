@@ -250,4 +250,55 @@ describe('GameDetailScreen (ADMIN vs USER)', () => {
     expect(screen.getByText(label)).toBeInTheDocument();
     expect(detail).not.toHaveTextContent('.exe');
   });
+
+  it('applies truncation link class to per-platform repository links in OpenCode Intelligence', async () => {
+    const multiPlatformGame: Game = {
+      ...DETAILED_GAME,
+      platform_repos: [
+        {
+          target_os: 'windows',
+          status: 'found',
+          repo: {
+            name: 'some-org/very-long-windows-recompilation-project-repository',
+            url: 'https://github.com/some-org/very-long-windows-recompilation-project-repository',
+            commit_hash: 'a84c91f',
+            version: 'v0.9.4',
+          },
+          improvements: [],
+        },
+        {
+          target_os: 'linux',
+          status: 'found',
+          repo: {
+            name: 'some-org/very-long-linux-recompilation-project-repository',
+            url: 'https://github.com/some-org/very-long-linux-recompilation-project-repository',
+            commit_hash: 'c0ffee1',
+            version: 'v0.9.5',
+          },
+          improvements: [],
+        },
+      ],
+    };
+    const container = {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository: new FakeGameRepository({ games: [multiPlatformGame] }),
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository([ADMIN_USER]),
+    };
+
+    renderWithProviders({ container, initialEntries: ['/games/zelda-botw'] });
+
+    const windowsRepoLink = await screen.findByRole('link', {
+      name: /very-long-windows-recompilation-project-repository · a84c91f/,
+    });
+    const linuxRepoLink = screen.getByRole('link', {
+      name: /very-long-linux-recompilation-project-repository · c0ffee1/,
+    });
+    expect(windowsRepoLink.closest('.opencode-platform-row')).not.toBeNull();
+    expect(linuxRepoLink.closest('.opencode-platform-row')).not.toBeNull();
+    expect(windowsRepoLink).toHaveClass('opencode-platform-row__repo-link');
+    expect(linuxRepoLink).toHaveClass('opencode-platform-row__repo-link');
+    expect(windowsRepoLink.querySelector('.od-truncate')).not.toBeNull();
+    expect(linuxRepoLink.querySelector('.od-truncate')).not.toBeNull();
+  });
 });

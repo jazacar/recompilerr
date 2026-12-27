@@ -65,22 +65,31 @@ export function McpIntegrationCard({ settings }: { settings: AppSettings }) {
       </div>
 
       <div className="od-stack" style={{ '--od-gap': '8px' } as React.CSSProperties}>
-        <div className="od-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+        <div
+          className="od-row"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}
+        >
           <span className="t-caption">{t('main_settings_api_mcp_endpoint_label')}</span>
-          <code className="t-mono" style={{ fontSize: '0.75rem' }}>
+          <code className="t-mono mcp-endpoint-url" style={{ fontSize: '0.75rem' }}>
             {mcpUrl}
           </code>
         </div>
-        <div className="od-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+        <div
+          className="od-row"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}
+        >
           <span className="t-caption">{t('main_settings_api_openapi_label')}</span>
-          <code className="t-mono" style={{ fontSize: '0.75rem' }}>
+          <code className="t-mono mcp-endpoint-url" style={{ fontSize: '0.75rem' }}>
             {openApiUrl}
           </code>
         </div>
       </div>
 
       <div className="od-stack" style={{ '--od-gap': '8px' } as React.CSSProperties}>
-        <div className="od-row" style={{ justifyContent: 'space-between' }}>
+        <div
+          className="od-row"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}
+        >
           <span className="form-label">{t('main_settings_api_mcp_config_label')}</span>
           <AppButton
             variant="ghost"
@@ -93,13 +102,7 @@ export function McpIntegrationCard({ settings }: { settings: AppSettings }) {
           </AppButton>
         </div>
         <pre
-          className="panel-card panel-card--compact t-mono"
-          style={{
-            background: 'var(--bg-elevated)',
-            fontSize: '0.75rem',
-            overflowX: 'auto',
-            margin: 0,
-          }}
+          className="panel-card panel-card--compact t-mono mcp-code-block"
           data-testid={RecompilerrTestTags.MAIN_SETTINGS_API_MCP_SNIPPET}
         >
           {mcpSnippet}
@@ -107,7 +110,10 @@ export function McpIntegrationCard({ settings }: { settings: AppSettings }) {
       </div>
 
       <div className="od-stack" style={{ '--od-gap': '8px' } as React.CSSProperties}>
-        <div className="od-row" style={{ justifyContent: 'space-between' }}>
+        <div
+          className="od-row"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}
+        >
           <span className="form-label">{t('main_settings_api_curl_label')}</span>
           <AppButton
             variant="ghost"
@@ -120,13 +126,7 @@ export function McpIntegrationCard({ settings }: { settings: AppSettings }) {
           </AppButton>
         </div>
         <pre
-          className="panel-card panel-card--compact t-mono"
-          style={{
-            background: 'var(--bg-elevated)',
-            fontSize: '0.75rem',
-            overflowX: 'auto',
-            margin: 0,
-          }}
+          className="panel-card panel-card--compact t-mono mcp-code-block"
           data-testid={RecompilerrTestTags.MAIN_SETTINGS_API_CURL_SNIPPET}
         >
           {curlSnippet}
