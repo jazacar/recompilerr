@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::RwLock;
 
@@ -119,8 +120,9 @@ impl StorageSwitch {
                 .with("count", jobs),
             );
         }
+        let now = Instant::now();
         let uploads = self.upload_sessions.read().await;
-        if uploads.values().any(UploadSession::is_in_progress) {
+        if uploads.values().any(|s| s.is_in_progress(now)) {
             return Some(CodedError::new(
                 ErrorCode::StorageBusyUpload,
                 "The storage mode cannot change while a ROM is being uploaded. \

@@ -1,18 +1,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, RwLock, Semaphore};
 
 use crate::api::client::system_host_resolver::SystemHostResolver;
 use crate::api::client::trusted_proxies::TrustedProxies;
+use crate::api::handlers::upload_handler::sweep_expired_uploads;
 use crate::api::login::login_throttle::LoginThrottle;
 use crate::config::ServerConfig;
 use crate::data::local::database::init_database;
 use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::sse_event::SseEvent;
-use crate::data::model::upload_session::UploadSession;
+use crate::data::model::upload_session::{
+    UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_COMPLETED_CACHE_TTL,
+};
+
+const UPLOAD_REAPER_INTERVAL: Duration = Duration::from_secs(5 * 60);
 use crate::data::repo::api_token_repository::ApiTokenRepository;
 use crate::data::repo::api_token_repository_impl::ApiTokenRepositoryImpl;
 use crate::data::repo::artifact_repository::ArtifactRepository;
@@ -179,7 +184,34 @@ impl AppState {
 
         state.scheduler.start_background_loops();
         state.cover_fetcher.spawn_backfill_missing_covers();
+        state.spawn_upload_reaper();
         Ok(state)
+    }
+
+    /// Periodically sweeps expired completed cache entries, abandoned upload sessions, and
+    /// unreferenced temporary files in `uploads_dir`. Stops automatically when `AppState` drops.
+    fn spawn_upload_reaper(&self) {
+        let weak_sessions = Arc::downgrade(&self.upload_sessions);
+        let uploads_dir = self.config.uploads_dir();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(UPLOAD_REAPER_INTERVAL);
+            // Skip the immediate first tick because `clean_leftovers` just ran on startup.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Some(upload_sessions) = weak_sessions.upgrade() else {
+                    break;
+                };
+                sweep_expired_uploads(
+                    &upload_sessions,
+                    &uploads_dir,
+                    Instant::now(),
+                    UPLOAD_ABANDONED_TTL,
+                    UPLOAD_COMPLETED_CACHE_TTL,
+                )
+                .await;
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]

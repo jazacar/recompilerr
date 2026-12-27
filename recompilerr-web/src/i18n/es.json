@@ -95,6 +95,8 @@
   "common_error_upload_not_found": "Esta subida ya no existe. Vuelve a empezarla.",
   "common_error_upload_empty": "El archivo subido está vacío.",
   "common_error_upload_incomplete": "La subida no está completa.",
+  "common_error_upload_already_completing": "La subida ya se está finalizando.",
+  "common_error_upload_already_completed": "La subida ya ha finalizado.",
   "common_error_upload_storage_changed": "El modo de almacenamiento ha cambiado desde que empezó esta subida. Vuelve al modo anterior para completarla, o cancélala y sube el archivo de nuevo.",
   "common_error_chunk_too_large": "Cada parte de la subida no puede superar los {{max_mib}} MiB.",
   "common_error_chunk_offset_invalid": "Falta una parte de la subida. Cancélala y sube el archivo de nuevo.",
