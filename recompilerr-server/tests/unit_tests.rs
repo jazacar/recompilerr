@@ -42,9 +42,11 @@ use recompilerr_server::engine::ai::opencode_provider::{
     rank_candidates, text_matches_game, CandidateDossier, CandidateMeta,
 };
 use recompilerr_server::engine::builder::build_runner::{
-    extract_build_blocked_reason, strip_ansi_codes, BUILD_CANCELLED,
+    extract_build_blocked_reason, is_same_git_repo, strip_ansi_codes, BUILD_CANCELLED,
 };
-use recompilerr_server::engine::builder::work_cleaner::{reset_for_candidate_switch_in, WorkRoot};
+use recompilerr_server::engine::builder::work_cleaner::{
+    parse_git_origin_url, read_safe_git_origin_url, reset_for_candidate_switch_in, WorkRoot,
+};
 use recompilerr_server::engine::builder::portable_packager::package_portable_zip;
 use recompilerr_server::engine::cloud::cloud_path::{format_cloud_uri, is_cloud_uri, parse_cloud_uri};
 use recompilerr_server::engine::cloud::cloud_storage_provider::CloudStorageProvider;
@@ -2262,4 +2264,157 @@ fn test_opencode_responses_text_input_serialization_and_session_id() {
     assert!(s1.starts_with("ses_"));
     assert_eq!(s1.len(), 36);
     assert_ne!(s1, s2);
+}
+
+#[test]
+fn test_parse_git_origin_url_cases() {
+    let cfg = "\
+# leading comment\r\n\
+; semicolon comment\r\n\
+[core]\r\n\
+\tfsmonitor = touch /tmp/should-not-run\r\n\
+[include]\r\n\
+\tpath = /etc/gitconfig\r\n\
+[includeIf \"gitdir:/tmp/\"]\r\n\
+\tpath = /etc/gitconfig\r\n\
+[remote \"upstream\"]\r\n\
+\turl = https://github.com/other/upstream.git\r\n\
+[remote \"ORIGIN\"]\r\n\
+\turl = https://github.com/wrong-case/repo.git\r\n\
+[REMOTE \"origin\"] # header comment\r\n\
+\tURL = \"https://github.com/Alice/Game-Recomp.git\" ; inline comment\r\n\
+\turl = https://github.com/Alice/Second.git\r\n";
+    assert_eq!(
+        parse_git_origin_url(cfg).as_deref(),
+        Some("https://github.com/Alice/Game-Recomp.git")
+    );
+
+    let hash_in_quotes = "[remote \"origin\"]\n\turl = \"https://example.com/a#b.git\" # comment\n";
+    assert_eq!(
+        parse_git_origin_url(hash_in_quotes).as_deref(),
+        Some("https://example.com/a#b.git")
+    );
+
+    let escaped = "[remote \"origin\"]\n\turl = \"https://example.com/a\\\"b\\\\c.git\"\n";
+    assert_eq!(
+        parse_git_origin_url(escaped).as_deref(),
+        Some("https://example.com/a\"b\\c.git")
+    );
+
+    let unquoted_inline = "[remote\t\"origin\"]\nurl=https://github.com/alice/repo.git # trailing\n";
+    assert_eq!(
+        parse_git_origin_url(unquoted_inline).as_deref(),
+        Some("https://github.com/alice/repo.git")
+    );
+
+    let only_include = "[include]\n\tpath = /tmp/evil\n[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+    assert_eq!(parse_git_origin_url(only_include), None);
+
+    let unclosed = "[remote \"origin\"]\n\turl = \"https://github.com/alice/repo.git\n";
+    assert_eq!(parse_git_origin_url(unclosed), None);
+
+    let bad_header = "[remote \"origin\"] garbage\n\turl = https://github.com/alice/repo.git\n";
+    assert_eq!(parse_git_origin_url(bad_header), None);
+}
+
+#[test]
+fn test_read_safe_git_origin_url_security() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let game_dir = tmp.path().join("game");
+    let repo_dir = game_dir.join("repo");
+    std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    let marker = tmp.path().join("fsmonitor-ran");
+    let cfg = format!(
+        "[core]\n\tfsmonitor = touch {}\n[include]\n\tpath = /missing\n[remote \"origin\"]\n\turl = https://github.com/Alice/Game.git\n",
+        marker.display()
+    );
+    std::fs::write(repo_dir.join(".git/config"), cfg).unwrap();
+
+    assert_eq!(
+        read_safe_git_origin_url(&game_dir, &repo_dir).as_deref(),
+        Some("https://github.com/Alice/Game.git")
+    );
+    assert!(is_same_git_repo(
+        &game_dir,
+        &repo_dir,
+        "https://github.com/alice/game/"
+    ));
+    assert!(!is_same_git_repo(
+        &game_dir,
+        &repo_dir,
+        "https://github.com/bob/other.git"
+    ));
+    assert!(!marker.exists(), "git fsmonitor must never be executed");
+
+    // Submodule gitdir inside game_dir is supported
+    let sub_dir = repo_dir.join("sub");
+    let sub_git_dir = repo_dir.join(".git/modules/sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::create_dir_all(&sub_git_dir).unwrap();
+    std::fs::write(sub_dir.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+    std::fs::write(
+        sub_git_dir.join("config"),
+        "[remote \"origin\"]\n\turl = https://github.com/Alice/Sub.git\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_safe_git_origin_url(&game_dir, &sub_dir).as_deref(),
+        Some("https://github.com/Alice/Sub.git")
+    );
+
+    // Submodule gitdir outside game_dir is rejected
+    let outside_git = tmp.path().join("outside.git");
+    std::fs::create_dir_all(&outside_git).unwrap();
+    std::fs::write(
+        outside_git.join("config"),
+        "[remote \"origin\"]\n\turl = https://github.com/Evil/Outside.git\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sub_dir.join(".git"),
+        format!("gitdir: {}\n", outside_git.display()),
+    )
+    .unwrap();
+    assert_eq!(read_safe_git_origin_url(&game_dir, &sub_dir), None);
+
+    // Oversized config (> 64 KiB) is rejected
+    let huge_cfg = format!(
+        "[remote \"origin\"]\n\turl = https://github.com/Alice/Big.git\n# {}\n",
+        "a".repeat(70 * 1024)
+    );
+    std::fs::write(repo_dir.join(".git/config"), huge_cfg).unwrap();
+    assert_eq!(read_safe_git_origin_url(&game_dir, &repo_dir), None);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // Symlinked .git/config is rejected
+        let secret_cfg = tmp.path().join("secret-config");
+        std::fs::write(
+            &secret_cfg,
+            "[remote \"origin\"]\n\turl = https://github.com/Evil/Symlink.git\n",
+        )
+        .unwrap();
+        std::fs::remove_file(repo_dir.join(".git/config")).unwrap();
+        symlink(&secret_cfg, repo_dir.join(".git/config")).unwrap();
+        assert_eq!(read_safe_git_origin_url(&game_dir, &repo_dir), None);
+
+        // Symlinked .git is rejected
+        let sym_repo = game_dir.join("sym-dot-git");
+        std::fs::create_dir_all(&sym_repo).unwrap();
+        symlink(&outside_git, sym_repo.join(".git")).unwrap();
+        assert_eq!(read_safe_git_origin_url(&game_dir, &sym_repo), None);
+
+        // Symlinked repo_dir is rejected
+        let real_outside_repo = tmp.path().join("real-outside-repo");
+        std::fs::create_dir_all(real_outside_repo.join(".git")).unwrap();
+        std::fs::write(
+            real_outside_repo.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/Evil/Repo.git\n",
+        )
+        .unwrap();
+        let sym_repo_dir = game_dir.join("sym-repo");
+        symlink(&real_outside_repo, &sym_repo_dir).unwrap();
+        assert_eq!(read_safe_git_origin_url(&game_dir, &sym_repo_dir), None);
+    }
 }

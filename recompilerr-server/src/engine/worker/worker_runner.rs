@@ -574,6 +574,7 @@ impl BuildRunner for WorkerRunner {
         let layout = self.inner.layout.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             layout.prepare()?;
+            layout.mark_legacy_repos_unclean()?;
             layout.close_games()?;
             layout.remove_inputs()
         });

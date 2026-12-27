@@ -23,7 +23,7 @@ use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::builder::build_runner::{
-    BuildOutput, BuildProgress, BuildRequest, BuildRunner,
+    is_same_git_repo, BuildOutput, BuildProgress, BuildRequest, BuildRunner,
 };
 use recompilerr_server::engine::builder::work_cleaner::{
     clean_game, clean_on_startup, prepare_job, remove_game,
@@ -793,4 +793,154 @@ async fn test_work_locks_are_exclusive_and_pruned() {
     assert_eq!(locks.len(), 1);
     drop(held);
     assert!(locks.is_empty());
+}
+
+#[test]
+fn test_legacy_repo_migrated_to_repos_and_stale_cmake_cache_removed() {
+    let f = fixture();
+    let repo = f.game.join("repo");
+    put(repo.join("src/main.c"), b"int main;");
+    put(repo.join("build/a.o"), b"obj");
+    put(repo.join("build/CMakeCache.txt"), b"HOME_DIR=/old/repo");
+    put(repo.join("sub/build/CMakeCache.txt"), b"HOME_DIR=/old/repo/sub");
+    put(repo.join("dump.nsp"), b"PFS0dump");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "src/main.c"]);
+    put(
+        repo.join(".git/config"),
+        b"[remote \"origin\"]\n\turl = https://github.com/Alice/Game-Recomp.git\n",
+    );
+
+    #[cfg(unix)]
+    let outside_cache = {
+        use std::os::unix::fs::symlink;
+        let outside = f.config.data_dir.join("keep-CMakeCache.txt");
+        put(outside.clone(), b"keep-me");
+        std::fs::create_dir_all(repo.join("link-dir")).unwrap();
+        symlink(&outside, repo.join("link-dir/CMakeCache.txt")).unwrap();
+        outside
+    };
+
+    clean_game(&f.config, GAME).unwrap();
+    let target = f.game.join("repos/alice--game-recomp");
+    assert!(!repo.exists(), "legacy repo/ should be removed after migration");
+    assert!(target.join("src/main.c").exists());
+    assert!(target.join("build/a.o").exists());
+    assert!(!target.join("build/CMakeCache.txt").exists());
+    assert!(!target.join("sub/build/CMakeCache.txt").exists());
+    assert!(!target.join("dump.nsp").exists());
+    #[cfg(unix)]
+    {
+        assert!(!target.join("link-dir/CMakeCache.txt").exists());
+        assert!(outside_cache.exists(), "symlink target must not be deleted");
+    }
+
+    // Also verify prepare_job migrates legacy repo/ and removes stale CMakeCache.txt
+    let f2 = fixture();
+    let repo2 = f2.game.join("repo");
+    put(repo2.join("src/lib.c"), b"int x;");
+    put(repo2.join("build/CMakeCache.txt"), b"stale");
+    put(
+        repo2.join(".git/config"),
+        b"[remote \"origin\"]\n\turl = https://github.com/Bob/Port.git\n",
+    );
+    prepare_job(&f2.config, GAME).unwrap();
+    let target2 = f2.game.join("repos/bob--port");
+    assert!(!repo2.exists());
+    assert!(target2.join("src/lib.c").exists());
+    assert!(!target2.join("build/CMakeCache.txt").exists());
+}
+
+#[test]
+fn test_legacy_repo_deleted_when_target_already_exists_in_repos() {
+    let f = fixture();
+    let repo = f.game.join("repo");
+    let target = f.game.join("repos/alice--game-recomp");
+    put(repo.join("old.txt"), b"old");
+    put(
+        repo.join(".git/config"),
+        b"[remote \"origin\"]\n\turl = https://github.com/Alice/Game-Recomp.git\n",
+    );
+    put(target.join("new.txt"), b"new");
+
+    clean_game(&f.config, GAME).unwrap();
+    assert!(!repo.exists());
+    assert_eq!(std::fs::read(target.join("new.txt")).unwrap(), b"new");
+}
+
+#[test]
+fn test_legacy_repo_without_origin_deleted_when_repos_non_empty() {
+    let f = fixture();
+    let repo = f.game.join("repo");
+    let other = f.game.join("repos/other--fork");
+    put(repo.join("src/main.c"), b"legacy");
+    put(repo.join(".git/config"), b"[core]\n\tfilemode = true\n");
+    put(other.join("src/main.c"), b"current");
+
+    clean_game(&f.config, GAME).unwrap();
+    assert!(!repo.exists());
+    assert_eq!(std::fs::read(other.join("src/main.c")).unwrap(), b"current");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_legacy_repo_migration_replaces_symlinked_repos_dir() {
+    use std::os::unix::fs::symlink;
+    let f = fixture();
+    let outside = f.config.data_dir.join("outside-repos");
+    put(outside.join("keep.txt"), b"keep");
+    symlink(&outside, f.game.join("repos")).unwrap();
+    let repo = f.game.join("repo");
+    put(repo.join("src/main.c"), b"migrated");
+    put(
+        repo.join(".git/config"),
+        b"[remote \"origin\"]\n\turl = https://github.com/Alice/Game.git\n",
+    );
+
+    clean_game(&f.config, GAME).unwrap();
+    assert!(!repo.exists());
+    assert!(std::fs::symlink_metadata(f.game.join("repos"))
+        .unwrap()
+        .is_dir());
+    assert!(f.game.join("repos/alice--game/src/main.c").exists());
+    assert!(outside.join("keep.txt").exists());
+}
+
+#[test]
+fn test_is_same_git_repo_ignores_malicious_config_and_symlinks() {
+    let f = fixture();
+    let repo = f.game.join("repo");
+    let ran = f.config.data_dir.join("ran-is-same");
+    put(
+        repo.join(".git/config"),
+        format!(
+            "[core]\n\tfsmonitor = touch {}\n[remote \"origin\"]\n\turl = https://github.com/Alice/Game.git\n",
+            ran.display()
+        )
+        .as_bytes(),
+    );
+
+    assert!(is_same_git_repo(
+        &f.game,
+        &repo,
+        "https://github.com/alice/game"
+    ));
+    assert!(!ran.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside_cfg = f.config.data_dir.join("outside.cfg");
+        put(
+            outside_cfg.clone(),
+            b"[remote \"origin\"]\n\turl = https://github.com/Alice/Game.git\n",
+        );
+        std::fs::remove_file(repo.join(".git/config")).unwrap();
+        symlink(&outside_cfg, repo.join(".git/config")).unwrap();
+        assert!(!is_same_git_repo(
+            &f.game,
+            &repo,
+            "https://github.com/Alice/Game.git"
+        ));
+    }
 }

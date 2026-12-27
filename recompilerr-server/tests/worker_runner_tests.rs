@@ -349,3 +349,23 @@ fn the_worker_is_never_replaced_by_a_runner_without_isolation() {
     assert_eq!((local.mode_name(), local.isolates_builds()), ("local", false));
     assert_eq!(local.worker_online(), None);
 }
+
+#[tokio::test]
+async fn startup_cleans_legacy_repo_without_following_symlinks() {
+    let lab = Lab::new();
+    let legacy = lab.layout.game_root("a").join("a/repo");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let clean_game = lab.layout.game_root("b").join("b");
+    std::fs::create_dir_all(&clean_game).unwrap();
+    let outside = lab.tmp.path().join("outside-game");
+    std::fs::create_dir_all(outside.join("repo")).unwrap();
+    std::fs::create_dir_all(lab.layout.game_root("c")).unwrap();
+    symlink(&outside, lab.layout.game_root("c").join("c")).unwrap();
+
+    lab.runner.remove_leftovers().await;
+    lab.worker.start();
+    lab.runner.wait_until_ready().await.unwrap();
+
+    assert_eq!(lab.received(), ["clean a"]);
+    assert!(lab.layout.unclean_games().is_empty());
+}
