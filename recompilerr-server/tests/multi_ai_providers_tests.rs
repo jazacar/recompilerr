@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::extract::State as AxumState;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
@@ -792,4 +792,560 @@ async fn test_openrouter_models_returns_all_tool_capable_models_sorted_and_dedup
     normalized.sort();
     normalized.dedup();
     assert_eq!(models, normalized);
+}
+
+#[derive(Clone)]
+struct RecordedRequest {
+    path: String,
+    auth: Option<String>,
+    x_api_key: Option<String>,
+    anthropic_version: Option<String>,
+    x_goog_api_key: Option<String>,
+    opencode_session: Option<String>,
+    body: Value,
+}
+
+fn record_request(path: &str, headers: &HeaderMap, body: Value) -> RecordedRequest {
+    let header_str = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+    };
+    RecordedRequest {
+        path: path.to_string(),
+        auth: header_str("authorization"),
+        x_api_key: header_str("x-api-key"),
+        anthropic_version: header_str("anthropic-version"),
+        x_goog_api_key: header_str("x-goog-api-key"),
+        opencode_session: header_str("x-opencode-session"),
+        body,
+    }
+}
+
+#[tokio::test]
+async fn test_opencode_direct_api_routes_go_zen_and_multi_protocol_models() {
+    let tmp = TempDir::new().unwrap();
+    let recorded: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&recorded);
+
+    let app = Router::new()
+        .route(
+            "/go/openai/v1/chat/completions",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/go/openai/v1/chat/completions", &headers, body));
+                    Json(json!({
+                        "choices": [{ "message": { "content": "{\"ok\": true}" } }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/go/anthropic/v1/messages",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/go/anthropic/v1/messages", &headers, body));
+                    Json(json!({
+                        "content": [{ "type": "text", "text": "{\"ok\": true}" }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/go/google/v1beta/models/gemini-4-argon:generateContent",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock().unwrap().push(record_request(
+                        "/go/google/v1beta/models/gemini-4-argon:generateContent",
+                        &headers,
+                        body,
+                    ));
+                    Json(json!({
+                        "candidates": [{
+                            "content": { "parts": [{ "text": "{\"ok\": true}" }] }
+                        }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/go/openai/v1/responses",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/go/openai/v1/responses", &headers, body));
+                    Json(json!({
+                        "output": [{
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{ "type": "output_text", "text": "{\"ok\": true}" }]
+                        }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/zen/v1/chat/completions",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/zen/v1/chat/completions", &headers, body));
+                    Json(json!({
+                        "choices": [{ "message": { "content": "{\"ok\": true}" } }]
+                    }))
+                },
+            ),
+        )
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_urls = AiApiBaseUrls {
+        opencode_zen: format!("http://{addr}/zen/v1"),
+        opencode_go: format!("http://{addr}/go"),
+        opencode_inference: format!("http://{addr}/inference"),
+        ..AiApiBaseUrls::default()
+    };
+    let registry = AiProviderRegistry::with_base_urls(
+        tmp.path().to_path_buf(),
+        "opencode-go/deepseek-v4.1-flash".to_string(),
+        false,
+        base_urls,
+    );
+
+    let make_cfg = |model: &str| AiRuntimeConfig {
+        provider: AiProviderId::Opencode,
+        transport: AiTransportMode::Api,
+        model: model.to_string(),
+        opencode_fallback_model: "auto".to_string(),
+        api_key: Some("oc-live-test-key".to_string()),
+        agent_home_dir: tmp.path().to_path_buf(),
+        simulate_mode: false,
+    };
+
+    // 1. Go OpenAI chat completions
+    let r1 = registry
+        .test_connection(&make_cfg("opencode-go/deepseek-v4.1-flash"))
+        .await;
+    assert!(r1.ok, "expected Go chat ok, got: {}", r1.message);
+
+    // 2. Go Anthropic messages
+    let r2 = registry
+        .test_connection(&make_cfg("opencode-go/claude-haiku-5-5"))
+        .await;
+    assert!(r2.ok, "expected Go anthropic ok, got: {}", r2.message);
+
+    // 3. Go Gemini generateContent
+    let r3 = registry
+        .test_connection(&make_cfg("opencode-go/gemini-4-argon"))
+        .await;
+    assert!(r3.ok, "expected Go gemini ok, got: {}", r3.message);
+
+    // 4. Go OpenAI responses
+    let r4 = registry
+        .test_connection(&make_cfg("opencode-go/gpt-5.6-luna"))
+        .await;
+    assert!(r4.ok, "expected Go responses ok, got: {}", r4.message);
+
+    // 5. Zen chat completions
+    let r5 = registry
+        .test_connection(&make_cfg("opencode/big-pickle"))
+        .await;
+    assert!(r5.ok, "expected Zen chat ok, got: {}", r5.message);
+
+    server.abort();
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 5);
+
+    for req in reqs.iter() {
+        let sid = req
+            .opencode_session
+            .as_deref()
+            .expect("x-opencode-session header must be present");
+        assert!(sid.starts_with("ses_"), "unexpected session id: {sid}");
+    }
+
+    assert_eq!(reqs[0].path, "/go/openai/v1/chat/completions");
+    assert_eq!(reqs[0].auth.as_deref(), Some("Bearer oc-live-test-key"));
+    assert_eq!(reqs[0].body["model"], "deepseek-v4.1-flash");
+
+    assert_eq!(reqs[1].path, "/go/anthropic/v1/messages");
+    assert_eq!(reqs[1].x_api_key.as_deref(), Some("oc-live-test-key"));
+    assert_eq!(reqs[1].anthropic_version.as_deref(), Some("2023-06-01"));
+    assert_eq!(reqs[1].body["model"], "claude-haiku-5-5");
+
+    assert_eq!(
+        reqs[2].path,
+        "/go/google/v1beta/models/gemini-4-argon:generateContent"
+    );
+    assert_eq!(reqs[2].x_goog_api_key.as_deref(), Some("oc-live-test-key"));
+
+    assert_eq!(reqs[3].path, "/go/openai/v1/responses");
+    assert_eq!(reqs[3].auth.as_deref(), Some("Bearer oc-live-test-key"));
+    assert_eq!(reqs[3].body["model"], "gpt-5.6-luna");
+    assert!(reqs[3].body.get("input").is_some());
+
+    assert_eq!(reqs[4].path, "/zen/v1/chat/completions");
+    assert_eq!(reqs[4].auth.as_deref(), Some("Bearer oc-live-test-key"));
+    assert_eq!(reqs[4].body["model"], "big-pickle");
+}
+
+#[tokio::test]
+async fn test_opencode_list_models_prefixes_filters_and_caches_protocol() {
+    let tmp = TempDir::new().unwrap();
+    let recorded: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&recorded);
+
+    let app = Router::new()
+        .route(
+            "/zen/v1/models",
+            get(|| async {
+                Json(json!({
+                    "data": [
+                        { "id": "big-pickle", "type": "chat", "recommended_api": "chat-completions" },
+                        { "id": "zen-embed-1", "type": "embedding" },
+                        { "id": "zen-no-tools", "type": "chat", "capabilities": { "tools": { "supported": false } } }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/go/v1/models",
+            get(|| async {
+                Json(json!({
+                    "data": [
+                        {
+                            "id": "minimax-m4",
+                            "type": "chat",
+                            "recommended_api": "responses",
+                            "api": { "chat-completions": true, "responses": true }
+                        },
+                        {
+                            "id": "deepseek-custom-msg",
+                            "type": "chat",
+                            "recommended_api": "messages"
+                        },
+                        { "id": "go-image-1", "type": "image" },
+                        { "id": "go-no-tools", "type": "chat", "capabilities": { "tools": { "supported": false } } }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/go/openai/v1/chat/completions",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/go/openai/v1/chat/completions", &headers, body));
+                    Json(json!({
+                        "choices": [{ "message": { "content": "{\"ok\": true}" } }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/go/anthropic/v1/messages",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/go/anthropic/v1/messages", &headers, body));
+                    Json(json!({
+                        "content": [{ "type": "text", "text": "{\"ok\": true}" }]
+                    }))
+                },
+            ),
+        )
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_urls = AiApiBaseUrls {
+        opencode_zen: format!("http://{addr}/zen/v1"),
+        opencode_go: format!("http://{addr}/go"),
+        opencode_inference: format!("http://{addr}/inference"),
+        ..AiApiBaseUrls::default()
+    };
+    let registry = AiProviderRegistry::with_base_urls(
+        tmp.path().to_path_buf(),
+        "opencode/big-pickle".to_string(),
+        false,
+        base_urls,
+    );
+
+    let cfg = AiRuntimeConfig {
+        provider: AiProviderId::Opencode,
+        transport: AiTransportMode::Api,
+        model: "opencode/big-pickle".to_string(),
+        opencode_fallback_model: "auto".to_string(),
+        api_key: Some("oc-live-test-key".to_string()),
+        agent_home_dir: tmp.path().to_path_buf(),
+        simulate_mode: false,
+    };
+
+    let (models, source) = registry.list_models(&cfg).await;
+    assert_eq!(source, "api");
+    assert_eq!(
+        models,
+        vec![
+            "opencode-go/deepseek-custom-msg",
+            "opencode-go/minimax-m4",
+            "opencode/big-pickle",
+        ]
+    );
+    assert!(models
+        .iter()
+        .all(|m| m.starts_with("opencode/") || m.starts_with("opencode-go/")));
+
+    // Cached protocol from /models overrides fallback (`deepseek-*` -> Anthropic messages)
+    let mut override_cfg = cfg.clone();
+    override_cfg.model = "opencode-go/deepseek-custom-msg".to_string();
+    let r_override = registry.test_connection(&override_cfg).await;
+    assert!(r_override.ok, "expected cached override ok, got: {}", r_override.message);
+
+    // Multi-API model prefers chat-completions over responses
+    let mut multi_cfg = cfg;
+    multi_cfg.model = "opencode-go/minimax-m4".to_string();
+    let r_multi = registry.test_connection(&multi_cfg).await;
+    assert!(r_multi.ok, "expected minimax-m4 ok, got: {}", r_multi.message);
+
+    server.abort();
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].path, "/go/anthropic/v1/messages");
+    assert_eq!(reqs[0].body["model"], "deepseek-custom-msg");
+    assert_eq!(reqs[1].path, "/go/openai/v1/chat/completions");
+    assert_eq!(reqs[1].body["model"], "minimax-m4");
+}
+
+type SessionRequests = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+
+#[tokio::test]
+async fn test_opencode_go_build_agent_sends_consistent_session_and_stripped_model() {
+    let tmp = TempDir::new().unwrap();
+    let work_cwd = tmp.path().join("repo");
+    let staged_dir = tmp.path().join("staged");
+    std::fs::create_dir_all(&work_cwd).unwrap();
+    std::fs::create_dir_all(&staged_dir).unwrap();
+
+    let captured: SessionRequests = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&captured);
+
+    let app = Router::new()
+        .route(
+            "/openai/v1/chat/completions",
+            post(
+                |AxumState(reqs): AxumState<SessionRequests>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    let sid = headers
+                        .get("x-opencode-session")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    let turn = {
+                        let mut guard = reqs.lock().unwrap();
+                        guard.push((sid, body));
+                        guard.len()
+                    };
+                    if turn == 1 {
+                        Json(json!({
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": null,
+                                    "tool_calls": [{
+                                        "id": "call_go_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "write_file",
+                                            "arguments": "{\"path\":\"go.txt\",\"content\":\"go_ok\"}"
+                                        }
+                                    }]
+                                }
+                            }]
+                        }))
+                    } else {
+                        Json(json!({
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "Go build done."
+                                }
+                            }]
+                        }))
+                    }
+                },
+            ),
+        )
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let req = make_agent_build_request(
+        &tmp,
+        AiProviderId::Opencode,
+        "opencode-go/deepseek-v4.1-flash",
+        "oc-go-agent-key",
+    );
+    let (tx, _rx) = mpsc::channel(32);
+    let mut logs = Vec::new();
+    let base_url = format!("http://{addr}");
+
+    run_api_build_agent_with_base_url(
+        &req,
+        &work_cwd,
+        &staged_dir,
+        "Write go.txt.",
+        &tx,
+        &mut logs,
+        Some(&base_url),
+    )
+    .await
+    .unwrap();
+
+    server.abort();
+
+    assert_eq!(std::fs::read_to_string(work_cwd.join("go.txt")).unwrap(), "go_ok");
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let sid1 = reqs[0].0.as_deref().expect("turn 1 missing x-opencode-session");
+    let sid2 = reqs[1].0.as_deref().expect("turn 2 missing x-opencode-session");
+    assert!(sid1.starts_with("ses_"));
+    assert_eq!(sid1, sid2, "x-opencode-session must stay consistent across turns");
+    assert_eq!(reqs[0].1["model"], "deepseek-v4.1-flash");
+    assert_eq!(reqs[1].1["model"], "deepseek-v4.1-flash");
+}
+
+#[tokio::test]
+async fn test_opencode_go_responses_build_agent_tool_loop() {
+    let tmp = TempDir::new().unwrap();
+    let work_cwd = tmp.path().join("repo");
+    let staged_dir = tmp.path().join("staged");
+    std::fs::create_dir_all(&work_cwd).unwrap();
+    std::fs::create_dir_all(&staged_dir).unwrap();
+
+    let captured: SessionRequests = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&captured);
+
+    let app = Router::new()
+        .route(
+            "/openai/v1/responses",
+            post(
+                |AxumState(reqs): AxumState<SessionRequests>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    let sid = headers
+                        .get("x-opencode-session")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    let turn = {
+                        let mut guard = reqs.lock().unwrap();
+                        guard.push((sid, body));
+                        guard.len()
+                    };
+                    if turn == 1 {
+                        Json(json!({
+                            "output": [{
+                                "type": "function_call",
+                                "call_id": "call_resp_1",
+                                "name": "write_file",
+                                "arguments": "{\"path\":\"resp.txt\",\"content\":\"resp_ok\"}"
+                            }]
+                        }))
+                    } else {
+                        Json(json!({
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{ "type": "output_text", "text": "Responses build done." }]
+                            }]
+                        }))
+                    }
+                },
+            ),
+        )
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let req = make_agent_build_request(
+        &tmp,
+        AiProviderId::Opencode,
+        "opencode-go/gpt-5.6-luna",
+        "oc-go-resp-key",
+    );
+    let (tx, _rx) = mpsc::channel(32);
+    let mut logs = Vec::new();
+    let base_url = format!("http://{addr}");
+
+    run_api_build_agent_with_base_url(
+        &req,
+        &work_cwd,
+        &staged_dir,
+        "Write resp.txt.",
+        &tx,
+        &mut logs,
+        Some(&base_url),
+    )
+    .await
+    .unwrap();
+
+    server.abort();
+
+    assert_eq!(std::fs::read_to_string(work_cwd.join("resp.txt")).unwrap(), "resp_ok");
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let sid1 = reqs[0].0.as_deref().expect("turn 1 missing x-opencode-session");
+    let sid2 = reqs[1].0.as_deref().expect("turn 2 missing x-opencode-session");
+    assert!(sid1.starts_with("ses_"));
+    assert_eq!(sid1, sid2, "x-opencode-session must stay consistent across turns");
+    assert_eq!(reqs[0].1["model"], "gpt-5.6-luna");
+    assert_eq!(reqs[1].1["model"], "gpt-5.6-luna");
+    let input = reqs[1].1["input"].as_array().unwrap();
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[1]["call_id"], "call_resp_1");
+    assert_eq!(input[2]["type"], "function_call_output");
+    assert_eq!(input[2]["call_id"], "call_resp_1");
 }

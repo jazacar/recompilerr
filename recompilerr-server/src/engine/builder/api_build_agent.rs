@@ -11,6 +11,9 @@ use tokio::sync::mpsc;
 
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::job_log::JobLog;
+use crate::engine::ai::ai_provider_registry::{
+    new_opencode_session_id, resolve_opencode_route, AiApiBaseUrls, OpenCodeWireProtocol,
+};
 use crate::engine::builder::build_runner::{
     apply_build_env, wrap_cpu_limited_command, BuildProgress, BuildRequest, BUILD_CANCELLED,
 };
@@ -106,6 +109,8 @@ pub async fn run_api_build_agent_with_base_url(
         })
         .await;
 
+    let opencode_session_id =
+        (req.ai_provider == AiProviderId::Opencode).then(new_opencode_session_id);
     let mut history: Vec<AgentMessage> = vec![AgentMessage::UserText(system_prompt.to_string())];
 
     for turn in 1..=MAX_AGENT_TURNS {
@@ -115,39 +120,109 @@ pub async fn run_api_build_agent_with_base_url(
 
         let (assistant_text, tool_calls) = match req.ai_provider {
             AiProviderId::Claude => {
-                call_anthropic_turn(
-                    &http,
-                    base_url_override.unwrap_or("https://api.anthropic.com/v1"),
-                    api_key,
-                    &req.opencode_model,
-                    &history,
-                )
-                .await?
+                let url = format!(
+                    "{}/messages",
+                    base_url_override
+                        .unwrap_or("https://api.anthropic.com/v1")
+                        .trim_end_matches('/')
+                );
+                call_anthropic_turn(&http, &url, api_key, &req.opencode_model, &history, "Anthropic", &[])
+                    .await?
             }
             AiProviderId::Antigravity => {
-                call_gemini_turn(
-                    &http,
-                    base_url_override.unwrap_or("https://generativelanguage.googleapis.com/v1beta"),
-                    api_key,
-                    &req.opencode_model,
-                    &history,
-                )
-                .await?
+                let clean_model = req.opencode_model.trim_start_matches("models/");
+                let url = format!(
+                    "{}/models/{}:generateContent",
+                    base_url_override
+                        .unwrap_or("https://generativelanguage.googleapis.com/v1beta")
+                        .trim_end_matches('/'),
+                    clean_model
+                );
+                call_gemini_turn(&http, &url, api_key, &history, "Gemini", &[]).await?
             }
-            AiProviderId::Openai | AiProviderId::Openrouter | AiProviderId::Opencode => {
+            AiProviderId::Opencode => {
+                let base_urls = match base_url_override {
+                    Some(override_url) => AiApiBaseUrls {
+                        opencode_zen: override_url.to_string(),
+                        opencode_go: override_url.to_string(),
+                        opencode_inference: override_url.to_string(),
+                        ..AiApiBaseUrls::default()
+                    },
+                    None => AiApiBaseUrls::default(),
+                };
+                let route = resolve_opencode_route(&req.opencode_model, &base_urls, None);
+                let session_headers = [(
+                    "x-opencode-session",
+                    opencode_session_id.as_deref().unwrap_or_default(),
+                )];
+                match route.protocol {
+                    OpenCodeWireProtocol::OpenAiChatCompletions => {
+                        call_openai_compat_turn(
+                            &http,
+                            req.ai_provider,
+                            &route.url,
+                            api_key,
+                            &route.raw_model,
+                            &history,
+                            &session_headers,
+                        )
+                        .await?
+                    }
+                    OpenCodeWireProtocol::AnthropicMessages => {
+                        call_anthropic_turn(
+                            &http,
+                            &route.url,
+                            api_key,
+                            &route.raw_model,
+                            &history,
+                            "OpenCode",
+                            &session_headers,
+                        )
+                        .await?
+                    }
+                    OpenCodeWireProtocol::GeminiGenerateContent => {
+                        call_gemini_turn(
+                            &http,
+                            &route.url,
+                            api_key,
+                            &history,
+                            "OpenCode",
+                            &session_headers,
+                        )
+                        .await?
+                    }
+                    OpenCodeWireProtocol::OpenAiResponses => {
+                        call_openai_responses_turn(
+                            &http,
+                            &route.url,
+                            api_key,
+                            &route.raw_model,
+                            &history,
+                            "OpenCode",
+                            &session_headers,
+                        )
+                        .await?
+                    }
+                }
+            }
+            AiProviderId::Openai | AiProviderId::Openrouter => {
                 let default_base = match req.ai_provider {
                     AiProviderId::Openai => "https://api.openai.com/v1",
                     AiProviderId::Openrouter => "https://openrouter.ai/api/v1",
-                    AiProviderId::Opencode => "https://opencode.ai/zen/v1",
                     _ => unreachable!(),
                 };
+                let url = format!(
+                    "{}/chat/completions",
+                    base_url_override.unwrap_or(default_base).trim_end_matches('/')
+                );
                 call_openai_compat_turn(
                     &http,
                     req.ai_provider,
-                    base_url_override.unwrap_or(default_base),
+                    &url,
                     api_key,
                     &req.opencode_model,
                     &history,
+                    &[],
                 )
                 .await?
             }
@@ -403,29 +478,113 @@ fn tool_definitions_openai() -> Value {
     ])
 }
 
+fn serialize_input_openai_responses(history: &[AgentMessage]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for msg in history {
+        match msg {
+            AgentMessage::UserText(text) => {
+                out.push(json!({ "role": "user", "content": text }));
+            }
+            AgentMessage::Assistant { text, tool_calls } => {
+                if !text.trim().is_empty() {
+                    out.push(json!({ "role": "assistant", "content": text }));
+                }
+                for call in tool_calls {
+                    let arguments =
+                        serde_json::to_string(&call.args).unwrap_or_else(|_| "{}".to_string());
+                    out.push(json!({
+                        "type": "function_call",
+                        "call_id": call.id,
+                        "name": call.name,
+                        "arguments": arguments
+                    }));
+                }
+            }
+            AgentMessage::ToolResults(entries) => {
+                for entry in entries {
+                    out.push(json!({
+                        "type": "function_call_output",
+                        "call_id": entry.tool_call_id,
+                        "output": entry.output
+                    }));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tool_definitions_openai_responses() -> Value {
+    json!([
+        {
+            "type": "function",
+            "name": "list_dir",
+            "description": "List files and directories inside a relative path in the build workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }
+        },
+        {
+            "type": "function",
+            "name": "read_file",
+            "description": "Read up to 8000 characters of a text file inside the build workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }
+        },
+        {
+            "type": "function",
+            "name": "write_file",
+            "description": "Write a text file inside the build workspace or $RECOMPILERR_OUT_DIR.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["path", "content"]
+            }
+        },
+        {
+            "type": "function",
+            "name": "run_command",
+            "description": "Run a shell command inside the repository build workspace with CPU limits.",
+            "parameters": {
+                "type": "object",
+                "properties": { "command": { "type": "string" } },
+                "required": ["command"]
+            }
+        }
+    ])
+}
+
 async fn call_openai_compat_turn(
     http: &Client,
     provider: AiProviderId,
-    base_url: &str,
+    url: &str,
     api_key: &str,
     model: &str,
     history: &[AgentMessage],
+    extra_headers: &[(&str, &str)],
 ) -> Result<(String, Vec<ToolCall>), String> {
-    let base = base_url.trim_end_matches('/');
     let body = json!({
         "model": model,
         "messages": serialize_messages_openai(history),
         "tools": tool_definitions_openai(),
         "tool_choice": "auto"
     });
-    let mut req = http
-        .post(format!("{}/chat/completions", base))
-        .bearer_auth(api_key)
-        .json(&body);
+    let mut req = http.post(url).bearer_auth(api_key).json(&body);
     if provider == AiProviderId::Openrouter {
         req = req
             .header("HTTP-Referer", "https://github.com/jazacar/recompilerr")
             .header("X-Title", "Recompilerr");
+    }
+    for (name, value) in extra_headers {
+        req = req.header(*name, *value);
     }
     let resp = req
         .send()
@@ -471,14 +630,97 @@ async fn call_openai_compat_turn(
     Ok((text, calls))
 }
 
-async fn call_anthropic_turn(
+async fn call_openai_responses_turn(
     http: &Client,
-    base_url: &str,
+    url: &str,
     api_key: &str,
     model: &str,
     history: &[AgentMessage],
+    label: &str,
+    extra_headers: &[(&str, &str)],
 ) -> Result<(String, Vec<ToolCall>), String> {
-    let base = base_url.trim_end_matches('/');
+    let body = json!({
+        "model": model,
+        "input": serialize_input_openai_responses(history),
+        "tools": tool_definitions_openai_responses(),
+        "tool_choice": "auto"
+    });
+    let mut req = http.post(url).bearer_auth(api_key).json(&body);
+    for (name, value) in extra_headers {
+        req = req.header(*name, *value);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("{} API error: {}", label, e))?;
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("{} API HTTP {}: {}", label, status.as_u16(), raw));
+    }
+    let val: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid JSON: {}", e))?;
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    if let Some(items) = val.get("output").and_then(Value::as_array) {
+        for (idx, item) in items.iter().enumerate() {
+            match item.get("type").and_then(Value::as_str) {
+                Some("message") => {
+                    if let Some(content) = item.get("content").and_then(Value::as_array) {
+                        for block in content {
+                            if matches!(
+                                block.get("type").and_then(Value::as_str),
+                                Some("output_text") | Some("text")
+                            ) {
+                                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                    text.push_str(t);
+                                    text.push('\n');
+                                }
+                            }
+                        }
+                    }
+                }
+                Some("function_call") => {
+                    let Some(name) = item.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let id = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("resp-call-{idx}"));
+                    let args = match item.get("arguments") {
+                        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                        Some(other) => other.clone(),
+                        None => json!({}),
+                    };
+                    calls.push(ToolCall {
+                        id,
+                        name: name.to_string(),
+                        args,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    if text.trim().is_empty() {
+        if let Some(t) = val.get("output_text").and_then(Value::as_str) {
+            text.push_str(t);
+        }
+    }
+    Ok((text, calls))
+}
+
+async fn call_anthropic_turn(
+    http: &Client,
+    url: &str,
+    api_key: &str,
+    model: &str,
+    history: &[AgentMessage],
+    label: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<(String, Vec<ToolCall>), String> {
     let tools = json!([
         {
             "name": "list_dir",
@@ -507,18 +749,22 @@ async fn call_anthropic_turn(
         "tools": tools,
         "messages": serialize_messages_anthropic(history)
     });
-    let resp = http
-        .post(format!("{}/messages", base))
+    let mut req = http
+        .post(url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
-        .json(&body)
+        .json(&body);
+    for (name, value) in extra_headers {
+        req = req.header(*name, *value);
+    }
+    let resp = req
         .send()
         .await
-        .map_err(|e| format!("Anthropic API error: {}", e))?;
+        .map_err(|e| format!("{} API error: {}", label, e))?;
     let status = resp.status();
     let raw = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(format!("Anthropic API HTTP {}: {}", status.as_u16(), raw));
+        return Err(format!("{} API HTTP {}: {}", label, status.as_u16(), raw));
     }
     let val: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid JSON: {}", e))?;
     let mut text = String::new();
@@ -553,13 +799,12 @@ async fn call_anthropic_turn(
 
 async fn call_gemini_turn(
     http: &Client,
-    base_url: &str,
+    url: &str,
     api_key: &str,
-    model: &str,
     history: &[AgentMessage],
+    label: &str,
+    extra_headers: &[(&str, &str)],
 ) -> Result<(String, Vec<ToolCall>), String> {
-    let base = base_url.trim_end_matches('/');
-    let clean_model = model.trim_start_matches("models/");
     let body = json!({
         "contents": serialize_contents_gemini(history),
         "tools": [{
@@ -571,17 +816,18 @@ async fn call_gemini_turn(
             ]
         }]
     });
-    let resp = http
-        .post(format!("{}/models/{}:generateContent", base, clean_model))
-        .header("x-goog-api-key", api_key)
-        .json(&body)
+    let mut req = http.post(url).header("x-goog-api-key", api_key).json(&body);
+    for (name, value) in extra_headers {
+        req = req.header(*name, *value);
+    }
+    let resp = req
         .send()
         .await
-        .map_err(|e| format!("Gemini API error: {}", e))?;
+        .map_err(|e| format!("{} API error: {}", label, e))?;
     let status = resp.status();
     let raw = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(format!("Gemini API HTTP {}: {}", status.as_u16(), raw));
+        return Err(format!("{} API HTTP {}: {}", label, status.as_u16(), raw));
     }
     let val: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid JSON: {}", e))?;
     let mut text = String::new();
