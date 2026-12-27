@@ -84,6 +84,10 @@ pub enum ErrorCode {
     UploadNotFound,
     UploadEmpty,
     UploadIncomplete,
+    /// The upload is already being finalized
+    UploadAlreadyCompleting,
+    /// The upload has already been completed
+    UploadAlreadyCompleted,
     /// The storage mode changed since the upload started
     UploadStorageChanged,
     ChunkTooLarge,

@@ -49,6 +49,8 @@ export const API_ERROR_CODES = [
   'upload_not_found',
   'upload_empty',
   'upload_incomplete',
+  'upload_already_completing',
+  'upload_already_completed',
   'upload_storage_changed',
   'chunk_too_large',
   'chunk_offset_invalid',

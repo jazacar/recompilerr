@@ -50,6 +50,10 @@ impl ApiError {
         &self.error.message
     }
 
+    pub fn into_coded_error(self) -> CodedError {
+        self.error
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InternalError, message)
     }
@@ -156,6 +160,8 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::UsernameTaken
         | ErrorCode::TargetsAlreadyBuilt
         | ErrorCode::NoActiveBuild
+        | ErrorCode::UploadAlreadyCompleting
+        | ErrorCode::UploadAlreadyCompleted
         | ErrorCode::UploadStorageChanged
         | ErrorCode::CloudStorageInactive
         | ErrorCode::StorageBusyBuilds

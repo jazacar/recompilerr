@@ -95,6 +95,8 @@
   "common_error_upload_not_found": "This upload no longer exists. Start it again.",
   "common_error_upload_empty": "The uploaded file is empty.",
   "common_error_upload_incomplete": "The upload is not complete.",
+  "common_error_upload_already_completing": "This upload is already being finalized.",
+  "common_error_upload_already_completed": "This upload has already been completed.",
   "common_error_upload_storage_changed": "The storage mode changed since this upload started. Change it back to complete the upload, or cancel it and upload the file again.",
   "common_error_chunk_too_large": "Each part of the upload cannot exceed {{max_mib}} MiB.",
   "common_error_chunk_offset_invalid": "A part of the upload is missing. Cancel it and upload the file again.",

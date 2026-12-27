@@ -166,6 +166,18 @@ pub fn clean_on_startup(config: &ServerConfig, game_ids: &[String]) {
         }
     }
 
+    // Leftover staging files from interrupted cross-device ROM moves.
+    for console_entry in read_dir(&config.roms_dir).unwrap_or_default() {
+        if !is_dir(&console_entry) {
+            continue;
+        }
+        for entry in read_dir(&console_entry.path).unwrap_or_default() {
+            if entry.name.ends_with(".part") && is_file(&entry) {
+                remove_path(&entry.path).unwrap_or_else(warn);
+            }
+        }
+    }
+
     for id in game_ids.iter().filter(|id| is_plain_name(id)) {
         let builds = config.builds_dir.join(id);
         if std::fs::symlink_metadata(&builds).is_ok_and(|m| m.is_dir()) {

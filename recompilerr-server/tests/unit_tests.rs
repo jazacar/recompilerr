@@ -2577,3 +2577,131 @@ fn format_github_http_failure_includes_status_and_rate_limit_headers() {
         "release lookup: HTTP 502"
     );
 }
+
+#[test]
+fn test_incremental_sha256_sequential_rewind_gap_and_retry() {
+    use recompilerr_server::data::model::upload_session::IncrementalSha256;
+    use sha2::{Digest, Sha256};
+
+    let full = b"hello world upload";
+    let expected = hex::encode(Sha256::digest(full));
+
+    let mut hasher = IncrementalSha256::new();
+    assert_eq!(hasher.hashed_bytes(), 0);
+    assert!(hasher.update_at(0, &full[..5]));
+    assert_eq!(hasher.hashed_bytes(), 5);
+    assert!(hasher.update_at(5, b""));
+    assert_eq!(hasher.hashed_bytes(), 5);
+    assert!(hasher.update_at(5, &full[5..]));
+    assert_eq!(hasher.hashed_bytes(), full.len() as u64);
+    // Size mismatch returns None; exact match is non-consuming for retries.
+    assert_eq!(hasher.finalize_if_complete(full.len() as u64 - 1), None);
+    assert_eq!(
+        hasher.finalize_if_complete(full.len() as u64),
+        Some(expected.clone())
+    );
+    assert_eq!(hasher.finalize_if_complete(full.len() as u64), Some(expected));
+
+    // Rewind invalidates permanently, even after subsequent sequential appends.
+    let mut rewound = IncrementalSha256::new();
+    assert!(rewound.update_at(0, b"abcdef"));
+    assert!(!rewound.update_at(2, b"XY"));
+    assert!(!rewound.update_at(6, b"gh"));
+    assert_eq!(rewound.finalize_if_complete(8), None);
+
+    // Gap invalidates permanently.
+    let mut gapped = IncrementalSha256::new();
+    assert!(gapped.update_at(0, b"abc"));
+    assert!(!gapped.update_at(4, b"e"));
+    assert_eq!(gapped.finalize_if_complete(5), None);
+}
+
+#[test]
+fn test_upload_session_is_in_progress_states() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use recompilerr_server::data::model::upload_session::{
+        IncrementalSha256, UploadFinalizationState, UploadSession, UPLOAD_ABANDONED_TTL,
+        UPLOAD_IDLE_LIMIT,
+    };
+    use recompilerr_server::engine::storage::storage_scope::StorageScope;
+    use tokio::sync::{watch, Mutex};
+
+    use fakes::sample_game::sample_game;
+
+    let now = Instant::now();
+    let make = |last_activity: Instant, finalization: UploadFinalizationState| UploadSession {
+        id: "up-test".to_string(),
+        file_name: "rom.zip".to_string(),
+        game_name: None,
+        console_id: ConsoleId::Switch,
+        uploaded_bytes: 10,
+        total_bytes: 10,
+        chunk_size: 16,
+        auto_recompile: false,
+        temp_path: "/tmp/up-test.part".to_string(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        storage_scope: StorageScope::Local,
+        last_activity,
+        chunk_lock: Arc::new(Mutex::new(())),
+        incremental_sha256: Some(IncrementalSha256::new()),
+        finalization,
+        pending_commit: None,
+    };
+
+    const { assert!(UPLOAD_IDLE_LIMIT.as_secs() < UPLOAD_ABANDONED_TTL.as_secs()) };
+
+    // Idle within limit is in progress; at/beyond limit is not.
+    assert!(make(now - (UPLOAD_IDLE_LIMIT - Duration::from_secs(1)), UploadFinalizationState::Idle)
+        .is_in_progress(now));
+    assert!(!make(now - UPLOAD_IDLE_LIMIT, UploadFinalizationState::Idle).is_in_progress(now));
+
+    // Completing is always in progress even if last_activity is stale.
+    let (_tx, rx) = watch::channel(None);
+    assert!(make(
+        now - UPLOAD_ABANDONED_TTL,
+        UploadFinalizationState::Completing(rx)
+    )
+    .is_in_progress(now));
+
+    // Completed never blocks a storage mode switch.
+    assert!(!make(
+        now,
+        UploadFinalizationState::Completed {
+            game: Box::new(sample_game("done")),
+            completed_at: now,
+        }
+    )
+    .is_in_progress(now));
+}
+
+#[test]
+fn test_format_local_ingest_log_variants() {
+    use recompilerr_server::api::handlers::upload_handler::format_local_ingest_log;
+
+    assert_eq!(
+        format_local_ingest_log("game.zip", 1024, Some("0123456789abcdef9999")),
+        "[Ingest] Stored game.zip (1024 bytes, SHA-256 0123456789ab...)."
+    );
+    assert_eq!(
+        format_local_ingest_log("tiny.zip", 4, Some("abcd")),
+        "[Ingest] Stored tiny.zip (4 bytes, SHA-256 abcd...)."
+    );
+    assert_eq!(
+        format_local_ingest_log("rewound.zip", 2048, None),
+        "[Ingest] Stored rewound.zip (2048 bytes)."
+    );
+}
+
+#[test]
+fn test_is_orphan_upload_file_name_patterns() {
+    use recompilerr_server::api::handlers::upload_handler::is_orphan_upload_file_name;
+
+    assert!(is_orphan_upload_file_name("up-abc123.part"));
+    assert!(is_orphan_upload_file_name("cloud_upload_enc_deadbeef.zip"));
+    assert!(!is_orphan_upload_file_name("up-abc123.zip"));
+    assert!(!is_orphan_upload_file_name("cloud_import_123.zip"));
+    assert!(!is_orphan_upload_file_name("other.part"));
+    assert!(!is_orphan_upload_file_name("game.zip"));
+}
