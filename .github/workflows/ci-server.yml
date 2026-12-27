@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       relevant: ${{ steps.diff.outputs.relevant }}
+      updater: ${{ steps.diff.outputs.updater }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,12 +37,17 @@ jobs:
         shell: bash
         run: |
           relevant=true
+          updater=true
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
             # HEAD is the PR merge commit; HEAD^1 is the base branch.
             files="$(git diff --name-only HEAD^1 HEAD -- recompilerr-server docker-compose.yml .github/workflows/ci-server.yml)"
             [[ -n "${files}" ]] || relevant=false
+            # The Dockerfile counts too: the updater rewrites it.
+            files="$(git diff --name-only HEAD^1 HEAD -- .github/scripts/update-opencode.sh .github/scripts/tests recompilerr-server/Dockerfile .github/workflows/ci-server.yml)"
+            [[ -n "${files}" ]] || updater=false
           fi
           echo "relevant=${relevant}" >> "$GITHUB_OUTPUT"
+          echo "updater=${updater}" >> "$GITHUB_OUTPUT"
 
   verify:
     needs: changes
@@ -110,10 +116,23 @@ jobs:
         timeout-minutes: 10
         run: python3 recompilerr-server/tests/isolation/run.py recompilerr-server:isolation
 
+  updater:
+    needs: changes
+    if: needs.changes.outputs.updater == 'true'
+    name: OpenCode updater script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test update-opencode.sh
+        run: .github/scripts/tests/update-opencode.test.sh
+
   # Required check for main and develop branch protection.
   gate:
     name: Server CI passed
-    needs: [changes, verify, isolation]
+    needs: [changes, verify, isolation, updater]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -125,9 +144,17 @@ jobs:
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           VERIFY: ${{ needs.verify.result }}
           ISOLATION: ${{ needs.isolation.result }}
+          UPDATER_RELEVANT: ${{ needs.changes.outputs.updater }}
+          UPDATER: ${{ needs.updater.result }}
         run: |
           echo "changes=${CHANGES} relevant=${RELEVANT} verify=${VERIFY} isolation=${ISOLATION}"
+          echo "updater_relevant=${UPDATER_RELEVANT} updater=${UPDATER}"
           [[ "${CHANGES}" == "success" ]] || exit 1
+          if [[ "${UPDATER_RELEVANT}" == "true" ]]; then
+            [[ "${UPDATER}" == "success" ]] || exit 1
+          else
+            [[ "${UPDATER}" == "skipped" ]] || exit 1
+          fi
           if [[ "${RELEVANT}" == "true" ]]; then
             [[ "${VERIFY}" == "success" && "${ISOLATION}" == "success" ]]
           else
