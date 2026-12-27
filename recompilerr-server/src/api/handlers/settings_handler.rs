@@ -30,7 +30,7 @@ use crate::engine::ai::opencode_fallback::{
 };
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
 pub struct UpdateSettingsRequest {
     pub opencode_token: Option<String>,
     pub opencode_model: Option<String>,

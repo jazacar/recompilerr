@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
@@ -29,7 +30,9 @@ use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::{AppState, PendingCloudOAuthState};
+use crate::engine::cloud::cloud_oauth_provider::CloudOAuthProvider;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
+use crate::engine::cloud::cloud_storage_provider::CloudStorageProvider;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
@@ -55,7 +58,7 @@ pub struct CloudStatusResponse {
     pub providers: Vec<CloudProviderInfo>,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
 pub struct CloudOAuthStartRequest {
     pub provider_id: Option<CloudProviderId>,
     pub mode: Option<CloudOAuthMode>,
@@ -75,7 +78,7 @@ pub struct CloudOAuthStartResponse {
     pub broker_origin: Option<String>,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
 pub struct CloudOAuthExchangeRequest {
     pub provider_id: Option<CloudProviderId>,
     pub mode: Option<CloudOAuthMode>,
@@ -168,23 +171,8 @@ pub async fn start_cloud_oauth(
 ) -> Result<Json<CloudOAuthStartResponse>, ApiError> {
     let settings = state.settings_repo.get_settings().await?;
     let provider_id = req.provider_id.unwrap_or(settings.cloud.active_provider);
-    let provider = state
-        .cloud_registry
-        .get(provider_id)
-        .ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::CloudProviderUnavailable,
-                format!("cloud provider '{}' is not supported", provider_id),
-            )
-        })?;
-
-    if !provider.enabled() {
-        return Err(ApiError::new(
-            ErrorCode::CloudProviderNotEnabled,
-            format!("{} is not enabled yet", provider.name()),
-        )
-        .with("provider", provider.name()));
-    }
+    let provider = enabled_provider(&state, provider_id)?;
+    let oauth = oauth_of(provider.as_ref())?;
 
     let has_custom_inputs = req
         .client_id
@@ -245,7 +233,7 @@ pub async fn start_cloud_oauth(
         };
 
         let state_token = format!("rc-{}", Uuid::new_v4().simple());
-        let auth_url = provider
+        let auth_url = oauth
             .build_broker_oauth_url(&broker_url, &state_token, return_url.as_deref(), handoff_mode)
             .map_err(ApiError::cloud_provider)?;
 
@@ -305,7 +293,7 @@ pub async fn start_cloud_oauth(
         .to_string();
 
     let state_token = format!("rc-{}", Uuid::new_v4().simple());
-    let auth_url = provider
+    let auth_url = oauth
         .build_oauth_url(client_id, &redirect_uri, &state_token)
         .map_err(ApiError::cloud_provider)?;
 
@@ -332,15 +320,8 @@ pub async fn exchange_cloud_oauth(
 ) -> Result<Json<AppSettings>, ApiError> {
     let settings = state.settings_repo.get_settings().await?;
     let provider_id = req.provider_id.unwrap_or(settings.cloud.active_provider);
-    let provider = state
-        .cloud_registry
-        .get(provider_id)
-        .ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::CloudProviderUnavailable,
-                format!("cloud provider '{}' is not supported", provider_id),
-            )
-        })?;
+    let provider = enabled_provider(&state, provider_id)?;
+    let oauth = oauth_of(provider.as_ref())?;
 
     let handoff_token_provided = req
         .handoff_token
@@ -354,6 +335,7 @@ pub async fn exchange_cloud_oauth(
     };
 
     let mut cloud = settings.cloud;
+    cloud.active_provider = provider_id;
     let refresh_token = match mode {
         CloudOAuthMode::Broker => {
             let broker_url = state
@@ -374,7 +356,7 @@ pub async fn exchange_cloud_oauth(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| req.code.trim());
 
-            let redeemed = provider
+            let redeemed = oauth
                 .redeem_broker_handoff(&broker_url, raw_handoff)
                 .await
                 .map_err(ApiError::cloud_provider)?;
@@ -392,7 +374,7 @@ pub async fn exchange_cloud_oauth(
                 .await?;
 
             cloud.oauth_mode = CloudOAuthMode::Broker;
-            redeemed.refresh_token
+            redeemed.refresh_token.expose().to_string()
         }
         CloudOAuthMode::Custom => {
             let client_id = cloud
@@ -423,7 +405,7 @@ pub async fn exchange_cloud_oauth(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("http://localhost");
 
-            let tokens = provider
+            let tokens = oauth
                 .exchange_auth_code(&client_id, &client_secret, &req.code, redirect_uri)
                 .await
                 .map_err(ApiError::cloud_provider)?;
@@ -431,6 +413,7 @@ pub async fn exchange_cloud_oauth(
             cloud.oauth_mode = CloudOAuthMode::Custom;
             tokens
                 .refresh_token
+                .map(|token| token.expose().to_string())
                 .or_else(|| cloud.refresh_token_raw.clone())
                 .ok_or_else(|| {
                     ApiError::new(
@@ -511,6 +494,12 @@ pub async fn create_cloud_picker_session(
         .cloud_registry
         .get(settings.cloud.active_provider)
         .ok_or_else(cloud_provider_unavailable)?;
+    let oauth = provider.oauth().ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::CloudPickerUnavailable,
+            format!("{} does not have an interactive file picker.", provider.name()),
+        )
+    })?;
 
     let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
@@ -522,7 +511,7 @@ pub async fn create_cloud_picker_session(
         && (api_key.is_none() || app_id.is_none() || client_id.is_none())
     {
         if let Some(broker_url) = state.cloud_registry.oauth_broker_url() {
-            let broker_cfg = provider
+            let broker_cfg = oauth
                 .fetch_broker_picker_config(broker_url)
                 .await
                 .map_err(ApiError::cloud_provider)?;
@@ -545,13 +534,13 @@ pub async fn create_cloud_picker_session(
         )
     })?;
 
-    let token = provider
+    let token = oauth
         .get_picker_access_token(&creds)
         .await
         .map_err(ApiError::cloud_provider)?;
 
     Ok(Json(CloudPickerSession {
-        access_token: token.access_token,
+        access_token: token.access_token.expose().to_string(),
         expires_in_secs: token.expires_in_secs,
         client_id,
         app_id,
@@ -595,7 +584,7 @@ pub async fn test_cloud_connection(
                 .storage_switch
                 .update_settings(|stored| {
                     // Not if it was disconnected during the test
-                    if stored.cloud.refresh_token_raw == settings.cloud.refresh_token_raw {
+                    if stored.cloud.is_same_connection(&settings.cloud) {
                         stored.cloud.connected = true;
                         stored.cloud.account_email = Some(info.email.clone());
                     }
@@ -810,20 +799,16 @@ pub async fn import_rom_from_cloud(
     let _ = std::fs::remove_file(&temp_path);
 
     let cloud_file_name = format!("{}_{}", game_id, safe_name);
-    let uploaded = async {
-        let folder_id = CloudFolder::Roms
-            .ensure(
-                provider.as_ref(),
-                &creds,
-                &settings.cloud,
-                state.settings_repo.as_ref(),
-            )
-            .await?;
-        provider
-            .upload_file_streaming(&creds, &enc_tmp, &cloud_file_name, &folder_id)
-            .await
-    }
-    .await;
+    let uploaded = CloudFolder::Roms
+        .publish(
+            provider.as_ref(),
+            &creds,
+            &settings.cloud,
+            state.settings_repo.as_ref(),
+            &enc_tmp,
+            &cloud_file_name,
+        )
+        .await;
     let _ = std::fs::remove_file(&enc_tmp);
     let uploaded = uploaded.map_err(ApiError::cloud_provider)?;
 
@@ -997,19 +982,18 @@ pub async fn export_build_to_cloud(
         .ok_or_else(cloud_provider_unavailable)?;
     let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
-    let exports_folder_id = CloudFolder::Exports
-        .ensure(
-            provider.as_ref(),
-            &creds,
-            &settings.cloud,
-            state.settings_repo.as_ref(),
-        )
-        .await
-        .map_err(ApiError::cloud_provider)?;
-
     // If artifact already lives in the same cloud provider (already AES-256 encrypted!), copy server-side!
     let uploaded = if let Some((art_provider, art_file_id)) = parse_cloud_uri(&artifact.file_path) {
         if art_provider == provider_id {
+            let exports_folder_id = CloudFolder::Exports
+                .ensure(
+                    provider.as_ref(),
+                    &creds,
+                    &settings.cloud,
+                    state.settings_repo.as_ref(),
+                )
+                .await
+                .map_err(ApiError::cloud_provider)?;
             provider
                 .copy_file(&creds, &art_file_id, &artifact.file_name, &exports_folder_id)
                 .await
@@ -1047,8 +1031,15 @@ pub async fn export_build_to_cloud(
             return Err(err.into());
         }
 
-        let res = provider
-            .upload_file_streaming(&creds, &enc_tmp, &artifact.file_name, &exports_folder_id)
+        let res = CloudFolder::Exports
+            .publish(
+                provider.as_ref(),
+                &creds,
+                &settings.cloud,
+                state.settings_repo.as_ref(),
+                &enc_tmp,
+                &artifact.file_name,
+            )
             .await;
         let _ = std::fs::remove_file(&enc_tmp);
         res.map_err(ApiError::cloud_provider)?
@@ -1070,6 +1061,32 @@ pub async fn export_build_to_cloud(
         size_bytes: uploaded.size_bytes.max(artifact.size_bytes),
         encrypted_aes256: true,
     }))
+}
+
+fn enabled_provider(
+    state: &AppState,
+    id: CloudProviderId,
+) -> Result<Arc<dyn CloudStorageProvider>, ApiError> {
+    let provider = state.cloud_registry.get(id).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::CloudProviderUnavailable,
+            format!("cloud provider '{}' is not supported", id),
+        )
+    })?;
+    if !provider.enabled() {
+        return Err(ApiError::new(
+            ErrorCode::CloudProviderNotEnabled,
+            format!("{} is not enabled yet", provider.name()),
+        )
+        .with("provider", provider.name()));
+    }
+    Ok(provider)
+}
+
+fn oauth_of(provider: &dyn CloudStorageProvider) -> Result<&dyn CloudOAuthProvider, ApiError> {
+    provider.oauth().ok_or_else(|| {
+        ApiError::cloud_provider(format!("{} does not use OAuth sign-in.", provider.name()))
+    })
 }
 
 pub(super) fn cloud_provider_unavailable() -> ApiError {

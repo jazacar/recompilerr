@@ -209,7 +209,7 @@ async fn test_the_full_log_of_a_build_is_only_for_administrators() {
     // The game keeps only its last lines, and the order between stdout and stderr is not fixed: the
     // error goes to stdout so that it is always one of them
     let script = format!(
-        "echo 'token {}' >&2\nseq -f 'object %g.' 1 1500\necho {}\necho 'error: {} rejected'\nexit 1\n",
+        "echo 'token {}' >&2\necho 'cloud client-secret refresh-token zip-password'\nseq -f 'object %g.' 1 1500\necho {}\necho 'error: {} rejected'\nexit 1\n",
         TOKEN, long_line, TOKEN
     );
     std::fs::write(work_dir.join("build.sh"), script).unwrap();
@@ -219,6 +219,9 @@ async fn test_the_full_log_of_a_build_is_only_for_administrators() {
     let settings_repo = Arc::new(FakeSettingsRepository::default());
     let mut settings = settings_repo.get_settings().await.unwrap();
     settings.github_token_raw = Some(TOKEN.to_string());
+    settings.cloud.client_secret_raw = Some("client-secret".to_string());
+    settings.cloud.refresh_token_raw = Some("refresh-token".to_string());
+    settings.cloud.zip_password_raw = Some("zip-password".to_string());
     settings_repo.save_settings(&settings).await.unwrap();
     let state = AppState::from_parts(
         Arc::new(config),
@@ -263,6 +266,7 @@ async fn test_the_full_log_of_a_build_is_only_for_administrators() {
     assert!(text.contains(&long_line), "lines are not cut");
     assert!(text.contains("[Scheduler] Starting build for "));
     assert!(text.contains("token [REDACTED]") && !text.contains(TOKEN));
+    assert!(text.contains("cloud [REDACTED] [REDACTED] [REDACTED]"));
 
     // Neither in what the API returns
     let game = serde_json::to_string(&game_repo.find_by_id("game").await.unwrap().unwrap()).unwrap();

@@ -15,17 +15,15 @@ impl RecompScheduler {
         settings: &AppSettings,
         resolved_ai_key: Option<&str>,
     ) -> Arc<BuildLog> {
-        let cloud = &settings.cloud;
-        let mut redactor = SecretRedactor::new([
+        let secrets = [
             Some(self.config.jwt_secret.as_str()),
             settings.opencode_token_raw.as_deref(),
             settings.ai.api_key_raw.as_deref(),
             resolved_ai_key,
             settings.github_token_raw.as_deref(),
-            cloud.client_secret_raw.as_deref(),
-            cloud.refresh_token_raw.as_deref(),
-            cloud.zip_password_raw.as_deref(),
-        ]);
+        ];
+        let mut redactor =
+            SecretRedactor::new(secrets.into_iter().chain(settings.cloud.secrets()));
         redactor.add_key_files(&self.config.keys_dir());
         let create = || Arc::new(self.config.build_logs().create(&job.request.game_id, redactor));
         Arc::clone(job.full_log.get_or_init(create))

@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -18,7 +20,7 @@ fn default_exports_folder() -> String {
     "Recompilerr/downloads".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct CloudConfig {
     #[serde(default)]
     pub storage_backend: StorageBackendMode,
@@ -92,7 +94,67 @@ impl Default for CloudConfig {
     }
 }
 
+/// Without the secrets. A new field does not compile until it is decided here whether it is one.
+impl fmt::Debug for CloudConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            storage_backend,
+            active_provider,
+            oauth_mode,
+            connected,
+            account_email,
+            client_id,
+            client_secret_set,
+            client_secret_masked: _,
+            refresh_token_set,
+            zip_password_set,
+            zip_password_masked: _,
+            roms_folder_id,
+            roms_folder_name,
+            builds_folder_id,
+            builds_folder_name,
+            exports_folder_id,
+            exports_folder_name,
+            client_secret_raw: _,
+            refresh_token_raw: _,
+            zip_password_raw: _,
+        } = self;
+        f.debug_struct("CloudConfig")
+            .field("storage_backend", storage_backend)
+            .field("active_provider", active_provider)
+            .field("oauth_mode", oauth_mode)
+            .field("connected", connected)
+            .field("account_email", account_email)
+            .field("client_id", client_id)
+            .field("client_secret_set", client_secret_set)
+            .field("refresh_token_set", refresh_token_set)
+            .field("zip_password_set", zip_password_set)
+            .field("roms_folder_id", roms_folder_id)
+            .field("roms_folder_name", roms_folder_name)
+            .field("builds_folder_id", builds_folder_id)
+            .field("builds_folder_name", builds_folder_name)
+            .field("exports_folder_id", exports_folder_id)
+            .field("exports_folder_name", exports_folder_name)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CloudConfig {
+    /// Every secret of the cloud, of any provider, to remove them from the build logs.
+    pub fn secrets(&self) -> [Option<&str>; 3] {
+        [
+            self.client_secret_raw.as_deref(),
+            self.refresh_token_raw.as_deref(),
+            self.zip_password_raw.as_deref(),
+        ]
+    }
+
+    /// Whether the provider and its account are still the ones of `other`.
+    pub fn is_same_connection(&self, other: &Self) -> bool {
+        self.active_provider == other.active_provider
+            && self.refresh_token_raw == other.refresh_token_raw
+    }
+
     pub fn refresh_masked_secrets(&mut self) {
         self.client_secret_set = self
             .client_secret_raw

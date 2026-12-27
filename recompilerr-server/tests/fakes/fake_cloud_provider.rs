@@ -8,10 +8,14 @@ use bytes::Bytes;
 use futures::stream;
 use recompilerr_server::data::model::cloud_file_entry::CloudFileEntry;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
-use recompilerr_server::engine::cloud::cloud_storage_provider::{
-    BrokerOAuthTokens, BrokerPickerConfig, CloudAccountInfo, CloudCredentials, CloudDownloadStream,
-    CloudStorageProvider, CloudUploadedFile, OAuthTokens,
+use recompilerr_server::engine::cloud::cloud_oauth_provider::{
+    BrokerOAuthTokens, BrokerPickerConfig, CloudOAuthProvider, OAuthTokens,
 };
+use recompilerr_server::engine::cloud::cloud_storage_provider::{
+    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
+    CloudUploadedFile,
+};
+use recompilerr_server::util::secret::Secret;
 use tokio::sync::Semaphore;
 
 #[allow(dead_code)]
@@ -29,6 +33,7 @@ pub struct FakeCloudStorageProvider {
     uploads_fail: AtomicBool,
     /// Each deletion waits for one permit.
     pub deletes: Semaphore,
+    without_oauth: bool,
 }
 
 #[allow(dead_code)]
@@ -39,7 +44,13 @@ impl FakeCloudStorageProvider {
             next_id: Mutex::new(1),
             uploads_fail: AtomicBool::new(false),
             deletes: Semaphore::new(Semaphore::MAX_PERMITS),
+            without_oauth: false,
         }
+    }
+
+    /// A provider that signs in with a user and a password, for example.
+    pub fn without_oauth() -> Self {
+        Self { without_oauth: true, ..Self::new() }
     }
 
     pub fn fail_uploads(&self, fail: bool) {
@@ -69,27 +80,7 @@ impl FakeCloudStorageProvider {
 }
 
 #[async_trait]
-impl CloudStorageProvider for FakeCloudStorageProvider {
-    fn id(&self) -> CloudProviderId {
-        CloudProviderId::GoogleDrive
-    }
-
-    fn name(&self) -> &'static str {
-        "Google Drive"
-    }
-
-    fn short_name(&self) -> &'static str {
-        "Drive"
-    }
-
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn future(&self) -> bool {
-        false
-    }
-
+impl CloudOAuthProvider for FakeCloudStorageProvider {
     fn build_oauth_url(
         &self,
         client_id: &str,
@@ -113,8 +104,8 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
             return Err("empty auth code".to_string());
         }
         Ok(OAuthTokens {
-            access_token: "fake-access-token".to_string(),
-            refresh_token: Some("fake-refresh-token-123".to_string()),
+            access_token: Secret::new("fake-access-token"),
+            refresh_token: Some(Secret::new("fake-refresh-token-123")),
             expires_in_secs: 3600,
         })
     }
@@ -148,8 +139,8 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
             .strip_prefix("rcb1.fake.")
             .ok_or_else(|| "invalid fake handoff token".to_string())?;
         Ok(BrokerOAuthTokens {
-            access_token: "fake-broker-access-token".to_string(),
-            refresh_token: "fake-broker-refresh-token".to_string(),
+            access_token: Secret::new("fake-broker-access-token"),
+            refresh_token: Secret::new("fake-broker-refresh-token"),
             expires_in_secs: 3600,
             state: state.to_string(),
         })
@@ -157,7 +148,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
 
     async fn get_picker_access_token(&self, _creds: &CloudCredentials) -> Result<OAuthTokens, String> {
         Ok(OAuthTokens {
-            access_token: "fake-picker-access-token".to_string(),
+            access_token: Secret::new("fake-picker-access-token"),
             refresh_token: None,
             expires_in_secs: 3500,
         })
@@ -172,6 +163,33 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
             app_id: Some("123456789012".to_string()),
             api_key: Some("AIzaFakeBrokerPickerKey".to_string()),
         })
+    }
+}
+
+#[async_trait]
+impl CloudStorageProvider for FakeCloudStorageProvider {
+    fn id(&self) -> CloudProviderId {
+        CloudProviderId::GoogleDrive
+    }
+
+    fn name(&self) -> &'static str {
+        "Google Drive"
+    }
+
+    fn short_name(&self) -> &'static str {
+        "Drive"
+    }
+
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn future(&self) -> bool {
+        false
+    }
+
+    fn oauth(&self) -> Option<&dyn CloudOAuthProvider> {
+        (!self.without_oauth).then_some(self as &dyn CloudOAuthProvider)
     }
 
     async fn test_connection(&self, _creds: &CloudCredentials) -> Result<CloudAccountInfo, String> {

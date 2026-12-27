@@ -5,38 +5,15 @@ use bytes::Bytes;
 use futures::Stream;
 
 use crate::data::model::cloud_file_entry::CloudFileEntry;
-use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_provider_id::CloudProviderId;
+use crate::engine::cloud::cloud_oauth_provider::CloudOAuthProvider;
+use crate::engine::cloud::google_drive_credentials::GoogleDriveCredentials;
 
+/// What a provider needs to sign in, with one variant for each provider that can be connected.
+/// `CloudStorageRegistry::credentials_for` creates them from the settings.
 #[derive(Debug, Clone)]
-pub struct CloudCredentials {
-    pub oauth_mode: CloudOAuthMode,
-    pub client_id: String,
-    pub client_secret: String,
-    pub broker_url: Option<String>,
-    pub refresh_token: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct OAuthTokens {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
-    pub expires_in_secs: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct BrokerOAuthTokens {
-    pub access_token: String,
-    pub refresh_token: String,
-    pub expires_in_secs: u64,
-    pub state: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct BrokerPickerConfig {
-    pub client_id: Option<String>,
-    pub app_id: Option<String>,
-    pub api_key: Option<String>,
+pub enum CloudCredentials {
+    GoogleDrive(GoogleDriveCredentials),
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +26,7 @@ pub struct CloudAccountInfo {
 
 #[derive(Debug, Clone)]
 pub struct CloudUploadedFile {
+    /// How the provider finds the file again: an ID or a path. It is the end of its `cloud://` URI.
     pub file_id: String,
     pub file_name: String,
     pub size_bytes: u64,
@@ -63,6 +41,7 @@ pub struct CloudDownloadStream {
     pub content_length: Option<u64>,
 }
 
+/// Files of a storage provider. It says nothing about how the user signs in: see `oauth`.
 #[async_trait]
 pub trait CloudStorageProvider: Send + Sync {
     fn id(&self) -> CloudProviderId;
@@ -71,48 +50,9 @@ pub trait CloudStorageProvider: Send + Sync {
     fn enabled(&self) -> bool;
     fn future(&self) -> bool;
 
-    fn build_oauth_url(
-        &self,
-        client_id: &str,
-        redirect_uri: &str,
-        state: &str,
-    ) -> Result<String, String>;
-
-    async fn exchange_auth_code(
-        &self,
-        client_id: &str,
-        client_secret: &str,
-        code: &str,
-        redirect_uri: &str,
-    ) -> Result<OAuthTokens, String>;
-
-    fn build_broker_oauth_url(
-        &self,
-        _broker_url: &str,
-        _state: &str,
-        _return_url: Option<&str>,
-        _handoff_mode: &str,
-    ) -> Result<String, String> {
-        Err(format!("{} does not support one-click broker OAuth.", self.name()))
-    }
-
-    async fn redeem_broker_handoff(
-        &self,
-        _broker_url: &str,
-        _handoff_token: &str,
-    ) -> Result<BrokerOAuthTokens, String> {
-        Err(format!("{} does not support one-click broker OAuth.", self.name()))
-    }
-
-    async fn get_picker_access_token(&self, _creds: &CloudCredentials) -> Result<OAuthTokens, String> {
-        Err(format!("{} does not support interactive cloud file picker.", self.name()))
-    }
-
-    async fn fetch_broker_picker_config(
-        &self,
-        _broker_url: &str,
-    ) -> Result<BrokerPickerConfig, String> {
-        Err(format!("{} does not expose broker picker configuration.", self.name()))
+    /// `None` if the provider does not sign in with OAuth.
+    fn oauth(&self) -> Option<&dyn CloudOAuthProvider> {
+        None
     }
 
     async fn test_connection(&self, creds: &CloudCredentials) -> Result<CloudAccountInfo, String>;
@@ -124,12 +64,16 @@ pub trait CloudStorageProvider: Send + Sync {
         query: Option<&str>,
     ) -> Result<Vec<CloudFileEntry>, String>;
 
+    /// Creates the folders of a path that do not exist. Returns how the provider finds the last one:
+    /// an ID or the path itself.
     async fn ensure_folder_path(
         &self,
         creds: &CloudCredentials,
         folder_path: &str,
     ) -> Result<String, String>;
 
+    /// Publishes a local file as `file_name` in a folder of `ensure_folder_path`. An upload that fails
+    /// must not leave a partial file with that name. See `CloudFolder::publish`.
     async fn upload_file_streaming(
         &self,
         creds: &CloudCredentials,

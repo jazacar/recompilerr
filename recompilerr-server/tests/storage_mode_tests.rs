@@ -754,7 +754,7 @@ async fn test_periodic_check_skips_the_other_mode() {
 async fn test_a_late_save_does_not_bring_back_old_settings() {
     let lab = Lab::new(StorageBackendMode::Cloud).await;
     let old = lab.state.settings_repo.get_settings().await.unwrap();
-    let creds = CloudStorageRegistry::credentials_from_config(&old.cloud).unwrap();
+    let creds = lab.state.cloud_registry.credentials_for(&old.cloud).unwrap();
     assert_eq!(lab.switch_to("local").await.0, StatusCode::OK);
     let id = CloudFolder::Roms
         .ensure(lab.drive.as_ref(), &creds, &old.cloud, lab.state.settings_repo.as_ref())
