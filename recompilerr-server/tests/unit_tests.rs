@@ -1146,13 +1146,22 @@ fn test_encrypted_portable_package_keeps_exec_bits_zip64_and_excludes_saves() {
     let staged = tmp.path().join("staged");
     std::fs::create_dir_all(staged.join("recompilerr-saves")).unwrap();
     std::fs::write(staged.join("recompilerr-saves/slot0.sav"), b"DO-NOT-PACK").unwrap();
-    std::fs::write(staged.join("run.sh"), b"#!/bin/sh\n").unwrap();
-    std::fs::write(staged.join("data.bin"), b"DATA").unwrap();
-    std::fs::set_permissions(
-        staged.join("data.bin"),
-        std::fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
+    // Name, content, mode on disk and mode in the package. The modes on disk are the ones that
+    // other umasks leave, so the package must not copy them.
+    let files: [(&str, &[u8], u32, u32); 6] = [
+        ("run.sh", b"#!/bin/sh\n", 0o775, 0o755),
+        ("data.bin", b"DATA", 0o664, 0o644),
+        // Executable only by its bit, then only by its content
+        ("tool", b"TOOL", 0o700, 0o755),
+        ("game", b"\x7fELF", 0o664, 0o755),
+        ("private.cfg", b"CFG", 0o600, 0o644),
+        ("readonly.dat", b"DAT", 0o444, 0o644),
+    ];
+    for (name, content, on_disk, _) in files {
+        std::fs::write(staged.join(name), content).unwrap();
+        std::fs::set_permissions(staged.join(name), std::fs::Permissions::from_mode(on_disk))
+            .unwrap();
+    }
 
     let pkg = package_portable_zip(
         "game",
@@ -1174,8 +1183,8 @@ fn test_encrypted_portable_package_keeps_exec_bits_zip64_and_excludes_saves() {
 
     let mut archive =
         zip::ZipArchive::new(std::fs::File::open(&pkg.file_path).unwrap()).unwrap();
-    assert_eq!(archive.len(), 2);
-    for (name, mode) in [("run.sh", 0o755), ("data.bin", 0o644)] {
+    assert_eq!(archive.len(), files.len());
+    for (name, _, _, mode) in files {
         let entry = archive
             .by_name_decrypt(name, password.as_bytes())
             .unwrap();
