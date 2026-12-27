@@ -1891,3 +1891,375 @@ fn test_cloud_credentials_for_broker_and_custom_modes() {
     assert_eq!(custom_creds.oauth_mode, CloudOAuthMode::Custom);
     assert!(custom_creds.broker_url.is_none());
 }
+
+#[test]
+fn test_opencode_model_parsing_and_empty_rejection() {
+    use recompilerr_server::engine::ai::ai_provider_registry::parse_opencode_model;
+
+    assert_eq!(
+        parse_opencode_model("opencode-go/deepseek-v4.1-flash").unwrap(),
+        (
+            true,
+            "deepseek-v4.1-flash".to_string(),
+            "opencode-go/deepseek-v4.1-flash".to_string()
+        )
+    );
+    assert_eq!(
+        parse_opencode_model("opencode/big-pickle").unwrap(),
+        (
+            false,
+            "big-pickle".to_string(),
+            "opencode/big-pickle".to_string()
+        )
+    );
+    assert_eq!(
+        parse_opencode_model("  big-pickle  ").unwrap(),
+        (
+            false,
+            "big-pickle".to_string(),
+            "opencode/big-pickle".to_string()
+        )
+    );
+    assert!(parse_opencode_model("").is_err());
+    assert!(parse_opencode_model("   ").is_err());
+    assert!(parse_opencode_model("opencode-go/").is_err());
+    assert!(parse_opencode_model("opencode-go/   ").is_err());
+    assert!(parse_opencode_model("opencode/").is_err());
+    assert!(parse_opencode_model("opencode/   ").is_err());
+}
+
+#[test]
+fn test_opencode_protocol_inference_and_route_resolution() {
+    use recompilerr_server::engine::ai::ai_provider_registry::{
+        infer_opencode_protocol, resolve_opencode_route, AiApiBaseUrls, OpenCodeWireProtocol,
+    };
+
+    assert_eq!(
+        infer_opencode_protocol("claude-haiku-5-5"),
+        OpenCodeWireProtocol::AnthropicMessages
+    );
+    assert_eq!(
+        infer_opencode_protocol("minimax-m3"),
+        OpenCodeWireProtocol::AnthropicMessages
+    );
+    assert_eq!(
+        infer_opencode_protocol("minimax-m3-preview"),
+        OpenCodeWireProtocol::AnthropicMessages
+    );
+    assert_eq!(
+        infer_opencode_protocol("qwen3.7-max"),
+        OpenCodeWireProtocol::AnthropicMessages
+    );
+    assert_eq!(
+        infer_opencode_protocol("qwen3.8-max"),
+        OpenCodeWireProtocol::AnthropicMessages
+    );
+    assert_eq!(
+        infer_opencode_protocol("qwen4-plus"),
+        OpenCodeWireProtocol::AnthropicMessages
+    );
+    assert_eq!(
+        infer_opencode_protocol("gemini-4-argon"),
+        OpenCodeWireProtocol::GeminiGenerateContent
+    );
+    assert_eq!(
+        infer_opencode_protocol("gpt-5.6-luna"),
+        OpenCodeWireProtocol::OpenAiResponses
+    );
+    assert_eq!(
+        infer_opencode_protocol("gpt-6-luna"),
+        OpenCodeWireProtocol::OpenAiResponses
+    );
+    assert_eq!(
+        infer_opencode_protocol("grok-4"),
+        OpenCodeWireProtocol::OpenAiResponses
+    );
+    assert_eq!(
+        infer_opencode_protocol("muse-1"),
+        OpenCodeWireProtocol::OpenAiResponses
+    );
+    assert_eq!(
+        infer_opencode_protocol("subq-2"),
+        OpenCodeWireProtocol::OpenAiResponses
+    );
+    assert_eq!(
+        infer_opencode_protocol("codex-mini"),
+        OpenCodeWireProtocol::OpenAiResponses
+    );
+    for chat_model in [
+        "deepseek-v4.1-flash",
+        "glm-5.4",
+        "kimi-k3.1-pro",
+        "mimo-v2.6-flash-free",
+        "minimax-m4",
+        "big-pickle",
+    ] {
+        assert_eq!(
+            infer_opencode_protocol(chat_model),
+            OpenCodeWireProtocol::OpenAiChatCompletions,
+            "expected chat-completions for {chat_model}"
+        );
+    }
+
+    let bases = AiApiBaseUrls {
+        opencode_zen: "https://zen.example/v1/".to_string(),
+        opencode_go: "https://go.example/".to_string(),
+        opencode_inference: "https://inf.example/".to_string(),
+        ..AiApiBaseUrls::default()
+    };
+
+    // Go URLs across all 4 protocols
+    assert_eq!(
+        resolve_opencode_route("opencode-go/deepseek-v4.1-flash", &bases, None)
+            .unwrap()
+            .url,
+        "https://go.example/openai/v1/chat/completions"
+    );
+    assert_eq!(
+        resolve_opencode_route("opencode-go/claude-haiku-5-5", &bases, None)
+            .unwrap()
+            .url,
+        "https://go.example/anthropic/v1/messages"
+    );
+    assert_eq!(
+        resolve_opencode_route("opencode-go/models/gemini-4-argon", &bases, None)
+            .unwrap()
+            .url,
+        "https://go.example/google/v1beta/models/gemini-4-argon:generateContent"
+    );
+    assert_eq!(
+        resolve_opencode_route("opencode-go/gpt-5.6-luna", &bases, None)
+            .unwrap()
+            .url,
+        "https://go.example/openai/v1/responses"
+    );
+
+    // Zen uses opencode_zen for chat/completions and opencode_inference for other protocols
+    assert_eq!(
+        resolve_opencode_route("opencode/big-pickle", &bases, None)
+            .unwrap()
+            .url,
+        "https://zen.example/v1/chat/completions"
+    );
+    assert_eq!(
+        resolve_opencode_route("opencode/claude-haiku-5-5", &bases, None)
+            .unwrap()
+            .url,
+        "https://inf.example/anthropic/v1/messages"
+    );
+    assert_eq!(
+        resolve_opencode_route("gemini-4-argon", &bases, None)
+            .unwrap()
+            .url,
+        "https://inf.example/google/v1beta/models/gemini-4-argon:generateContent"
+    );
+    assert_eq!(
+        resolve_opencode_route("opencode/gpt-6-luna", &bases, None)
+            .unwrap()
+            .url,
+        "https://inf.example/openai/v1/responses"
+    );
+
+    // Cached protocol overrides heuristic
+    let overridden = resolve_opencode_route(
+        "opencode-go/deepseek-custom-msg",
+        &bases,
+        Some(OpenCodeWireProtocol::AnthropicMessages),
+    )
+    .unwrap();
+    assert_eq!(overridden.protocol, OpenCodeWireProtocol::AnthropicMessages);
+    assert_eq!(overridden.url, "https://go.example/anthropic/v1/messages");
+
+    // Empty model and empty Gemini model after stripping `models/` are rejected
+    assert!(resolve_opencode_route("opencode-go/", &bases, None).is_err());
+    assert!(resolve_opencode_route("opencode/", &bases, None).is_err());
+    assert!(resolve_opencode_route(
+        "opencode-go/models/",
+        &bases,
+        Some(OpenCodeWireProtocol::GeminiGenerateContent),
+    )
+    .is_err());
+}
+
+#[test]
+fn test_opencode_protocol_selection_and_catalog_parsing() {
+    use recompilerr_server::engine::ai::ai_provider_registry::{
+        opencode_model_is_chat_with_tools, parse_opencode_models, parse_opencode_protocol_name,
+        select_opencode_protocol, OpenCodeWireProtocol,
+    };
+    use serde_json::json;
+
+    assert_eq!(
+        parse_opencode_protocol_name("Chat_Completions"),
+        Some(OpenCodeWireProtocol::OpenAiChatCompletions)
+    );
+    assert_eq!(
+        parse_opencode_protocol_name("anthropic/messages"),
+        Some(OpenCodeWireProtocol::AnthropicMessages)
+    );
+    assert_eq!(
+        parse_opencode_protocol_name("generate_content"),
+        Some(OpenCodeWireProtocol::GeminiGenerateContent)
+    );
+    assert_eq!(
+        parse_opencode_protocol_name("openai-responses"),
+        Some(OpenCodeWireProtocol::OpenAiResponses)
+    );
+    assert_eq!(parse_opencode_protocol_name("unknown-api"), None);
+
+    // `api` as object prefers chat-completions over responses even if recommended_api is responses
+    assert_eq!(
+        select_opencode_protocol(&json!({
+            "recommended_api": "responses",
+            "api": { "chat-completions": true, "responses": true }
+        })),
+        Some(OpenCodeWireProtocol::OpenAiChatCompletions)
+    );
+    // `api` as object ignores false/null entries
+    assert_eq!(
+        select_opencode_protocol(&json!({
+            "api": { "chat-completions": false, "messages": null, "responses": true }
+        })),
+        Some(OpenCodeWireProtocol::OpenAiResponses)
+    );
+    // `api` as array selects preferred protocol order
+    assert_eq!(
+        select_opencode_protocol(&json!({
+            "api": ["responses", "generate-content", "messages"]
+        })),
+        Some(OpenCodeWireProtocol::AnthropicMessages)
+    );
+    // Non-responses recommended_api wins over other supported APIs
+    assert_eq!(
+        select_opencode_protocol(&json!({
+            "recommended_api": "messages",
+            "api": { "chat-completions": true, "messages": true }
+        })),
+        Some(OpenCodeWireProtocol::AnthropicMessages)
+    );
+    assert_eq!(select_opencode_protocol(&json!({})), None);
+
+    assert!(opencode_model_is_chat_with_tools(&json!({ "id": "minimal" })));
+    assert!(opencode_model_is_chat_with_tools(&json!({
+        "type": "chat",
+        "capabilities": { "tools": { "supported": true } }
+    })));
+    assert!(!opencode_model_is_chat_with_tools(&json!({ "type": "embedding" })));
+    assert!(!opencode_model_is_chat_with_tools(&json!({ "type": "image" })));
+    assert!(!opencode_model_is_chat_with_tools(&json!({
+        "type": "chat",
+        "capabilities": { "tools": { "supported": false } }
+    })));
+
+    let parsed_go = parse_opencode_models(
+        &json!({
+            "data": [
+                { "id": "opencode-go/model-b", "type": "chat", "recommended_api": "messages" },
+                { "id": "model-a", "type": "chat", "api": ["chat-completions", "responses"] },
+                { "id": "model-a", "type": "chat", "api": ["chat-completions"] },
+                { "id": "opencode-go/", "type": "chat" },
+                { "id": "embed-1", "type": "embedding" },
+                { "id": "no-tools", "type": "chat", "capabilities": { "tools": { "supported": false } } }
+            ]
+        }),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed_go.models,
+        vec!["opencode-go/model-a", "opencode-go/model-b"]
+    );
+    assert!(parsed_go.protocols.contains(&(
+        "opencode-go/model-b".to_string(),
+        OpenCodeWireProtocol::AnthropicMessages
+    )));
+    assert!(parsed_go.protocols.contains(&(
+        "opencode-go/model-a".to_string(),
+        OpenCodeWireProtocol::OpenAiChatCompletions
+    )));
+    assert!(parse_opencode_models(&json!({ "data": [] }), false).is_none());
+    assert!(parse_opencode_models(&json!({ "items": [] }), false).is_none());
+}
+
+#[test]
+fn test_opencode_responses_text_input_serialization_and_session_id() {
+    use recompilerr_server::engine::ai::ai_provider_registry::{
+        extract_responses_text, new_opencode_session_id,
+    };
+    use recompilerr_server::engine::builder::api_build_agent::{
+        serialize_input_openai_responses, AgentMessage, ToolCall, ToolResultEntry,
+    };
+    use serde_json::json;
+
+    // `output_text` takes precedence when non-empty
+    assert_eq!(
+        extract_responses_text(&json!({
+            "output_text": "  top-level answer  ",
+            "output": [{
+                "type": "message",
+                "content": [{ "type": "output_text", "text": "fallback" }]
+            }]
+        })),
+        "top-level answer"
+    );
+    // Falls back to concatenating message blocks in `output`, ignoring reasoning items
+    assert_eq!(
+        extract_responses_text(&json!({
+            "output_text": "   ",
+            "output": [
+                { "type": "reasoning", "summary": [{ "text": "ignored" }] },
+                {
+                    "type": "message",
+                    "content": [
+                        { "type": "output_text", "text": "line 1" },
+                        { "type": "text", "text": "line 2" }
+                    ]
+                }
+            ]
+        })),
+        "line 1\nline 2"
+    );
+    assert_eq!(extract_responses_text(&json!({})), "");
+
+    let input = serialize_input_openai_responses(&[
+        AgentMessage::UserText("build it".to_string()),
+        AgentMessage::Assistant {
+            text: "   ".to_string(),
+            tool_calls: vec![ToolCall {
+                id: "call_1".to_string(),
+                name: "read_file".to_string(),
+                args: json!({ "path": "README.md" }),
+            }],
+        },
+        AgentMessage::ToolResults(vec![ToolResultEntry {
+            tool_call_id: "call_1".to_string(),
+            name: "read_file".to_string(),
+            output: "notes".to_string(),
+        }]),
+        AgentMessage::Assistant {
+            text: "done".to_string(),
+            tool_calls: vec![],
+        },
+    ]);
+    assert_eq!(input.len(), 4);
+    assert_eq!(input[0], json!({ "role": "user", "content": "build it" }));
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[1]["call_id"], "call_1");
+    assert_eq!(input[1]["name"], "read_file");
+    assert_eq!(input[1]["arguments"], "{\"path\":\"README.md\"}");
+    assert_eq!(
+        input[2],
+        json!({
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": "notes"
+        })
+    );
+    assert_eq!(input[3], json!({ "role": "assistant", "content": "done" }));
+
+    let s1 = new_opencode_session_id();
+    let s2 = new_opencode_session_id();
+    assert!(s1.starts_with("ses_"));
+    assert_eq!(s1.len(), 36);
+    assert_ne!(s1, s2);
+}

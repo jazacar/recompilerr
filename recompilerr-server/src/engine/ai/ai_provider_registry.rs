@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -28,7 +28,7 @@ const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1b
 const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OpenCodeWireProtocol {
+pub enum OpenCodeWireProtocol {
     OpenAiChatCompletions,
     AnthropicMessages,
     GeminiGenerateContent,
@@ -36,7 +36,7 @@ pub(crate) enum OpenCodeWireProtocol {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OpenCodeRoute {
+pub struct OpenCodeRoute {
     pub is_go: bool,
     pub raw_model: String,
     pub cache_key: String,
@@ -44,31 +44,66 @@ pub(crate) struct OpenCodeRoute {
     pub url: String,
 }
 
-struct OpenCodeCatalog {
-    models: Vec<String>,
-    protocols: Vec<(String, OpenCodeWireProtocol)>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCodeCatalog {
+    pub models: Vec<String>,
+    pub protocols: Vec<(String, OpenCodeWireProtocol)>,
 }
 
-pub(crate) fn new_opencode_session_id() -> String {
-    format!("ses_{}", uuid::Uuid::new_v4().simple())
+pub(crate) type OpenCodeProtocolCache = Arc<RwLock<HashMap<String, OpenCodeWireProtocol>>>;
+
+/// Shared protocol cache used by `AiProviderRegistry::new` and the Direct API build agent so
+/// builds resolve the same catalog-advertised protocols as `list_models` and `test_connection`.
+pub(crate) fn shared_opencode_protocol_cache() -> OpenCodeProtocolCache {
+    static CACHE: OnceLock<OpenCodeProtocolCache> = OnceLock::new();
+    Arc::clone(CACHE.get_or_init(|| Arc::new(RwLock::new(HashMap::new()))))
 }
 
-pub(crate) fn parse_opencode_model(model: &str) -> (bool, String, String) {
-    let trimmed = model.trim();
-    if let Some(raw) = trimmed.strip_prefix("opencode-go/") {
-        let raw = raw.trim().to_string();
-        (true, raw.clone(), format!("opencode-go/{raw}"))
-    } else if let Some(raw) = trimmed.strip_prefix("opencode/") {
-        let raw = raw.trim().to_string();
-        (false, raw.clone(), format!("opencode/{raw}"))
-    } else {
-        let raw = trimmed.to_string();
-        (false, raw.clone(), format!("opencode/{raw}"))
+fn update_opencode_protocols_in_cache(
+    cache: &OpenCodeProtocolCache,
+    prefix: &str,
+    entries: Vec<(String, OpenCodeWireProtocol)>,
+) {
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|k, _| !k.starts_with(prefix));
+    for (model_id, protocol) in entries {
+        guard.insert(model_id, protocol);
     }
 }
 
-pub(crate) fn infer_opencode_protocol(raw_model: &str) -> OpenCodeWireProtocol {
-    let low = raw_model.trim().to_ascii_lowercase();
+fn cached_opencode_protocol_in_cache(
+    cache: &OpenCodeProtocolCache,
+    cache_key: &str,
+) -> Option<OpenCodeWireProtocol> {
+    cache
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(cache_key)
+        .copied()
+}
+
+pub fn new_opencode_session_id() -> String {
+    format!("ses_{}", uuid::Uuid::new_v4().simple())
+}
+
+pub fn parse_opencode_model(model: &str) -> Result<(bool, String, String), String> {
+    let trimmed = model.trim();
+    let (is_go, prefix, raw) = if let Some(rest) = trimmed.strip_prefix("opencode-go/") {
+        (true, "opencode-go/", rest.trim())
+    } else if let Some(rest) = trimmed.strip_prefix("opencode/") {
+        (false, "opencode/", rest.trim())
+    } else {
+        (false, "opencode/", trimmed)
+    };
+    if raw.is_empty() {
+        return Err("OpenCode model ID cannot be empty".to_string());
+    }
+    Ok((is_go, raw.to_string(), format!("{prefix}{raw}")))
+}
+
+pub fn infer_opencode_protocol(raw_model: &str) -> OpenCodeWireProtocol {
+    let normalized = raw_model.trim().to_ascii_lowercase();
+    let low = normalized.strip_prefix("models/").unwrap_or(&normalized);
     if low.starts_with("claude-")
         || low == "minimax-m3"
         || low.starts_with("minimax-m3-")
@@ -93,14 +128,17 @@ pub(crate) fn infer_opencode_protocol(raw_model: &str) -> OpenCodeWireProtocol {
     }
 }
 
-pub(crate) fn resolve_opencode_route(
+pub fn resolve_opencode_route(
     model: &str,
     base_urls: &AiApiBaseUrls,
     cached_protocol: Option<OpenCodeWireProtocol>,
-) -> OpenCodeRoute {
-    let (is_go, raw_model, cache_key) = parse_opencode_model(model);
+) -> Result<OpenCodeRoute, String> {
+    let (is_go, raw_model, cache_key) = parse_opencode_model(model)?;
     let protocol = cached_protocol.unwrap_or_else(|| infer_opencode_protocol(&raw_model));
     let clean_gemini_model = raw_model.trim_start_matches("models/");
+    if protocol == OpenCodeWireProtocol::GeminiGenerateContent && clean_gemini_model.is_empty() {
+        return Err("OpenCode Gemini model ID cannot be empty".to_string());
+    }
     let url = if is_go {
         let base = base_urls.opencode_go.trim_end_matches('/');
         match protocol {
@@ -133,13 +171,75 @@ pub(crate) fn resolve_opencode_route(
             }
         }
     };
-    OpenCodeRoute {
+    Ok(OpenCodeRoute {
         is_go,
         raw_model,
         cache_key,
         protocol,
         url,
+    })
+}
+
+async fn fetch_opencode_models_with_client(
+    http: &Client,
+    url: &str,
+    api_key: Option<&str>,
+    is_go: bool,
+    timeout: Option<Duration>,
+) -> Option<OpenCodeCatalog> {
+    let mut req = http.get(url);
+    if let Some(t) = timeout {
+        req = req.timeout(t);
     }
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val = resp.json::<Value>().await.ok()?;
+    parse_opencode_models(&val, is_go)
+}
+
+/// Resolves an OpenCode route using the provided protocol cache, lazily fetching the matching
+/// `/models` (Zen) or `/v1/models` (Go) catalog once on cache miss before falling back to
+/// `infer_opencode_protocol`.
+pub(crate) async fn resolve_opencode_route_with_cache(
+    http: &Client,
+    model: &str,
+    base_urls: &AiApiBaseUrls,
+    api_key: Option<&str>,
+    cache: &OpenCodeProtocolCache,
+) -> Result<OpenCodeRoute, String> {
+    let (is_go, _, cache_key) = parse_opencode_model(model)?;
+    let mut cached = cached_opencode_protocol_in_cache(cache, &cache_key);
+    if cached.is_none() {
+        let (catalog_url, prefix) = if is_go {
+            (
+                format!("{}/v1/models", base_urls.opencode_go.trim_end_matches('/')),
+                "opencode-go/",
+            )
+        } else {
+            (
+                format!("{}/models", base_urls.opencode_zen.trim_end_matches('/')),
+                "opencode/",
+            )
+        };
+        if let Some(catalog) = fetch_opencode_models_with_client(
+            http,
+            &catalog_url,
+            api_key,
+            is_go,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+        {
+            update_opencode_protocols_in_cache(cache, prefix, catalog.protocols);
+            cached = cached_opencode_protocol_in_cache(cache, &cache_key);
+        }
+    }
+    resolve_opencode_route(model, base_urls, cached)
 }
 
 #[derive(Debug, Clone)]
@@ -170,12 +270,12 @@ impl Default for AiApiBaseUrls {
 pub struct AiProviderRegistry {
     http: Client,
     base_urls: AiApiBaseUrls,
-    opencode_protocols: RwLock<HashMap<String, OpenCodeWireProtocol>>,
+    opencode_protocols: OpenCodeProtocolCache,
 }
 
 impl AiProviderRegistry {
     pub fn new(_opencode_home: PathBuf, _default_model: String, _simulate_mode: bool) -> Self {
-        Self::with_base_urls(_opencode_home, _default_model, _simulate_mode, AiApiBaseUrls::default())
+        Self::build(AiApiBaseUrls::default(), shared_opencode_protocol_cache())
     }
 
     pub fn with_base_urls(
@@ -184,6 +284,10 @@ impl AiProviderRegistry {
         _simulate_mode: bool,
         base_urls: AiApiBaseUrls,
     ) -> Self {
+        Self::build(base_urls, Arc::new(RwLock::new(HashMap::new())))
+    }
+
+    fn build(base_urls: AiApiBaseUrls, opencode_protocols: OpenCodeProtocolCache) -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(45))
             .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
@@ -192,17 +296,16 @@ impl AiProviderRegistry {
         Self {
             http,
             base_urls,
-            opencode_protocols: RwLock::new(HashMap::new()),
+            opencode_protocols,
         }
     }
 
-    fn cached_opencode_protocol(&self, model: &str) -> Option<OpenCodeWireProtocol> {
-        let (_, _, cache_key) = parse_opencode_model(model);
-        self.opencode_protocols
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&cache_key)
-            .copied()
+    pub(crate) fn base_urls(&self) -> &AiApiBaseUrls {
+        &self.base_urls
+    }
+
+    pub(crate) fn opencode_protocol_cache(&self) -> OpenCodeProtocolCache {
+        Arc::clone(&self.opencode_protocols)
     }
 
     fn update_opencode_protocols(
@@ -210,14 +313,7 @@ impl AiProviderRegistry {
         prefix: &str,
         entries: Vec<(String, OpenCodeWireProtocol)>,
     ) {
-        let mut cache = self
-            .opencode_protocols
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        cache.retain(|k, _| !k.starts_with(prefix));
-        for (model_id, protocol) in entries {
-            cache.insert(model_id, protocol);
-        }
+        update_opencode_protocols_in_cache(&self.opencode_protocols, prefix, entries);
     }
 
     pub async fn detect_binary(binary: &str) -> bool {
@@ -491,16 +587,7 @@ impl AiProviderRegistry {
         api_key: Option<&str>,
         is_go: bool,
     ) -> Option<OpenCodeCatalog> {
-        let mut req = self.http.get(url);
-        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-            req = req.bearer_auth(key);
-        }
-        let resp = req.send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let val = resp.json::<Value>().await.ok()?;
-        parse_opencode_models(&val, is_go)
+        fetch_opencode_models_with_client(&self.http, url, api_key, is_go, None).await
     }
 
     async fn fetch_openrouter_models(
@@ -828,8 +915,14 @@ impl AiProviderRegistry {
                     .await
             }
             AiProviderId::Opencode => {
-                let cached = self.cached_opencode_protocol(&cfg.model);
-                let route = resolve_opencode_route(&cfg.model, &self.base_urls, cached);
+                let route = resolve_opencode_route_with_cache(
+                    &self.http,
+                    &cfg.model,
+                    &self.base_urls,
+                    Some(key),
+                    &self.opencode_protocols,
+                )
+                .await?;
                 let session_id = new_opencode_session_id();
                 let extra_headers = [("x-opencode-session", session_id.as_str())];
                 match route.protocol {
@@ -1155,7 +1248,7 @@ impl AiProviderRegistry {
     }
 }
 
-fn parse_opencode_protocol_name(raw: &str) -> Option<OpenCodeWireProtocol> {
+pub fn parse_opencode_protocol_name(raw: &str) -> Option<OpenCodeWireProtocol> {
     let norm = raw.trim().to_ascii_lowercase().replace('_', "-");
     match norm.as_str() {
         "chat-completions"
@@ -1180,7 +1273,7 @@ fn parse_opencode_protocol_name(raw: &str) -> Option<OpenCodeWireProtocol> {
     }
 }
 
-fn select_opencode_protocol(entry: &Value) -> Option<OpenCodeWireProtocol> {
+pub fn select_opencode_protocol(entry: &Value) -> Option<OpenCodeWireProtocol> {
     let recommended = entry
         .get("recommended_api")
         .and_then(Value::as_str)
@@ -1236,7 +1329,7 @@ fn select_opencode_protocol(entry: &Value) -> Option<OpenCodeWireProtocol> {
     })
 }
 
-fn opencode_model_is_chat_with_tools(entry: &Value) -> bool {
+pub fn opencode_model_is_chat_with_tools(entry: &Value) -> bool {
     if let Some(model_type) = entry.get("type").and_then(Value::as_str) {
         if !model_type.eq_ignore_ascii_case("chat") {
             return false;
@@ -1248,7 +1341,7 @@ fn opencode_model_is_chat_with_tools(entry: &Value) -> bool {
         != Some(false)
 }
 
-fn parse_opencode_models(val: &Value, is_go: bool) -> Option<OpenCodeCatalog> {
+pub fn parse_opencode_models(val: &Value, is_go: bool) -> Option<OpenCodeCatalog> {
     let prefix = if is_go { "opencode-go/" } else { "opencode/" };
     let mut models = Vec::new();
     let mut protocols = Vec::new();
@@ -1284,7 +1377,7 @@ fn parse_opencode_models(val: &Value, is_go: bool) -> Option<OpenCodeCatalog> {
     }
 }
 
-fn extract_responses_text(val: &Value) -> String {
+pub fn extract_responses_text(val: &Value) -> String {
     if let Some(text) = val.get("output_text").and_then(Value::as_str) {
         if !text.trim().is_empty() {
             return text.trim().to_string();

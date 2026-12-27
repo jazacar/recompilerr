@@ -2,7 +2,9 @@
 //! Works without any vendor CLI binary installed by speaking directly to official developer
 //! REST APIs (Anthropic Messages, OpenAI Chat Completions, OpenRouter, OpenCode Zen, Gemini).
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -12,7 +14,8 @@ use tokio::sync::mpsc;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::job_log::JobLog;
 use crate::engine::ai::ai_provider_registry::{
-    new_opencode_session_id, resolve_opencode_route, AiApiBaseUrls, OpenCodeWireProtocol,
+    new_opencode_session_id, resolve_opencode_route_with_cache, shared_opencode_protocol_cache,
+    AiApiBaseUrls, AiProviderRegistry, OpenCodeProtocolCache, OpenCodeWireProtocol,
 };
 use crate::engine::builder::build_runner::{
     apply_build_env, wrap_cpu_limited_command, BuildProgress, BuildRequest, BUILD_CANCELLED,
@@ -21,19 +24,19 @@ use crate::engine::builder::build_runner::{
 const MAX_AGENT_TURNS: usize = 20;
 const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
 
-struct ToolCall {
-    id: String,
-    name: String,
-    args: Value,
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
 }
 
-struct ToolResultEntry {
-    tool_call_id: String,
-    name: String,
-    output: String,
+pub struct ToolResultEntry {
+    pub tool_call_id: String,
+    pub name: String,
+    pub output: String,
 }
 
-enum AgentMessage {
+pub enum AgentMessage {
     UserText(String),
     Assistant {
         text: String,
@@ -50,7 +53,7 @@ pub async fn run_api_build_agent(
     progress_tx: &mpsc::Sender<BuildProgress>,
     logs: &mut Vec<JobLog>,
 ) -> Result<(), String> {
-    run_api_build_agent_with_base_url(
+    run_api_build_agent_inner(
         req,
         work_cwd,
         staged_dir,
@@ -58,6 +61,8 @@ pub async fn run_api_build_agent(
         progress_tx,
         logs,
         None,
+        None,
+        shared_opencode_protocol_cache(),
     )
     .await
 }
@@ -70,6 +75,59 @@ pub async fn run_api_build_agent_with_base_url(
     progress_tx: &mpsc::Sender<BuildProgress>,
     logs: &mut Vec<JobLog>,
     base_url_override: Option<&str>,
+) -> Result<(), String> {
+    let cache = match base_url_override {
+        Some(_) => Arc::new(RwLock::new(HashMap::new())),
+        None => shared_opencode_protocol_cache(),
+    };
+    run_api_build_agent_inner(
+        req,
+        work_cwd,
+        staged_dir,
+        system_prompt,
+        progress_tx,
+        logs,
+        base_url_override,
+        None,
+        cache,
+    )
+    .await
+}
+
+pub async fn run_api_build_agent_with_registry(
+    req: &BuildRequest,
+    work_cwd: &Path,
+    staged_dir: &Path,
+    system_prompt: &str,
+    progress_tx: &mpsc::Sender<BuildProgress>,
+    logs: &mut Vec<JobLog>,
+    registry: &AiProviderRegistry,
+) -> Result<(), String> {
+    run_api_build_agent_inner(
+        req,
+        work_cwd,
+        staged_dir,
+        system_prompt,
+        progress_tx,
+        logs,
+        None,
+        Some(registry.base_urls()),
+        registry.opencode_protocol_cache(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_api_build_agent_inner(
+    req: &BuildRequest,
+    work_cwd: &Path,
+    staged_dir: &Path,
+    system_prompt: &str,
+    progress_tx: &mpsc::Sender<BuildProgress>,
+    logs: &mut Vec<JobLog>,
+    base_url_override: Option<&str>,
+    opencode_base_urls: Option<&AiApiBaseUrls>,
+    opencode_protocol_cache: OpenCodeProtocolCache,
 ) -> Result<(), String> {
     let api_key = req
         .opencode_token
@@ -88,6 +146,36 @@ pub async fn run_api_build_agent_with_base_url(
         .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
         .build()
         .unwrap_or_else(|_| Client::new());
+
+    let opencode_route = if req.ai_provider == AiProviderId::Opencode {
+        let owned_base_urls;
+        let base_urls = if let Some(urls) = opencode_base_urls {
+            urls
+        } else if let Some(override_url) = base_url_override {
+            owned_base_urls = AiApiBaseUrls {
+                opencode_zen: override_url.to_string(),
+                opencode_go: override_url.to_string(),
+                opencode_inference: override_url.to_string(),
+                ..AiApiBaseUrls::default()
+            };
+            &owned_base_urls
+        } else {
+            owned_base_urls = AiApiBaseUrls::default();
+            &owned_base_urls
+        };
+        Some(
+            resolve_opencode_route_with_cache(
+                &http,
+                &req.opencode_model,
+                base_urls,
+                Some(api_key),
+                &opencode_protocol_cache,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
 
     let start_log = JobLog::now(
         "info",
@@ -141,16 +229,9 @@ pub async fn run_api_build_agent_with_base_url(
                 call_gemini_turn(&http, &url, api_key, &history, "Gemini", &[]).await?
             }
             AiProviderId::Opencode => {
-                let base_urls = match base_url_override {
-                    Some(override_url) => AiApiBaseUrls {
-                        opencode_zen: override_url.to_string(),
-                        opencode_go: override_url.to_string(),
-                        opencode_inference: override_url.to_string(),
-                        ..AiApiBaseUrls::default()
-                    },
-                    None => AiApiBaseUrls::default(),
-                };
-                let route = resolve_opencode_route(&req.opencode_model, &base_urls, None);
+                let route = opencode_route
+                    .as_ref()
+                    .expect("OpenCode route resolved before build loop");
                 let session_headers = [(
                     "x-opencode-session",
                     opencode_session_id.as_deref().unwrap_or_default(),
@@ -478,7 +559,7 @@ fn tool_definitions_openai() -> Value {
     ])
 }
 
-fn serialize_input_openai_responses(history: &[AgentMessage]) -> Vec<Value> {
+pub fn serialize_input_openai_responses(history: &[AgentMessage]) -> Vec<Value> {
     let mut out = Vec::new();
     for msg in history {
         match msg {

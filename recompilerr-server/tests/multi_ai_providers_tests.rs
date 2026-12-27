@@ -19,7 +19,7 @@ use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::ai_provider_registry::{AiApiBaseUrls, AiProviderRegistry};
 use recompilerr_server::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use recompilerr_server::engine::builder::api_build_agent::{
-    resolve_scoped_path, run_api_build_agent_with_base_url,
+    resolve_scoped_path, run_api_build_agent_with_base_url, run_api_build_agent_with_registry,
 };
 use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::BuildRequest;
@@ -1348,4 +1348,195 @@ async fn test_opencode_go_responses_build_agent_tool_loop() {
     assert_eq!(input[1]["call_id"], "call_resp_1");
     assert_eq!(input[2]["type"], "function_call_output");
     assert_eq!(input[2]["call_id"], "call_resp_1");
+}
+
+#[tokio::test]
+async fn test_opencode_build_agent_uses_catalog_protocol_cache_and_rejects_empty_models() {
+    let tmp = TempDir::new().unwrap();
+    let work_cwd = tmp.path().join("repo");
+    let staged_dir = tmp.path().join("staged");
+    std::fs::create_dir_all(&work_cwd).unwrap();
+    std::fs::create_dir_all(&staged_dir).unwrap();
+
+    let model_fetches = Arc::new(Mutex::new(0usize));
+    let fetches_state = Arc::clone(&model_fetches);
+    let recorded: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_state = Arc::clone(&recorded);
+
+    let app = Router::new()
+        .route(
+            "/go/v1/models",
+            get(|axum::Extension(hits): axum::Extension<Arc<Mutex<usize>>>| async move {
+                *hits.lock().unwrap() += 1;
+                Json(json!({
+                    "data": [{
+                        "id": "deepseek-custom-msg",
+                        "type": "chat",
+                        "recommended_api": "messages"
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/go/anthropic/v1/messages",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/go/anthropic/v1/messages", &headers, body));
+                    Json(json!({
+                        "content": [{ "type": "text", "text": "Catalog override build done." }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "data": [{
+                        "id": "deepseek-cold-msg",
+                        "type": "chat",
+                        "recommended_api": "messages"
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/anthropic/v1/messages",
+            post(
+                |AxumState(reqs): AxumState<Arc<Mutex<Vec<RecordedRequest>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    reqs.lock()
+                        .unwrap()
+                        .push(record_request("/anthropic/v1/messages", &headers, body));
+                    Json(json!({
+                        "content": [{ "type": "text", "text": "Cold cache build done." }]
+                    }))
+                },
+            ),
+        )
+        .with_state(recorded_state)
+        .layer(axum::Extension(fetches_state));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // 1. Warm cache path: registry.list_models populates cache; build agent reuses it directly
+    // without fetching /go/v1/models again.
+    let base_urls = AiApiBaseUrls {
+        opencode_zen: format!("http://{addr}/zen/v1"),
+        opencode_go: format!("http://{addr}/go"),
+        opencode_inference: format!("http://{addr}/inference"),
+        ..AiApiBaseUrls::default()
+    };
+    let registry = AiProviderRegistry::with_base_urls(
+        tmp.path().to_path_buf(),
+        "opencode-go/deepseek-custom-msg".to_string(),
+        false,
+        base_urls,
+    );
+    let cfg = AiRuntimeConfig {
+        provider: AiProviderId::Opencode,
+        transport: AiTransportMode::Api,
+        model: "opencode-go/deepseek-custom-msg".to_string(),
+        opencode_fallback_model: "auto".to_string(),
+        api_key: Some("oc-cache-key".to_string()),
+        agent_home_dir: tmp.path().to_path_buf(),
+        simulate_mode: false,
+    };
+    let (_models, source) = registry.list_models(&cfg).await;
+    assert_eq!(source, "api");
+    let fetches_after_list = *model_fetches.lock().unwrap();
+    assert_eq!(fetches_after_list, 1);
+
+    let req = make_agent_build_request(
+        &tmp,
+        AiProviderId::Opencode,
+        "opencode-go/deepseek-custom-msg",
+        "oc-cache-key",
+    );
+    let (tx, _rx) = mpsc::channel(32);
+    let mut logs = Vec::new();
+    run_api_build_agent_with_registry(
+        &req,
+        &work_cwd,
+        &staged_dir,
+        "Build with cached override.",
+        &tx,
+        &mut logs,
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(*model_fetches.lock().unwrap(), fetches_after_list);
+
+    // 2. Cold cache path: fresh build agent with base_url_override fetches /v1/models on miss.
+    let cold_req = make_agent_build_request(
+        &tmp,
+        AiProviderId::Opencode,
+        "opencode-go/deepseek-cold-msg",
+        "oc-cold-key",
+    );
+    let cold_base = format!("http://{addr}");
+    run_api_build_agent_with_base_url(
+        &cold_req,
+        &work_cwd,
+        &staged_dir,
+        "Build with cold catalog override.",
+        &tx,
+        &mut logs,
+        Some(&cold_base),
+    )
+    .await
+    .unwrap();
+
+    // 3. Empty model IDs after prefix are rejected cleanly before hitting upstream.
+    for invalid_model in ["opencode-go/", "opencode/", "   "] {
+        let mut bad_cfg = cfg.clone();
+        bad_cfg.model = invalid_model.to_string();
+        let conn = registry.test_connection(&bad_cfg).await;
+        assert!(!conn.ok, "expected failure for invalid model {invalid_model:?}");
+
+        let bad_req =
+            make_agent_build_request(&tmp, AiProviderId::Opencode, invalid_model, "oc-bad-key");
+        let err = run_api_build_agent_with_base_url(
+            &bad_req,
+            &work_cwd,
+            &staged_dir,
+            "Should fail.",
+            &tx,
+            &mut logs,
+            Some(&cold_base),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_ascii_lowercase().contains("empty"),
+            "unexpected error for {invalid_model:?}: {err}"
+        );
+    }
+
+    server.abort();
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].path, "/go/anthropic/v1/messages");
+    assert_eq!(reqs[0].body["model"], "deepseek-custom-msg");
+    assert!(reqs[0]
+        .opencode_session
+        .as_deref()
+        .is_some_and(|s| s.starts_with("ses_")));
+    assert_eq!(reqs[1].path, "/anthropic/v1/messages");
+    assert_eq!(reqs[1].body["model"], "deepseek-cold-msg");
+    assert!(reqs[1]
+        .opencode_session
+        .as_deref()
+        .is_some_and(|s| s.starts_with("ses_")));
 }
