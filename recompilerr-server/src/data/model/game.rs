@@ -169,6 +169,12 @@ impl Game {
         self.repo.is_some() || self.platform_repos.iter().any(|p| p.repo.is_some())
     }
 
+    /// True if the last search that ended found no project. It only uses stored data, so it also
+    /// works for a job that a restart interrupted. False for a game that was never searched.
+    fn is_known_without_project(&self) -> bool {
+        self.last_search_at.is_some() && !self.has_any_project()
+    }
+
     /// The current build of a platform (or of any, with `None`), or the newest one if none is
     /// marked as current.
     fn latest_build(&self, os: Option<TargetOs>) -> Option<&BuildArtifact> {
@@ -218,7 +224,9 @@ impl Game {
         targets
     }
 
-    /// Sets the stable status that matches the game's data, for when no job is behind it.
+    /// Sets the stable status that matches the game's data, for when no job is behind it. A game
+    /// without builds or a project stays in `no_project_found`, or the periodic check would stop
+    /// looking for one.
     pub fn settle_status(&mut self, enabled: &TargetOsFlags) {
         self.progress_label = None;
         self.queue_position = None;
@@ -232,6 +240,10 @@ impl Game {
             };
             self.progress = 100;
             self.phase_index = 5;
+        } else if self.status == GameStatus::NoProjectFound || self.is_known_without_project() {
+            self.status = GameStatus::NoProjectFound;
+            self.progress = 0;
+            self.phase_index = 1;
         } else {
             self.status = GameStatus::Uncompiled;
             self.progress = 0;

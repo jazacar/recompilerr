@@ -349,6 +349,109 @@ async fn a_failed_search_is_tried_again_in_the_next_check() {
     assert_eq!(game.last_search_at, None);
 }
 
+/// A provider that finds nothing, and waits for a permit before each answer.
+fn not_found_when_released(gate: &Arc<Semaphore>) -> FakeAiProvider {
+    FakeAiProvider {
+        gate: Some(Arc::clone(gate)),
+        ..Default::default()
+    }
+}
+
+/// The periodic check looks for the project of the game once, and not again until the next interval.
+async fn assert_searched_once_by_the_periodic_check(lab: &Lab, gate: &Semaphore) {
+    gate.add_permits(10);
+    let before = searches(&lab.game("g").await);
+    for _ in 0..3 {
+        lab.state.scheduler.run_periodic_check(7).await;
+    }
+    let game = lab.game("g").await;
+    assert_eq!(searches(&game), before + 1);
+    assert_eq!(game.status, GameStatus::NoProjectFound);
+    assert_eq!(lab.queue_len().await, 0);
+}
+
+#[tokio::test]
+async fn cancelling_a_job_keeps_a_game_without_a_project_in_the_periodic_check() {
+    for cancel_while_queued in [true, false] {
+        for (last_search_at, expected) in [
+            (days_ago(8), GameStatus::NoProjectFound),
+            (None, GameStatus::Uncompiled), // never searched
+        ] {
+            let gate = Arc::new(Semaphore::new(0));
+            let lab = Lab::new(not_found_when_released(&gate), settings(true));
+            let was_searched = last_search_at.is_some();
+            lab.add(if was_searched { unknown_game(last_search_at.clone()) } else { new_game("g") })
+                .await;
+
+            let scheduler = &lab.state.scheduler;
+            let working = if cancel_while_queued {
+                GameStatus::Queued
+            } else {
+                scheduler.start_background_loops();
+                GameStatus::Searching
+            };
+            scheduler.enqueue_recompile("g".to_string(), true).await.unwrap();
+            lab.wait_until("g", |g| g.status == working).await;
+
+            let cancelled = scheduler.cancel_build("g").await.unwrap().unwrap();
+            assert_eq!(cancelled.status, expected, "from {working:?}");
+            assert_eq!(cancelled.last_search_at, last_search_at);
+            assert_eq!((cancelled.progress, cancelled.queue_position), (0, None));
+            assert_eq!(cancelled.phase_index, u8::from(was_searched));
+            assert!(lab.games.list_jobs().await.unwrap().is_empty());
+
+            if was_searched {
+                assert_searched_once_by_the_periodic_check(&lab, &gate).await;
+            } else {
+                scheduler.run_periodic_check(7).await;
+                assert_eq!(lab.game("g").await.status, GameStatus::Uncompiled);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_recent_search_does_not_bring_the_next_check_forward() {
+    let lab = Lab::new(FakeAiProvider::not_found(), settings(true));
+    lab.add(unknown_game(days_ago(6))).await;
+    let scheduler = &lab.state.scheduler;
+    scheduler.enqueue_recompile("g".to_string(), true).await.unwrap();
+    scheduler.cancel_build("g").await.unwrap().unwrap();
+    scheduler.run_periodic_check(7).await;
+    let game = lab.game("g").await;
+    assert_eq!((game.status, searches(&game)), (GameStatus::NoProjectFound, 0));
+}
+
+/// The status before the restart is only known from the data of the game.
+#[tokio::test]
+async fn a_restart_keeps_a_game_without_a_project_in_the_periodic_check() {
+    for (status, has_job) in [
+        (GameStatus::Searching, false),
+        (GameStatus::Searching, true),
+        (GameStatus::Queued, true),
+    ] {
+        let gate = Arc::new(Semaphore::new(0));
+        let lab = Lab::new(not_found_when_released(&gate), settings(true));
+        lab.add(Game {
+            last_search_at: days_ago(8),
+            ..working_game("g", status, None)
+        })
+        .await;
+        if has_job {
+            lab.games.save_job("g", true, None, None).await.unwrap();
+        }
+
+        let scheduler = &lab.state.scheduler;
+        scheduler.recover_interrupted_jobs().await.unwrap();
+        if has_job {
+            assert_eq!(lab.game("g").await.status, GameStatus::Queued);
+            scheduler.cancel_build("g").await.unwrap().unwrap();
+        }
+        assert_eq!(lab.game("g").await.status, GameStatus::NoProjectFound);
+        assert_searched_once_by_the_periodic_check(&lab, &gate).await;
+    }
+}
+
 /// Runs the real loop, with its hourly waits skipped by the paused clock.
 #[tokio::test(start_paused = true)]
 async fn manual_frequency_never_searches_by_itself() {
@@ -705,6 +808,30 @@ async fn a_job_that_cannot_save_its_result_does_not_leave_the_game_working() {
     let last = &game.logs.last().unwrap().msg;
     assert!(last.contains("ended without saving its result"), "{}", last);
     assert!(lab.games.list_jobs().await.unwrap().is_empty());
+}
+
+#[test]
+fn only_a_searched_game_without_builds_or_a_project_settles_without_a_project() {
+    let settled = |mut game: Game| {
+        game.status = GameStatus::Queued;
+        game.settle_status(&TargetOsFlags::default());
+        (game.status, game.phase_index)
+    };
+    let searched = unknown_game(days_ago(1));
+    assert_eq!(settled(searched), (GameStatus::NoProjectFound, 1));
+    assert_eq!(settled(new_game("g")), (GameStatus::Uncompiled, 0));
+
+    let mut with_project = built_game("g", LATEST);
+    with_project.last_search_at = days_ago(1);
+    assert_eq!(settled(with_project.clone()), (GameStatus::Ready, 5));
+    with_project.has_build = false;
+    with_project.builds.clear();
+    assert_eq!(settled(with_project), (GameStatus::Uncompiled, 2));
+
+    let mut only_built = built_game("g", LATEST);
+    only_built.last_search_at = days_ago(1);
+    only_built.repo = None;
+    assert_eq!(settled(only_built), (GameStatus::Ready, 5));
 }
 
 #[tokio::test]

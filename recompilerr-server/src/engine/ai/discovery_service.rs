@@ -691,12 +691,9 @@ fn keep_earlier_projects(game: &mut Game, previous_status: GameStatus, enabled: 
         show_as_not_buildable(game, enabled);
         return;
     }
+    // Older versions left games with a known project in `no_project_found`: they stay in it
+    game.status = previous_status;
     game.settle_status(enabled);
-    // Otherwise the periodic check would stop looking for it
-    if !game.has_build && previous_status == GameStatus::NoProjectFound {
-        game.status = GameStatus::NoProjectFound;
-        game.phase_index = 1;
-    }
 }
 
 /// Records when the projects of the game were last looked for.
@@ -798,9 +795,8 @@ fn apply_discovery(
         game.strategy = None;
         game.update_summary = None;
         game.platform_repos = discovery.platform_repos.clone();
-        game.settle_status(enabled);
         game.status = GameStatus::NoProjectFound;
-        game.phase_index = 1;
+        game.settle_status(enabled);
         return;
     }
 
