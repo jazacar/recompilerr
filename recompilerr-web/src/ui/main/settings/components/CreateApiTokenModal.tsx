@@ -143,6 +143,7 @@ export function CreateApiTokenModal({
             className="form-input"
             type="text"
             required
+            maxLength={100}
             placeholder={t('main_settings_api_token_name_placeholder')}
             value={name}
             data-testid={RecompilerrTestTags.MODAL_API_TOKEN_NAME}

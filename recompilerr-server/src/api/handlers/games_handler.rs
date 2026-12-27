@@ -63,18 +63,29 @@ pub struct GameDeletedResponse {
     path = "/api/v1/games",
     tag = "Games",
     params(ListGamesQuery),
-    responses((status = 200, description = "List games in library", body = [Game]))
+    responses(
+        (status = 200, description = "List games in library", body = [Game]),
+        (status = 400, description = "Unknown console filter")
+    )
 )]
 pub async fn list_games(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Query(query): Query<ListGamesQuery>,
 ) -> Result<Json<Vec<Game>>, ApiError> {
-    let console = query
-        .console
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .and_then(ConsoleId::from_storage_value);
+    let console = match query.console.as_deref() {
+        None | Some("") => None,
+        Some(raw) => match ConsoleId::from_storage_value(raw) {
+            Some(c) => Some(c),
+            None => {
+                let allowed = ConsoleId::ALL.map(|c| c.as_str()).join(", ");
+                return Err(ApiError::invalid_request(format!(
+                    "Unknown console '{}'. Allowed values: {}",
+                    raw, allowed
+                )));
+            }
+        },
+    };
 
     let mut games = state
         .active_games

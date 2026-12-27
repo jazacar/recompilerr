@@ -18,7 +18,9 @@ use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::upstream_metadata_repository_impl::InMemoryUpstreamMetadataRepository;
 use recompilerr_server::engine::ai::ai_provider::AiProvider;
 use recompilerr_server::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
-use recompilerr_server::engine::ai::opencode_fallback::format_fallback_log;
+use recompilerr_server::engine::ai::opencode_fallback::{
+    format_fallback_log, is_valid_opencode_model_id, normalize_fallback_setting,
+};
 use recompilerr_server::engine::ai::opencode_provider::OpenCodeProvider;
 use recompilerr_server::engine::ai::upstream_enrichment::UpstreamEnrichmentService;
 use recompilerr_server::engine::builder::build_runner::{
@@ -397,4 +399,37 @@ async fn config_fallback_default_applies_to_fresh_and_upgraded_databases_until_o
     repo.save_settings(&updated).await.unwrap();
     let overridden = repo.get_settings().await.unwrap();
     assert_eq!(overridden.opencode_fallback_model, "auto");
+}
+
+#[test]
+fn opencode_model_id_and_fallback_require_provider_slash_format() {
+    for valid in [
+        "opencode/big-pickle",
+        "openrouter/anthropic/claude-sonnet-4.5",
+        "a/b",
+    ] {
+        assert!(is_valid_opencode_model_id(valid), "expected valid: {valid}");
+        assert_eq!(normalize_fallback_setting(valid).unwrap(), valid);
+    }
+    for invalid in [
+        "",
+        "no-slash",
+        "/foo",
+        "foo/",
+        "foo//bar",
+        "foo/bar/",
+        "provider / model",
+        "opencode/bad\nmodel",
+    ] {
+        assert!(!is_valid_opencode_model_id(invalid), "expected invalid: {invalid}");
+        if !invalid.is_empty() {
+            assert!(
+                normalize_fallback_setting(invalid).is_err(),
+                "expected normalize_fallback_setting error for {invalid:?}"
+            );
+        }
+    }
+    assert_eq!(normalize_fallback_setting("").unwrap(), "auto");
+    assert_eq!(normalize_fallback_setting("AUTO").unwrap(), "auto");
+    assert_eq!(normalize_fallback_setting("NONE").unwrap(), "none");
 }

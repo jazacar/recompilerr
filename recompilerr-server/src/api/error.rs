@@ -116,6 +116,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::TargetOsRequired
         | ErrorCode::ZipPasswordTooShort
         | ErrorCode::ApiTokenNameEmpty
+        | ErrorCode::ApiTokenNameTooLong
         | ErrorCode::ApiTokenExpirationInvalid
         | ErrorCode::CloudProviderUnavailable
         | ErrorCode::CloudProviderNotEnabled

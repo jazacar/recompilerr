@@ -25,7 +25,9 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_provider::AiConnectionTest;
 use crate::engine::ai::ai_runtime_config::{validate_api_key_safety, AiRuntimeConfig};
-use crate::engine::ai::opencode_fallback::normalize_fallback_setting;
+use crate::engine::ai::opencode_fallback::{
+    is_valid_opencode_model_id, normalize_fallback_setting,
+};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -69,6 +71,39 @@ pub struct TestOpenCodeRequest {
 pub struct AiScopeQuery {
     pub provider: Option<String>,
     pub transport: Option<String>,
+}
+
+impl AiScopeQuery {
+    /// Parses optional `provider` and `transport` query parameters.
+    /// Treats `None` or `""` as absent and rejects non-empty unknown values with 400.
+    pub fn resolve(&self) -> Result<(Option<AiProviderId>, Option<AiTransportMode>), ApiError> {
+        let provider = match self.provider.as_deref() {
+            None | Some("") => None,
+            Some(raw) => match AiProviderId::from_storage_value(raw) {
+                Some(p) => Some(p),
+                None => {
+                    let allowed = AiProviderId::ALL.map(|p| p.as_str()).join(", ");
+                    return Err(ApiError::invalid_request(format!(
+                        "Unknown provider '{}'. Allowed values: {}",
+                        raw, allowed
+                    )));
+                }
+            },
+        };
+        let transport = match self.transport.as_deref() {
+            None | Some("") => None,
+            Some(raw) => match AiTransportMode::from_storage_value(raw) {
+                Some(t) => Some(t),
+                None => {
+                    return Err(ApiError::invalid_request(format!(
+                        "Unknown transport '{}'. Allowed values: cli, api",
+                        raw
+                    )));
+                }
+            },
+        };
+        Ok((provider, transport))
+    }
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -272,10 +307,7 @@ fn apply_update(
 
     if let Some(model) = req.opencode_model {
         let trimmed = model.trim().to_string();
-        if trimmed.is_empty()
-            || trimmed.len() > 120
-            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
+        if !is_valid_opencode_model_id(&trimmed) {
             return Err(ApiError::new(
                 ErrorCode::OpencodeModelInvalid,
                 "opencode_model must be a valid provider/model identifier without spaces",
@@ -293,7 +325,14 @@ fn apply_update(
 
     if let Some(model) = req.ai_model {
         let trimmed = model.trim().to_string();
-        if trimmed.is_empty()
+        if settings.ai.provider == AiProviderId::Opencode {
+            if !is_valid_opencode_model_id(&trimmed) {
+                return Err(ApiError::new(
+                    ErrorCode::OpencodeModelInvalid,
+                    "ai_model must be a valid provider/model identifier without spaces for OpenCode",
+                ));
+            }
+        } else if trimmed.is_empty()
             || trimmed.len() > 120
             || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
         {
@@ -626,16 +665,20 @@ pub async fn list_ai_providers(
     path = "/api/v1/settings/ai/models",
     tag = "Settings",
     params(AiScopeQuery),
-    responses((status = 200, description = "Available AI models for the selected provider and transport", body = AiModelsResponse))
+    responses(
+        (status = 200, description = "Available AI models for the selected provider and transport", body = AiModelsResponse),
+        (status = 400, description = "Unknown provider or transport query parameter")
+    )
 )]
 pub async fn list_ai_models(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
     Query(query): Query<AiScopeQuery>,
 ) -> Result<Json<AiModelsResponse>, ApiError> {
+    let (provider_override, transport_override) = query.resolve()?;
     let settings = state.settings_repo.get_settings().await?;
     let mut cfg = AiRuntimeConfig::from_settings(&settings, &state.config);
-    if let Some(p) = query.provider.as_deref().and_then(AiProviderId::from_storage_value) {
+    if let Some(p) = provider_override {
         cfg.provider = p;
         cfg.api_key = settings.ai.key_for(p).map(String::from);
         cfg.model = settings
@@ -645,7 +688,7 @@ pub async fn list_ai_models(
             .cloned()
             .unwrap_or_else(|| p.default_model().to_string());
     }
-    if let Some(t) = query.transport.as_deref().and_then(AiTransportMode::from_storage_value) {
+    if let Some(t) = transport_override {
         cfg.transport = t;
     }
 
@@ -668,20 +711,24 @@ pub async fn list_ai_models(
     path = "/api/v1/settings/ai/usage",
     tag = "Settings",
     params(AiScopeQuery),
-    responses((status = 200, description = "AI provider quota or spend summary", body = AiUsageResponse))
+    responses(
+        (status = 200, description = "AI provider quota or spend summary", body = AiUsageResponse),
+        (status = 400, description = "Unknown provider or transport query parameter")
+    )
 )]
 pub async fn get_ai_usage(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
     Query(query): Query<AiScopeQuery>,
 ) -> Result<Json<AiUsageResponse>, ApiError> {
+    let (provider_override, transport_override) = query.resolve()?;
     let settings = state.settings_repo.get_settings().await?;
     let mut cfg = AiRuntimeConfig::from_settings(&settings, &state.config);
-    if let Some(p) = query.provider.as_deref().and_then(AiProviderId::from_storage_value) {
+    if let Some(p) = provider_override {
         cfg.provider = p;
         cfg.api_key = settings.ai.key_for(p).map(String::from);
     }
-    if let Some(t) = query.transport.as_deref().and_then(AiTransportMode::from_storage_value) {
+    if let Some(t) = transport_override {
         cfg.transport = t;
     }
 

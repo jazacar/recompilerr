@@ -107,6 +107,7 @@
   "common_error_target_os_required": "Activa al menos una plataforma.",
   "common_error_zip_password_too_short": "La contraseña ZIP debe tener al menos {{min}} caracteres.",
   "common_error_api_token_name_empty": "Introduce un nombre para el token de API.",
+  "common_error_api_token_name_too_long": "El nombre del token API debe tener como máximo {{max}} caracteres.",
   "common_error_api_token_expiration_invalid": "La fecha de caducidad del token de API no es válida.",
   "common_error_api_token_not_found": "Ese token de API ya no existe.",
   "common_error_api_auth_locked_by_config": "La autenticación de API está bloqueada como obligatoria por RECOMPILERR_FORCE_AUTH.",

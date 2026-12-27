@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 /// - `upload_incomplete`: `uploaded_bytes`, `total_bytes`
 /// - `target_not_enabled`: `target` (name)
 /// - `check_frequency_invalid`, `retention_invalid`: `allowed` (list separated by commas)
+/// - `api_token_name_too_long`: `max` (characters)
 /// - `cloud_provider_not_enabled`: `provider` (name)
 /// - `storage_busy_builds`: `count`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -101,6 +102,7 @@ pub enum ErrorCode {
     TargetOsRequired,
     ZipPasswordTooShort,
     ApiTokenNameEmpty,
+    ApiTokenNameTooLong,
     ApiTokenExpirationInvalid,
     ApiTokenNotFound,
     /// `RECOMPILERR_FORCE_AUTH=true` prevents disabling API authentication
