@@ -1353,7 +1353,7 @@ impl OpenCodeProvider {
             ));
             return Ok(DiscoveryResult {
                 found: true,
-                inconclusive: false,
+                inconclusive: incomplete,
                 repo: primary.repo.clone(),
                 strategy: primary.strategy.clone(),
                 platform_repos,
@@ -1389,7 +1389,7 @@ impl OpenCodeProvider {
             }
             return Ok(DiscoveryResult {
                 found: true,
-                inconclusive: false,
+                inconclusive: incomplete,
                 repo: Some(best.repo.clone()),
                 strategy: best.strategy.clone(),
                 platform_repos: Vec::new(),

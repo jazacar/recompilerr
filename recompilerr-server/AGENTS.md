@@ -162,7 +162,8 @@ recompilerr-server/
 - Pass both `OPENCODE_API_KEY` and `OPENCODE_GO_API_KEY` to transparently support OpenCode Zen and OpenCode Go accounts.
 - **Strict discovery:** combine `awesome-switch-recomp` + smart GitHub searches + OpenCode evaluation. The deterministic filter (`text_matches_game`) must never produce false positives from generic franchise words (e.g. do not confuse *Mario Kart World* with *Mario Kart 8 Deluxe* or *Super Mario Party Jamboree*).
 - **Verdicts per platform:** a project can be feasible for one platform and not for another. Decide with `ProjectCandidate::verdict_for(target_os)`; `feasible` and `discarded_reason` only summarize `platform_verdicts`.
-- **Nothing found:** a search that finds nothing removes the earlier candidates, unless it is `inconclusive` (a source or the AI failed). Mark every new source that can fail. A game without builds also loses its project; one with builds keeps it, for its downloads and the next build. A job searches again if none of its platforms has a project.
+- **Incomplete searches:** if a source or the AI failed, the result is `inconclusive`. What it finds is used, but a platform for which it finds no buildable project keeps its earlier viable one. Mark every new source that can fail.
+- **Nothing found:** a complete search that finds nothing removes the earlier candidates. A game without builds also loses its project; one with builds keeps it, for its downloads and the next build. A job searches again if none of its platforms has a project.
 - **Models and quotas:**
   - `GET /api/v1/settings/opencode-models` runs `opencode models --standalone` with a curated fallback.
   - `GET /api/v1/settings/opencode-usage` queries in parallel the OpenCode Go API (`https://opencode.ai/inference/go/v1/usage`, falling back to `/zen/go/v1/usage`) for the 5h/weekly/monthly windows, and `opencode stats --standalone --all --cost --json` for the server's local usage.

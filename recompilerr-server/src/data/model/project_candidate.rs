@@ -97,15 +97,20 @@ impl ProjectCandidate {
         }
     }
 
-    /// Records that a build for `target_os` ended in `BUILD_BLOCKED`. A candidate without
-    /// per-platform verdicts gets one for each of `platforms` first, so that the others keep it.
+    /// Records that a build for `target_os` ended in `BUILD_BLOCKED`.
     pub fn discard_for(&mut self, target_os: TargetOs, reason: &str, platforms: &[TargetOs]) {
+        let mut verdict = self.verdict_for(target_os);
+        verdict.discarded_reason = Some(reason.to_string());
+        self.set_verdict(verdict, platforms);
+    }
+
+    /// Replaces the verdict for one platform. A candidate without per-platform verdicts gets one
+    /// for each of `platforms` first, so that the others keep it.
+    pub fn set_verdict(&mut self, verdict: PlatformVerdict, platforms: &[TargetOs]) {
         if self.platform_verdicts.is_empty() {
             self.platform_verdicts = platforms.iter().map(|os| self.verdict_for(*os)).collect();
         }
-        let mut verdict = self.verdict_for(target_os);
-        verdict.discarded_reason = Some(reason.to_string());
-        match self.platform_verdicts.iter_mut().find(|v| v.target_os == target_os) {
+        match self.platform_verdicts.iter_mut().find(|v| v.target_os == verdict.target_os) {
             Some(known) => *known = verdict,
             None => self.platform_verdicts.push(verdict),
         }
