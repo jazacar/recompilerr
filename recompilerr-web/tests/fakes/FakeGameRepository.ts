@@ -25,6 +25,9 @@ export class FakeGameRepository implements GameRepository {
   /** What a WebDAV storage does with an import in the background. */
   importsInBackground = false;
   cloudImports: CloudImport[] = [];
+  /** What is different in the answer to the next imports, which can have ended already. */
+  importAnswer: Partial<CloudImport> = {};
+  listImportsCalls = 0;
   /** Error of the next download links. */
   downloadError: Error | null = null;
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
@@ -258,6 +261,7 @@ export class FakeGameRepository implements GameRepository {
   }
 
   async listCloudImports(): Promise<CloudImport[]> {
+    this.listImportsCalls += 1;
     return this.cloudImports.map((item) => ({ ...item }));
   }
 
@@ -273,6 +277,7 @@ export class FakeGameRepository implements GameRepository {
         step: 'inspecting',
         cleanup_pending: false,
         started_at: new Date().toISOString(),
+        ...this.importAnswer,
       };
       this.cloudImports = [started, ...this.cloudImports];
       return { ...started };

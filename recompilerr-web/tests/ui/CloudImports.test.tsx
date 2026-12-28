@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CloudFileEntry } from '../../src/data/model/CloudFileEntry';
 import type { CloudImport } from '../../src/data/model/CloudImport';
 import type { Game } from '../../src/data/model/Game';
@@ -46,6 +46,21 @@ const cloudImport = (patch: Partial<CloudImport> = {}): CloudImport => ({
   ...patch,
 });
 
+const sampleGame = (patch: Partial<Game>): Game => ({
+  id: 'sample',
+  console_id: 'switch',
+  title: 'Sample Game',
+  title_id: '0100ABCDEF012000',
+  status: 'uncompiled',
+  progress: 0,
+  phase_index: 0,
+  updated_at: '2026-12-28T12:00:00Z',
+  has_build: false,
+  os_ready: { windows: false, linux: false, macos: false },
+  builds: [],
+  ...patch,
+});
+
 /** The server stops at the last step of an upload, when it saves the file in the storage. */
 class SavingGameRepository extends FakeGameRepository {
   saved = new Deferred<void>();
@@ -59,6 +74,7 @@ async function open(
   options: {
     imports?: CloudImport[];
     provider?: 'webdav' | 'google_drive';
+    backend?: 'local' | 'cloud';
     user?: User;
     lang?: LanguageCode;
     path?: string;
@@ -82,7 +98,7 @@ async function open(
       encrypt_files: options.encrypts ?? false,
     });
   }
-  settingsRepository.settings.cloud.storage_backend = 'cloud';
+  settingsRepository.settings.cloud.storage_backend = options.backend ?? 'cloud';
   settingsRepository.settings.cloud.zip_password_set = true;
   const gameRepository = options.gameRepository ?? new FakeGameRepository({ games: [] });
   gameRepository.importsInBackground = options.provider !== 'google_drive';
@@ -107,12 +123,22 @@ async function comeBack() {
   });
 }
 
+/** What a browser says when the tab is in the background, or again in front. */
+async function setHiddenTab(isHidden: boolean) {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(isHidden ? 'hidden' : 'visible');
+  await comeBack();
+}
+
 async function openCloudFiles(ui: ReturnType<typeof userEvent.setup>) {
   await ui.click(await screen.findByTestId(T.MAIN_LIBRARY_BTN_ADD_GAME));
   await ui.click(await screen.findByTestId(T.MODAL_UPLOAD_SOURCE_CLOUD));
 }
 
 const clearHidden = () => window.localStorage.removeItem('recompilerr.hidden-imports');
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 beforeEach(clearHidden);
 afterEach(clearHidden);
 
@@ -139,6 +165,62 @@ describe('Imports from WebDAV', () => {
     await comeBack();
     expect(await screen.findByText('Imported from the cloud: Sample Game.zip')).toBeInTheDocument();
     expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+  });
+
+  it('shows the game at once if the import had already ended', async () => {
+    const { gameRepository, ui } = await open();
+    await screen.findByTestId(T.MAIN_LIBRARY_BTN_ADD_GAME);
+    // No event says it: this page did not see the import
+    expect(screen.queryByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}ended`)).not.toBeInTheDocument();
+    gameRepository.games = [sampleGame({ id: 'ended', title: 'Ended Game' })];
+    gameRepository.importAnswer = { status: 'completed', game_id: 'ended' };
+    await openCloudFiles(ui);
+    await ui.click(await screen.findByTestId(`${T.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${FILE.id}`));
+    await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
+
+    expect(await screen.findByText('Imported from the cloud: Ended Game')).toBeInTheDocument();
+    expect(await screen.findByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}ended`)).toBeInTheDocument();
+    expect(screen.queryByText(/Import started/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+  });
+
+  it('says that an import ended although its game cannot be read', async () => {
+    const { gameRepository, ui } = await open();
+    gameRepository.importAnswer = { status: 'completed', game_id: 'deleted' };
+    await openCloudFiles(ui);
+    await ui.click(await screen.findByTestId(`${T.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${FILE.id}`));
+    await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
+    expect(await screen.findByText('Imported from the cloud: Sample Game.zip')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('does not say that an import started if it had already failed', async () => {
+    const { gameRepository, ui } = await open();
+    gameRepository.importAnswer = {
+      status: 'failed',
+      error: { error: 'raw', code: 'cloud_storage_full' },
+      finished_at: new Date().toISOString(),
+    };
+    await openCloudFiles(ui);
+    await ui.click(await screen.findByTestId(`${T.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${FILE.id}`));
+    await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
+    expect(await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).toHaveTextContent('no space left');
+    expect(screen.queryByText(/Import started/)).not.toBeInTheDocument();
+  });
+
+  it('does not ask for the imports in a hidden tab', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { gameRepository } = await open({ imports: [cloudImport()] });
+    await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(gameRepository.listImportsCalls).toBeGreaterThan(2);
+
+    await setHiddenTab(true);
+    const before = gameRepository.listImportsCalls;
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(gameRepository.listImportsCalls).toBe(before);
+    await setHiddenTab(false);
+    expect(gameRepository.listImportsCalls).toBe(before + 1);
   });
 
   it('shows an import that was already running, also in the settings that it blocks', async () => {
@@ -241,10 +323,17 @@ describe('Imports of other storages and users', () => {
     expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
   });
 
-  it('does not ask for the imports as a normal user', async () => {
-    await open({ user: { ...ADMIN, role: 'USER' }, imports: [cloudImport()] });
+  it.each([
+    ['as a normal user', { user: { ...ADMIN, role: 'USER' as const } }],
+    ['with Google Drive', { provider: 'google_drive' as const }],
+    ['in local mode', { backend: 'local' as const }],
+  ])('does not ask for the imports %s', async (_case, options) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { gameRepository } = await open({ ...options, imports: [cloudImport()] });
     await screen.findByRole('main');
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
     await comeBack();
+    expect(gameRepository.listImportsCalls).toBe(0);
     expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ChangeEvent, DragEvent } from 'react';
 import type { CloudFileEntry } from '../../../../data/model/CloudFileEntry';
+import type { CloudImport } from '../../../../data/model/CloudImport';
 import type { ConsoleInfo } from '../../../../data/model/ConsoleInfo';
 import { ApiError } from '../../../../data/remote/ApiError';
 import { useAppContainer } from '../../../../di/useAppContainer';
@@ -119,6 +120,14 @@ export function UploadRomModal() {
     handleFilePicked(ev.dataTransfer.files?.[0] ?? null);
   };
 
+  const showEndedImport = async ({ game_id, file_name }: CloudImport) => {
+    // Without its game, the import still ended well
+    const game = game_id ? await gameRepository.getGame(game_id).catch(() => null) : null;
+    showToast(t('main_upload_cloud_toast_imported', { title: game?.title ?? file_name }), 'success');
+    if (game) notifyGameImported(game);
+    else closeModal();
+  };
+
   const handleStart = async () => {
     if (sourceMode === 'cloud') {
       if (!selectedCloudFile) return;
@@ -136,8 +145,16 @@ export function UploadRomModal() {
         setGameName('');
         if ('file_id' in created) {
           followImport(created);
+          // It can have ended already: the server keeps the result that nobody received
+          if (created.status === 'completed') {
+            await showEndedImport(created);
+            return;
+          }
           closeModal();
-          showToast(t('main_upload_import_toast_started'), 'info');
+          // The panel says why it failed
+          if (created.status === 'running') {
+            showToast(t('main_upload_import_toast_started'), 'info');
+          }
           return;
         }
         showToast(t('main_upload_cloud_toast_imported', { title: created.title }), 'success');
