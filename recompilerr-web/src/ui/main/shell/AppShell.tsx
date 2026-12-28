@@ -5,7 +5,7 @@ import { useUpload } from '../../app/useUpload';
 import { AuthRoute } from '../../auth/route/AuthRoute';
 import { MainRoute } from '../route/MainRoute';
 import { AppSidebar } from './components/AppSidebar';
-import { CloudImportsWidget } from './components/CloudImportsWidget';
+import { CloudTasksWidget } from './components/CloudTasksWidget';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileTopbar } from './components/MobileTopbar';
 import { TopLoadingBar } from './components/TopLoadingBar';
@@ -73,15 +73,11 @@ export function AppShell() {
         onNavigateUsers={() => navigate(MainRoute.settingsTabPath('users'))}
       />
 
-      {isAdmin ? (
-        <>
-          <UploadRomModal />
-          <div className="floating-widgets">
-            <CloudImportsWidget />
-            <UploadFloatingWidget />
-          </div>
-        </>
-      ) : null}
+      {isAdmin ? <UploadRomModal /> : null}
+      <div className="floating-widgets">
+        <CloudTasksWidget />
+        {isAdmin ? <UploadFloatingWidget /> : null}
+      </div>
     </>
   );
 }

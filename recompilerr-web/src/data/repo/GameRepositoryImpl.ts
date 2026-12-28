@@ -1,4 +1,5 @@
 import { AppLogger } from '../../util/AppLogger';
+import type { CloudExport } from '../model/CloudExport';
 import type { CloudExportResult } from '../model/CloudExportResult';
 import type { CloudImport } from '../model/CloudImport';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
@@ -138,6 +139,22 @@ export class GameRepositoryImpl implements GameRepository {
     });
   }
 
+  async retryPendingUploads(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `retryPendingUploads - id=${id}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/pending-uploads/retry`,
+      { method: 'POST' },
+    );
+  }
+
+  async deletePendingUpload(id: string, uploadId: string): Promise<Game> {
+    AppLogger.debug(TAG, `deletePendingUpload - id=${id} uploadId=${uploadId}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/pending-uploads/${encodeURIComponent(uploadId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
   async getBuildLogs(id: string): Promise<BuildLogInfo[]> {
     AppLogger.debug(TAG, `getBuildLogs - id=${id}`);
     return this.apiClient.requestJson<BuildLogInfo[]>(
@@ -217,14 +234,20 @@ export class GameRepositoryImpl implements GameRepository {
     gameId: string,
     os = 'windows',
     artifactId?: string,
-  ): Promise<CloudExportResult> {
+    background = false,
+  ): Promise<CloudExportResult | CloudExport> {
     AppLogger.debug(TAG, `exportBuildToCloud - gameId=${gameId} os=${os}`);
-    const body: Record<string, string> = { os };
+    const body: Record<string, string | boolean> = { os };
     if (artifactId) body.artifact_id = artifactId;
-    return this.apiClient.requestJson<CloudExportResult>(
+    if (background) body.background = true;
+    return this.apiClient.requestJson<CloudExportResult | CloudExport>(
       `/api/v1/games/${encodeURIComponent(gameId)}/export-cloud`,
       { method: 'POST', body },
     );
+  }
+
+  async listCloudExports(options?: RequestOptions): Promise<CloudExport[]> {
+    return this.apiClient.requestJson<CloudExport[]>('/api/v1/cloud/exports', options);
   }
 
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {

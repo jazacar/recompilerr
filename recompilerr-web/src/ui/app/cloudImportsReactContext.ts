@@ -7,6 +7,7 @@ export const cloudImportsReactContext = createContext<CloudImportsContextValue>(
   isRunning: false,
   followImport: () => undefined,
   refreshImports: () => undefined,
+  announceImport: async () => null,
   consoleQuestion: null,
   askConsole: () => undefined,
   hideNotice: () => undefined,

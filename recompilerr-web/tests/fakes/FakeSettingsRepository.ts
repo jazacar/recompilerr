@@ -864,6 +864,7 @@ export class FakeSettingsRepository implements SettingsRepository {
             has_ca_certificate: Boolean(webdav.ca_certificate),
             insecure_http: webdav.url.startsWith('http://'),
             encrypt_files: webdav.encrypt_files,
+            uploads_in_parts: this.webdavServer?.uploadsInParts,
           }
         : null,
     };

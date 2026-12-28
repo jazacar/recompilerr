@@ -1,3 +1,4 @@
+import type { CloudExport } from '../model/CloudExport';
 import type { CloudExportResult } from '../model/CloudExportResult';
 import type { CloudImport } from '../model/CloudImport';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
@@ -30,6 +31,10 @@ export interface GameRepository {
   refreshGameProjects(id: string): Promise<Game>;
   recompileGame(id: string, request?: RecompileRequest): Promise<Game>;
   cancelBuild(id: string): Promise<Game>;
+  /** Uploads now the finished builds that wait for it. */
+  retryPendingUploads(id: string): Promise<Game>;
+  /** The finished build is lost. */
+  deletePendingUpload(id: string, uploadId: string): Promise<Game>;
   /** Complete build logs, newest first (administrators only) */
   getBuildLogs(id: string): Promise<BuildLogInfo[]>;
   /** These two return an address that expires soon: open it at once. */
@@ -47,6 +52,16 @@ export interface GameRepository {
   /** Gives the game, or the import that goes on in the server if the storage is WebDAV. */
   importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame | CloudImport>;
   listCloudImports(options?: RequestOptions): Promise<CloudImport[]>;
-  exportBuildToCloud(gameId: string, os?: string, artifactId?: string): Promise<CloudExportResult>;
+  /**
+   * Gives the saved file, or the export that goes on in the server if `background` is set and the
+   * storage is WebDAV.
+   */
+  exportBuildToCloud(
+    gameId: string,
+    os?: string,
+    artifactId?: string,
+    background?: boolean,
+  ): Promise<CloudExportResult | CloudExport>;
+  listCloudExports(options?: RequestOptions): Promise<CloudExport[]>;
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void;
 }

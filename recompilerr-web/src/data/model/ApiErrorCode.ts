@@ -42,6 +42,7 @@ export const API_ERROR_CODES = [
   'targets_already_built',
   'no_active_build',
   'build_not_found',
+  'pending_upload_not_found',
   'build_file_missing',
   'build_log_not_found',
   'download_link_invalid',

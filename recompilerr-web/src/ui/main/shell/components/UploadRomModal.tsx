@@ -32,8 +32,16 @@ function isZipFileName(name: string): boolean {
 
 export function UploadRomModal() {
   const { gameRepository } = useAppContainer();
-  const { isCloud, isWebdav, cloudConnected, providerName, encryptsFiles } = useStorageMode();
-  const { followImport, refreshImports, consoleQuestion, askConsole } = useCloudImports();
+  const {
+    isCloud,
+    isWebdav,
+    cloudConnected,
+    providerName,
+    encryptsFiles,
+    canRejectLargeFiles,
+  } = useStorageMode();
+  const { followImport, refreshImports, announceImport, consoleQuestion, askConsole } =
+    useCloudImports();
   const { showToast } = useToast();
   const {
     modalOpen,
@@ -193,10 +201,8 @@ export function UploadRomModal() {
     handleFilePicked(ev.dataTransfer.files?.[0] ?? null);
   };
 
-  const showEndedImport = async ({ game_id, file_name }: CloudImport) => {
-    // Without its game, the import still ended well
-    const game = game_id ? await gameRepository.getGame(game_id).catch(() => null) : null;
-    showToast(t('main_upload_cloud_toast_imported', { title: game?.title ?? file_name }), 'success');
+  const showEndedImport = async (ended: CloudImport) => {
+    const game = await announceImport(ended);
     if (game) notifyGameImported(game);
     else closeModal();
   };
@@ -537,7 +543,10 @@ export function UploadRomModal() {
         </div>
       )}
 
-      {sourceMode === 'local' && isWebdav && selectedFile && selectedFile.size > COMMON_WEBDAV_LIMIT ? (
+      {sourceMode === 'local' &&
+      canRejectLargeFiles &&
+      selectedFile &&
+      selectedFile.size > COMMON_WEBDAV_LIMIT ? (
         <div
           className="info-banner"
           role="status"

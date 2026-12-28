@@ -1,3 +1,4 @@
+import type { CloudExport } from '../../src/data/model/CloudExport';
 import type { CloudExportResult } from '../../src/data/model/CloudExportResult';
 import type { CloudImport } from '../../src/data/model/CloudImport';
 import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomRequest';
@@ -8,6 +9,7 @@ import type { BuildLogInfo } from '../../src/data/model/BuildLogInfo';
 import type { Game } from '../../src/data/model/Game';
 import type { GameQueryParams } from '../../src/data/model/GameQueryParams';
 import type { NewGame } from '../../src/data/model/NewGame';
+import type { PendingUpload } from '../../src/data/model/PendingUpload';
 import type { RecompileRequest } from '../../src/data/model/RecompileRequest';
 import type { ServerEvent } from '../../src/data/model/ServerEvent';
 import type { UpdateGameRequest } from '../../src/data/model/UpdateGameRequest';
@@ -21,7 +23,7 @@ export class FakeGameRepository implements GameRepository {
   consoles: ConsoleInfo[];
   games: Game[];
   buildLogs: BuildLogInfo[] = [];
-  exportedCloudCalls: { gameId: string; os: string; artifactId?: string }[] = [];
+  exportedCloudCalls: { gameId: string; os: string; artifactId?: string; background: boolean }[] = [];
   importedCloudRequests: CloudImportRomRequest[] = [];
   /** Error of the next imports from the cloud. */
   importError: Error | null = null;
@@ -31,6 +33,13 @@ export class FakeGameRepository implements GameRepository {
   /** What is different in the answer to the next imports, which can have ended already. */
   importAnswer: Partial<CloudImport> = {};
   listImportsCalls = 0;
+  /** What a WebDAV storage does with an export in the background. */
+  exportsInBackground = false;
+  cloudExports: CloudExport[] = [];
+  listExportsCalls = 0;
+  /** Error of the next exports. */
+  exportError: Error | null = null;
+  private exportCount = 0;
   /** Error of the next download links. */
   downloadError: Error | null = null;
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
@@ -207,6 +216,31 @@ export class FakeGameRepository implements GameRepository {
     return { ...this.games[idx] };
   }
 
+  private withPendingUploads(id: string, uploads: PendingUpload[]): Game {
+    const game = this.games.find((g) => g.id === id);
+    if (!game?.pending_uploads?.length) {
+      throw new ApiError(404, 'No upload waits', 'pending_upload_not_found');
+    }
+    const updated: Game = {
+      ...game,
+      pending_uploads: uploads,
+      status: uploads.length > 0 || game.has_build ? game.status : 'uncompiled',
+    };
+    this.games = this.games.map((g) => (g.id === id ? updated : g));
+    return updated;
+  }
+
+  async retryPendingUploads(id: string): Promise<Game> {
+    const uploads = this.games.find((g) => g.id === id)?.pending_uploads ?? [];
+    const next_attempt_at = new Date().toISOString();
+    return this.withPendingUploads(id, uploads.map((one) => ({ ...one, next_attempt_at })));
+  }
+
+  async deletePendingUpload(id: string, uploadId: string): Promise<Game> {
+    const uploads = this.games.find((g) => g.id === id)?.pending_uploads ?? [];
+    return this.withPendingUploads(id, uploads.filter((one) => one.id !== uploadId));
+  }
+
   async cancelBuild(id: string): Promise<Game> {
     const idx = this.games.findIndex((g) => g.id === id);
     if (idx < 0) throw new ApiError(404, 'Game not found');
@@ -334,20 +368,71 @@ export class FakeGameRepository implements GameRepository {
     return { ...game, console_warning: this.consoleWarning };
   }
 
+  async listCloudExports(): Promise<CloudExport[]> {
+    this.listExportsCalls += 1;
+    return this.cloudExports.map((item) => ({ ...item }));
+  }
+
   async exportBuildToCloud(
     gameId: string,
     os = 'windows',
     artifactId?: string,
-  ): Promise<CloudExportResult> {
-    this.exportedCloudCalls.push({ gameId, os, artifactId });
+    background = false,
+  ): Promise<CloudExportResult | CloudExport> {
+    this.exportedCloudCalls.push({ gameId, os, artifactId, background });
+    if (this.exportError) throw this.exportError;
+    const file_name = `${gameId}-${os}-portable.zip`;
+    if (this.exportsInBackground && background) {
+      const artifact_id = artifactId ?? `current-${os}`;
+      const running = this.cloudExports.find(
+        (item) => item.status === 'running' && item.artifact_id === artifact_id,
+      );
+      if (running) return { ...running };
+      const started: CloudExport = {
+        id: `export-${++this.exportCount}`,
+        game_id: gameId,
+        artifact_id,
+        file_name,
+        size_bytes: 1_524_713_390,
+        status: 'running',
+        step: 'inspecting',
+        result: null,
+        error: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+      };
+      this.cloudExports = [started, ...this.cloudExports];
+      return { ...started };
+    }
     return {
       provider_id: 'google_drive',
       file_id: `drive-export-${gameId}`,
-      file_name: `${gameId}-${os}-portable.zip`,
+      file_name,
       size_bytes: 1_524_713_390,
       encrypted_aes256: true,
       web_view_link: 'https://drive.google.com/file/d/drive-export/view',
     };
+  }
+
+  /** The server finishes an export to WebDAV. */
+  completeExport(id: string, encrypted_aes256 = false): void {
+    this.cloudExports = this.cloudExports.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            status: 'completed',
+            finished_at: new Date().toISOString(),
+            result: {
+              provider_id: 'webdav',
+              file_id: `storage-known/downloads/${id}/${item.file_name}`,
+              file_name: item.file_name,
+              size_bytes: item.size_bytes ?? 0,
+              encrypted_aes256,
+              web_view_link: null,
+            },
+          }
+        : item,
+    );
   }
 
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {

@@ -79,11 +79,13 @@ async function open(
     lang?: LanguageCode;
     path?: string;
     encrypts?: boolean;
+    uploadsInParts?: boolean;
     gameRepository?: FakeGameRepository;
   } = {},
 ) {
   const user = options.user ?? ADMIN;
   const server = new FakeWebdavServer();
+  server.uploadsInParts = options.uploadsInParts;
   server.folders.set('/Recompilerr', 'storage-known');
   const settingsRepository = new FakeSettingsRepository({
     cloudConnected: true,
@@ -149,7 +151,7 @@ describe('Imports from WebDAV', () => {
     await ui.click(await screen.findByTestId(`${T.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${FILE.id}`));
     await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
 
-    const widget = await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET);
+    const widget = await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET);
     expect(gameRepository.importedCloudRequests[0]).toMatchObject({
       file_id: FILE.id,
       background: true,
@@ -164,7 +166,7 @@ describe('Imports from WebDAV', () => {
     gameRepository.cloudImports[0].status = 'completed';
     await comeBack();
     expect(await screen.findByText('Imported from the cloud: Sample Game.zip')).toBeInTheDocument();
-    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
   });
 
   it('shows the game at once if the import had already ended', async () => {
@@ -181,7 +183,25 @@ describe('Imports from WebDAV', () => {
     expect(await screen.findByText('Imported from the cloud: Ended Game')).toBeInTheDocument();
     expect(await screen.findByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}ended`)).toBeInTheDocument();
     expect(screen.queryByText(/Import started/)).not.toBeInTheDocument();
-    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['[Ingest] WARNING: the file looks like a game of another console', true],
+    ['[Ingest] Console: Nintendo Switch, chosen in the request.', false],
+  ])('tells if the file can be of another console: %s', async (msg, isWarned) => {
+    const { gameRepository } = await open({ imports: [cloudImport()] });
+    await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET);
+    gameRepository.games = [
+      sampleGame({ id: 'ended', title: 'Ended Game', logs: [{ ts: '12:00:00', level: 'warn', msg }] }),
+    ];
+    gameRepository.cloudImports = [cloudImport({ status: 'completed', game_id: 'ended' })];
+    await comeBack();
+    expect(
+      await screen.findByText(
+        isWarned ? /Ended Game was added, but/ : 'Imported from the cloud: Ended Game',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('says that an import ended although its game cannot be read', async () => {
@@ -206,7 +226,7 @@ describe('Imports from WebDAV', () => {
     await ui.click(importButton);
 
     // It fails in the background, when the dialog is closed
-    const widget = await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET);
+    const widget = await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET);
     await comeBack();
     await waitFor(() => expect(widget).toHaveTextContent('could not tell the console'));
     await ui.click(within(widget).getByRole('button', { name: 'Choose the console' }));
@@ -266,14 +286,14 @@ describe('Imports from WebDAV', () => {
     await openCloudFiles(ui);
     await ui.click(await screen.findByTestId(`${T.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${FILE.id}`));
     await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
-    expect(await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).toHaveTextContent('no space left');
+    expect(await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).toHaveTextContent('no space left');
     expect(screen.queryByText(/Import started/)).not.toBeInTheDocument();
   });
 
   it('does not ask for the imports in a hidden tab', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { gameRepository } = await open({ imports: [cloudImport()] });
-    await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET);
+    await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET);
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(gameRepository.listImportsCalls).toBeGreaterThan(2);
 
@@ -287,10 +307,10 @@ describe('Imports from WebDAV', () => {
 
   it('shows an import that was already running, also in the settings that it blocks', async () => {
     await open({ imports: [cloudImport()], path: '/settings/storage' });
-    expect(await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).toHaveTextContent(
+    expect(await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).toHaveTextContent(
       /Other Game\.zip.*Downloading it to the server/,
     );
-    expect(screen.getByTestId(T.MAIN_SETTINGS_STORAGE_IMPORT_BANNER)).toHaveTextContent(
+    expect(screen.getByTestId(T.MAIN_SETTINGS_STORAGE_BUSY_BANNER)).toHaveTextContent(
       'ZIP password',
     );
   });
@@ -305,26 +325,26 @@ describe('Imports from WebDAV', () => {
       finished_at: new Date().toISOString(),
     });
     const first = await open({ imports: [failed], lang });
-    expect(await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).toHaveTextContent(reason);
+    expect(await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).toHaveTextContent(reason);
     await first.ui.click(screen.getByTestId(`${T.MAIN_SHELL_IMPORT_HIDE_PREFIX}${failed.id}`));
-    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
     first.view.unmount();
 
     // It stays hidden, but the dialog still has the reason
     const second = await open({ imports: [failed], lang });
     await openCloudFiles(second.ui);
     expect(await screen.findByTestId(T.MODAL_UPLOAD_CLOUD_IMPORTS)).toHaveTextContent(reason);
-    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
   });
 
   it('shows a hidden import again if it fails', async () => {
     const { gameRepository, ui } = await open({ imports: [cloudImport()] });
     await ui.click(await screen.findByTestId(`${T.MAIN_SHELL_IMPORT_HIDE_PREFIX}import-other`));
-    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
 
     gameRepository.cloudImports = [cloudImport({ status: 'interrupted', cleanup_pending: true })];
     await comeBack();
-    expect(await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).toHaveTextContent(
+    expect(await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).toHaveTextContent(
       'The server stopped before the end',
     );
   });
@@ -339,7 +359,7 @@ describe('Imports from WebDAV', () => {
         cloudImport({ id: 'running', file_id: '/y.zip' }),
       ],
     });
-    const widget = await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET);
+    const widget = await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET);
     expect(within(widget).getAllByRole('listitem')).toHaveLength(1);
   });
 
@@ -353,7 +373,7 @@ describe('Imports from WebDAV', () => {
 
     expect(await screen.findByText(/it goes on in the server/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).toBeInTheDocument();
+    expect(await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).toBeInTheDocument();
   });
 
   it('searches in the open folder', async () => {
@@ -382,7 +402,7 @@ describe('Imports of other storages and users', () => {
     await ui.click(await screen.findByTestId(`${T.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${FILE.id}`));
     await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
     expect(await screen.findByText('Imported from the cloud: Sample Game')).toBeInTheDocument();
-    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
   });
 
   it.each([
@@ -396,13 +416,17 @@ describe('Imports of other storages and users', () => {
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     await comeBack();
     expect(gameRepository.listImportsCalls).toBe(0);
-    expect(screen.queryByTestId(T.MAIN_SHELL_IMPORTS_WIDGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
   });
 });
 
 describe('Uploads to WebDAV', () => {
-  it('warns that a server can reject a large file', async () => {
-    const { ui } = await open();
+  it.each([
+    ['does not say how it uploads', undefined, true],
+    ['sends files at once', false, true],
+    ['sends files in parts', true, false],
+  ])('warns about a large file if Recompilerr %s: %s', async (_case, inParts, isWarned) => {
+    const { ui } = await open({ uploadsInParts: inParts });
     await ui.click(await screen.findByTestId(T.MAIN_LIBRARY_BTN_ADD_GAME));
     const input = await screen.findByTestId(T.MODAL_UPLOAD_FILE_INPUT);
     const large = new File(['a'], 'Large.zip');
@@ -410,7 +434,12 @@ describe('Uploads to WebDAV', () => {
     await ui.upload(input, new File(['a'], 'Small.zip'));
     expect(screen.queryByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).not.toBeInTheDocument();
     await ui.upload(input, large);
-    expect(screen.getByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).toHaveTextContent('more than 1 GB');
+    expect(screen.getByText('Large.zip')).toBeInTheDocument();
+    if (isWarned) {
+      expect(screen.getByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).toHaveTextContent('more than 1 GB');
+    } else {
+      expect(screen.queryByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).not.toBeInTheDocument();
+    }
   });
 
   it('says that the file is being saved in the storage, not only verified', async () => {

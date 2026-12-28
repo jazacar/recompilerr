@@ -2,6 +2,7 @@ import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
 import { ClientOsHelper } from '../../../../util/ClientOsHelper';
 import { FormatHelper } from '../../../../util/FormatHelper';
+import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 
@@ -115,7 +116,8 @@ export function GameCardActionButton({
     );
   }
 
-  if (game.status === 'failed' && isAdmin) {
+  // A finished build that waits for its upload must not be built again
+  if (game.status === 'failed' && isAdmin && !isWaitingForUpload(game)) {
     return (
       <AppButton
         variant="secondary"

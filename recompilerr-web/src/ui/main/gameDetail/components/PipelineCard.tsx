@@ -1,6 +1,7 @@
 import type { BuildMetrics } from '../../../../data/model/BuildMetrics';
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
+import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
@@ -55,6 +56,9 @@ export function PipelineCard({
 }) {
   const { t } = useI18n();
   const isIndeterminate = game.build_activity?.indeterminate ?? false;
+  // The build is ready: building it again would only repeat the work
+  const isWaiting = isWaitingForUpload(game);
+  const isFailed = game.status === 'failed' && !isWaiting;
   const canCancelBuild =
     isAdmin && ['queued', 'preparing', 'recompiling'].includes(game.status);
 
@@ -72,7 +76,7 @@ export function PipelineCard({
       <div className="pipeline-stepper" role="list">
         {PHASE_KEYS.map((key, idx) => {
           let stepState: 'pending' | 'done' | 'active' | 'error' = 'pending';
-          if (game.status === 'failed' && idx === game.phase_index) {
+          if (isFailed && idx === game.phase_index) {
             stepState = 'error';
           } else if (
             game.status === 'ready' ||
@@ -82,7 +86,8 @@ export function PipelineCard({
             stepState = 'done';
           } else if (
             idx === game.phase_index &&
-            ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status)
+            (isWaiting ||
+              ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status))
           ) {
             stepState = 'active';
           }
@@ -154,7 +159,15 @@ export function PipelineCard({
         />
       ) : null}
 
-      {game.status === 'failed' ? (
+      {isWaiting && game.error_diagnosis ? (
+        <div className="info-banner" role="status">
+          <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
+            {game.error_diagnosis}
+          </span>
+        </div>
+      ) : null}
+
+      {isFailed ? (
         <div className="info-banner info-banner--error" role="alert">
           <div className="od-field od-fill" style={{ '--od-gap': '4px' } as React.CSSProperties}>
             <span className="t-title" style={{ color: 'var(--status-error-text)' }}>
@@ -187,7 +200,10 @@ export function PipelineCard({
           data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_PARTIAL_FAILURE}
         >
           <div className="od-field od-fill" style={{ '--od-gap': '4px' } as React.CSSProperties}>
-            <span className="t-title">{t('main_game_detail_partial_failure_title')}</span>
+            {/* The diagnosis can be about a finished build that waits for its upload */}
+            {game.pending_uploads?.length ? null : (
+              <span className="t-title">{t('main_game_detail_partial_failure_title')}</span>
+            )}
             <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
               {game.error_diagnosis}
             </span>

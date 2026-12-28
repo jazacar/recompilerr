@@ -5,16 +5,21 @@ import { AppIcon } from './AppIcon';
 
 export function StatusBadge({
   status,
+  isWaitingForUpload = false,
   large = false,
   overlay = false,
 }: {
   status: GameStatus;
+  /** Its build is ready, but it is not in the cloud yet. */
+  isWaitingForUpload?: boolean;
   large?: boolean;
   overlay?: boolean;
 }) {
   const { t } = useI18n();
-  const meta = GameStatusMetaMap[status] ?? GameStatusMetaMap.uncompiled;
-  const label = t(`common_status_${status}`);
+  const meta = isWaitingForUpload
+    ? GameStatusMetaMap.queued
+    : (GameStatusMetaMap[status] ?? GameStatusMetaMap.uncompiled);
+  const label = t(isWaitingForUpload ? 'main_pending_upload_status' : `common_status_${status}`);
 
   const classes = [
     'status-badge',
