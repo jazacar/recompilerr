@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -29,6 +30,8 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::cloud::cloud_path::is_cloud_uri;
+use crate::engine::console::console_adapter::ConsoleAdapter;
+use crate::engine::console::console_registry::other_console_warning;
 use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
 use crate::util::app_logger;
 
@@ -50,6 +53,10 @@ pub struct UpdateGameRequest {
     pub clear_cover: Option<bool>,
     /// Repository URL of a candidate in `game.candidates` to select as the active project.
     pub selected_candidate_url: Option<String>,
+    /// Moves the game to another console, and clears its projects and what is known about them. Its
+    /// builds stay, but they are for the other console and may not work. It does not start a search.
+    /// Not together with `selected_candidate_url`.
+    pub console_id: Option<ConsoleId>,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -162,12 +169,58 @@ fn keep_main_project_where_infeasible(
     }
 }
 
+fn enabled_console(
+    state: &AppState,
+    console_id: ConsoleId,
+) -> Result<Arc<dyn ConsoleAdapter>, ApiError> {
+    let adapter = state.console_registry.get(console_id).ok_or_else(|| {
+        let message = format!("console '{}' not registered", console_id);
+        ApiError::new(ErrorCode::ConsoleUnsupported, message)
+    })?;
+    if !adapter.enabled() {
+        let message = format!("{} is not enabled yet", adapter.name());
+        return Err(ApiError::new(ErrorCode::ConsoleNotEnabled, message)
+            .with("console", adapter.name()));
+    }
+    Ok(adapter)
+}
+
+fn move_to_console(
+    state: &AppState,
+    game: &mut Game,
+    adapter: &dyn ConsoleAdapter,
+    enabled: &TargetOsFlags,
+) {
+    let file_name = game.rom_file_name.clone().unwrap_or_default();
+    let previous = state.console_registry.get(game.console_id);
+    // A made-up ID looks like one of the old console
+    if previous.and_then(|p| p.made_up_title_id(&file_name)).as_ref() == Some(&game.title_id) {
+        if let Some(title_id) = adapter.made_up_title_id(&file_name) {
+            game.title_id = title_id;
+        }
+    }
+    let mut lines = vec![JobLog::now(
+        "info",
+        format!(
+            "[Admin] Console changed from {} to {}. The projects of the game were cleared.",
+            game.console_id.display_name(),
+            adapter.name()
+        ),
+    )];
+    game.change_console(adapter.id(), enabled);
+    if let Some(warning) = other_console_warning(adapter.id(), &game.title_id, &[&file_name]) {
+        lines.push(JobLog::now("warn", format!("[Admin] WARNING: {}", warning)));
+    }
+    JobLog::append_capped(&mut game.logs, lines);
+}
+
 pub async fn perform_update_game(
     state: &AppState,
     id: &str,
     title: Option<&str>,
     clear_cover: bool,
     selected_candidate_url: Option<&str>,
+    console_id: Option<ConsoleId>,
 ) -> Result<Game, ApiError> {
     let title = title.map(str::trim);
     if title == Some("") {
@@ -182,9 +235,15 @@ pub async fn perform_update_game(
             "selected_candidate_url cannot be empty",
         ));
     }
+    let new_console = console_id.map(|id| enabled_console(state, id)).transpose()?;
+    if new_console.is_some() && selected_candidate_url.is_some() {
+        return Err(ApiError::invalid_request(
+            "console_id and selected_candidate_url cannot be changed together",
+        ));
+    }
     let entry = state.storage_gate.enter().await;
     state.active_games.require(id).await?;
-    let enabled_targets = if selected_candidate_url.is_some() {
+    let enabled_targets = if selected_candidate_url.is_some() || new_console.is_some() {
         Some(state.settings_repo.get_settings().await?.target_os)
     } else {
         None
@@ -193,9 +252,18 @@ pub async fn perform_update_game(
     let mut title_changed = false;
     let mut removed_cover = None;
     let mut candidate_missing = false;
+    let mut is_busy = false;
     let updated = state
         .game_repo
         .update(id, &mut |game| {
+            if let Some(adapter) = new_console.as_ref().filter(|c| c.id() != game.console_id) {
+                is_busy = game.status.is_working();
+                if is_busy {
+                    return false;
+                }
+                let enabled = enabled_targets.clone().unwrap_or_default();
+                move_to_console(state, game, adapter.as_ref(), &enabled);
+            }
             if let Some(target_url) = selected_candidate_url {
                 let Some(idx) = game
                     .candidates
@@ -253,6 +321,12 @@ pub async fn perform_update_game(
         })
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::GameNotFound, format!("game '{}' not found", id)))?;
+    if is_busy {
+        return Err(ApiError::new(
+            ErrorCode::GameBusy,
+            "the game is being searched or built: wait for it, or cancel it, before changing its console",
+        ));
+    }
     if candidate_missing {
         return Err(ApiError::invalid_request(format!(
             "selected candidate '{}' was not found in this game's candidates",
@@ -278,7 +352,10 @@ pub async fn perform_update_game(
     tag = "Games",
     params(("id" = String, Path, description = "Game ID")),
     request_body = UpdateGameRequest,
-    responses((status = 200, description = "Updated game", body = Game))
+    responses(
+        (status = 200, description = "Updated game", body = Game),
+        (status = 409, description = "The console cannot change while the game is being searched or built (`game_busy`)")
+    )
 )]
 pub async fn update_game(
     State(state): State<AppState>,
@@ -292,6 +369,7 @@ pub async fn update_game(
         req.title.as_deref(),
         req.clear_cover == Some(true),
         req.selected_candidate_url.as_deref(),
+        req.console_id,
     )
     .await?;
     Ok(Json(updated))

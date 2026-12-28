@@ -68,6 +68,8 @@ pub enum ErrorCode {
     // Games and builds
     GameNotFound,
     GameTitleEmpty,
+    /// It is being searched or built, or it waits for that
+    GameBusy,
     CoverMissing,
     CoverTooLarge,
     CoverFormatUnsupported,

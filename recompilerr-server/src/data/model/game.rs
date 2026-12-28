@@ -286,6 +286,28 @@ impl Game {
         }
     }
 
+    /// Moves the game to another console. Its builds, its ROM and its title ID stay as they are.
+    pub fn change_console(&mut self, console_id: ConsoleId, enabled: &TargetOsFlags) {
+        self.console_id = console_id;
+        self.forget_projects();
+        // Also takes it out of `no_project_found` and `failed`, which were about the other console
+        self.status = GameStatus::Uncompiled;
+        self.settle_status(enabled);
+    }
+
+    /// Clears everything that searches and builds found out about projects, also the ones that they
+    /// refused, as if the game was never searched. Anything new that depends on that goes here.
+    fn forget_projects(&mut self) {
+        self.repo = None;
+        self.strategy = None;
+        self.platform_repos.clear();
+        self.candidates.clear();
+        self.improvements.clear();
+        self.update_summary = None;
+        self.error_diagnosis = None;
+        self.last_search_at = None;
+    }
+
     pub fn compute_initials(title: &str) -> String {
         let words: Vec<&str> = title
             .split(|c: char| !c.is_alphanumeric())

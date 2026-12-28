@@ -1,4 +1,5 @@
 import type { BuildMetrics } from '../../../data/model/BuildMetrics';
+import type { ConsoleInfo } from '../../../data/model/ConsoleInfo';
 import type { Game } from '../../../data/model/Game';
 
 export interface GameDetailState {
@@ -9,6 +10,8 @@ export interface GameDetailState {
   logsExpanded: boolean;
   logsErrorsOnly: boolean;
   editModalOpen: boolean;
+  /** Empty until the edit form loads them */
+  consoles: ConsoleInfo[];
   isSavingEdit: boolean;
   isFetchingOnlineCover: boolean;
   deleteConfirmOpen: boolean;

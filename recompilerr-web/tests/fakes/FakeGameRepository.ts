@@ -22,6 +22,10 @@ export class FakeGameRepository implements GameRepository {
   importError: Error | null = null;
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
   refreshProjectCalls: string[] = [];
+  updateRequests: UpdateGameRequest[] = [];
+  searchCalls: string[] = [];
+  /** False like a server that does not know `console_id`. */
+  changesConsoles = true;
   uploadRequests: UploadSessionInitRequest[] = [];
   /** Error of the next completions of an upload. */
   completeError: Error | null = null;
@@ -95,12 +99,14 @@ export class FakeGameRepository implements GameRepository {
   }
 
   async updateGame(id: string, req: UpdateGameRequest): Promise<Game> {
+    this.updateRequests.push(req);
     const idx = this.games.findIndex((g) => g.id === id);
     if (idx < 0) throw new ApiError(404, 'Game not found');
     const updated: Game = {
       ...this.games[idx],
       title: req.title ?? this.games[idx].title,
       cover_url: req.clear_cover ? null : this.games[idx].cover_url,
+      console_id: (this.changesConsoles && req.console_id) || this.games[idx].console_id,
     };
     this.games[idx] = updated;
     return { ...updated };
@@ -133,6 +139,7 @@ export class FakeGameRepository implements GameRepository {
   }
 
   async searchGame(id: string): Promise<Game> {
+    this.searchCalls.push(id);
     const idx = this.games.findIndex((g) => g.id === id);
     if (idx < 0) throw new ApiError(404, 'Game not found');
     this.games[idx] = { ...this.games[idx], status: 'searching', phase_index: 1 };
