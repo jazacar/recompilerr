@@ -569,10 +569,6 @@ pub async fn complete_upload(
     AxumPath(id): AxumPath<String>,
     OptionalJson(req): OptionalJson<CompleteUploadRequest>,
 ) -> Result<(StatusCode, Json<NewGameResponse>), ApiError> {
-    if let Some(id) = req.console_id {
-        state.console_registry.enabled(id)?;
-    }
-
     // Lock order: storage_gate -> chunk_lock -> upload_sessions.
     let entry = state.storage_gate.enter().await;
 
@@ -592,6 +588,9 @@ pub async fn complete_upload(
             UploadFinalizationState::Idle => Arc::clone(&session.chunk_lock),
         }
     };
+    if let Some(id) = req.console_id {
+        state.console_registry.enabled(id)?;
+    }
 
     // Wait for any in-flight chunk write on this session before snapshotting bytes and digest.
     let chunk_guard = chunk_lock.lock().await;

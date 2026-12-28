@@ -11,6 +11,7 @@ describe('ZipDirectoryReader', () => {
     ['ZIP64', { zip64: true }],
     ['encrypted', { encrypted: true }],
     ['with a comment', { comment: 'PK\x05\x06 and more text, longer than a record' }],
+    ['with an end record in its comment', { comment: `PK\x05\x06${'\0'.repeat(18)}and more text` }],
     ['ZIP64 with the longest comment', { zip64: true, comment: 'x'.repeat(0xffff) }],
   ])('reads the names of a %s archive', async (_kind, options) => {
     expect(await read(sampleZip(NAMES, options))).toEqual({ names: NAMES, complete: true });

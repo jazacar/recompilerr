@@ -26,9 +26,10 @@ async function findDirectory(file: Blob): Promise<{ offset: number; size: number
   const tailStart = Math.max(0, file.size - END_SIZE - MAX_COMMENT - ZIP64_LOCATOR_SIZE);
   const tail = await readBytes(file, tailStart, file.size);
   let end = tail.byteLength - END_SIZE;
+  // Its comment ends the file, so that a comment with the same bytes is not taken for the record
   const isEnd = (at: number) =>
     tail.getUint32(at, true) === END_SIGNATURE &&
-    at + END_SIZE + tail.getUint16(at + 20, true) <= tail.byteLength;
+    at + END_SIZE + tail.getUint16(at + 20, true) === tail.byteLength;
   while (end >= 0 && !isEnd(end)) end -= 1;
   if (end < 0) return null;
 
