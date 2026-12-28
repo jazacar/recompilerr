@@ -181,6 +181,8 @@ recompilerr-server/
 │       ├── cpu_count.rs              # CpuCountProvider trait for dynamic host/cgroup CPU core detection
 │       ├── cpu_usage.rs              # CPU time of a cgroup or of processes, `docker stats` parser and core math
 │       ├── secret.rs                 # Secret: a token or password that Debug does not show
+│       ├── nup_header.rs             # Title IDs in the header of a .nup file
+│       ├── limited_reader.rs         # A reader that stops after some bytes, for hostile files
 │       ├── password_worker.rs        # Runs Argon2 outside the async threads, two at a time
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
@@ -206,6 +208,7 @@ recompilerr-server/
     ├── webdav_connection_tests.rs    # WebDAV as a provider over HTTP: connection test, saved connections, storages and browsing
     ├── webdav_rom_tests.rs           # ROMs in WebDAV over HTTP: uploads, encryption, ZIP password, and what a failure or a restart leaves
     ├── webdav_build_tests.rs         # Builds of games in WebDAV: ROM, packages, downloads, old builds and restarts
+    ├── nup_header_tests.rs           # Header of .nup files, also hostile ones and inside a .zip
     ├── rom_intake_tests.rs           # Console of each upload and import, and archives without a game
     ├── webdav_import_tests.rs        # Imports from WebDAV over HTTP: copy or download, long ones, and what a failure or a restart leaves
     ├── webdav_export_tests.rs        # Exports of builds to WebDAV over HTTP: copy or upload, long ones, and what a failure or a restart leaves
@@ -299,6 +302,7 @@ recompilerr-server/
 
 ### 4.5 Multi-Console Extensibility (`src/engine/console/`)
 - To add a new console (e.g. N64 or Xbox 360): create `<console>_adapter.rs` implementing `ConsoleAdapter` (with `match_dump` if its dumps can be told apart; `DumpMatch::Hint` is only enough for a warning), register it in `ConsoleRegistry::new_default()`, and extend the `CoverFetcher` sources if applicable. No HTTP handler needs console-specific changes.
+- **Header of a `.nup` (`util/nup_header.rs`):** its title IDs count as if they were in the names of the archive (`ZipInspectSummary::nup_title_ids`). Only the start of each file is read, with limits that do not depend on what the file says, also from WebDAV. A header that cannot be read is never an error: only the names count then. The web app only sends names to `/consoles/detect`, so that answer does not have the headers.
 - **Dump of another console:** the warning (`other_console_warning`) works only for a Switch 2 dump added as Switch. Nothing tells a dump of the first Switch from a Switch 2 one, so the other way around there is none. A `.nup` next to a `0100` title ID is not a sign: both consoles have such files.
 
 ### 4.6 Storage Modes (`src/engine/storage/`)
