@@ -41,8 +41,12 @@ fn timeouts() -> WebdavTimeouts {
 }
 
 fn client(server: &FakeWebdavServer) -> WebdavClient {
+    client_with(server, timeouts())
+}
+
+fn client_with(server: &FakeWebdavServer, timeouts: WebdavTimeouts) -> WebdavClient {
     let credentials = WebdavCredentials::new(&server.url, USERNAME, Secret::new(PASSWORD), None);
-    WebdavClient::new(credentials.unwrap(), timeouts()).unwrap()
+    WebdavClient::new(credentials.unwrap(), timeouts).unwrap()
 }
 
 fn root() -> StorageRoot {
@@ -214,6 +218,26 @@ async fn test_a_lost_answer_does_not_lose_the_upload() {
     }
 }
 
+/// The time that the server has to end its work starts after the upload, which can take hours.
+#[tokio::test]
+async fn test_a_slow_upload_leaves_time_for_the_work_of_the_server() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let finish_base = Duration::from_millis(400);
+    let times = WebdavTimeouts { finish_base, idle: Duration::from_secs(5), ..timeouts() };
+    let client = client_with(&server, times);
+    let storage = WebdavStorage::connect(client, root(), UNUSED).await.unwrap();
+    server.take_requests();
+
+    let (upload, work) = (Duration::from_millis(700), Duration::from_millis(100));
+    server.fail_next("PUT", Fault::SlowUploadAndWorkLater(upload, work));
+    let stored = storage.publish(file.path(), &rom()).await;
+    assert_eq!(stored.map(|stored| stored.path), Ok(rom()));
+    assert!(server.read(ROM).unwrap() == content);
+    assert_eq!(server.take_requests().iter().filter(|r| r.starts_with("PUT")).count(), 1);
+}
+
 #[tokio::test]
 async fn test_a_move_that_did_nothing_is_tried_again() {
     let file = local_file(b"synthetic rom");
@@ -365,9 +389,8 @@ async fn test_an_id_that_another_server_replaces_at_once_is_not_used() {
     const OTHER: &str = "6f2c1b0e-8d5a-4c3b-9e7f-1a2b3c4d5e6f";
     let server = FakeWebdavServer::start(Flavor::ModDav).await;
     server.fail_next("MOVE", Fault::ReplaceLater(Duration::from_millis(100), OTHER));
-    let credentials = WebdavCredentials::new(&server.url, USERNAME, Secret::new(PASSWORD), None);
     let slow = WebdavTimeouts { retry: Duration::from_millis(500), ..timeouts() };
-    let client = WebdavClient::new(credentials.unwrap(), slow).unwrap();
+    let client = client_with(&server, slow);
     let storage = WebdavStorage::connect(client, root(), UNUSED).await.unwrap();
     assert_eq!(storage.id().to_string(), OTHER);
 }

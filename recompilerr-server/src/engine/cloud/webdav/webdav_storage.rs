@@ -188,7 +188,6 @@ impl WebdavStorage {
 
     /// Writes the content of `source` in a new file and checks its size.
     async fn fill(&self, temporary: &StoragePath, source: Source<'_>, size: u64) -> Result<(), CodedError> {
-        let deadline = Instant::now() + self.client.timeouts().finish(size);
         let mut outcome = self.fill_once(temporary, source, size).await?;
         if matches!(outcome, Outcome::FolderMissing) {
             self.client.create_folder(&self.root.temporary_folder()).await?;
@@ -199,6 +198,8 @@ impl WebdavStorage {
             Outcome::Done => Err(provider_error("The WebDAV server did not store the whole file.")),
             // A proxy can stop waiting for the answer while the server still works on a large file
             Outcome::Unclear(e) => {
+                // From now, because the upload can have taken hours
+                let deadline = Instant::now() + self.client.timeouts().finish(size);
                 while self.size_of(temporary).await? != Some(size) {
                     if Instant::now() >= deadline {
                         return Err(e);
@@ -237,6 +238,7 @@ impl WebdavStorage {
         target: &StoragePath,
     ) -> Result<StoragePath, CodedError> {
         let timeouts = self.client.timeouts();
+        // It starts with the first move, which sends no content and has this same limit
         let deadline = Instant::now() + timeouts.finish(size);
         let mut target = target.clone();
         let mut has_new_name = false;

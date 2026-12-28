@@ -41,6 +41,8 @@ pub enum Fault {
     LoseAnswer,
     /// Answers 504, as a proxy that does not wait, and does the work some time later
     WorkLater(Duration),
+    /// `WorkLater`, after an upload that takes the first of these times
+    SlowUploadAndWorkLater(Duration, Duration),
     /// Takes this long to do the work, and then answers
     AnswerLate(Duration),
     /// Does the work and answers, and this time later another client replaces the destination with
@@ -287,7 +289,7 @@ impl FakeWebdavServer {
             let Some(content) = self.read_content(&mut stream, &mut buffer, &request, fault).await? else {
                 return Ok(());
             };
-            if let Some(Fault::WorkLater(delay)) = fault {
+            if let Some(Fault::WorkLater(delay) | Fault::SlowUploadAndWorkLater(_, delay)) = fault {
                 self.send(&mut stream, &request, Answer::new(504), None).await?;
                 let server = self.clone();
                 tokio::spawn(async move {
@@ -368,6 +370,10 @@ impl FakeWebdavServer {
     ) -> io::Result<Option<Content>> {
         assert!(!request.headers.contains_key("transfer-encoding"), "a content without its size");
         let size: usize = request.headers.get("content-length").map_or(0, |size| size.parse().unwrap());
+        if let Some(Fault::SlowUploadAndWorkLater(duration, _)) = fault {
+            // The client stops when the sockets are full, and goes on after this
+            sleep(duration).await;
+        }
         let mut kept: Vec<u8> = Vec::new();
         let mut received = buffer.len().min(size);
         kept.extend(buffer.drain(..received));
