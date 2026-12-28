@@ -61,6 +61,8 @@ async fn two_builds_with_space_for_one_run_one_after_the_other() {
     assert_eq!(lab.game("b").await.status, GameStatus::Queued);
     let log = lab.log_of("b").await;
     assert!(log.contains("the build of Game a (10.7 GB)"), "{log}");
+    // The web looks for this start of the line
+    assert!(log.contains("[Scheduler] Waiting for disk space: "), "{log}");
     tokio::time::sleep(A_WHILE).await;
     assert_eq!(lab.started(), ["a"]);
 

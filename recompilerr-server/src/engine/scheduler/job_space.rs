@@ -25,6 +25,7 @@ use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 use crate::util::zip_crypto::is_zip_encrypted;
 
+/// The web knows a waiting game by this label, and shows the note that the log has about it.
 pub const WAITING_FOR_SPACE: &str = "Waiting for disk space";
 
 /// A job without space, with what it asked for.
