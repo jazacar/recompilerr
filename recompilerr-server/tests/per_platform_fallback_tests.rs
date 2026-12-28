@@ -430,7 +430,7 @@ async fn selecting_a_candidate_skips_the_platforms_that_cannot_build_it() {
     let game = game_with("a", "a", vec![candidate("a", &[Windows, Linux]), chosen]);
     let lab = Lab::new(game, PlatformRunner::default()).await;
 
-    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")), None)
         .await
         .unwrap();
     assert_eq!(project_of(&game, Windows), "owner/b");
@@ -458,7 +458,7 @@ async fn selecting_a_candidate_does_not_give_it_to_a_platform_without_assignment
         (infeasible_too, None),
     ] {
         let lab = Lab::new(game, PlatformRunner::default()).await;
-        let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+        let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")), None)
             .await
             .unwrap();
         assert_eq!(project_of(&game, Windows), "owner/b");
@@ -606,7 +606,7 @@ async fn a_project_of_another_console_is_replaced_and_later_commits_do_not_bring
     assert!(found_again.verdict_for(Windows).is_viable());
 
     // Only an admin that selects it by hand
-    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")), None)
         .await
         .unwrap();
     assert_eq!(project_of(&game, Linux), "owner/b");

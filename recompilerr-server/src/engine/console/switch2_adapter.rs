@@ -179,6 +179,10 @@ impl ConsoleAdapter for Switch2Adapter {
         }
     }
 
+    fn made_up_title_id(&self, file_name: &str) -> Option<String> {
+        Some(Self::fallback_title_id(file_name))
+    }
+
     fn default_aux_status(&self) -> &'static str {
         "missing"
     }

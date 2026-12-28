@@ -44,6 +44,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     logsExpanded: true,
     logsErrorsOnly: false,
     editModalOpen: false,
+    consoles: [],
     isSavingEdit: false,
     isFetchingOnlineCover: false,
     deleteConfirmOpen: false,
@@ -278,7 +279,12 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
 
   const openEditModal = useCallback(() => {
     setState((prev) => ({ ...prev, editModalOpen: true }));
-  }, []);
+    gameRepository
+      .listConsoles()
+      .then((consoles) => setState((prev) => ({ ...prev, consoles })))
+      // Without them, the form does not offer the change
+      .catch((err) => AppLogger.error(TAG, 'openEditModal - listConsoles failed', err));
+  }, [gameRepository]);
 
   const closeEditModal = useCallback(() => {
     setState((prev) => ({ ...prev, editModalOpen: false }));
@@ -289,10 +295,14 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       title,
       coverFile,
       clearCover,
+      newConsoleId,
+      searchAgain,
     }: {
       title: string;
       coverFile: File | null;
       clearCover: boolean;
+      newConsoleId: string | null;
+      searchAgain: boolean;
     }) => {
       if (!state.game) return;
       AppLogger.debug(TAG, `saveEdit - gameId=${state.game.id} clearCover=${clearCover}`);
@@ -300,11 +310,17 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       try {
         let updated = state.game;
         const titleTrimmed = title.trim();
-        if ((titleTrimmed && titleTrimmed !== state.game.title) || clearCover) {
+        if ((titleTrimmed && titleTrimmed !== state.game.title) || clearCover || newConsoleId) {
           updated = await gameRepository.updateGame(state.game.id, {
             title: titleTrimmed || undefined,
             clear_cover: clearCover ? true : undefined,
+            console_id: newConsoleId ?? undefined,
           });
+          if (newConsoleId && updated.console_id !== newConsoleId) {
+            setState((prev) => ({ ...prev, game: updated, isSavingEdit: false }));
+            showToast(t('main_game_detail_edit_console_unsupported'), 'error');
+            return;
+          }
         }
         if (coverFile) {
           updated = await gameRepository.uploadGameCover(state.game.id, coverFile);
@@ -319,13 +335,16 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
           coverFile ? t('main_game_detail_toast_cover_updated') : t('main_game_detail_toast_updated'),
           'success',
         );
+        if (newConsoleId && searchAgain) {
+          void run('build', 'search' satisfies GameBuildAction, triggerSearch);
+        }
       } catch (err) {
         AppLogger.error(TAG, 'saveEdit - failed', err);
         setState((prev) => ({ ...prev, isSavingEdit: false }));
         showToast(errorMessage(err), 'error');
       }
     },
-    [errorMessage, gameRepository, showToast, state.game, t],
+    [errorMessage, gameRepository, run, showToast, state.game, t, triggerSearch],
   );
 
   const fetchOnlineCover = useCallback(async () => {

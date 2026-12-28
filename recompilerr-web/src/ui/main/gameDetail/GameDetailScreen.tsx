@@ -215,6 +215,7 @@ export function GameDetailScreen() {
           <EditGameModal
             open={vm.state.editModalOpen}
             game={game}
+            consoles={vm.state.consoles}
             isSaving={vm.state.isSavingEdit}
             isFetchingCover={vm.state.isFetchingOnlineCover}
             onClose={vm.closeEditModal}
