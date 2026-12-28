@@ -30,19 +30,10 @@ impl CloudStorageRegistry {
                 Arc::new(GoogleDriveProvider::new()),
                 Arc::new(FutureCloudProvider::dropbox()),
                 Arc::new(FutureCloudProvider::onedrive()),
-                Arc::new(FutureCloudProvider::webdav()),
+                Arc::new(WebdavProvider::new(WebdavTimeouts::default())),
             ],
             oauth_broker_url: normalize_broker_url(oauth_broker_url),
         }
-    }
-
-    /// Changes the "coming soon" of WebDAV for the real provider, if `is_enabled`.
-    pub fn with_webdav_preview(mut self, is_enabled: bool) -> Self {
-        if is_enabled {
-            self.providers.retain(|provider| provider.id() != CloudProviderId::Webdav);
-            self.providers.push(Arc::new(WebdavProvider::new(WebdavTimeouts::default())));
-        }
-        self
     }
 
     pub fn with_providers(providers: Vec<Arc<dyn CloudStorageProvider>>) -> Self {

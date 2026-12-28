@@ -131,7 +131,7 @@ recompilerr-server/
 │   │   │   ├── cloud_storage_registry.rs # The providers, and the credentials of the active one
 │   │   │   ├── cloud_path.rs         # `cloud://<provider>/<file>` references
 │   │   │   ├── google_drive_*.rs     # Google Drive and its credentials
-│   │   │   └── webdav/               # WebDAV: connects, tests and lists an account, and stores, reads and deletes ROMs, builds and exports. Only `RECOMPILERR_WEBDAV_PREVIEW` enables it
+│   │   │   └── webdav/               # WebDAV: connects, tests and lists an account, and stores, reads and deletes ROMs, builds and exports
 │   │   │       ├── webdav_provider.rs    # WebdavProvider: what the API can ask for
 │   │   │       ├── connection_test.rs    # Tries all that a storage needs, in a folder that it always deletes
 │   │   │       ├── webdav_storage.rs     # WebdavStorage: files of Recompilerr in an account, with their safety rules

@@ -564,7 +564,8 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     assert_eq!(cloud_status["providers"][1]["id"], "dropbox");
     assert_eq!(cloud_status["providers"][1]["future"], true);
     assert_eq!(cloud_status["providers"][3]["id"], "webdav");
-    assert_eq!(cloud_status["providers"][3]["future"], true);
+    assert_eq!(cloud_status["providers"][3]["enabled"], true);
+    assert_eq!(cloud_status["providers"][3]["future"], false);
 
     let (st, openapi) = send_json(&app, Method::GET, "/api/v1/openapi.json", None, None).await;
     assert_eq!(st, StatusCode::OK);

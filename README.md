@@ -63,7 +63,7 @@ Built for homelabs, self-hosters, and open-source game preservation enthusiasts,
   - *Compliance notice*: Never extract OAuth/CLI tokens (e.g. `sk-ant-oat*`) from consumer subscription plans to use in API mode or third-party wrappers — doing so violates provider Terms of Service and risks account suspension or permanent bans. Always use official pay-as-you-go developer API keys for Direct API mode (see [`SECURITY.md`](SECURITY.md)).
 - **Native Multi-OS Portable Builds** — Compiles real, standalone executables for **Windows x64**, **Linux x86_64**, and **Steam Deck (SteamOS · Zen 2)** from a single self-contained Docker container with preinstalled Clang, LLD, CMake, Ninja, MinGW-w64, `patchelf`, and Rust toolchains.
 - **Save-Safe Portable Standard (`recompilerr-saves/`)** — Redirects saves and configuration next to the executable and always excludes `recompilerr-saves/` from generated `.zip` archives so extracting a newer build never overwrites your progress.
-- **Modular AES-256 Cloud & Local Storage** — Store backups and portable builds on local disks (with multi-disk HDD/SSD/NVMe volume support) or in **Google Drive** with mandatory streaming **WinZip AES-256** encryption. One mode is active at a time, and the library only shows its games.
+- **Modular AES-256 Cloud & Local Storage** — Store backups and portable builds on local disks (with multi-disk HDD/SSD/NVMe volume support), in **Google Drive** with mandatory streaming **WinZip AES-256** encryption, or in **Nextcloud and other WebDAV servers**, where that encryption is optional. One mode is active at a time, and the library only shows its games.
 - **24/7 Homelab Resource Control** — Configure CPU core affinity (`taskset` + `nice`), concurrent build limits, visual **24-hour quiet-hours schedules** (pausing builds during busy household/server hours), incremental Git/CMake/Cargo build caches, and per-OS build retention.
 - **Multi-User RBAC & Live SSE UI** — Separate `ADMIN` and `USER` roles, real-time Server-Sent Events (SSE) progress and terminal logs, resumable chunked multi-GB uploads, automatic online cover art, bilingual **English / Spanish** UI, and **Dark / Light / Auto** themes.
 
@@ -91,6 +91,7 @@ Built for homelabs, self-hosters, and open-source game preservation enthusiasts,
 | :--- | :---: | :--- |
 | **Local Disk** | Active | Single `/data` volume or split `/data/roms`, `/data/builds`, and `/data/work` mounts with live disk usage telemetry |
 | **Google Drive** | Active | Cloud Storage mode for ROMs and builds, with encrypted import/export and mandatory streaming WinZip AES-256 encryption |
+| **WebDAV** (Nextcloud, Apache, rclone…) | Active | Cloud Storage mode for ROMs and builds, in a folder of your own server, with optional WinZip AES-256 encryption. See [its limits and settings](recompilerr-server/README.md#webdav-storage) |
 | **Dropbox** | Planned | Modular provider architecture ready in `recompilerr-server/src/engine/cloud/` |
 | **OneDrive** | Planned | Modular provider architecture ready in `recompilerr-server/src/engine/cloud/` |
 
@@ -124,9 +125,9 @@ Enable any combination of **Windows**, **Linux**, and **Steam Deck** targets per
 
 <img src="docs/screenshots/settings-consoles-targets.webp" alt="Recompilerr Consoles and Target OS settings showing switches for Windows portable exe, Linux x86_64, and Steam Deck SteamOS Zen 2 builds alongside Nintendo Switch configured keys and planned N64 and Xbox 360 adapters" width="100%" />
 
-### Local or Cloud Storage & Mandatory AES-256 Encryption
+### Local or Cloud Storage & AES-256 Encryption
 
-Choose between **Local Storage** and **Cloud Storage** in **Settings → Storage**, which in local mode also shows real server disk occupancy (ROMs, portable builds, cache, dedicated build worker storage when isolated builds are enabled, non-Recompilerr usage, free space, and low-space warnings, including a separate disk view when `/worker` is mounted on its own volume). To activate the cloud, connect Google Drive via OAuth2 and set the global AES-256 ZIP password that encrypts every cloud archive. Changing the mode never deletes the games of the other one: they come back when you activate it again.
+Choose between **Local Storage** and **Cloud Storage** in **Settings → Storage**, which in local mode also shows real server disk occupancy (ROMs, portable builds, cache, dedicated build worker storage when isolated builds are enabled, non-Recompilerr usage, free space, and low-space warnings, including a separate disk view when `/worker` is mounted on its own volume). To activate the cloud, connect Google Drive via OAuth2 and set the global AES-256 ZIP password that encrypts every archive there, or connect a WebDAV server such as Nextcloud, where encryption is your choice. Changing the mode never deletes the games of the other one: they come back when you activate it again.
 
 **Disk space is managed for you.** Before a build, an upload or an import starts, the server reserves the space that it needs. If there is not enough, it deletes the build caches that have not been used for the longest time, never the one of a game that is being built, and never ROMs, builds or covers. A build that still does not fit waits in the queue until other work ends, and its page says what it waits for. One that can never fit fails at once and says how much space is missing. **Settings → Storage** shows the space that build caches use, and sets their mode (`build_cache_mode` in the API and MCP): `automatic` (default: caches are kept while there is space) or `minimal`, which deletes the cache of a game after each build. **`minimal` also deletes every idle cache right away, and rebuilding one can take hours.**
 
@@ -169,7 +170,7 @@ flowchart LR
     PKG -->|"Windows x64 (.exe)"| WIN["Windows PC"]
     PKG -->|"Linux x86_64 (.sh)"| LIN["Linux Desktop"]
     PKG -->|"Zen 2 · Gamescope (.sh)"| DECK["Steam Deck"]
-    API <-->|"Local Volumes or Streaming AES-256"| STR["Storage (Local Disk / Google Drive)"]
+    API <-->|"Local Volumes or Streaming AES-256"| STR["Storage (Local Disk / Google Drive / WebDAV)"]
     API -->|"REST + Real-Time SSE"| WEB["Recompilerr Web UI (React 19 · Nginx)"]
 ```
 
@@ -193,7 +194,7 @@ When you open `http://<server-ip>:3000` for the first time on a fresh server, Re
 1. **Create the Administrator Account (`ADMIN`)** — Choose a username, display name, and strong password (hashed with Argon2id).
 2. **Connect OpenCode AI** — Paste your **OpenCode Zen** or **OpenCode Go** API token (or click *Skip* and configure it later under **Settings → AI Agent & Repositories**).
 3. **Configure Consoles & Targets (Optional)** — In **Settings → Consoles & Target OS**, enable the operating systems you want built (Windows, Linux, Steam Deck) and upload your own legally dumped console keys (such as `prod.keys` for Switch).
-4. **Add Your First Backup** — Click **+ Add game** to upload a legal `.zip` backup via resumable chunked upload (or import an encrypted backup from Google Drive) and let Recompilerr discover and build the open-source recompilation automatically.
+4. **Add Your First Backup** — Click **+ Add game** to upload a legal `.zip` backup via resumable chunked upload (or import one from Google Drive or WebDAV) and let Recompilerr discover and build the open-source recompilation automatically.
 
 ### 2. Roles at a Glance (`ADMIN` vs `USER`)
 
@@ -238,6 +239,7 @@ Every compiled package is self-contained and designed to run without installers 
   - **OpenCode API token** (OpenCode Zen or OpenCode Go) for AI repository discovery, recipe analysis, and error diagnostics.
   - **GitHub Personal Access Token (PAT)** (public read-only scope) to avoid GitHub's anonymous API rate limits during periodic repo checks.
   - **Google Cloud OAuth2 Desktop credentials** if you plan to use Google Drive AES-256 cloud storage.
+  - **An account in a WebDAV server**, such as Nextcloud with an app password, if you plan to store the games there.
 
 ### Quick Start (`docker-compose.yml`)
 
@@ -368,6 +370,8 @@ cp -a ./data/recompilerr.db ./data/jwt.secret ./data/keys ./data/covers /path/to
 docker compose pull
 docker compose up -d
 ```
+
+**You need that copy to go back:** an older server does not start with a database that a newer one has updated. Stop the server before you copy the database, so that the copy has the last changes. To go back, stop the server, delete `recompilerr.db-wal` and `recompilerr.db-shm` if they exist, put the copy in place and start the older version.
 
 **First start after upgrading from a version that kept removed secrets in the database:** the server rewrites the database once to erase them. Keep free space of about the size of the database, both for `./data` and for Docker (the temporary files of the container). It takes about a minute per GB on a busy disk. Without enough space the server starts anyway, logs a warning and tries again at the next start. This is done only once: if you go back to an earlier version and remove a secret there, revoke it, because the next upgrade may not erase it.
 
@@ -525,7 +529,7 @@ Additional security design highlights:
 
 - **Authentication & RBAC:** Argon2id password hashing, signed HS256 JWT tokens, and strict `ADMIN` / `USER` role enforcement with automatic response redaction.
 - **Login Limit:** Failed logins are limited by address and by address + username, with increasing delays ([details](#login-limit-and-client-addresses)).
-- **Mandatory Cloud Encryption:** All `.zip` archives transferred to or stored on Google Drive use streaming **WinZip AES-256** encryption protected by the administrator's global ZIP password.
+- **Cloud Encryption:** All `.zip` archives transferred to or stored on Google Drive use streaming **WinZip AES-256** encryption protected by the administrator's global ZIP password. On a WebDAV server it is optional and off by default, so whoever can read that account can read the files.
 - **Secret Handling:** API keys and OAuth2 refresh tokens are masked in all API responses and OpenAPI schemas; GitHub tokens and `RECOMPILERR_JWT_SECRET` are never passed as environment variables to build subprocesses.
 
 Read the full threat model and vulnerability disclosure instructions in **[`SECURITY.md`](SECURITY.md)**.
@@ -644,7 +648,7 @@ recompilerr/
 
 ## Contributing
 
-Contributions of all kinds are welcome — especially new **console adapters** (`ConsoleAdapter` for N64 / Xbox 360), **cloud storage providers** (`CloudStorageProvider` for Dropbox / OneDrive / S3 / WebDAV), **macOS Apple Silicon** packaging, and **i18n translations**.
+Contributions of all kinds are welcome — especially new **console adapters** (`ConsoleAdapter` for N64 / Xbox 360), **cloud storage providers** (`CloudStorageProvider` for Dropbox / OneDrive / S3), **macOS Apple Silicon** packaging, and **i18n translations**.
 
 - Read **[`CONTRIBUTING.md`](CONTRIBUTING.md)** for branch conventions (`develop` for PRs, `main` for releases), local test requirements, and tag-based release instructions.
 - Follow our **[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)** and strict no-ROMs / no-copyrighted-assets legal policy.
