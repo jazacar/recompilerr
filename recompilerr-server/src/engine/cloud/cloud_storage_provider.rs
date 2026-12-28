@@ -7,6 +7,7 @@ use futures::Stream;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
+use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::cloud_oauth_provider::CloudOAuthProvider;
 use crate::engine::cloud::google_drive_credentials::GoogleDriveCredentials;
 use crate::engine::cloud::webdav::webdav_connection::WebdavConnection;
@@ -112,5 +113,12 @@ pub trait CloudStorageProvider: Send + Sync {
         dest_folder_id: &str,
     ) -> Result<CloudUploadedFile, CodedError>;
 
-    async fn delete_file(&self, creds: &CloudCredentials, file_id: &str) -> Result<(), CodedError>;
+    /// Only for `CloudDeletions`, which looks first whether something uses the file. It is not an error
+    /// if the file does not exist.
+    async fn delete_file(
+        &self,
+        creds: &CloudCredentials,
+        file_id: &str,
+        trash: TrashUse,
+    ) -> Result<(), CodedError>;
 }

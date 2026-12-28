@@ -10,6 +10,7 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::data::model::trash_use::TrashUse;
 use recompilerr_server::engine::cloud::webdav::account_path::AccountPath;
 use recompilerr_server::engine::cloud::webdav::remote_zip::inspect_remote_zip;
 use recompilerr_server::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
@@ -466,7 +467,7 @@ async fn test_nothing_is_written_or_forgotten_without_the_storage() {
     let other = root().rom("game-2", "Other.zip");
     assert_eq!(error_of(storage.publish(file.path(), &other).await), missing);
     // The file is not deleted: its disk is not there
-    assert_eq!(error_of(storage.delete_file(&rom()).await), missing);
+    assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), missing);
     assert_eq!(error_of(storage.download(&rom()).await), missing);
     assert!(server.files().is_empty() && !server.has_folder("Recompilerr"));
 
@@ -474,8 +475,11 @@ async fn test_nothing_is_written_or_forgotten_without_the_storage() {
     connect(&server, UNUSED).await.unwrap();
     let mismatch = ErrorCode::CloudStorageMismatch;
     assert_eq!(error_of(storage.publish(file.path(), &other).await), mismatch);
-    assert_eq!(error_of(storage.delete_file(&rom()).await), mismatch);
-    assert_eq!(server.files(), [ID_FILE]);
+    assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), mismatch);
+    // Nor its file with the same path
+    server.write(ROM, b"rom of the other storage");
+    assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), mismatch);
+    assert_eq!(server.files(), [ID_FILE, ROM]);
 }
 
 #[tokio::test]
@@ -505,15 +509,38 @@ async fn test_delete_only_accepts_a_file() {
         let (server, storage) = new_storage(flavor).await;
         server.write("Recompilerr/builds/game-1/build-1/build.zip", b"build");
         let folder = storage.resolve(&format!("{}/builds/game-1", storage.id())).unwrap();
-        assert_eq!(error_of(storage.delete_file(&folder).await), ErrorCode::CloudProviderError);
+        assert_eq!(error_of(storage.delete_file(&folder, TrashUse::Keep).await), ErrorCode::CloudProviderError);
         assert!(!server.take_requests().iter().any(|request| request.starts_with("DELETE")));
         assert_eq!(stored_files(&server).len(), 1, "{flavor:?}");
 
         let build = root().build("game-1", "build-1", "build.zip");
-        storage.delete_file(&build).await.unwrap();
+        storage.delete_file(&build, TrashUse::Keep).await.unwrap();
         assert_eq!(stored_files(&server), [""; 0], "{flavor:?}");
         // Already done
-        storage.delete_file(&build).await.unwrap();
+        storage.delete_file(&build, TrashUse::Keep).await.unwrap();
+    }
+}
+
+/// The fake server rejects the header of Nextcloud in the others.
+#[tokio::test]
+async fn test_only_files_of_the_library_go_to_the_trash() {
+    let file = local_file(b"synthetic rom");
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        server.fail_next("PUT", Fault::Truncate(5));
+        assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudProviderError);
+        server.write_dated("Recompilerr/.recompilerr/tmp/old", b"old", hours_ago(25));
+        storage.remove_leftovers().await.unwrap();
+        storage.publish(file.path(), &rom()).await.unwrap();
+        storage.delete_file(&rom(), TrashUse::Skip).await.unwrap();
+        assert_eq!(stored_files(&server), [""; 0], "{flavor:?}");
+        assert_eq!(server.trash(), [""; 0], "{flavor:?}");
+
+        storage.publish(file.path(), &rom()).await.unwrap();
+        server.take_requests();
+        storage.delete_file(&rom(), TrashUse::Keep).await.unwrap();
+        assert_eq!(server.take_requests().len(), 3, "each one can take half a second");
+        assert_eq!(server.trash().len(), usize::from(flavor == Flavor::Nextcloud));
     }
 }
 
@@ -523,12 +550,12 @@ async fn test_a_deletion_without_an_answer_looks_at_the_file() {
     for fault in [Fault::LoseAnswer, Fault::AnswerAfterWork(500)] {
         server.write(ROM, b"rom");
         server.fail_next("DELETE", fault);
-        storage.delete_file(&rom()).await.unwrap();
+        storage.delete_file(&rom(), TrashUse::Keep).await.unwrap();
     }
     for (status, code) in [(503, ErrorCode::CloudUnreachable), (423, ErrorCode::CloudFileLocked)] {
         server.write(ROM, b"rom");
         server.fail_next("DELETE", Fault::Refuse(status));
-        assert_eq!(error_of(storage.delete_file(&rom()).await), code);
+        assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), code);
         assert!(server.read(ROM).is_some());
     }
 }
@@ -551,7 +578,7 @@ async fn test_no_request_follows_a_redirect() {
         server.fail_next("COPY", Fault::Refuse(status));
         assert_eq!(error_of(storage.publish_copy(&path("own.zip"), &rom()).await), refused);
         server.fail_next("DELETE", Fault::Refuse(status));
-        assert_eq!(error_of(storage.delete_file(&rom()).await), refused);
+        assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), refused);
         server.fail_next("GET", Fault::Refuse(status));
         assert_eq!(error_of(storage.download(&rom()).await), refused);
         server.fail_next("PROPFIND", Fault::Refuse(status));

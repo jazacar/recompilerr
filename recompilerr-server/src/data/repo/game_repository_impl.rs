@@ -420,6 +420,16 @@ impl GameRepository for GameRepositoryImpl {
         Ok(rows.first().map(|row| Self::row_to_game(row, vec![])))
     }
 
+    async fn uses_rom(&self, rom_path: &str, except_id: Option<&str>) -> Result<bool, RepoError> {
+        let is_used =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM games WHERE rom_path = ? AND id IS NOT ?)")
+                .bind(rom_path)
+                .bind(except_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(is_used)
+    }
+
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
         let rows = sqlx::query(
             "SELECT game_id, force, targets, starts, requested_by_user_id FROM recomp_jobs ORDER BY id",

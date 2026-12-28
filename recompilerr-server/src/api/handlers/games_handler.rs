@@ -9,7 +9,6 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
-use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
 use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
@@ -25,9 +24,8 @@ use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
-use crate::engine::cloud::cloud_path::parse_cloud_uri;
+use crate::engine::cloud::cloud_path::is_cloud_uri;
 use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
-use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 
 const MAX_COVER_MIB: usize = 15;
@@ -443,37 +441,30 @@ pub async fn get_cover(
     Ok(resp)
 }
 
+/// Deletes a game with its files. Those of the cloud that cannot be deleted now are deleted later.
 pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, ApiError> {
+    let (state, id) = (state.clone(), id.to_string());
+    // In its own task, so that it reaches its end even if the client goes away
+    tokio::spawn(async move { delete_game_with_files(&state, &id).await })
+        .await
+        .map_err(|e| ApiError::internal(format!("the deletion of the game failed: {e}")))?
+}
+
+async fn delete_game_with_files(state: &AppState, id: &str) -> Result<Game, ApiError> {
     // Also keeps the provider connected until its files are deleted
     let _work = state.storage_gate.enter().await.start_work();
     let game = state.active_games.require(id).await?;
 
     let settings = state.settings_repo.get_settings().await?;
-    // Without its game, nothing would ever delete the ROM
-    refuse_games_in_webdav(StorageScope::active(&settings.cloud))?;
-    let cloud_creds = state.cloud_registry.credentials_for(&settings.cloud).ok();
+    let builds = state.artifact_repo.list_by_game(id).await?;
+    let files = builds.into_iter().map(|build| build.file_path).chain(game.rom_path.clone());
+    let (cloud_files, local_files): (Vec<_>, Vec<_>) = files.partition(|path| is_cloud_uri(path));
+    let mut deletion = state.cloud_deletions.start_game(id, cloud_files).await?;
 
-    let artifacts = state.artifact_repo.delete_by_game(id).await?;
-    for art in artifacts {
-        if let Some((pid, fid)) = parse_cloud_uri(&art.file_path) {
-            if let (Some(prov), Some(creds)) = (state.cloud_registry.get(pid), cloud_creds.as_ref())
-            {
-                let _ = prov.delete_file(creds, &fid).await;
-            }
-        } else {
-            let _ = std::fs::remove_file(&art.file_path);
-        }
-    }
-
-    if let Some(rom) = &game.rom_path {
-        if let Some((pid, fid)) = parse_cloud_uri(rom) {
-            if let (Some(prov), Some(creds)) = (state.cloud_registry.get(pid), cloud_creds.as_ref())
-            {
-                let _ = prov.delete_file(creds, &fid).await;
-            }
-        } else {
-            let _ = std::fs::remove_file(rom);
-        }
+    state.artifact_repo.delete_by_game(id).await?;
+    deletion.run(&settings.cloud).await;
+    for path in local_files {
+        let _ = std::fs::remove_file(path);
     }
     let game_builds_dir = state.config.builds_dir.join(id);
     if game_builds_dir.exists() {
@@ -482,6 +473,7 @@ pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, Api
 
     // The cover may have changed since the game was read
     let deleted = state.game_repo.delete(id).await?;
+    deletion.finish().await;
     remove_cover_file(deleted.and_then(|g| g.cover_path).as_deref());
     // A job that is still running removes what it writes later
     state.config.build_logs().delete_game(id);
@@ -499,8 +491,7 @@ pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, Api
     tag = "Games",
     params(("id" = String, Path, description = "Game ID")),
     responses(
-        (status = 200, description = "Game deleted", body = GameDeletedResponse),
-        (status = 400, description = "Its files are in WebDAV, where the server cannot delete them yet (`cloud_provider_not_enabled`)")
+        (status = 200, description = "Game deleted. If the cloud does not delete one of its files now, the server tries again later", body = GameDeletedResponse)
     )
 )]
 pub async fn delete_game(

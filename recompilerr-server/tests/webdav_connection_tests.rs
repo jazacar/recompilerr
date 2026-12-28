@@ -242,6 +242,7 @@ fn names(files: &[Value]) -> Vec<&str> {
 fn assert_no_test_files(server: &FakeWebdavServer, case: &str) {
     let paths = server.paths();
     assert!(!paths.iter().any(|path| path.contains("recompilerr-test")), "{case}: {paths:?}");
+    assert_eq!(server.trash(), [""; 0], "{case}");
 }
 
 #[tokio::test]
@@ -813,7 +814,7 @@ async fn test_agents_browse_the_account_too() {
 }
 
 #[tokio::test]
-async fn test_games_cannot_be_stored_or_deleted_in_webdav_yet() {
+async fn test_games_can_be_deleted_but_not_stored_in_webdav_yet() {
     let lab = Lab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     server.write("Zelda.zip", b"12345");
@@ -821,6 +822,7 @@ async fn test_games_cannot_be_stored_or_deleted_in_webdav_yet() {
     let id = answer["settings"]["cloud"]["webdav"]["storage_id"].as_str().unwrap();
     lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
     lab.add_game("webdav-game", &format!("cloud://webdav/{id}/roms/rom.zip")).await;
+    server.write("Recompilerr/roms/rom.zip", b"rom");
     let paths = server.paths();
     let upload = json!({ "file_name": "sample.zip", "total_bytes": 100, "console_id": "switch",
         "game_name": "Sample", "auto_recompile": false });
@@ -830,7 +832,6 @@ async fn test_games_cannot_be_stored_or_deleted_in_webdav_yet() {
         (Method::POST, "/api/v1/uploads", upload),
         (Method::POST, "/api/v1/cloud/import-rom", import),
         (Method::POST, "/api/v1/games/webdav-game/export-cloud", Value::Null),
-        (Method::DELETE, "/api/v1/games/webdav-game", Value::Null),
     ] {
         let (status, error) = lab.send(method, uri, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {error}");
@@ -844,8 +845,9 @@ async fn test_games_cannot_be_stored_or_deleted_in_webdav_yet() {
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "delete_game", "arguments": { "id": "webdav-game" } } });
     let answer = lab.post("/api/v1/mcp", call).await;
-    assert_eq!(answer["result"]["isError"], true, "{answer}");
-    assert_eq!(lab.games().await, ["webdav-game"], "its ROM would stay without a game");
+    assert_ne!(answer["result"]["isError"], true, "{answer}");
+    assert_eq!(lab.games().await, [""; 0]);
+    assert_eq!(server.files(), [ID_FILE, "Zelda.zip"]);
 }
 
 #[tokio::test]

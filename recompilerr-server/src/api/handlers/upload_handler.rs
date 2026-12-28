@@ -19,6 +19,7 @@ use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
 use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
+use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
@@ -28,6 +29,7 @@ use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::model::trash_use::TrashUse;
 use crate::data::model::upload_session::{
     IncrementalSha256, PendingUploadCommit, UploadFinalizationError, UploadFinalizationState,
     UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_COMPLETED_CACHE_TTL, UPLOAD_IDLE_LIMIT,
@@ -109,12 +111,8 @@ enum LocalMoveOutcome {
     CopiedFromTemp,
 }
 
-type CloudRollbackTarget = (
-    CloudProviderId,
-    Arc<dyn crate::engine::cloud::cloud_storage_provider::CloudStorageProvider>,
-    crate::engine::cloud::cloud_storage_provider::CloudCredentials,
-    String,
-);
+/// A stored file, by its provider and its ID there
+type CloudRollbackTarget = (CloudProviderId, String);
 
 /// Removes a temporary staging file unless explicitly kept, holding `StorageWork` until cleanup
 /// completes so a storage mode switch cannot observe half-cleaned files.
@@ -835,29 +833,20 @@ async fn finalize_upload_task(
             .map_err(|e| ApiError::internal(format!("encrypt task failed: {}", e)))??;
 
             let cloud_name = format!("{}_{}", game_id, safe_name);
-            let uploaded = async {
-                let folder_id = CloudFolder::Roms
-                    .ensure(
-                        provider.as_ref(),
-                        &creds,
-                        &settings.cloud,
-                        state.settings_repo.as_ref(),
-                    )
-                    .await?;
-                provider
-                    .upload_file_streaming(&creds, &enc_tmp, &cloud_name, &folder_id)
-                    .await
-            }
-            .await;
+            let uploaded = CloudFolder::Roms
+                .publish(
+                    provider.as_ref(),
+                    &creds,
+                    &settings.cloud,
+                    state.settings_repo.as_ref(),
+                    &enc_tmp,
+                    &cloud_name,
+                )
+                .await;
             let _ = tokio::task::spawn_blocking(move || drop(enc_guard)).await;
             // If upload failed, `temp_path` stays intact so the client can retry `/complete`.
             let uploaded = uploaded?;
-            cloud_rollback = Some((
-                provider_id,
-                Arc::clone(&provider),
-                creds,
-                uploaded.file_id.clone(),
-            ));
+            cloud_rollback = Some((provider_id, uploaded.file_id.clone()));
 
             (
                 format_cloud_uri(provider_id, &uploaded.file_id),
@@ -947,8 +936,12 @@ async fn finalize_upload_task(
                 persisted
             }
             Ok(None) => {
-                rollback_staged_rom(local_rollback, cloud_rollback, &snapshot.temp_path, &work)
-                    .await;
+                if let Some(rollback) = local_rollback {
+                    rollback_local_rom_async(rollback, &snapshot.temp_path, &work).await;
+                }
+                if let Some(rollback) = cloud_rollback {
+                    delete_unsaved_rom(&state, &settings.cloud, rollback).await;
+                }
                 return Err(err.into());
             }
             Err(lookup_err) => {
@@ -1092,39 +1085,35 @@ fn build_pending_commit(
             moved_by_rename: matches!(outcome, LocalMoveOutcome::MovedByRename),
         });
     }
-    cloud_rollback.map(|(provider_id, _provider, _creds, file_id)| PendingUploadCommit::Cloud {
+    cloud_rollback.map(|(provider_id, file_id)| PendingUploadCommit::Cloud {
         game_id: game_id.to_string(),
         provider_id,
         file_id,
     })
 }
 
-async fn rollback_staged_rom(
-    local_rollback: Option<(PathBuf, LocalMoveOutcome)>,
-    cloud_rollback: Option<CloudRollbackTarget>,
+async fn rollback_local_rom_async(
+    (final_rom_path, outcome): (PathBuf, LocalMoveOutcome),
     temp_path: &Path,
     work: &StorageWork,
 ) {
-    if let Some((final_rom_path, outcome)) = local_rollback {
-        let temp_path = temp_path.to_path_buf();
-        let hold = work.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            rollback_local_rom(&final_rom_path, &temp_path, outcome);
-            drop(hold);
-        })
-        .await;
-    }
-    if let Some((_provider_id, provider, creds, file_id)) = cloud_rollback {
-        if let Err(del_err) = provider.delete_file(&creds, &file_id).await {
-            app_logger::warn(
-                "upload_handler::complete_upload",
-                &format!(
-                    "failed to roll back cloud upload file_id={} after DB error: {}",
-                    file_id, del_err
-                ),
-            );
-        }
-    }
+    let temp_path = temp_path.to_path_buf();
+    let hold = work.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        rollback_local_rom(&final_rom_path, &temp_path, outcome);
+        drop(hold);
+    })
+    .await;
+}
+
+/// Deletes the ROM of an upload whose game was not saved.
+async fn delete_unsaved_rom(
+    state: &AppState,
+    cloud: &CloudConfig,
+    (provider_id, file_id): CloudRollbackTarget,
+) {
+    let uri = format_cloud_uri(provider_id, &file_id);
+    state.cloud_deletions.delete(&uri, TrashUse::Skip, cloud).await;
 }
 
 async fn rollback_pending_commit(
@@ -1145,29 +1134,13 @@ async fn rollback_pending_commit(
             } else {
                 LocalMoveOutcome::CopiedFromTemp
             };
-            rollback_staged_rom(Some((final_rom_path, outcome)), None, temp_path, work).await;
+            rollback_local_rom_async((final_rom_path, outcome), temp_path, work).await;
         }
         PendingUploadCommit::Cloud {
             provider_id,
             file_id,
             ..
-        } => {
-            let Some(provider) = state.cloud_registry.get(provider_id) else {
-                return;
-            };
-            let Ok(creds) = state.cloud_registry.credentials_for(&settings.cloud) else {
-                return;
-            };
-            if let Err(del_err) = provider.delete_file(&creds, &file_id).await {
-                app_logger::warn(
-                    "upload_handler::complete_upload",
-                    &format!(
-                        "failed to roll back pending cloud upload file_id={} after ambiguous DB error: {}",
-                        file_id, del_err
-                    ),
-                );
-            }
-        }
+        } => delete_unsaved_rom(state, &settings.cloud, (provider_id, file_id)).await,
     }
 }
 

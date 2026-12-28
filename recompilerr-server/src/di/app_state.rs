@@ -21,11 +21,14 @@ use crate::data::repo::api_token_repository::ApiTokenRepository;
 use crate::data::repo::api_token_repository_impl::ApiTokenRepositoryImpl;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
+use crate::data::repo::cloud_deletion_repository::CloudDeletionRepository;
+use crate::data::repo::cloud_deletion_repository_impl::CloudDeletionRepositoryImpl;
 use crate::data::repo::disk_usage_repository::DiskUsageRepository;
 use crate::data::repo::disk_usage_repository_impl::DiskUsageRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::game_repository_impl::GameRepositoryImpl;
 use crate::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
+use crate::data::repo::in_memory_cloud_deletion_repository::InMemoryCloudDeletionRepository;
 use crate::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
 use crate::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
 use crate::data::repo::settings_repository::SettingsRepository;
@@ -53,6 +56,7 @@ use crate::engine::space::space_manager::SpaceManager;
 use crate::engine::space::system_disk_meter::SystemDiskMeter;
 use crate::engine::space::unknown_disks::UnknownDisks;
 use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::cloud_deletions::CloudDeletions;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_switch::StorageSwitch;
 use crate::seed::maybe_seed_demo_data;
@@ -82,6 +86,7 @@ pub struct AppState {
     pub settings_repo: Arc<dyn SettingsRepository>,
     pub console_registry: Arc<ConsoleRegistry>,
     pub cloud_registry: Arc<CloudStorageRegistry>,
+    pub cloud_deletions: Arc<CloudDeletions>,
     pub ai_provider: Arc<dyn AiProvider>,
     pub ai_registry: Arc<AiProviderRegistry>,
     pub discovery_service: Arc<DiscoveryService>,
@@ -101,6 +106,8 @@ pub struct AppState {
     pub password_worker: PasswordWorker,
     /// Stops the upload reaper when the last `AppState` that holds it drops.
     upload_reaper_guard: Option<Arc<DropGuard>>,
+    /// The same for the failed deletions of the cloud
+    cloud_deletions_guard: Option<Arc<DropGuard>>,
 }
 
 impl AppState {
@@ -164,6 +171,7 @@ impl AppState {
             build_runner,
             cpu_count,
             usage_repo,
+            Arc::new(CloudDeletionRepositoryImpl::new(pool.clone())),
             disk_meter,
         );
 
@@ -199,6 +207,7 @@ impl AppState {
         state.scheduler.start_background_loops();
         state.cover_fetcher.spawn_backfill_missing_covers();
         state.spawn_upload_reaper();
+        state.cloud_deletions_guard = Some(Arc::new(state.cloud_deletions.start().await));
         Ok(state)
     }
 
@@ -370,6 +379,7 @@ impl AppState {
             build_runner,
             cpu_count,
             Arc::new(InMemoryDiskUsageRepository::default()),
+            Arc::new(InMemoryCloudDeletionRepository::default()),
             disk_meter,
         )
     }
@@ -390,6 +400,7 @@ impl AppState {
         build_runner: Arc<dyn BuildRunner>,
         cpu_count: Arc<dyn CpuCountProvider>,
         disk_usage_repo: Arc<dyn DiskUsageRepository>,
+        cloud_deletion_repo: Arc<dyn CloudDeletionRepository>,
         disk_meter: Arc<dyn DiskMeter>,
     ) -> Self {
         let (sse_tx, _) = broadcast::channel(256);
@@ -431,6 +442,13 @@ impl AppState {
             Arc::default(),
             disk_meter,
         ));
+        let cloud_deletions = Arc::new(CloudDeletions::new(
+            cloud_deletion_repo,
+            Arc::clone(&game_repo),
+            Arc::clone(&artifact_repo),
+            Arc::clone(&settings_repo),
+            Arc::clone(&cloud_registry),
+        ));
         let scheduler = Arc::new(RecompScheduler::new_with_cpu_count(
             Arc::clone(&config),
             Arc::clone(&game_repo),
@@ -440,6 +458,7 @@ impl AppState {
             Arc::clone(&active_games),
             Arc::clone(&storage_gate),
             Arc::clone(&cloud_registry),
+            Arc::clone(&cloud_deletions),
             Arc::clone(&ai_provider),
             Arc::clone(&discovery_service),
             Arc::clone(&build_runner),
@@ -476,6 +495,7 @@ impl AppState {
             settings_repo,
             console_registry,
             cloud_registry,
+            cloud_deletions,
             ai_provider,
             ai_registry,
             discovery_service,
@@ -493,6 +513,7 @@ impl AppState {
             trusted_proxies,
             password_worker: PasswordWorker::new(),
             upload_reaper_guard: None,
+            cloud_deletions_guard: None,
         }
     }
 }

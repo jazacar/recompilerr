@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
@@ -17,6 +17,7 @@ use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
+use recompilerr_server::data::model::trash_use::TrashUse;
 use recompilerr_server::data::repo::artifact_repository::ArtifactRepository;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::di::app_state::AppState;
@@ -329,8 +330,8 @@ fn test_packager_removes_the_partial_archive_on_failure() {
     assert_eq!(files(), 0);
 }
 
-#[tokio::test]
-async fn test_cloud_rebuilds_keep_every_recorded_file() {
+/// A game with its ROM in the cloud.
+async fn cloud_harness(retention: &str) -> Harness {
     let mut cloud = CloudConfig {
         storage_backend: StorageBackendMode::Cloud,
         active_provider: CloudProviderId::GoogleDrive,
@@ -342,12 +343,17 @@ async fn test_cloud_rebuilds_keep_every_recorded_file() {
         ..Default::default()
     };
     cloud.refresh_masked_secrets();
-    let h = Harness::new("last2", cloud, u32::MAX).await;
+    let h = Harness::new(retention, cloud, u32::MAX).await;
     h.drive.seed_file("rom", "rom.zip", "", b"rom".to_vec());
     let mut game = sample_game();
     game.rom_path = Some("cloud://google_drive/rom".to_string());
     h.games.upsert(&game).await.unwrap();
+    h
+}
 
+#[tokio::test]
+async fn test_cloud_rebuilds_keep_every_recorded_file() {
+    let h = cloud_harness("last2").await;
     for n in 1..=4usize {
         assert_eq!(h.build().await, GameStatus::Ready);
         let history = h.history().await;
@@ -361,4 +367,30 @@ async fn test_cloud_rebuilds_keep_every_recorded_file() {
         assert_eq!(h.drive.uploaded_count(), history.len());
         assert!(h.files_on_disk().is_empty());
     }
+}
+
+#[tokio::test]
+async fn test_cloud_builds_that_are_not_deleted_at_once_are_deleted_later() {
+    let h = cloud_harness("last1").await;
+    assert_eq!(h.build().await, GameStatus::Ready);
+    let old = h.history().await.remove(0).file_path;
+    h.drive.fail_deletes(true);
+    // The old build is pruned, and then a new one cannot be recorded
+    assert_eq!(h.build().await, GameStatus::Ready);
+    h.artifacts.failing_inserts.store(true, Ordering::SeqCst);
+    assert_eq!(h.build().await, GameStatus::Failed);
+    assert_eq!(h.drive.uploaded_count(), 3);
+
+    let waiting = h.state.cloud_deletions.pending().await.unwrap();
+    assert_eq!(waiting.len(), 2);
+    for file in &waiting {
+        let expected = if file.uri == old { TrashUse::Keep } else { TrashUse::Skip };
+        assert_eq!(file.trash, expected, "{}", file.uri);
+    }
+    h.drive.fail_deletes(false);
+    h.state.cloud_deletions.retry_due(Utc::now() + TimeDelta::minutes(2)).await.unwrap();
+    assert_eq!(h.state.cloud_deletions.pending().await.unwrap(), []);
+    let (_, file_id) = parse_cloud_uri(&h.history().await[0].file_path).unwrap();
+    assert!(h.drive.get_bytes(&file_id).is_some());
+    assert_eq!(h.drive.uploaded_count(), 1);
 }

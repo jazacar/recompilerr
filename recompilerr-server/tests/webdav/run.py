@@ -141,6 +141,7 @@ def start_nextcloud(_folder):
     }
     return {
         "WEBDAV_URL": f"{url}/remote.php/dav/files/{USER}/",
+        "WEBDAV_TRASH_URL": f"{url}/remote.php/dav/trashbin/{USER}/trash/",
         "WEBDAV_HAS_UPLOAD_LIMIT": "1",
         "WEBDAV_WRONG_URLS": " ".join(f"{url}{path}={code}:address" for path, code in wrong_urls.items()),
     }

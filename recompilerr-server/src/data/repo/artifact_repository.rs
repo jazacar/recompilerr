@@ -24,4 +24,6 @@ pub trait ArtifactRepository: Send + Sync {
         retention: &str,
     ) -> Result<Vec<BuildArtifact>, RepoError>;
     async fn delete_by_game(&self, game_id: &str) -> Result<Vec<BuildArtifact>, RepoError>;
+    /// Whether a build of any game has this file.
+    async fn uses_file(&self, file_path: &str) -> Result<bool, RepoError>;
 }

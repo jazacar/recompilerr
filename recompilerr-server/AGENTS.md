@@ -117,7 +117,7 @@ recompilerr-server/
 │   │   │   ├── cloud_storage_registry.rs # The providers, and the credentials of the active one
 │   │   │   ├── cloud_path.rs         # `cloud://<provider>/<file>` references
 │   │   │   ├── google_drive_*.rs     # Google Drive and its credentials
-│   │   │   └── webdav/               # WebDAV: connects, tests and lists an account. It stores no games yet, and only `RECOMPILERR_WEBDAV_PREVIEW` enables it
+│   │   │   └── webdav/               # WebDAV: connects, tests and lists an account, and deletes games. It stores none yet, and only `RECOMPILERR_WEBDAV_PREVIEW` enables it
 │   │   │       ├── webdav_provider.rs    # WebdavProvider: what the API can ask for
 │   │   │       ├── connection_test.rs    # Tries all that a storage needs, in a folder that it always deletes
 │   │   │       ├── webdav_storage.rs     # WebdavStorage: files of Recompilerr in an account, with their safety rules
@@ -132,7 +132,8 @@ recompilerr-server/
 │   │   │   ├── active_games.rs       # The games of the active storage: lists, counts and lookups by ID
 │   │   │   ├── storage_gate.rs       # Keeps the storage mode unchanged while something works in it
 │   │   │   ├── storage_switch.rs     # Saves the settings that can change the storage mode
-│   │   │   └── cloud_folder.rs       # Folders of the server in the cloud provider
+│   │   │   ├── cloud_folder.rs       # Folders of the server in the cloud provider
+│   │   │   └── cloud_deletions.rs    # CloudDeletions: deletes files of the cloud, and tries again what failed
 │   │   ├── space/                    # Disk space of builds, uploads and imports
 │   │   │   ├── space_manager.rs      # Reserves space, and deletes idle caches to make room
 │   │   │   ├── space_ledger.rs       # Who has or waits for space (only numbers)
@@ -166,6 +167,7 @@ recompilerr-server/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
     ├── cloud_credentials_tests.rs    # Connections stored by earlier versions, providers without OAuth, and secrets in errors and Debug
+    ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
@@ -256,11 +258,13 @@ recompilerr-server/
 - An operation that depends on the mode enters `StorageGate`, and only then reads the settings or calls `ActiveGames::require`. This includes every write to a game. Keep the entry until the last write, or a `StorageWork` if it takes long. Read the body of the request before. Take the gate before any other lock and never enter it twice in the same task.
 - Change settings with `SettingsRepository::update_settings`, which reads and writes them in one step. Saving a copy read before can undo the change of another request.
 - **Cloud providers (`src/engine/cloud/`):** each one has its own variant of `CloudCredentials`, which `CloudStorageRegistry::credentials_for` creates from `CloudConfig`. Keep passwords and tokens in `Secret`, and never in the text of an error. `CloudConfig` is both the REST contract and what the database stores: a new secret there needs its own key in `SettingsRepositoryImpl`, and must be added to `CloudConfig::secrets()`, which the build logs redact. A provider with OAuth also implements `CloudOAuthProvider` and returns itself in `oauth()`; handlers must accept `None`. Upload with `CloudFolder::publish`.
+- **Deletions:** delete a file of the cloud only through `CloudDeletions`, never with `CloudStorageProvider::delete_file`. It never deletes one that a game or a build uses. A deletion that fails stays in the `cloud_deletions` table and is tried again after 1, 5, 15, 30 and then every 60 minutes, always with that check, and only while its storage is the connected one. The files of a game are written there before anything changes, so that a restart in the middle does not leave them. Nothing goes to that table when a deletion of a build or an upload works.
 - **Connections:** Google Drive and WebDAV keep theirs while the other one is active. Change the provider only with `CloudConfig::activate`. The database stores Google Drive as the active one and `is_webdav_active` apart: an earlier version cannot read an unknown provider, and would replace all the settings with the default ones.
 - **WebDAV (`src/engine/cloud/webdav/`):** the account also has files of the user, and a disk that is not mounted looks like an empty folder.
   - Only a `StoragePath`, which is always inside the folder of Recompilerr, can be written or deleted. An `AccountPath` is only read, also as the source of a `COPY`. Never add a way to make a `StoragePath` from an address or a path of the account.
   - `.recompilerr/storage-id` identifies the storage. `WebdavStorage` checks it before it writes, and before it takes a missing file for a deleted one. Never create it again by itself in a storage that was used.
   - A file gets its final name with `MOVE` and `Overwrite: F`, once its size is right on the server. Without that header, the server deletes what is in the destination. A name in use gives the new file another name. Apache checks the destination and then moves, so two moves at once can both work: never give the same name to two uploads.
+  - A file of the library (ROMs and builds) goes to the trash of Nextcloud when it is deleted, because it is the last chance to recover it. What never was in the library skips it (`TrashUse::Skip`, the `X-NC-Skip-Trashbin` header): temporary files, uploads that failed and the folder of the connection test. The header is only sent to an address with `/remote.php/`. In other servers, a deletion is final.
   - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated.
   - Join two parts of a file only if `FileVersion` says that they are of the same content: by the ETag, or else by the date. The same size is not enough.
   - Do not follow redirects, and keep the address, the user and the answer of the server out of the errors.

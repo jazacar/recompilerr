@@ -6,6 +6,7 @@ use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::cloud_storage_provider::{
     CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
     CloudUploadedFile,
@@ -134,7 +135,12 @@ impl CloudStorageProvider for FutureCloudProvider {
         Err(self.not_available())
     }
 
-    async fn delete_file(&self, _creds: &CloudCredentials, _file_id: &str) -> Result<(), CodedError> {
+    async fn delete_file(
+        &self,
+        _creds: &CloudCredentials,
+        _file_id: &str,
+        _trash: TrashUse,
+    ) -> Result<(), CodedError> {
         Err(self.not_available())
     }
 }

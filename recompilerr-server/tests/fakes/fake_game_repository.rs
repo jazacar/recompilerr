@@ -200,6 +200,11 @@ impl GameRepository for FakeGameRepository {
         Ok(deleted.map(|game| Game { builds: vec![], ..game }))
     }
 
+    async fn uses_rom(&self, rom_path: &str, except_id: Option<&str>) -> Result<bool, RepoError> {
+        let games = self.games.lock().unwrap();
+        Ok(games.values().any(|g| g.rom_path.as_deref() == Some(rom_path) && Some(g.id.as_str()) != except_id))
+    }
+
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
         Ok(self.jobs.lock().unwrap().clone())
     }
