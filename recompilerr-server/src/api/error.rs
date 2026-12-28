@@ -159,6 +159,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         ErrorCode::AdminRequired | ErrorCode::AiPerUserDisabled => StatusCode::FORBIDDEN,
 
         ErrorCode::NotFound
+        | ErrorCode::LanguageNotFound
         | ErrorCode::UserNotFound
         | ErrorCode::ConsoleNotFound
         | ErrorCode::GameNotFound

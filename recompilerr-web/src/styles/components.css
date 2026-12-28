@@ -1181,6 +1181,16 @@
 [focusgroup~="menu"] > button.menu-danger {
   color: var(--status-error-text);
 }
+[focusgroup~="menu"] > button.menu-active {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  font-weight: 600;
+}
+.lang-selector__trigger {
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 [focusgroup~="menu"] > hr {
   width: 100%;
   height: 1px;

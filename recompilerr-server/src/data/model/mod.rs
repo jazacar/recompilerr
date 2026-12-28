@@ -39,6 +39,8 @@ pub mod game_disk_usage;
 pub mod game_repo_info;
 pub mod game_status;
 pub mod job_log;
+pub mod language_bundle;
+pub mod language_info;
 pub mod opencode_local_stats;
 pub mod opencode_models_response;
 pub mod opencode_quota_window;

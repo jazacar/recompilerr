@@ -114,6 +114,9 @@ RUN mkdir -p /data/roms /data/builds /data/work/.opencode /data/covers /data/key
 # Socket of the egress proxy (user 10002). New volumes copy the owner of this folder
 RUN install -d -o 10002 -g 10002 -m 755 /run/recompilerr-egress
 
+# Ship built-in translation dictionaries for /api/v1/i18n/*
+COPY i18n /app/i18n
+
 # Keep this as the last step that changes files: with --link, the layers above are reused without downloading them
 COPY --link --from=builder /app/target/release/recompilerr-server /usr/local/bin/recompilerr-server
 
