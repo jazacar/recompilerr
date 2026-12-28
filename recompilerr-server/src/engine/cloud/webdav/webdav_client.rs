@@ -29,6 +29,7 @@ use crate::engine::cloud::webdav::webdav_errors::{
     no_answer, provider_error, status_error, transport_error, unsupported,
 };
 use crate::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
+use crate::util::upload_connection::with_send_limit;
 
 /// In the address of every account of Nextcloud and ownCloud
 const NEXTCLOUD_PATH: &str = "/remote.php/";
@@ -65,6 +66,8 @@ pub(super) enum Outcome {
     NameTaken,
     /// The request could have worked, or still be working: only the files can tell
     Unclear(CodedError),
+    /// The connection of an upload ended without an answer, and before all its content was sent
+    Cut(CodedError),
 }
 
 /// Identifies the content of a file between two requests: by its ETag, or by its date on a server
@@ -102,11 +105,13 @@ impl FileVersion {
 
 impl WebdavClient {
     pub fn new(credentials: WebdavCredentials, timeouts: WebdavTimeouts) -> Result<Self, CodedError> {
-        let mut http = Client::builder()
+        let http = Client::builder()
             .user_agent("Recompilerr")
             .redirect(Policy::none())
             .connect_timeout(timeouts.connect)
             .pool_idle_timeout(IDLE_CONNECTION);
+        // Each request has its own limit, see `WebdavTimeouts`
+        let mut http = with_send_limit(http, None);
         if let Some(pem) = credentials.ca_certificate() {
             let certificates = Certificate::from_pem_bundle(pem.as_bytes()).unwrap_or_default();
             if certificates.is_empty() {
@@ -367,7 +372,9 @@ impl WebdavClient {
         Ok(body.into())
     }
 
-    /// Sends `size_bytes` of `content` as they are read, so that a large file never is in memory.
+    /// Sends `size_bytes` of `content` as they are read, so that a large file never is in memory. The
+    /// last ones can still be in the buffers of the connection when they count as sent, so a small file
+    /// that is cut is `Unclear`, and not `Cut`.
     pub(super) async fn put(
         &self,
         content: impl AsyncRead + Send + 'static,
@@ -403,8 +410,10 @@ impl WebdavClient {
             reason = watchdog => Err(no_answer("PUT", reason)),
         };
         let was_all_sent = sent_bytes.load(Ordering::Relaxed) == size_bytes;
+        let is_answered = result.is_ok();
         match outcome_of("PUT", result)? {
-            Outcome::Unclear(e) if !was_all_sent => Err(e),
+            Outcome::Unclear(e) if !was_all_sent && is_answered => Err(e),
+            Outcome::Unclear(e) if !was_all_sent => Ok(Outcome::Cut(e)),
             outcome => Ok(outcome),
         }
     }

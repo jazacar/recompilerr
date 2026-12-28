@@ -126,7 +126,7 @@ async fn test_files(
     let upload = async {
         match client.put(std::io::Cursor::new(content.clone()), size, &uploaded).await? {
             Outcome::Done => Ok(()),
-            Outcome::Unclear(e) => Err(e),
+            Outcome::Unclear(e) | Outcome::Cut(e) => Err(e),
             Outcome::FolderMissing | Outcome::NameTaken => {
                 Err(provider_error("The WebDAV server does not accept files in a new folder."))
             }
@@ -175,7 +175,7 @@ async fn rename(
     loop {
         let (reason, can_be_repeated) = match client.rename(from, to, size).await {
             Ok(Outcome::Done) => return Ok(()),
-            Ok(Outcome::Unclear(e)) => (e, true),
+            Ok(Outcome::Unclear(e) | Outcome::Cut(e)) => (e, true),
             Ok(Outcome::FolderMissing | Outcome::NameTaken) => {
                 (provider_error("The WebDAV server rejects the new name."), false)
             }

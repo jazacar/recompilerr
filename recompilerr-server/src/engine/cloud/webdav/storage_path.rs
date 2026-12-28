@@ -66,9 +66,11 @@ impl StorageRoot {
         self.temporary_folder().child(&Uuid::new_v4().to_string())
     }
 
-    /// Where `file` is until it is complete. A file that is new each time has a new one too.
-    pub(super) fn temporary_of(&self, file: &StoragePath) -> StoragePath {
-        self.temporary_folder().child(&hex::encode(Sha256::digest(file.relative())))
+    /// Where `file` can be until it is complete: one for each attempt to upload it. A file that is new
+    /// each time has new ones too.
+    pub(super) fn temporaries_of(&self, file: &StoragePath) -> [StoragePath; 2] {
+        let name = hex::encode(Sha256::digest(file.relative()));
+        [self.temporary_folder().child(&name), self.temporary_folder().child(&format!("{name}-2"))]
     }
 
     /// The file of a new ROM, with a name that nobody has used: a deletion that waits for the server
