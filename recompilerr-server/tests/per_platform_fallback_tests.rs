@@ -152,6 +152,7 @@ fn assignment(target_os: TargetOs, name: &str) -> PlatformRepoAssignment {
         compatibility_note: None,
         improvements: Vec::new(),
         upstream: None,
+        search_pending: false,
     }
 }
 
@@ -171,6 +172,7 @@ struct Lab {
     state: AppState,
     games: Arc<FakeGameRepository>,
     runner: Arc<PlatformRunner>,
+    ai: Arc<FakeAiProvider>,
 }
 
 impl Lab {
@@ -184,6 +186,7 @@ impl Lab {
         let games = Arc::new(FakeGameRepository::new());
         games.upsert(&game).await.unwrap();
         let runner = Arc::new(runner);
+        let ai = Arc::new(ai);
         let settings = AppSettings {
             target_os: TargetOsFlags { linux: true, ..Default::default() },
             ..Default::default()
@@ -195,15 +198,36 @@ impl Lab {
             Arc::new(FakeArtifactRepository::new()),
             Arc::new(FakeSettingsRepository::new(settings)),
             Arc::new(ConsoleRegistry::new_default()),
-            Arc::new(ai),
+            ai.clone(),
             runner.clone(),
         );
-        Self { tmp, state, games, runner }
+        Self { tmp, state, games, runner, ai }
     }
 
     async fn build(&self) -> Game {
         self.state.scheduler.execute_build_job(GAME_ID.to_string()).await;
         self.games.find_by_id(GAME_ID).await.unwrap().unwrap()
+    }
+
+    /// Queues a job and waits for its end. Needs the background loops.
+    async fn run_job(&self, force: bool, targets: Option<Vec<TargetOs>>) -> Game {
+        let (scheduler, id) = (&self.state.scheduler, GAME_ID.to_string());
+        match targets {
+            Some(targets) => scheduler.enqueue_targets(id, force, targets).await.unwrap(),
+            None => scheduler.enqueue_recompile(id, force).await.unwrap(),
+        };
+        for _ in 0..1000 {
+            let game = self.games.find_by_id(GAME_ID).await.unwrap().unwrap();
+            if !game.status.is_working() && self.games.list_jobs().await.unwrap().is_empty() {
+                return game;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the job did not end");
+    }
+
+    fn searches(&self) -> Vec<Vec<TargetOs>> {
+        self.ai.searches.lock().unwrap().clone()
     }
 
     fn built(&self) -> Vec<(TargetOs, String)> {
@@ -633,31 +657,205 @@ async fn a_wrong_project_of_one_platform_does_not_change_the_one_that_works() {
     assert_eq!(linux.selection_reason.as_deref(), Some("it is a Nintendo 3DS project"));
 }
 
-/// A full build does not search for a single platform, which would use the AI for every build.
 #[tokio::test]
-async fn a_platform_that_lost_its_project_gets_a_search_when_only_it_is_built() {
+async fn an_admin_can_select_a_refused_project_that_the_last_search_did_not_list() {
     let game = game_with("a", "b", vec![candidate("a", &[Windows]), candidate("b", &[Linux])]);
     let runner = PlatformRunner::failing(&[(Linux, "b", OTHER_CONSOLE)]);
     let lab = Lab::with_ai(game, runner, FakeAiProvider::found()).await;
     lab.build().await;
-    let game = lab.build().await;
-    assert_eq!(lab.built(), builds(&[(Windows, "a"), (Linux, "b"), (Windows, "a")]));
-    assert!(game.repo_for_target(Linux).is_none());
+    let game = search(&lab).await;
+    assert!(verdict_of(&game, "b", Linux).is_refused());
+    assert!(!game.candidates.iter().any(|c| c.matches_url(&url("a"))));
 
-    let scheduler = &lab.state.scheduler;
-    scheduler.start_background_loops();
-    scheduler.enqueue_targets(GAME_ID.to_string(), true, vec![Linux]).await.unwrap();
-    for _ in 0..500 {
-        if lab.built().len() > 3 && lab.games.list_jobs().await.unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")), None)
+        .await
+        .unwrap();
+    assert_eq!(project_of(&game, Linux), "owner/b");
+    assert_ne!(project_of(&game, Windows), "owner/b");
+    assert!(verdict_of(&game, "b", Linux).is_viable());
+}
+
+/// A game whose build kept "a" for Windows and refused "b", the only project for Linux.
+async fn game_without_linux() -> Game {
+    let game = game_with("a", "b", vec![candidate("a", &[Windows]), candidate("b", &[Linux])]);
+    let runner = PlatformRunner::failing(&[(Linux, "b", OTHER_CONSOLE)]);
+    let lab = Lab::with_ai(game, runner, FakeAiProvider::found()).await;
+    let game = lab.build().await;
+    assert_eq!(game.platforms_pending_search(), [Linux]);
+    assert!(lab.searches().is_empty());
+    game
+}
+
+#[tokio::test]
+async fn a_platform_that_lost_its_project_gets_one_search_in_the_next_build() {
+    let game = game_without_linux().await;
+    let lab = Lab::with_ai(game, PlatformRunner::default(), FakeAiProvider::not_found()).await;
+    for _ in 0..3 {
+        let game = lab.build().await;
+        assert_eq!(lab.searches(), [[Linux]], "one search, and never for Windows");
+        assert!(game.platforms_pending_search().is_empty());
+        assert_eq!(game.status, GameStatus::Ready);
+        assert_eq!(project_of(&game, Windows), "owner/a");
+        assert!(game.repo_for_target(Linux).is_none());
+        assert!(verdict_of(&game, "b", Linux).is_refused());
     }
-    let built = lab.built();
-    assert_eq!(built.len(), 4, "{built:?}");
-    assert!(built[3].0 == Linux && built[3].1 != "b", "{built:?}");
-    let game = lab.games.find_by_id(GAME_ID).await.unwrap().unwrap();
-    assert!(game.os_ready.linux && game.repo_for_target(Linux).is_some());
+    assert_eq!(lab.built(), builds(&[(Windows, "a"), (Windows, "a"), (Windows, "a")]));
+}
+
+#[tokio::test]
+async fn the_project_found_for_a_platform_does_not_change_the_other_ones() {
+    let before = game_without_linux().await;
+    let ai = FakeAiProvider::found();
+    let lab = Lab::with_ai(before.clone(), PlatformRunner::default(), ai).await;
+    let game = lab.build().await;
+
+    let found = project_of(&game, Linux).to_string();
+    let name = found.rsplit('/').next().unwrap();
+    assert_eq!(lab.built(), builds(&[(Windows, "a"), (Linux, name)]));
+    assert!(game.os_ready.windows && game.os_ready.linux);
+    assert!(game.platforms_pending_search().is_empty());
+    assert_eq!(project_of(&game, Windows), "owner/a");
+    assert_eq!(game.repo.as_ref().unwrap().name, "owner/a");
+    assert_eq!(game.strategy.as_ref().unwrap().packaging, "assigned");
+    assert!(verdict_of(&game, "a", Windows).is_viable());
+    assert!(verdict_of(&game, "b", Linux).is_refused());
+    assert_eq!(game.candidates.len(), before.candidates.len() + 1);
+}
+
+/// The AI or GitHub can be down for a long time: the good projects are still built.
+#[tokio::test]
+async fn a_search_that_cannot_be_completed_is_tried_again_only_by_a_build_of_a_user() {
+    let unfinished = || FakeAiProvider { is_inconclusive: true, ..FakeAiProvider::not_found() };
+    for ai in [FakeAiProvider::failing(), unfinished()] {
+        let lab = Lab::with_ai(game_without_linux().await, PlatformRunner::default(), ai).await;
+        for attempts in 1..=2 {
+            let game = lab.build().await;
+            assert_eq!(lab.searches().len(), attempts);
+            assert_eq!(game.platforms_pending_search(), [Linux]);
+            assert_eq!(game.status, GameStatus::Ready);
+            assert_eq!(lab.built().len(), attempts, "Windows is built anyway");
+        }
+
+        lab.state.scheduler.start_background_loops();
+        lab.run_job(false, None).await; // as the periodic check does
+        assert_eq!(lab.built().len(), 3);
+        lab.run_job(true, Some(vec![Windows])).await;
+        assert_eq!(lab.built().len(), 4);
+        assert_eq!(lab.searches().len(), 2);
+        let game = lab.run_job(true, None).await;
+        assert_eq!(lab.searches().len(), 3);
+        assert_eq!(game.platforms_pending_search(), [Linux]);
+    }
+}
+
+#[tokio::test]
+async fn a_build_only_for_the_platform_that_lost_its_project_keeps_the_other_ones() {
+    for (ai, status, is_pending) in [
+        (FakeAiProvider::found(), GameStatus::Ready, false),
+        (FakeAiProvider::not_found(), GameStatus::Ready, false),
+        (FakeAiProvider::failing(), GameStatus::Ready, true),
+    ] {
+        let is_found = ai.should_find;
+        let lab = Lab::with_ai(game_without_linux().await, PlatformRunner::default(), ai).await;
+        lab.state.scheduler.start_background_loops();
+        let game = lab.run_job(true, Some(vec![Linux])).await;
+        assert_eq!(lab.searches(), [[Linux]]);
+        assert_eq!(lab.built().len(), usize::from(is_found));
+        assert_eq!(game.repo_for_target(Linux).is_some(), is_found);
+        assert_eq!(project_of(&game, Windows), "owner/a");
+        assert_eq!(!game.platforms_pending_search().is_empty(), is_pending);
+        assert_eq!(game.status, status, "{:?}", game.error_diagnosis);
+    }
+}
+
+/// Steam Deck has no project either, but no build refused one for it.
+#[tokio::test]
+async fn a_job_without_any_project_searches_once_for_all_its_platforms() {
+    use TargetOs::Steamdeck;
+    let finds_for = |os| FakeAiProvider { finds_only_for: Some(os), ..FakeAiProvider::found() };
+    for (ai, found) in [
+        (finds_for(Steamdeck), Some(Steamdeck)),
+        (finds_for(Linux), Some(Linux)),
+        (FakeAiProvider::not_found(), None),
+    ] {
+        let mut game = game_without_linux().await;
+        game.platform_repos.push(PlatformRepoAssignment::without_project(Steamdeck));
+        let lab = Lab::with_ai(game, PlatformRunner::default(), ai).await;
+        let settings = &lab.state.settings_repo;
+        let mut enabled = settings.get_settings().await.unwrap();
+        enabled.target_os.steamdeck = true;
+        settings.save_settings(&enabled).await.unwrap();
+        lab.state.scheduler.start_background_loops();
+
+        let game = lab.run_job(true, Some(vec![Linux, Steamdeck])).await;
+        assert_eq!(lab.searches(), [[Linux, Steamdeck]]);
+        let built: Vec<TargetOs> = lab.built().into_iter().map(|(os, _)| os).collect();
+        assert_eq!(built, Vec::from_iter(found));
+        for os in [Linux, Steamdeck] {
+            assert_eq!(game.repo_for_target(os).is_some(), found == Some(os));
+        }
+        assert_eq!(project_of(&game, Windows), "owner/a");
+        assert!(game.platforms_pending_search().is_empty());
+
+        // With a project in the job, only the platforms with the mark are searched
+        lab.run_job(true, None).await;
+        assert_eq!(lab.searches().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_candidate_that_the_limit_left_untried_is_built_before_a_search() {
+    let names = ["b", "c", "d", "e"];
+    let mut candidates = vec![candidate("a", &[Windows])];
+    candidates.extend(names.map(|name| candidate(name, &[Linux])));
+    let failures = names.map(|name| (Linux, name, OTHER_CONSOLE));
+    let runner = PlatformRunner::failing(&failures);
+    let lab = Lab::with_ai(game_with("a", "b", candidates), runner, FakeAiProvider::not_found()).await;
+
+    let game = lab.build().await;
+    assert_eq!(lab.built(), builds(&[(Windows, "a"), (Linux, "b"), (Linux, "c"), (Linux, "d")]));
+    assert_eq!(project_of(&game, Linux), "owner/e");
+    assert_eq!(project_of(&game, Windows), "owner/a");
+    assert!(game.platforms_pending_search().is_empty());
+
+    let game = lab.build().await;
+    assert_eq!(lab.built()[4..], builds(&[(Windows, "a"), (Linux, "e")]));
+    assert!(lab.searches().is_empty());
+    assert_eq!(game.platforms_pending_search(), [Linux], "now there is none left");
+}
+
+#[tokio::test]
+async fn a_search_of_the_whole_game_or_a_selection_also_ends_the_wait() {
+    for (is_inconclusive, pending) in [(false, vec![]), (true, vec![Linux])] {
+        let ai = FakeAiProvider { is_inconclusive, ..FakeAiProvider::not_found() };
+        let lab = Lab::with_ai(game_without_linux().await, PlatformRunner::default(), ai).await;
+        let game = search(&lab).await;
+        assert_eq!(lab.searches(), [[Windows, Linux]]);
+        assert_eq!(game.platforms_pending_search(), pending);
+    }
+
+    let lab = Lab::new(game_without_linux().await, PlatformRunner::default()).await;
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")), None)
+        .await
+        .unwrap();
+    assert!(game.platform_repos.iter().all(|p| !p.search_pending));
+}
+
+#[tokio::test]
+async fn a_search_for_one_platform_also_limits_the_refused_projects() {
+    let mut game = game_without_linux().await;
+    let refused = game.candidates.iter().find(|c| c.matches_url(&url("b"))).unwrap().clone();
+    for i in 0..25 {
+        let mut old = refused.clone();
+        old.repo.url = url(&format!("old-{i}"));
+        // "b" can still be used for Windows, so it does not count
+        old.platform_verdicts.retain(|v| v.is_refused());
+        game.candidates.push(old);
+    }
+    let lab = Lab::with_ai(game, PlatformRunner::default(), FakeAiProvider::not_found()).await;
+    let game = lab.build().await;
+    assert_eq!(game.candidates.iter().filter(|c| c.is_only_refused()).count(), 20);
+    assert!(verdict_of(&game, "a", Windows).is_viable());
 }
 
 /// Another project of the same game can need the same version, so trying them all would only spend

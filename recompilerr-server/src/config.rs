@@ -87,6 +87,9 @@ pub struct ServerConfig {
     pub build_size_bytes: Option<u64>,
     /// False in tests, which must not depend on the free space of the machine.
     pub measures_disks: bool,
+    /// Searches covers and the details of projects on the internet. False in tests, which must not
+    /// need it.
+    pub online_lookups: bool,
     pub opencode_model: String,
     pub opencode_fallback_model: String,
     pub simulate_pipeline: bool,
@@ -236,6 +239,7 @@ impl ServerConfig {
             min_free_bytes,
             build_size_bytes,
             measures_disks: true,
+            online_lookups: true,
             opencode_model,
             opencode_fallback_model,
             simulate_pipeline,
@@ -278,6 +282,7 @@ impl ServerConfig {
             min_free_bytes: DEFAULT_MIN_FREE_GB * GIB,
             build_size_bytes: None,
             measures_disks: false,
+            online_lookups: false,
             opencode_model: DEFAULT_OPENCODE_MODEL.to_string(),
             opencode_fallback_model: DEFAULT_OPENCODE_FALLBACK_MODEL.to_string(),
             simulate_pipeline,

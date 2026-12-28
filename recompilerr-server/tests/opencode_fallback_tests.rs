@@ -106,9 +106,10 @@ async fn discovery_service_passes_fallback_setting_and_records_fallback_log() {
         .push(JobLog::now("warn", expected_line.clone()));
 
     let (sse_tx, _) = broadcast::channel(16);
-    let enrichment = Arc::new(UpstreamEnrichmentService::new(Arc::new(
-        InMemoryUpstreamMetadataRepository::default(),
-    )));
+    let enrichment = Arc::new(UpstreamEnrichmentService::new(
+        Arc::new(InMemoryUpstreamMetadataRepository::default()),
+        config.online_lookups,
+    ));
     let service = DiscoveryService::new(
         config,
         game_repo.clone(),

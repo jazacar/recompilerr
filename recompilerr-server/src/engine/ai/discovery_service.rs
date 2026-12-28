@@ -34,6 +34,8 @@ use crate::engine::console::console_registry::other_console_warning;
 use crate::util::app_logger;
 
 const RESTORE_ATTEMPTS: u32 = 5;
+/// Refused projects that a game remembers although its last search did not list them.
+const MAX_REMEMBERED_REFUSALS: usize = 20;
 
 /// What the caller does with a game once discovery has found its project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,9 @@ pub struct DiscoveryRun {
     previous: Game,
     follow_up: DiscoveryFollowUp,
     requested_by_user_id: Option<String>,
+    /// Searches only for these platforms, and the others keep their project. `None` is every enabled
+    /// platform.
+    platforms: Option<Vec<TargetOs>>,
 }
 
 /// The discovery that owns the status of each game, by game id.
@@ -139,6 +144,20 @@ impl DiscoveryService {
         }
     }
 
+    /// Searches for a running job, only for `platforms`. The other ones keep their project.
+    pub async fn run_discovery_for_platforms(
+        &self,
+        game_id: &str,
+        platforms: Vec<TargetOs>,
+        requested_by_user_id: Option<String>,
+    ) -> Result<DiscoveryOutcome, String> {
+        let follow_up = DiscoveryFollowUp::ContinueJob;
+        let (_, run) = self.begin_for_user(game_id, follow_up, requested_by_user_id).await?;
+        let mut run = run.ok_or_else(|| format!("game {} is being searched", game_id))?;
+        run.platforms = Some(platforms);
+        self.finish(run).await
+    }
+
     /// Marks the game as `searching` and returns it. If a job or another discovery is working on
     /// it, returns it unchanged and without a run, unless it is that job who asks.
     pub async fn begin(
@@ -203,6 +222,7 @@ impl DiscoveryService {
             previous,
             follow_up,
             requested_by_user_id,
+            platforms: None,
         };
         Ok((saved, Some(run)))
     }
@@ -244,9 +264,10 @@ impl DiscoveryService {
         .await
         .map_err(|e| e.message)?;
 
-        let mut enabled_targets = settings.target_os.enabled_targets();
-        if enabled_targets.is_empty() {
-            enabled_targets.push(TargetOs::Windows);
+        let mut searched =
+            run.platforms.clone().unwrap_or_else(|| settings.target_os.enabled_targets());
+        if searched.is_empty() {
+            searched.push(TargetOs::Windows);
         }
 
         let (progress_tx, mut progress_rx) = mpsc::channel::<String>(32);
@@ -274,7 +295,7 @@ impl DiscoveryService {
             .ai_provider
             .discover_project_with_config(
                 &game,
-                &enabled_targets,
+                &searched,
                 &ai_cfg,
                 settings.github_token_raw.as_deref(),
                 self.config.simulate_pipeline,
@@ -290,7 +311,7 @@ impl DiscoveryService {
             && !discovery.has_only_infeasible_candidates()
         {
             if let Some(ref repo) = discovery.repo {
-                discovery.platform_repos = enabled_targets
+                discovery.platform_repos = searched
                     .iter()
                     .map(|&target_os| PlatformRepoAssignment {
                         target_os,
@@ -301,6 +322,7 @@ impl DiscoveryService {
                         compatibility_note: None,
                         improvements: discovery.improvements.clone(),
                         upstream: None,
+                        search_pending: false,
                     })
                     .collect();
             }
@@ -308,7 +330,7 @@ impl DiscoveryService {
 
         // The same for one that found nothing
         if discovery.platform_repos.is_empty() && !discovery.found {
-            discovery.platform_repos = enabled_targets
+            discovery.platform_repos = searched
                 .iter()
                 .map(|&target_os| PlatformRepoAssignment::without_project(target_os))
                 .collect();
@@ -330,7 +352,7 @@ impl DiscoveryService {
         let final_game = if is_owner {
             self.game_repo
                 .update(game_id, &mut |game| {
-                    apply_discovery(game, &discovery, run, &settings.target_os);
+                    apply_discovery(game, &discovery, run, &settings.target_os, &searched);
                     true
                 })
                 .await
@@ -342,7 +364,7 @@ impl DiscoveryService {
         let viable = discovery.has_viable_candidate();
         if !is_owner {
             let mut game = final_game;
-            apply_discovery(&mut game, &discovery, run, &settings.target_os);
+            apply_discovery(&mut game, &discovery, run, &settings.target_os, &searched);
             return Ok(DiscoveryOutcome {
                 game,
                 found: discovery.found,
@@ -442,6 +464,7 @@ impl DiscoveryService {
                         compatibility_note: None,
                         improvements: game.improvements.clone(),
                         upstream: None,
+                        search_pending: false,
                     })
                     .collect();
             }
@@ -691,6 +714,32 @@ fn keep_viable_candidates(
     }
 }
 
+/// Keeps the projects that a build refused as wrong, also if this search did not list them, or a later
+/// one could choose them again. The oldest ones go first when there are too many.
+fn keep_refused_candidates(game: &mut Game, previous: &[ProjectCandidate]) {
+    for listed in &mut game.candidates {
+        if let Some(earlier) = previous.iter().find(|p| p.matches_url(&listed.repo.url)) {
+            listed.keep_refusals_of_other_platforms(earlier);
+        }
+    }
+    // The ones of the last search are before the ones that were only remembered
+    let unlisted: Vec<ProjectCandidate> = previous
+        .iter()
+        .filter(|earlier| !game.candidates.iter().any(|c| c.matches_url(&earlier.repo.url)))
+        .filter_map(ProjectCandidate::only_refusals)
+        .collect();
+    game.candidates.extend(unlisted);
+    limit_refused_candidates(&mut game.candidates);
+}
+
+fn limit_refused_candidates(candidates: &mut Vec<ProjectCandidate>) {
+    let mut refused = 0;
+    candidates.retain(|candidate| {
+        refused += usize::from(candidate.is_only_refused());
+        !candidate.is_only_refused() || refused <= MAX_REMEMBERED_REFUSALS
+    });
+}
+
 /// Ends a search that failed to look everywhere and found nothing that can be built: what an
 /// earlier search found is still the best answer.
 fn keep_earlier_projects(game: &mut Game, previous_status: GameStatus, enabled: &TargetOsFlags) {
@@ -718,17 +767,98 @@ fn mark_checked(game: &mut Game, now: &str) {
     }
 }
 
+/// `searched` are the platforms that this search was for.
 fn apply_discovery(
     game: &mut Game,
     discovery: &DiscoveryResult,
     run: &DiscoveryRun,
     enabled: &TargetOsFlags,
+    searched: &[TargetOs],
 ) {
+    let pending = game.platforms_pending_search();
     JobLog::append_capped(&mut game.logs, discovery.logs.iter().cloned());
     let now = Utc::now().to_rfc3339();
     game.last_search_at = Some(now.clone());
+    if run.platforms.is_some() {
+        apply_to_platforms(game, discovery, enabled, searched);
+    } else {
+        apply_to_all_platforms(game, discovery, run, enabled, now);
+    }
+    // One search for each refusal, but one that could not look everywhere does not count
+    for assignment in &mut game.platform_repos {
+        let was_searched = !discovery.inconclusive && searched.contains(&assignment.target_os);
+        assignment.search_pending =
+            assignment.repo.is_none() && pending.contains(&assignment.target_os) && !was_searched;
+    }
+}
+
+/// Ends a search for `searched`, which had no project. Nothing changes for the other platforms.
+fn apply_to_platforms(
+    game: &mut Game,
+    discovery: &DiscoveryResult,
+    enabled: &TargetOsFlags,
+    searched: &[TargetOs],
+) {
+    for candidate in &discovery.candidates {
+        let mut found = candidate.clone();
+        let known = game.candidates.iter_mut().find(|c| c.matches_url(&found.repo.url));
+        if let Some(known) = known {
+            found.carry_forward_from(known);
+            for target_os in searched {
+                known.set_verdict(found.verdict_for(*target_os), &enabled.enabled_targets());
+            }
+        } else {
+            // The refused ones go last, from the newest to the oldest
+            let refused = game.candidates.iter().position(ProjectCandidate::is_only_refused);
+            game.candidates.insert(refused.unwrap_or(game.candidates.len()), found);
+        }
+    }
+    limit_refused_candidates(&mut game.candidates);
+
+    for &target_os in searched {
+        let found = discovery.platform_repos.iter().find(|p| {
+            let known = |url: &str| game.candidates.iter().find(|c| c.matches_url(url));
+            p.target_os == target_os
+                && p.repo.as_ref().is_some_and(|repo| {
+                    known(&repo.url).is_none_or(|c| c.verdict_for(target_os).is_viable())
+                })
+        });
+        let name = target_os.display_name();
+        let (level, note) = match found {
+            Some(found) => {
+                game.platform_repos.retain(|p| p.target_os != target_os);
+                game.platform_repos.push(found.clone());
+                ("ok", format!("{} has a new project.", name))
+            }
+            None if discovery.inconclusive => {
+                ("warn", format!("The search for {} could not be completed.", name))
+            }
+            None => ("warn", format!("No other project was found for {}.", name)),
+        };
+        let note = format!("[Discovery] {} The other platforms keep theirs.", note);
+        JobLog::append_capped(&mut game.logs, [JobLog::now(level, note)]);
+    }
+    show_as_preparing(game);
+}
+
+/// Shows that a build follows the search.
+fn show_as_preparing(game: &mut Game) {
+    game.status = GameStatus::Preparing;
+    game.progress = 30;
+    game.progress_label = Some("Analyzing build recipe...".to_string());
+    game.phase_index = 2;
+}
+
+fn apply_to_all_platforms(
+    game: &mut Game,
+    discovery: &DiscoveryResult,
+    run: &DiscoveryRun,
+    enabled: &TargetOsFlags,
+    now: String,
+) {
     game.error_diagnosis = None;
-    let knows_projects = game.has_any_project() || !game.candidates.is_empty();
+    let knows_projects =
+        game.has_any_project() || game.candidates.iter().any(|c| !c.is_only_refused());
     if !discovery.found && discovery.inconclusive && knows_projects {
         keep_earlier_projects(game, run.previous.status, enabled);
         mark_checked(game, &now);
@@ -793,12 +923,14 @@ fn apply_discovery(
         }
         game.update_summary = None;
         show_as_not_buildable(game, enabled);
+        keep_refused_candidates(game, &previous_candidates);
         return;
     }
 
     if !discovery.found {
         // They came from an earlier search, and this one says that there are none
         game.candidates.clear();
+        keep_refused_candidates(game, &previous_candidates);
         if game.has_build {
             // The builds came from its project: their downloads show its version and credits, and
             // it can still be built again
@@ -959,6 +1091,7 @@ fn apply_discovery(
         Vec::new()
     };
     keep_viable_candidates(game, &previous_candidates, &unresolved, &evaluated);
+    keep_refused_candidates(game, &previous_candidates);
     game.update_summary = discovery.update_summary.clone().or_else(|| {
         if updated_notes.is_empty() {
             None
@@ -972,10 +1105,7 @@ fn apply_discovery(
         DiscoveryFollowUp::BuildIfUpdated => game.is_build_outdated(enabled),
     };
     if will_build {
-        game.status = GameStatus::Preparing;
-        game.progress = 30;
-        game.progress_label = Some("Analyzing build recipe...".to_string());
-        game.phase_index = 2;
+        show_as_preparing(game);
     } else {
         game.settle_status(enabled);
     }

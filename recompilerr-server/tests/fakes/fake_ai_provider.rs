@@ -25,6 +25,12 @@ use tokio::sync::{mpsc, Semaphore};
 pub struct FakeAiProvider {
     pub should_find: bool,
     pub should_fail: bool,
+    /// The searches could not look everywhere.
+    pub is_inconclusive: bool,
+    /// When set, the searches find nothing for the other platforms.
+    pub finds_only_for: Option<TargetOs>,
+    /// The platforms of each search.
+    pub searches: Mutex<Vec<Vec<TargetOs>>>,
     /// When set, each discovery waits for one permit.
     pub gate: Option<Arc<Semaphore>>,
     /// Records `(opencode_model, opencode_fallback_model)` passed to `discover_project`.
@@ -154,6 +160,7 @@ impl AiProvider for FakeAiProvider {
             opencode_model.map(String::from),
             opencode_fallback_model.map(String::from),
         ));
+        self.searches.lock().unwrap().push(enabled_targets.to_vec());
         if let Some(gate) = &self.gate {
             gate.acquire().await.map_err(|e| e.to_string())?.forget();
         }
@@ -164,7 +171,7 @@ impl AiProvider for FakeAiProvider {
         if !self.should_find {
             logs.push(JobLog::now("info", "[FakeAI] 0 repos found"));
             return Ok(DiscoveryResult {
-                inconclusive: false,
+                inconclusive: self.is_inconclusive,
                 found: false,
                 repo: None,
                 strategy: None,
@@ -195,9 +202,9 @@ impl AiProvider for FakeAiProvider {
         } else {
             enabled_targets.to_vec()
         };
-        let platform_repos = targets
-            .into_iter()
-            .map(|target_os| PlatformRepoAssignment {
+        let mut platform_repos: Vec<_> = targets
+            .iter()
+            .map(|&target_os| PlatformRepoAssignment {
                 target_os,
                 status: PlatformRepoStatus::Found,
                 repo: Some(repo.clone()),
@@ -207,9 +214,10 @@ impl AiProvider for FakeAiProvider {
                 improvements: vec!["60 FPS unlocked".to_string()],
                 // Or the server would ask GitHub for it
                 upstream: Some(build_simulated_upstream_metadata(&repo.name, &repo.url, &game.title)),
+                search_pending: false,
             })
             .collect();
-        let candidate = ProjectCandidate {
+        let mut candidate = ProjectCandidate {
             platform_verdicts: Vec::new(),
             releases_url: ProjectCandidate::default_releases_url(&repo.url),
             repo: repo.clone(),
@@ -219,9 +227,16 @@ impl AiProvider for FakeAiProvider {
             feasibility_source: None,
             discarded_reason: None,
         };
+        if let Some(only) = self.finds_only_for {
+            for assignment in platform_repos.iter_mut().filter(|p| p.target_os != only) {
+                *assignment = PlatformRepoAssignment::without_project(assignment.target_os);
+            }
+            candidate = candidate.evaluated_for(only);
+            candidate.mark_unlisted_platforms(&targets);
+        }
         logs.push(JobLog::now("ok", "[FakeAI] Project matched"));
         Ok(DiscoveryResult {
-            inconclusive: false,
+            inconclusive: self.is_inconclusive,
             found: true,
             repo: Some(repo),
             strategy: Some(strategy),

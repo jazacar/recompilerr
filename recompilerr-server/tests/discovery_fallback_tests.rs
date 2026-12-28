@@ -36,25 +36,34 @@ use recompilerr_server::data::model::job_log::JobLog;
 use recompilerr_server::data::model::opencode_usage_response::OpenCodeUsageResponse;
 use recompilerr_server::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use recompilerr_server::data::model::platform_repo_status::PlatformRepoStatus;
+use recompilerr_server::data::model::platform_verdict::PlatformVerdict;
 use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
+use recompilerr_server::data::model::upstream_project_metadata::UpstreamProjectMetadata;
 use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
+use recompilerr_server::data::repo::repo_error::RepoError;
+use recompilerr_server::data::repo::upstream_metadata_repository::UpstreamMetadataRepository;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::ai_provider::{
     AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
 };
-use recompilerr_server::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryOutcome};
+use recompilerr_server::engine::ai::discovery_service::{
+    DiscoveryFollowUp, DiscoveryOutcome, DiscoveryService,
+};
 use recompilerr_server::engine::ai::opencode_provider::{
     build_candidate_evaluation_prompt_for_target, CandidateDossier, OpenCodeProvider,
 };
-use recompilerr_server::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
+use recompilerr_server::engine::ai::upstream_enrichment::{
+    build_simulated_upstream_metadata, UpstreamEnrichmentService,
+};
 use recompilerr_server::engine::builder::build_runner::BuildRunner;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use fakes::fake_ai_provider::FakeAiProvider;
 use fakes::fake_artifact_repository::FakeArtifactRepository;
@@ -261,6 +270,7 @@ fn make_ready_game(id: &str, repo_name: &str, repo_commit: &str, build_commit: &
         compatibility_note: None,
         improvements: vec![],
         upstream: None,
+        search_pending: false,
     }];
     game.candidates = vec![ProjectCandidate {
         platform_verdicts: Vec::new(),
@@ -896,6 +906,20 @@ async fn search_again_with(ai: Arc<dyn AiProvider>, game: &Game, token: Option<&
     outcome.game
 }
 
+/// Knows the metadata of every repository. Without it, the server would ask GitHub for them.
+struct KnownUpstream;
+
+#[async_trait]
+impl UpstreamMetadataRepository for KnownUpstream {
+    async fn get(&self, url: &str) -> Result<Option<UpstreamProjectMetadata>, RepoError> {
+        Ok(Some(build_simulated_upstream_metadata(url, url, "Sample Game")))
+    }
+
+    async fn upsert(&self, _url: &str, _metadata: &UpstreamProjectMetadata) -> Result<(), RepoError> {
+        Ok(())
+    }
+}
+
 async fn discover_again(
     ai: Arc<dyn AiProvider>,
     game: &Game,
@@ -910,21 +934,16 @@ async fn discover_again(
         target_os,
         ..Default::default()
     };
-    let state = AppState::from_parts(
+    let service = DiscoveryService::new(
         Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
-        Arc::new(FakeUserRepository::new()),
         games,
-        Arc::new(FakeArtifactRepository::new()),
         Arc::new(FakeSettingsRepository::new(settings)),
-        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(InMemoryUserAiSettingsRepository::new()),
         ai,
-        Arc::new(FakeBuildRunner::succeeding()),
+        Arc::new(UpstreamEnrichmentService::new(Arc::new(KnownUpstream))),
+        broadcast::channel(16).0,
     );
-    state
-        .discovery_service
-        .run_discovery(&game.id, DiscoveryFollowUp::Build)
-        .await
-        .unwrap()
+    service.run_discovery(&game.id, DiscoveryFollowUp::Build).await.unwrap()
 }
 
 /// A game with a viable project that was never built.
@@ -1298,6 +1317,7 @@ impl AiProvider for EmptyCommitUpdateAi {
                 compatibility_note: None,
                 improvements: vec![],
                 upstream: Some(upstream),
+                search_pending: false,
             }],
             candidates: vec![ProjectCandidate {
                 platform_verdicts: Vec::new(),
@@ -1449,6 +1469,16 @@ fn switch_port(name: &str, stars: u64) -> MockRepo {
 
 /// Searches among `repos` for Windows and Linux, without AI or with a fake CLI that runs `answer`.
 async fn search_among(game: &Game, repos: Vec<MockRepo>, answer: Option<&str>) -> Game {
+    let targets = TargetOsFlags { linux: true, ..Default::default() };
+    search_among_for(targets, game, repos, answer).await
+}
+
+async fn search_among_for(
+    targets: TargetOsFlags,
+    game: &Game,
+    repos: Vec<MockRepo>,
+    answer: Option<&str>,
+) -> Game {
     let base_url = start_mock_github(MockGithubState { repos, ..Default::default() }).await;
     let tmp = TempDir::new().unwrap();
     let cli = tmp.path().join("missing-opencode");
@@ -1467,7 +1497,6 @@ async fn search_among(game: &Game, repos: Vec<MockRepo>, answer: Option<&str>) -
         format!("{base_url}/raw"),
         format!("{base_url}/catalog/README.md"),
     );
-    let targets = TargetOsFlags { linux: true, ..Default::default() };
     let token = answer.map(|_| "tok_test_123456");
     discover_again(Arc::new(provider), game, token, targets).await.game
 }
@@ -1619,4 +1648,135 @@ async fn a_search_warns_about_a_dump_of_another_console() {
             .any(|l| l.level == "warn" && l.msg.contains("looks like a Nintendo Switch 2 dump"));
         assert_eq!(has_warning, is_warned, "{title_id}");
     }
+}
+
+const WRONG: &str = "samplegame-wrong";
+const WRONG_REASON: &str = "it is a project for another console";
+
+/// A game after a build that found, for these platforms, that its only project is a wrong one.
+async fn game_that_refused(platforms: &[TargetOs]) -> Game {
+    let mut game = search_among(&unbuilt_game(), vec![switch_port(WRONG, 900)], None).await;
+    for os in platforms {
+        assert_eq!(project_for(&game, *os), Some("owner/samplegame-wrong"));
+        game.candidates[0].refuse_for(*os, WRONG_REASON, &[TargetOs::Windows, TargetOs::Linux]);
+    }
+    game.repo = None;
+    game.strategy = None;
+    game.platform_repos.clear();
+    idle(game)
+}
+
+/// A search leaves a game with a project waiting for its build.
+fn idle(mut game: Game) -> Game {
+    game.status = GameStatus::Uncompiled;
+    game
+}
+
+fn wrong_verdict(game: &Game, os: TargetOs) -> PlatformVerdict {
+    let wrong = game.candidates.iter().find(|c| c.repo.name.ends_with(WRONG));
+    wrong.expect("the refused project was forgotten").verdict_for(os)
+}
+
+#[tokio::test]
+async fn a_refused_project_does_not_come_back_after_a_search_that_does_not_list_it() {
+    let both = [TargetOs::Windows, TargetOs::Linux];
+    let refused = game_that_refused(&both).await;
+    let good = || switch_port("samplegame-good", 5);
+
+    for listed in [vec![good()], Vec::new()] {
+        let found = !listed.is_empty();
+        // Twice, because the second one only has what the first one remembered
+        let once = idle(search_among(&refused, listed.clone(), None).await);
+        let between = search_among(&once, listed, None).await;
+        assert_eq!(between.has_any_project(), found);
+        for os in both {
+            let verdict = wrong_verdict(&between, os);
+            assert!(verdict.is_refused());
+            assert_eq!(verdict.feasibility_reason.as_deref(), Some(WRONG_REASON));
+        }
+
+        let repos = vec![switch_port(WRONG, 900), good()];
+        let game = search_among(&idle(between), repos, None).await;
+        for os in both {
+            assert_eq!(project_for(&game, os), Some("owner/samplegame-good"));
+        }
+        assert_eq!(game.candidates.len(), 2, "{:?}", game.candidates);
+    }
+}
+
+#[tokio::test]
+async fn a_remembered_refusal_is_only_for_the_platforms_that_refused_the_project() {
+    let refused = game_that_refused(&[TargetOs::Linux]).await;
+    assert!(wrong_verdict(&refused, TargetOs::Windows).is_viable());
+
+    // Not listed: no platform can fall back to it, but only Linux refuses it
+    let unlisted = search_among(&refused, Vec::new(), None).await;
+    assert_eq!(unlisted.status, GameStatus::NoProjectFound);
+    assert!(wrong_verdict(&unlisted, TargetOs::Linux).is_refused());
+    assert!(wrong_verdict(&unlisted, TargetOs::Windows).is_not_matched());
+
+    // Listed while Linux is disabled
+    let windows = TargetOsFlags::default();
+    let repos = || vec![switch_port(WRONG, 900)];
+    let only_windows = search_among_for(windows, &unlisted, repos(), None).await;
+    assert_eq!(project_for(&only_windows, TargetOs::Windows), Some("owner/samplegame-wrong"));
+
+    let game = search_among(&idle(only_windows), repos(), None).await;
+    assert_eq!(project_for(&game, TargetOs::Windows), Some("owner/samplegame-wrong"));
+    assert_eq!(project_for(&game, TargetOs::Linux), None);
+}
+
+#[tokio::test]
+async fn a_game_that_only_remembers_refused_projects_has_no_project() {
+    let refused = game_that_refused(&[TargetOs::Windows, TargetOs::Linux]).await;
+    let searched = search_among(&refused, Vec::new(), None).await;
+    assert_eq!(searched.status, GameStatus::NoProjectFound);
+
+    // An incomplete search has nothing to keep, and must not show it as a project that fails here
+    let limited = MockStatus::RateLimited { status: 403, remaining: "0", reset: "1735000000" };
+    let github = MockGithubState { search: Some(limited), ..Default::default() };
+    let game = search_again(&searched, github, None).await;
+    assert_eq!(game.status, GameStatus::NoProjectFound);
+    assert!(game.error_diagnosis.is_none());
+    assert!(wrong_verdict(&game, TargetOs::Windows).is_refused());
+}
+
+#[tokio::test]
+async fn the_list_of_refused_projects_has_a_limit() {
+    let mut game = game_that_refused(&[TargetOs::Windows]).await;
+    let refused = game.candidates.remove(0);
+    for i in 0..25 {
+        let mut candidate = refused.clone();
+        candidate.repo.url = format!("https://github.com/owner/wrong-{i}");
+        game.candidates.push(candidate);
+    }
+    let game = search_among(&game, Vec::new(), None).await;
+    assert_eq!(game.candidates.len(), 20);
+    assert!(game.candidates[0].repo.url.ends_with("wrong-0"), "the newest ones stay");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_log_of_a_game_has_no_terminal_codes_of_the_ai_cli() {
+    let error = "printf '\\033[0m\\n> build\\n\\n\\033[91m\\033[1mError: \\033[0mno credits\\n' >&2; exit 1";
+    let answer = format!("[ \"$1\" = --version ] && exit 0\n{error}");
+    let game = search_among(&unbuilt_game(), vec![switch_port("samplegame", 5)], Some(&answer)).await;
+    assert!(has_log(&game, "Error: no credits"), "{:?}", game.logs);
+    assert!(!has_log(&game, "\u{1b}") && !has_log(&game, "[91m"), "{:?}", game.logs);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_project_is_remembered_if_only_infeasible_ones_are_found() {
+    let refused = game_that_refused(&[TargetOs::Windows]).await;
+    let answer = format!(
+        "[ \"$1\" = --version ] && exit 0\n{}",
+        propose("owner/samplegame-msvc", false)
+    );
+    let repos = vec![switch_port("samplegame-msvc", 5)];
+    let game = search_among(&refused, repos, Some(&answer)).await;
+    assert_eq!(game.status, GameStatus::Failed);
+    assert!(game.candidates[0].matches_url("https://github.com/owner/samplegame-msvc"));
+    assert!(wrong_verdict(&game, TargetOs::Windows).is_refused());
+    assert!(!game.error_diagnosis.unwrap().contains(WRONG));
 }
