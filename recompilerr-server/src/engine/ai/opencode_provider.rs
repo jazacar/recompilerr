@@ -358,7 +358,7 @@ impl OpenCodeProvider {
         if !out.status.success() {
             return None;
         }
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stdout = command_text(&out.stdout);
         parse_opencode_stats_json(&stdout)
     }
 
@@ -2932,7 +2932,7 @@ impl AiProvider for OpenCodeProvider {
 
             if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
                 if out.status.success() {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stdout = command_text(&out.stdout);
                     let mut parsed = parse_opencode_models_output(&stdout);
                     if !parsed.is_empty() {
                         if tok.is_empty() {
