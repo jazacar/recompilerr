@@ -627,24 +627,24 @@ async fn test_aes256_zip_crypto_and_cloud_primary_storage_pipeline() {
         zw.finish().unwrap();
     }
     let enc_zip = tmp.path().join("enc_rom.zip");
-    encrypt_zip_aes256_streaming(&plain_zip, &enc_zip, None, "SuperSecretZip99!").unwrap();
+    let password = random_password();
+    encrypt_zip_aes256_streaming(&plain_zip, &enc_zip, None, &password).unwrap();
     assert!(is_zip_encrypted(&enc_zip).unwrap());
 
     // Wrong/missing password MUST fail inspection; correct password succeeds
     assert!(inspect_zip_archive(&enc_zip, None).is_err());
     assert!(inspect_zip_archive(&enc_zip, Some("WrongPass")).is_err());
-    let summary = inspect_zip_archive(&enc_zip, Some("SuperSecretZip99!")).unwrap();
+    let summary = inspect_zip_archive(&enc_zip, Some(password.as_str())).unwrap();
     assert!(summary.encrypted);
     assert_eq!(summary.entry_count, 1);
 
     // Decrypt to plain temp zip for build tools
     let dec_zip = tmp.path().join("dec_rom.zip");
-    decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, "SuperSecretZip99!", &Default::default())
-        .unwrap();
+    decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, &password, &Default::default()).unwrap();
     assert!(!is_zip_encrypted(&dec_zip).unwrap());
     let stopped = FileProgress::default();
     stopped.stop();
-    let err = decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, "SuperSecretZip99!", &stopped);
+    let err = decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, &password, &stopped);
     assert!(err.unwrap_err().contains("almost full"));
 
     // 3. Full Cloud Primary Storage pipeline via FakeCloudStorageProvider
@@ -670,7 +670,7 @@ async fn test_aes256_zip_crypto_and_cloud_primary_storage_pipeline() {
         client_id: Some("fake-client-id".to_string()),
         client_secret_raw: Some("fake-secret".to_string()),
         refresh_token_raw: Some("fake-refresh".to_string()),
-        zip_password_raw: Some("SuperSecretZip99!".to_string()),
+        zip_password_raw: Some(password.clone()),
         ..Default::default()
     };
     cloud_cfg.refresh_masked_secrets();
@@ -756,7 +756,7 @@ async fn test_aes256_zip_crypto_and_cloud_primary_storage_pipeline() {
     let verify_path = tmp.path().join("downloaded_from_drive.zip");
     std::fs::write(&verify_path, &uploaded_bytes).unwrap();
     assert!(is_zip_encrypted(&verify_path).unwrap());
-    assert!(inspect_zip_archive(&verify_path, Some("SuperSecretZip99!")).is_ok());
+    assert!(inspect_zip_archive(&verify_path, Some(password.as_str())).is_ok());
 
     // Verify local builds_dir stayed completely empty (0 permanent local files!)
     let local_game_builds = config.builds_dir.join("mario-kart-8-deluxe");
