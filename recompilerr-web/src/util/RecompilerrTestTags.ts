@@ -72,6 +72,7 @@ export const RecompilerrTestTags = {
   MAIN_GAME_DETAIL_BUILD_ACTIVITY: 'main_game_detail_build_activity',
   MAIN_GAME_DETAIL_BUILD_CPU: 'main_game_detail_build_cpu',
   MAIN_GAME_DETAIL_BTN_FULL_LOG: 'main_game_detail_btn_full_log',
+  MAIN_GAME_DETAIL_QUEUED_BANNER: 'main_game_detail_queued_banner',
   MAIN_GAME_DETAIL_STALL_NOTICE: 'main_game_detail_stall_notice',
   MAIN_GAME_DETAIL_BTN_SEARCH: 'main_game_detail_btn_search',
   MAIN_GAME_DETAIL_USER_AI_REQUIRED_BANNER: 'main_game_detail_user_ai_required_banner',
