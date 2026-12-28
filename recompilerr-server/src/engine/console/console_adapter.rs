@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
+use crate::engine::console::dump_match::DumpMatch;
 use crate::util::zip_crypto::{inspect_zip_archive, ZipInspectSummary};
 
 #[derive(Debug, Clone)]
@@ -22,6 +23,10 @@ pub trait ConsoleAdapter: Send + Sync {
     fn short_name(&self) -> &'static str;
     fn enabled(&self) -> bool;
     fn future(&self) -> bool;
+    /// Whether a dump is for this console, from its title ID and the names of its files.
+    fn match_dump(&self, _title_id: &str, _file_names: &[&str]) -> DumpMatch {
+        DumpMatch::None
+    }
     fn default_aux_status(&self) -> &'static str;
     fn default_aux_summary(&self) -> &'static str;
     fn inspect_rom_archive(

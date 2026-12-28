@@ -6,6 +6,7 @@ use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
+use crate::engine::console::console_registry::other_console_warning;
 use crate::util::zip_crypto::ZipInspectSummary;
 
 pub struct SwitchAdapter;
@@ -167,9 +168,19 @@ impl ConsoleAdapter for SwitchAdapter {
         } else {
             ""
         };
+        let entry_names: Vec<&str> = std::iter::once(original_file_name)
+            .chain(zip.entry_names.iter().map(String::as_str))
+            .collect();
+        let warning = other_console_warning(ConsoleId::Switch, &title_id, &entry_names)
+            .map(|warning| format!(". WARNING: {}", warning))
+            .unwrap_or_default();
         let summary = format!(
-            "Verified Switch archive ({} entries, {} bytes uncompressed{}, TitleID {})",
-            zip.entry_count, zip.total_uncompressed_bytes, enc_tag, title_id
+            "Verified Switch archive ({} entries, {} bytes uncompressed{}, TitleID {}){}",
+            zip.entry_count,
+            zip.total_uncompressed_bytes,
+            enc_tag,
+            title_id,
+            warning
         );
 
         Ok(RomInspection {

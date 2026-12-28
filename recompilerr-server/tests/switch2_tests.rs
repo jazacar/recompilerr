@@ -14,14 +14,18 @@ use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::opencode_provider::{
-    build_search_queries, candidate_matches_console,
+    assess_readme_feasibility, build_search_queries, build_search_queries_for_targets,
 };
 use recompilerr_server::engine::builder::build_runner::{
     build_opencode_target_prompt, BuildRequest,
 };
 use recompilerr_server::engine::builder::work_cleaner::{clean_game, prepare_job};
 use recompilerr_server::engine::console::console_adapter::ConsoleAdapter;
+use recompilerr_server::engine::console::console_evidence::{console_evidence, ConsoleEvidence};
+use recompilerr_server::engine::console::console_registry::other_console_warning;
+use recompilerr_server::engine::console::dump_match::DumpMatch;
 use recompilerr_server::engine::console::switch2_adapter::Switch2Adapter;
+use recompilerr_server::engine::console::switch_adapter::SwitchAdapter;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -120,30 +124,6 @@ fn test_console_aware_discovery_and_build_prompt_for_switch2() {
     assert!(queries.iter().any(|q| q.contains("switch2") || q.contains("switch 2")));
     assert!(queries.iter().any(|q| q.contains("decomp")));
 
-    // Switch 2 rejects Switch 1-only repositories and matches Switch 2 repos
-    assert!(!candidate_matches_console(
-        ConsoleId::Switch2,
-        "0400111122220000",
-        "sample kart world nintendo switch recompilation for windows"
-    ));
-    assert!(candidate_matches_console(
-        ConsoleId::Switch2,
-        "0400111122220000",
-        "sample kart world nintendo switch 2 decompilation project for linux and windows"
-    ));
-
-    // Switch 1 rejects Switch 2-only repos unless Switch 1 is also supported
-    assert!(!candidate_matches_console(
-        ConsoleId::Switch,
-        "0100152000022000",
-        "sample kart switch 2 edition recompilation"
-    ));
-    assert!(candidate_matches_console(
-        ConsoleId::Switch,
-        "0100152000022000",
-        "sample kart switch 1 & 2 static recompilation"
-    ));
-
     // Build prompt carries Switch 2 metadata
     let tmp = TempDir::new().unwrap();
     let req = BuildRequest {
@@ -173,6 +153,9 @@ fn test_console_aware_discovery_and_build_prompt_for_switch2() {
     };
     let prompt = build_opencode_target_prompt(&req, "rom.zip", "keys/switch2", tmp.path());
     assert!(prompt.contains("Nintendo Switch 2 (switch2"));
+    for prefix in ["INCOMPATIBLE:", "WRONG_DUMP:", "BUILD_BLOCKED:"] {
+        assert!(prompt.contains(prefix), "{prefix}");
+    }
 }
 
 #[test]
@@ -392,4 +375,115 @@ async fn test_switch2_api_console_keys_upload_and_filtering() {
     )
     .unwrap();
     assert!(sw1_games.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn console_evidence_goes_from_strong_to_weak_signals() {
+    let check = |console, identity: &str, readme: &str| {
+        console_evidence(console, "0100111122220000", identity, readme)
+    };
+    let (first, second) = (ConsoleId::Switch, ConsoleId::Switch2);
+
+    for (console, identity, readme) in [
+        (first, "sample kart recompilation for the Nintendo Switch", ""),
+        (first, "sample kart switch 1 & 2 static recompilation", ""),
+        (first, "sample kart nintendo-switch decompilation", ""),
+        (first, "sample kart recomp", "Put your .nsp and prod.keys here"),
+        (first, "sample kart recomp", "Needs a dump of the Nintendo Switch game. Not for Switch 2."),
+        // Weak: a README names other consoles for many reasons
+        (first, "sample kart for switch", "Unlike the N64 and PS2 games, it has online play"),
+        // The title ID is stronger than anything else
+        (first, "sample kart for 3DS", "0100111122220000"),
+        (second, "sample kart world nintendo switch 2 decompilation project", ""),
+        (second, "sample kart switch 1 & 2 static recompilation", ""),
+        (second, "sample quest port (NS2)", "The decompilation of the old game needs baserom.z64"),
+    ] {
+        let evidence = check(console, identity, readme);
+        assert_eq!(evidence, ConsoleEvidence::Right, "{console}: {identity} / {readme}");
+    }
+
+    for (console, identity, readme, expected) in [
+        (first, "sample quest 3d", "Rebuilds code.bin from baserom.3ds", "Nintendo 3DS"),
+        (first, "sample quest", "Needs baserom.us.z64", "Nintendo 64"),
+        (first, "sample quest for the GameCube", "", "GameCube / Wii"),
+        (first, "sample kart switch 2 edition recompilation", "", "Nintendo Switch 2"),
+        (first, "sample kart recompilation", "Needs your Switch 2 .nsp", "Nintendo Switch 2"),
+        (second, "sample kart world nintendo switch recompilation for windows", "", "Nintendo Switch"),
+    ] {
+        match check(console, identity, readme) {
+            ConsoleEvidence::Other(other) => {
+                assert!(other.starts_with(&format!("{expected} (")), "{identity}: {other}")
+            }
+            evidence => panic!("{console}: {identity} / {readme}: {evidence:?}"),
+        }
+    }
+
+    for (identity, readme) in [
+        ("sample kart recomp", "Runs on Windows"),
+        ("sample kart recomp", "Works with GameCube controllers"),
+        ("GameCube controller support for sample kart recomp", ""),
+    ] {
+        assert_eq!(check(first, identity, readme), ConsoleEvidence::Unknown, "{identity}");
+    }
+    assert_eq!(
+        check(first, "sample quest for PC and Switch", "Needs baserom.z64"),
+        ConsoleEvidence::Unsure
+    );
+
+    // Both consoles have `.nup` files, so they neither reject a project nor accept it
+    let nup = "Put your .nup and .nsp files here";
+    assert_eq!(check(first, "sample kart recomp", nup), ConsoleEvidence::Right);
+    assert_eq!(check(first, "sample kart recomp", "Put your .nup here"), ConsoleEvidence::Unknown);
+    for readme in [nup, "Put your .nup here"] {
+        assert_eq!(check(second, "sample kart recomp", readme), ConsoleEvidence::Unsure);
+    }
+}
+
+#[test]
+fn a_switch2_dump_added_as_switch_gets_a_warning() {
+    let (switch_id, switch2_id) = ("0100111122220000", "0400111122220000");
+    for (title_id, files, expected) in [
+        (switch2_id, vec![], DumpMatch::Strong),
+        ("", vec!["Sample [0400111122220000].nsp"], DumpMatch::Strong),
+        // A Switch 2 Edition can have both, and the first Switch also has `.nup` files
+        (switch2_id, vec!["Sample [0100111122220000].nsp"], DumpMatch::Hint),
+        (switch_id, vec!["update/Sample.NUP"], DumpMatch::Hint),
+        ("0401111122220000", vec![], DumpMatch::Hint),
+        ("", vec!["Sample.nsp2"], DumpMatch::Hint),
+        ("", vec!["Sample.xci2"], DumpMatch::Hint),
+        (switch_id, vec!["Sample.nsp", "readme.txt"], DumpMatch::None),
+    ] {
+        assert_eq!(Switch2Adapter.match_dump(title_id, &files), expected, "{title_id} {files:?}");
+    }
+
+    let warn = |console, id| other_console_warning(console, id, &["sample.zip"]);
+    let warning = warn(ConsoleId::Switch, switch2_id).unwrap();
+    assert!(warning.contains("looks like a Nintendo Switch 2 dump"), "{warning}");
+    assert!(warn(ConsoleId::Switch, switch_id).is_none());
+    assert!(warn(ConsoleId::Switch2, switch2_id).is_none());
+    assert!(warn(ConsoleId::Switch2, switch_id).is_none());
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("sample.zip");
+    for (entry, warning) in [
+        ("Sample [0400111122220000].nsp", Some("WARNING: this looks like")),
+        ("Sample [0100111122220000].nup", Some("WARNING: this could be")),
+        ("Sample [0100111122220000].nsp", None),
+    ] {
+        std::fs::write(&archive, build_synthetic_zip(entry, b"synthetic")).unwrap();
+        let summary = SwitchAdapter.inspect_rom_archive(&archive, "sample.zip").unwrap().summary;
+        assert_eq!(summary.contains("WARNING"), warning.is_some(), "{entry}");
+        assert!(warning.is_none_or(|text| summary.contains(text)), "{entry}");
+    }
+}
+
+#[test]
+fn linux_searches_name_the_console_and_console_compilers_cannot_build_here() {
+    let queries = build_search_queries_for_targets(&sample_game("g"), &[TargetOs::Linux]);
+    let linux = queries.iter().find(|q| q.contains("linux")).unwrap();
+    assert!(linux.contains("switch"), "{linux}");
+
+    let (feasible, reason) =
+        assess_readme_feasibility("Set up armcc (RVCT 4.0) and CMake on Linux.", "Sample Game");
+    assert!(!feasible && reason.unwrap().contains("armcc"));
 }

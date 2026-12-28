@@ -29,6 +29,7 @@ use crate::engine::builder::api_build_agent::run_api_build_agent;
 use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_phase::PHASE_MARKERS_PROMPT;
+use crate::engine::builder::build_refusal::{strip_leading_tags, BuildRefusal, REFUSAL_RULE};
 use crate::engine::builder::container_cpu_sampler::spawn_container_cpu_sampler;
 use crate::engine::builder::docker_containers::{
     container_label, create_container, has_image, load_or_create_server_id, remove_container,
@@ -74,22 +75,6 @@ pub struct BuildRequest {
 const BUILDING_PHASE: u8 = 3;
 
 pub const BUILD_CANCELLED: &str = "build cancelled";
-pub const BUILD_BLOCKED_PREFIX: &str = "BUILD_BLOCKED:";
-
-/// Extracts the blocker reason when a build error ended in `BUILD_BLOCKED:`.
-/// Returns `None` for cancellations, transient build errors, or dump incompatibility (`INCOMPATIBLE:`).
-pub fn extract_build_blocked_reason(err: &str) -> Option<String> {
-    if err.trim() == BUILD_CANCELLED {
-        return None;
-    }
-    let idx = err.find(BUILD_BLOCKED_PREFIX)?;
-    let reason = err[idx + BUILD_BLOCKED_PREFIX.len()..].trim();
-    if reason.is_empty() {
-        Some("Build blocked in this server container.".to_string())
-    } else {
-        Some(reason.to_string())
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildProgress {
@@ -812,28 +797,10 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
     );
 }
 
-/// Strips leading bracketed log tags such as `[OpenCode] ` or `[Worker] ` before matching
-/// explicit blocker prefixes, preventing arbitrary mid-sentence prose from triggering a blocker.
-fn strip_leading_tags(mut s: &str) -> &str {
-    loop {
-        let trimmed = s.trim_start();
-        if let Some(rest) = trimmed.strip_prefix('[') {
-            if let Some(end) = rest.find(']') {
-                s = &rest[end + 1..];
-                continue;
-            }
-        }
-        return trimmed;
-    }
-}
 fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
     logs.iter().rev().find_map(|entry| {
         let content = strip_leading_tags(&entry.msg);
-        if content.starts_with(BUILD_BLOCKED_PREFIX) || content.starts_with("INCOMPATIBLE:") {
-            Some(content.to_string())
-        } else {
-            None
-        }
+        BuildRefusal::from_error(content).map(|_| content.to_string())
     })
 }
 
@@ -983,7 +950,8 @@ pub fn build_opencode_target_prompt(
                 {flags_rule}\n\
              4. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Configure or patch the project's save/config directory resolution in source code (`SDL_GetPrefPath`, `SHGetKnownFolderPath`, `APPDATA`/`LOCALAPPDATA`, `dirs::data_dir`, `./save`, `./user`, etc.) so ALL game saves and user settings are stored in `<exe_dir>/recompilerr-saves` (resolved relative to the executable's own directory via `GetModuleFileNameW`/`current_exe()`, auto-created on launch if missing). If assembling prebuilt binaries whose source cannot be patched, place internal binaries inside `bin/` and compile a tiny Windows root launcher `.exe` with `x86_64-w64-mingw32-gcc` that creates `<exe_dir>\\recompilerr-saves` and redirects `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_DATA_HOME`, and `XDG_CONFIG_HOME` to it before launching the game (if a closed prebuilt binary ignores env vars via `SHGetKnownFolderPath`, note it clearly in `README.txt`). NEVER bundle save files inside `recompilerr-saves/` in the output.\n\
              5. Place ALL final runnable Windows portable files (single clear `.exe` in the root, required DLLs, runtime assets/data, plus a short English `README.txt` explaining double-click launch and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR` so the user only needs to unzip (or unzip on top of an older version to update without losing saves) and double-click the `.exe`.\n\
-             6. STRICT HONESTY RULE: NEVER create fake/dummy/placeholder .exe files. If this repository cannot be built on Linux or is incompatible with the user's dump (e.g. requires Switch 2 Edition v2.4.0 while user provided Switch 1 dump, or requires Windows-only MSVC/proprietary SDK), print a clear concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
+             6. STRICT HONESTY RULE: NEVER create fake/dummy/placeholder .exe files. {refusal_rule}",
+            refusal_rule = REFUSAL_RULE,
             target = req.target_os.display_name(),
             console_name = console_name,
             console_id = console_id,
@@ -1012,7 +980,8 @@ pub fn build_opencode_target_prompt(
              4. SELF-CONTAINED PORTABILITY: Inspect dynamic dependencies of the compiled ELF binary with `ldd`. Copy all non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`) into `$RECOMPILERR_OUT_DIR/lib/`, and run `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` on the ELF binary so it runs cleanly across Ubuntu, Fedora, Arch, Mint, etc. without missing-library errors.\n\
              5. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Patch save/config resolution in source code (`SDL_GetPrefPath`, `XDG_DATA_HOME`, `HOME`, `dirs::data_dir`, etc.) so ALL saves & config live in `<exe_dir>/recompilerr-saves` (or `<root>/recompilerr-saves` relative to the executable, auto-created if missing). Also create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}.sh` that creates `\"$SCRIPT_DIR/recompilerr-saves\"`, exports `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` to it and sets `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"` before `exec`ing the real ELF binary. NEVER bundle save files inside `recompilerr-saves/`.\n\
              6. Place the final runnable ELF binary (e.g. inside `bin/` or root), `lib/`, assets/data, executable `{slug}.sh` in the root, and a concise English `README.txt` explaining how to unzip and launch `./{slug}.sh` (and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
-             7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only (e.g. Direct3D11/Win32-only without Linux support) or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
+             7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. A repository that is Windows-only (e.g. Direct3D11/Win32-only without Linux support) cannot be built for this platform. {refusal_rule}",
+            refusal_rule = REFUSAL_RULE,
             target = req.target_os.display_name(),
             console_name = console_name,
             console_id = console_id,
@@ -1049,7 +1018,8 @@ pub fn build_opencode_target_prompt(
                 - In `{slug}-SteamDeck.sh`, create `\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, set `XDG_DATA_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CONFIG_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CACHE_HOME=\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"`, and `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0` (Switch/Xbox controller ergonomics) while PRESERVING Steam/Gamescope variables (`STEAM_*`, `SDL_GAMECONTROLLERCONFIG`, `GAMESCOPE_*`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`). If the game accepts resolution/fullscreen/Vulkan config or CLI flags, pre-configure 1280x800 fullscreen/borderless + Vulkan + gamepad enabled by default.\n\
                 - NEVER bundle save files inside `recompilerr-saves/`.\n\
              6. Place the compiled ELF binary, `lib/`, game assets/data, executable `{slug}-SteamDeck.sh`, and a clear English `README-SteamDeck.txt` (explaining: 1. Extract in Desktop Mode, 2. Right-click `{slug}-SteamDeck.sh` -> Add to Steam, 3. Play in Gaming Mode at 1280x800; saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
-             7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. If this repository is Windows-only or incompatible with the user's dump, print a concise explanation starting with `INCOMPATIBLE:` or `BUILD_BLOCKED:` and exit with non-zero status (`exit 1`).",
+             7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. A repository that is Windows-only cannot be built for this platform. {refusal_rule}",
+            refusal_rule = REFUSAL_RULE,
             target = req.target_os.display_name(),
             console_name = console_name,
             console_id = console_id,
@@ -1063,8 +1033,9 @@ pub fn build_opencode_target_prompt(
             slug = slug,
         ),
         TargetOs::Macos => format!(
-            "Build a portable macOS package for {console_name} game {title} ({title_id}) into {out}. Print `BUILD_BLOCKED:` if macOS cross-compilation is unsupported on Linux.\n\
+            "Build a portable macOS package for {console_name} game {title} ({title_id}) into {out}. Print `BUILD_BLOCKED:` if macOS cross-compilation is unsupported on Linux. {refusal_rule}\n\
              {flags_rule}",
+            refusal_rule = REFUSAL_RULE,
             console_name = console_name,
             title = req.game_title,
             title_id = req.title_id,

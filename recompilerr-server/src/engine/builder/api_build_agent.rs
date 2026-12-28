@@ -17,6 +17,7 @@ use crate::engine::ai::ai_provider_registry::{
     new_opencode_session_id, resolve_opencode_route_with_cache, shared_opencode_protocol_cache,
     AiApiBaseUrls, AiProviderRegistry, OpenCodeProtocolCache, OpenCodeWireProtocol,
 };
+use crate::engine::builder::build_refusal::BuildRefusal;
 use crate::engine::builder::build_runner::{
     apply_build_env, wrap_cpu_limited_command, BuildProgress, BuildRequest, BUILD_CANCELLED,
 };
@@ -332,7 +333,7 @@ async fn run_api_build_agent_inner(
 
             for line in assistant_text.lines() {
                 let t = line.trim();
-                if t.starts_with("INCOMPATIBLE:") || t.starts_with("BUILD_BLOCKED:") {
+                if BuildRefusal::from_error(t).is_some() {
                     return Err(t.to_string());
                 }
             }

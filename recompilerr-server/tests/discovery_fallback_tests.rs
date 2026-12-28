@@ -1381,6 +1381,7 @@ async fn update_summary_never_contains_at_with_empty_commit_and_prompt_uses_unkn
             full_name: "owner/sample-recomp".to_string(),
             html_url: "https://github.com/owner/sample-recomp".to_string(),
             description: "Sample".to_string(),
+            topics: Vec::new(),
             language: "Rust".to_string(),
             stars: 10,
             default_branch: "main".to_string(),
@@ -1413,4 +1414,209 @@ async fn update_summary_never_contains_at_with_empty_commit_and_prompt_uses_unkn
     assert!(cand.feasibility_source.is_none());
     let serialized = serde_json::to_value(&cand).unwrap();
     assert!(serialized.get("feasibility_source").is_none());
+}
+
+fn repo(name: &str, stars: u64, description: &str, readme: &str) -> MockRepo {
+    MockRepo {
+        full_name: format!("owner/{name}"),
+        description: description.to_string(),
+        language: "C++".to_string(),
+        stars,
+        default_branch: "main".to_string(),
+        pushed_at: "2026-12-01T00:00:00Z".to_string(),
+        readme: readme.to_string(),
+    }
+}
+
+fn handheld_decompilation() -> MockRepo {
+    repo(
+        "samplegame3d",
+        900,
+        "Decompilation of Sample Game 3D",
+        "# Sample Game 3D\n\nRebuilds `code.bin` from your `baserom.3ds` with CMake.\n\
+         The scripts assume a Windows development environment with armcc (RVCT 4.0).\n",
+    )
+}
+
+fn switch_port(name: &str, stars: u64) -> MockRepo {
+    repo(
+        name,
+        stars,
+        "Static recompilation of Sample Game for Nintendo Switch",
+        "# Port\n\nRuns on Windows and Linux with Vulkan.\n",
+    )
+}
+
+/// Searches among `repos` for Windows and Linux, without AI or with a fake CLI that runs `answer`.
+async fn search_among(game: &Game, repos: Vec<MockRepo>, answer: Option<&str>) -> Game {
+    let base_url = start_mock_github(MockGithubState { repos, ..Default::default() }).await;
+    let tmp = TempDir::new().unwrap();
+    let cli = tmp.path().join("missing-opencode");
+    #[cfg(unix)]
+    if let Some(answer) = answer {
+        write_fake_script(&cli, &format!("#!/bin/sh\n{answer}\n"));
+    }
+    let provider = OpenCodeProvider::with_config(
+        tmp.path().join("opencode"),
+        "opencode/big-pickle".to_string(),
+        false,
+    )
+    .with_binary(cli.to_string_lossy().into_owned())
+    .with_github_endpoints(
+        format!("{base_url}/api"),
+        format!("{base_url}/raw"),
+        format!("{base_url}/catalog/README.md"),
+    );
+    let targets = TargetOsFlags { linux: true, ..Default::default() };
+    let token = answer.map(|_| "tok_test_123456");
+    discover_again(Arc::new(provider), game, token, targets).await.game
+}
+
+fn project_for(game: &Game, target_os: TargetOs) -> Option<&str> {
+    game.repo_for_target(target_os).map(|r| r.name.as_str())
+}
+
+fn has_log(game: &Game, text: &str) -> bool {
+    game.logs.iter().any(|l| l.msg.contains(text))
+}
+
+#[tokio::test]
+async fn projects_of_another_console_are_never_selected() {
+    let old_console = repo(
+        "sample-game-64",
+        800,
+        "Native PC port of Sample Game",
+        "# Sample Game\n\nNeeds your `baserom.us.z64`. Runs on Windows and Linux.\n",
+    );
+    let wrong = vec![handheld_decompilation(), old_console];
+
+    let game = search_among(&sample_game("g"), wrong.clone(), None).await;
+    assert_eq!(game.status, GameStatus::NoProjectFound);
+    assert!(game.candidates.is_empty());
+    assert!(has_log(&game, "Skipped owner/samplegame3d: "));
+    assert!(has_log(&game, "Skipped owner/sample-game-64: it is for Nintendo 64"));
+
+    let mut repos = wrong;
+    repos.push(switch_port("sample-port", 3));
+    let game = search_among(&sample_game("g"), repos, None).await;
+    for os in [TargetOs::Windows, TargetOs::Linux] {
+        assert_eq!(project_for(&game, os), Some("owner/sample-port"));
+    }
+    assert_eq!(game.candidates.len(), 1);
+}
+
+#[tokio::test]
+async fn a_port_that_does_not_name_its_console_is_only_used_if_nothing_better_is_found() {
+    let silent = repo(
+        "sample-recomp",
+        500,
+        "Sample Game, recompiled to run natively on your PC",
+        "# Sample\n\nRuns on Windows and Linux with Vulkan.\n",
+    );
+    let game = search_among(&sample_game("g"), vec![silent.clone()], None).await;
+    let assignment = game.assignment_for_target(TargetOs::Linux).unwrap();
+    assert_eq!(assignment.repo.as_ref().unwrap().name, "owner/sample-recomp");
+    let note = assignment.compatibility_note.as_deref().unwrap();
+    assert!(note.contains("do not make clear that it is for Nintendo Switch"), "{note}");
+
+    let repos = vec![silent, switch_port("sample-port", 3)];
+    let game = search_among(&sample_game("g"), repos, None).await;
+    let assignment = game.assignment_for_target(TargetOs::Linux).unwrap();
+    assert_eq!(assignment.repo.as_ref().unwrap().name, "owner/sample-port");
+    assert!(assignment.compatibility_note.is_none());
+    assert_eq!(game.candidates.len(), 2, "the other one is the fallback");
+}
+
+#[tokio::test]
+async fn neither_a_decompilation_nor_a_cmake_file_is_a_linux_port() {
+    let decompilation = repo(
+        "sample-decomp",
+        900,
+        "WIP decompilation of Sample Game (Switch 1.0.0)",
+        "# Sample Game\n\nIt is **not** producing a PC port. Builds on Linux with CMake.\n",
+    );
+    let windows_port = repo(
+        "sample-port",
+        5,
+        "Static recompilation of Sample Game for Nintendo Switch",
+        "# Port\n\nBuild the Windows version with CMake.\n",
+    );
+    let game = search_among(&sample_game("g"), vec![decompilation, windows_port], None).await;
+    assert_eq!(project_for(&game, TargetOs::Windows), Some("owner/sample-port"));
+    assert_eq!(project_for(&game, TargetOs::Linux), None);
+    assert!(has_log(&game, "Skipped owner/sample-decomp: it is a decompilation"));
+    assert!(has_log(&game, "Skipped owner/sample-port: it does not mention support for Linux"));
+}
+
+/// Answers for Windows, and fails for Linux.
+#[cfg(unix)]
+fn only_for_windows(answer: serde_json::Value) -> String {
+    format!(
+        "case \"$*\" in *\"Target OS: Native Linux\"*) echo timeout >&2; exit 1;; esac\necho '{answer}'"
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_platform_without_ai_answer_uses_what_the_ai_said_for_another_one() {
+    // Nothing in its texts tells that it is a port of this game
+    let genuine = repo("fairy", 1, "A little project", "# Fairy\n\nWorks on Linux and Windows.\n");
+    let repos = vec![genuine, switch_port("sample-other", 900)];
+    let answer = |rejected: serde_json::Value| {
+        only_for_windows(json!({
+            "found": true,
+            "candidates": [{
+                "repo_full_name": "owner/fairy",
+                "repo_url": "https://github.com/owner/fairy",
+                "feasible": false,
+                "feasibility_reason": "The Windows version needs an SDK",
+            }],
+            "rejected": rejected,
+        }))
+    };
+
+    let rejected = json!([{ "repo_full_name": "owner/sample-other", "reason": "It is another game" }]);
+    let game = search_among(&sample_game("g"), repos.clone(), Some(&answer(rejected))).await;
+    assert_eq!(project_for(&game, TargetOs::Linux), Some("owner/fairy"));
+    assert_eq!(project_for(&game, TargetOs::Windows), None, "its own verdict does not change");
+    assert!(has_log(&game, "Skipped owner/sample-other: the AI rejected it for every platform: It is another game"));
+
+    // A project that the AI did not mention can be missing because of the platform, and a `rejected`
+    // that cannot be read does not lose the rest of the answer
+    let game = search_among(&sample_game("g"), repos, Some(&answer(json!("none")))).await;
+    assert_eq!(project_for(&game, TargetOs::Linux), Some("owner/sample-other"));
+    assert!(game.candidates.iter().any(|c| c.repo.name == "owner/fairy"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_project_rejected_for_a_sibling_does_not_remove_the_one_of_an_earlier_search() {
+    let mut earlier = unbuilt_game();
+    let mut linux = earlier.platform_repos[0].clone();
+    linux.target_os = TargetOs::Linux;
+    earlier.platform_repos.push(linux);
+    let answer = only_for_windows(json!({
+        "found": false,
+        "candidates": [],
+        "rejected": [{ "repo_full_name": "owner/sample-other", "reason": "It is another game" }],
+    }));
+    let repos = vec![switch_port("sample-other", 900)];
+    let game = search_among(&earlier, repos, Some(&answer)).await;
+    for os in [TargetOs::Windows, TargetOs::Linux] {
+        assert_eq!(project_for(&game, os), Some("owner/sample-recomp"));
+    }
+}
+
+#[tokio::test]
+async fn a_search_warns_about_a_dump_of_another_console() {
+    let mut game = sample_game("g");
+    for (title_id, is_warned) in [("0400111122220000", true), ("0100111122220000", false)] {
+        game.title_id = title_id.to_string();
+        let game = search_among(&game, Vec::new(), None).await;
+        let has_warning = game
+            .logs
+            .iter()
+            .any(|l| l.level == "warn" && l.msg.contains("looks like a Nintendo Switch 2 dump"));
+        assert_eq!(has_warning, is_warned, "{title_id}");
+    }
 }
