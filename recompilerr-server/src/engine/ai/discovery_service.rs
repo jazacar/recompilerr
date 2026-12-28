@@ -34,6 +34,8 @@ use crate::engine::console::console_registry::other_console_warning;
 use crate::util::app_logger;
 
 const RESTORE_ATTEMPTS: u32 = 5;
+/// Refused projects that a game remembers although its last search did not list them.
+const MAX_REMEMBERED_REFUSALS: usize = 20;
 
 /// What the caller does with a game once discovery has found its project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -687,6 +689,24 @@ fn keep_viable_candidates(
     }
 }
 
+/// Keeps the projects that a build refused as wrong, also if this search did not list them, or a later
+/// one could choose them again. The oldest ones go first when there are too many.
+fn keep_refused_candidates(game: &mut Game, previous: &[ProjectCandidate]) {
+    for listed in &mut game.candidates {
+        if let Some(earlier) = previous.iter().find(|p| p.matches_url(&listed.repo.url)) {
+            listed.keep_refusals_of_other_platforms(earlier);
+        }
+    }
+    // The ones of the last search are before the ones that were only remembered
+    let unlisted: Vec<ProjectCandidate> = previous
+        .iter()
+        .filter(|earlier| !game.candidates.iter().any(|c| c.matches_url(&earlier.repo.url)))
+        .filter_map(ProjectCandidate::only_refusals)
+        .take(MAX_REMEMBERED_REFUSALS)
+        .collect();
+    game.candidates.extend(unlisted);
+}
+
 /// Ends a search that failed to look everywhere and found nothing that can be built: what an
 /// earlier search found is still the best answer.
 fn keep_earlier_projects(game: &mut Game, previous_status: GameStatus, enabled: &TargetOsFlags) {
@@ -724,7 +744,8 @@ fn apply_discovery(
     let now = Utc::now().to_rfc3339();
     game.last_search_at = Some(now.clone());
     game.error_diagnosis = None;
-    let knows_projects = game.has_any_project() || !game.candidates.is_empty();
+    let knows_projects =
+        game.has_any_project() || game.candidates.iter().any(|c| !c.is_only_refused());
     if !discovery.found && discovery.inconclusive && knows_projects {
         keep_earlier_projects(game, run.previous.status, enabled);
         mark_checked(game, &now);
@@ -789,12 +810,14 @@ fn apply_discovery(
         }
         game.update_summary = None;
         show_as_not_buildable(game, enabled);
+        keep_refused_candidates(game, &previous_candidates);
         return;
     }
 
     if !discovery.found {
         // They came from an earlier search, and this one says that there are none
         game.candidates.clear();
+        keep_refused_candidates(game, &previous_candidates);
         if game.has_build {
             // The builds came from its project: their downloads show its version and credits, and
             // it can still be built again
@@ -955,6 +978,7 @@ fn apply_discovery(
         Vec::new()
     };
     keep_viable_candidates(game, &previous_candidates, &unresolved, &evaluated);
+    keep_refused_candidates(game, &previous_candidates);
     game.update_summary = discovery.update_summary.clone().or_else(|| {
         if updated_notes.is_empty() {
             None

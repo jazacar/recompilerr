@@ -633,6 +633,24 @@ async fn a_wrong_project_of_one_platform_does_not_change_the_one_that_works() {
     assert_eq!(linux.selection_reason.as_deref(), Some("it is a Nintendo 3DS project"));
 }
 
+#[tokio::test]
+async fn an_admin_can_select_a_refused_project_that_the_last_search_did_not_list() {
+    let game = game_with("a", "b", vec![candidate("a", &[Windows]), candidate("b", &[Linux])]);
+    let runner = PlatformRunner::failing(&[(Linux, "b", OTHER_CONSOLE)]);
+    let lab = Lab::with_ai(game, runner, FakeAiProvider::found()).await;
+    lab.build().await;
+    let game = search(&lab).await;
+    assert!(verdict_of(&game, "b", Linux).is_refused());
+    assert!(!game.candidates.iter().any(|c| c.matches_url(&url("a"))));
+
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+        .await
+        .unwrap();
+    assert_eq!(project_of(&game, Linux), "owner/b");
+    assert_ne!(project_of(&game, Windows), "owner/b");
+    assert!(verdict_of(&game, "b", Linux).is_viable());
+}
+
 /// A full build does not search for a single platform, which would use the AI for every build.
 #[tokio::test]
 async fn a_platform_that_lost_its_project_gets_a_search_when_only_it_is_built() {
