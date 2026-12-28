@@ -28,6 +28,8 @@ pub mod sample_game;
 #[allow(dead_code)]
 pub mod send_limits;
 #[allow(dead_code)]
+pub mod sample_nup;
+#[allow(dead_code)]
 pub mod sample_rom;
 #[allow(dead_code)]
 pub mod webdav_lab;

@@ -31,7 +31,8 @@ impl RomIntake {
         file_name: &str,
         zip: &ZipInspectSummary,
     ) -> Result<Self, CodedError> {
-        let names = || zip.entry_names.iter().map(String::as_str);
+        // The title ID in the header of a `.nup` file counts as one in its name
+        let names = || zip.entry_names.iter().chain(&zip.nup_title_ids).map(String::as_str);
         let detection = detect_console(file_name, names());
         if !detection.has_game {
             return Err(CodedError::new(
@@ -41,7 +42,7 @@ impl RomIntake {
         }
         let (console_id, source) = match choice {
             ConsoleChoice::Console(id) => (id, "chosen in the request".to_string()),
-            ConsoleChoice::Auto => (detected_console(&detection)?, source_of(&detection)),
+            ConsoleChoice::Auto => (detected_console(&detection)?, source_of(&detection, zip)),
         };
         let adapter = registry.enabled(console_id)?;
         let inspection = adapter.describe_rom_archive(zip, file_name)?;
@@ -76,14 +77,15 @@ fn detected_console(detection: &ConsoleDetection) -> Result<ConsoleId, CodedErro
     })
 }
 
-fn source_of(detection: &ConsoleDetection) -> String {
+fn source_of(detection: &ConsoleDetection, zip: &ZipInspectSummary) -> String {
     let signals: Vec<String> = detection
         .signals
         .iter()
         .map(|signal| format!("{} {}", signal.kind.as_str(), signal.value))
         .collect();
     let confidence = detection.confidence.as_str();
-    format!("detected from the names in the archive ({confidence}: {})", signals.join(", "))
+    let headers = if zip.nup_title_ids.is_empty() { "" } else { " and the headers of its .nup files" };
+    format!("detected from the names in the archive{headers} ({confidence}: {})", signals.join(", "))
 }
 
 fn console_warning(chosen: ConsoleId, detection: &ConsoleDetection, files: &[&str]) -> Option<String> {
