@@ -260,7 +260,8 @@ async fn test_a_real_server() {
         assert_eq!((&stored.path, stored.size_bytes), (export, content.len() as u64));
     }
     let local = NamedTempFile::new().unwrap();
-    storage.download(&exports[0]).await.unwrap().save(local.path(), |_| {}).await.unwrap();
+    let exported = storage.entry(&exports[0]).await.unwrap();
+    storage.download_source(&exported, local.path(), |_| {}).await.unwrap();
     assert!(std::fs::read(local.path()).unwrap() == content);
     let after = client.stat(&first.path.account_path()).await.unwrap().unwrap();
     assert_eq!((after.size_bytes, after.modified_at), (build.size_bytes, build.modified_at));
