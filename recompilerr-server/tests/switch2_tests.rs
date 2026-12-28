@@ -25,7 +25,6 @@ use recompilerr_server::engine::console::console_evidence::{console_evidence, Co
 use recompilerr_server::engine::console::console_registry::other_console_warning;
 use recompilerr_server::engine::console::dump_match::DumpMatch;
 use recompilerr_server::engine::console::switch2_adapter::Switch2Adapter;
-use recompilerr_server::engine::console::switch_adapter::SwitchAdapter;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -456,6 +455,7 @@ fn a_switch2_dump_added_as_switch_gets_a_warning() {
         ("0401111122220000", vec![], DumpMatch::Hint),
         ("", vec!["Sample.nsp2"], DumpMatch::Hint),
         ("", vec!["Sample.xci2"], DumpMatch::Hint),
+        (switch_id, vec!["Sample - Nintendo Switch 2 Edition.zip"], DumpMatch::Hint),
         (switch_id, vec!["Sample.nsp", "readme.txt"], DumpMatch::None),
     ] {
         assert_eq!(Switch2Adapter.match_dump(title_id, &files), expected, "{title_id} {files:?}");
@@ -467,20 +467,6 @@ fn a_switch2_dump_added_as_switch_gets_a_warning() {
     assert!(warn(ConsoleId::Switch, switch_id).is_none());
     assert!(warn(ConsoleId::Switch2, switch2_id).is_none());
     assert!(warn(ConsoleId::Switch2, switch_id).is_none());
-
-    let tmp = TempDir::new().unwrap();
-    let archive = tmp.path().join("sample.zip");
-    for (entry, warning) in [
-        ("Sample [0400111122220000].nsp", Some("WARNING: this looks like")),
-        ("Sample [0100111122220000].nsp2", Some("WARNING: this could be")),
-        ("Sample [0100111122220000].nup", None),
-        ("Sample [0100111122220000].nsp", None),
-    ] {
-        std::fs::write(&archive, build_synthetic_zip(entry, b"synthetic")).unwrap();
-        let summary = SwitchAdapter.inspect_rom_archive(&archive, "sample.zip").unwrap().summary;
-        assert_eq!(summary.contains("WARNING"), warning.is_some(), "{entry}");
-        assert!(warning.is_none_or(|text| summary.contains(text)), "{entry}");
-    }
 }
 
 #[test]

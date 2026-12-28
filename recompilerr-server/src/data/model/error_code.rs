@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 /// - `username_taken`: `username`
 /// - `too_many_login_attempts`: `retry_after_secs`
 /// - `console_not_enabled`: `console` (name)
+/// - `rom_format_unsupported`: `format` (extension of the file, without the dot)
 /// - `cover_too_large`: `max_mib`
 /// - `chunk_too_large`: `max_mib`
 /// - `chunk_offset_invalid`: `offset`, `uploaded_bytes`
@@ -62,6 +63,9 @@ pub enum ErrorCode {
     ConsoleNotFound,
     ConsoleUnsupported,
     ConsoleNotEnabled,
+    /// `auto` was asked for, and the names in the archive do not tell the console. Send the request again
+    /// with one
+    ConsoleUndetermined,
     KeysFileMissing,
     KeysFileInvalid,
     KeysFileEmpty,
@@ -91,6 +95,10 @@ pub enum ErrorCode {
     FileNotZip,
     ZipInvalid,
     ZipEmpty,
+    /// Every file in the archive is a document, a picture or something else that is not a game
+    ZipWithoutGame,
+    /// `auto` was asked for, and the game is of a console that Recompilerr does not know
+    RomFormatUnsupported,
     /// The file is encrypted, and Settings has no password for it
     ZipPasswordRequired,
     ZipPasswordIncorrect,
