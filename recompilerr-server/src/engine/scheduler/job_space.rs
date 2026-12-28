@@ -57,7 +57,6 @@ impl RecompScheduler {
                 game_id: &game.id,
                 lock,
                 place: needs.build_place,
-                input_bytes: needs.input_bytes,
                 ahead,
                 plan_without_cache: needs.plan_without_cache(),
                 known_without_cache: needs.known_without_cache(),

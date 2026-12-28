@@ -4,6 +4,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_ledger::SpaceLedger;
+use crate::engine::space::unfinished_file::UnfinishedFile;
+use crate::util::file_progress::FileProgress;
 
 /// Disk space that nobody else can use. It ends with `release`, or when it is dropped: that must be
 /// after deleting the files, or once they are in their final place.
@@ -42,6 +44,19 @@ impl DiskReservation {
     /// this they count twice, and other tasks wait for longer than needed.
     pub fn set_written(&self, place: DiskPlace, bytes: u64) {
         self.ledger.update(self.id, |entry| entry.written.set(place, bytes));
+    }
+
+    /// For a file that a build writes outside its folder, one at a time. When it ends, drop the
+    /// result before telling its size with `set_written`, or its bytes count twice.
+    pub fn start_file(&self, place: DiskPlace) -> UnfinishedFile {
+        let progress = FileProgress::default();
+        self.ledger.update(self.id, |entry| {
+            if entry.build.as_ref().is_some_and(|build| build.stop_reason.is_some()) {
+                progress.stop();
+            }
+            entry.unfinished = Some((place, progress.clone()));
+        });
+        UnfinishedFile::new(Arc::clone(&self.ledger), self.id, progress)
     }
 
     /// Frees what only the first step of the plan needed. `written` is what the task keeps in this

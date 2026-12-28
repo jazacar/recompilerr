@@ -49,7 +49,7 @@ pub struct SpaceManager {
     config: Arc<ServerConfig>,
     game_repo: Arc<dyn GameRepository>,
     usage_repo: Arc<dyn DiskUsageRepository>,
-    build_runner: Arc<dyn BuildRunner>,
+    pub(super) build_runner: Arc<dyn BuildRunner>,
     work_locks: Arc<WorkLocks>,
     meter: Arc<dyn DiskMeter>,
     probe: DiskProbe,
@@ -142,7 +142,7 @@ impl SpaceManager {
             BuildEntry {
                 game_id: build.game_id.to_string(),
                 place: build.place,
-                input_bytes: build.input_bytes,
+                input_bytes: 0,
                 cache_bytes: cache.get(build.place),
                 folder_bytes: None,
                 peak_bytes: cache.get(build.place),
@@ -150,6 +150,7 @@ impl SpaceManager {
                 read_at: None,
                 stop: CancellationToken::new(),
                 stop_reason: None,
+                stopped_at: None,
             }
         });
         let plan = match &request.build {
@@ -160,6 +161,7 @@ impl SpaceManager {
             holder: request.holder,
             plan,
             written: PlaceBytes::default(),
+            unfinished: None,
             build,
         });
         Ok(DiskReservation::new(Arc::clone(&self.ledger), id, room.notes, room.warning))
@@ -204,6 +206,7 @@ impl SpaceManager {
             holder,
             plan: SpacePlan::single(written),
             written,
+            unfinished: None,
             build: None,
         });
         DiskReservation::new(Arc::clone(&self.ledger), id, Vec::new(), None)

@@ -1,5 +1,6 @@
 //! Watches the disks during builds, because a build can need more than expected. It reads only the
-//! free space; the folders of the builds are read rarely, because that takes long.
+//! free space; the folders of the builds are read rarely, because that takes long. Uploads and
+//! imports are not watched: they reserve the size of their file, and cannot grow without asking.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,7 +36,6 @@ const READ_FOLDER_REST: u32 = 20;
 pub(super) struct WatchState {
     /// Low readings in a row of each disk, by its first place
     low_readings: HashMap<DiskPlace, u32>,
-    stopped_at: Option<Instant>,
     next_folder_read: HashMap<u64, Instant>,
 }
 
@@ -44,6 +44,7 @@ impl SpaceManager {
     /// twice at the same time.
     pub async fn watch_builds(self: &Arc<Self>) -> Duration {
         let mut state = self.watch.lock().await;
+        self.read_inputs();
         let builds = self.ledger.builds();
         state.next_folder_read.retain(|id, _| builds.iter().any(|(known, _)| known == id));
         if builds.is_empty() {
@@ -52,13 +53,14 @@ impl SpaceManager {
         }
         self.read_folders(&mut state);
 
-        let is_watched = |disk: &DiskState| {
-            let used = builds.iter().filter_map(|(_, entry)| entry.build.as_ref());
+        let mut disks = self.disks().await;
+        disks.retain(|disk| {
             self.margin(&disk.places) > 0
-                && used.into_iter().any(|build| disk.places.contains(&build.place))
-        };
+                && builds.iter().any(|(_, entry)| entry.uses(&disk.places))
+        });
+        state.low_readings.retain(|place, _| disks.iter().any(|disk| disk.places[0] == *place));
         let mut next = CHECK_EVERY;
-        for disk in self.disks().await.into_iter().filter(is_watched) {
+        for disk in disks {
             let margin = self.margin(&disk.places);
             if disk.free_bytes >= margin.saturating_add(EARLY_BYTES) {
                 state.low_readings.remove(&disk.places[0]);
@@ -72,11 +74,27 @@ impl SpaceManager {
             }
             let readings = state.low_readings.entry(disk.places[0]).or_default();
             *readings += 1;
-            if *readings >= LOW_READINGS || free < margin / CRITICAL_PART {
-                self.stop_one_build(&mut state, &disk, free).await;
+            let must_stop = *readings >= LOW_READINGS || free < margin / CRITICAL_PART;
+            if must_stop && self.stop_one_build(&disk, free).await {
+                state.low_readings.remove(&disk.places[0]);
             }
         }
         next
+    }
+
+    /// The runner knows this without reading any folder.
+    fn read_inputs(&self) {
+        for (id, entry) in self.ledger.builds() {
+            let Some(game_id) = entry.build.map(|build| build.game_id) else {
+                continue;
+            };
+            let bytes = self.build_runner.input_bytes(&game_id);
+            self.ledger.update(id, |entry| {
+                if let Some(build) = &mut entry.build {
+                    build.input_bytes = bytes;
+                }
+            });
+        }
     }
 
     /// Starts to read the folder of a build in the background if it is time.
@@ -130,51 +148,52 @@ impl SpaceManager {
         disks.iter().find(|disk| disk.places.contains(&place)).map(|disk| disk.free_bytes)
     }
 
-    /// Stops the build that has used the most over its estimate. Only one that has written to this
-    /// disk, or stopping it would not free anything.
-    async fn stop_one_build(&self, state: &mut WatchState, disk: &DiskState, free: u64) {
-        if state.stopped_at.is_some_and(|at| at.elapsed() < STOP_WAIT) {
-            return;
-        }
-        let on_disk = |build: &BuildEntry| {
-            disk.places.contains(&build.place) && build.stop_reason.is_none()
+    /// Stops the build that has used the most over its estimate. Only one with files on this disk
+    /// that go away with it, or stopping it would not free anything. Returns whether one was stopped.
+    async fn stop_one_build(&self, disk: &DiskState, free: u64) -> bool {
+        let places = disk.places.as_slice();
+        let is_ending = |build: &BuildEntry| {
+            build.stopped_at.is_some_and(|at| at.elapsed() < STOP_WAIT)
         };
+        let mut builds = self.ledger.builds();
+        builds.retain(|(_, entry)| entry.temporary_on(places) > 0);
+        if builds.iter().filter_map(|(_, entry)| entry.build.as_ref()).any(is_ending) {
+            return false;
+        }
+
         for (id, entry) in self.ledger.builds() {
             let is_old = |build: &BuildEntry| {
-                build.read_at.is_none_or(|at| at.elapsed() >= READ_AGAIN)
+                places.contains(&build.place)
+                    && build.stop_reason.is_none()
+                    && build.read_at.is_none_or(|at| at.elapsed() >= READ_AGAIN)
             };
-            if let Some(build) = entry.build.filter(|build| on_disk(build) && is_old(build)) {
+            if let Some(build) = entry.build.filter(is_old) {
                 self.read_build(id, &build.game_id).await;
             }
         }
         let mut builds = self.ledger.builds();
         builds.retain(|(_, entry)| {
-            entry.build.as_ref().is_some_and(|build| on_disk(build) && build.growth() > 0)
+            entry.build.as_ref().is_some_and(|build| build.stop_reason.is_none())
+                && entry.temporary_on(places) > 0
         });
         let over_estimate = |entry: &LedgerEntry| {
-            let growth = entry.build.as_ref().map_or(0, |build| build.growth());
-            let reserved = entry.plan.need_on(&disk.places);
-            (growth.saturating_sub(reserved), growth)
+            let used = entry.temporary_on(places);
+            (used.saturating_sub(entry.plan.need_on(places)), used)
         };
         let chosen = builds.iter().max_by_key(|(_, entry)| over_estimate(entry));
         let Some((id, entry)) = chosen else {
-            return;
+            return false;
         };
-        let place = entry.build.as_ref().map_or(disk.places[0], |build| build.place);
+        let largest = places.iter().max_by_key(|place| entry.temporary_on(&[**place]));
         let reason = format!(
             "The build was stopped because the disk of the {} was almost full: {} free, and the server \
              keeps at least {}. Free up space and try again.",
-            place.name(),
+            largest.unwrap_or(&places[0]).name(),
             gigabytes(free),
-            gigabytes(self.margin(&disk.places))
+            gigabytes(self.margin(places))
         );
         app_logger::warn("SpaceManager::stop_one_build", &format!("{}: {}", entry.holder, reason));
-        state.stopped_at = Some(Instant::now());
-        self.ledger.update(*id, |entry| {
-            if let Some(build) = &mut entry.build {
-                build.stop_reason = Some(reason);
-                build.stop.cancel();
-            }
-        });
+        self.ledger.update(*id, |entry| entry.stop_build(places, reason));
+        true
     }
 }

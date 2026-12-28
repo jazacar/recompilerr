@@ -66,7 +66,6 @@ async fn reserve_build(
             game_id,
             lock: &lock,
             place: DiskPlace::Work,
-            input_bytes: 0,
             ahead: &HashSet::new(),
             plan_without_cache: work(sizes.plan_without_cache),
             known_without_cache: work(sizes.known.min(sizes.plan_without_cache)),
@@ -322,6 +321,152 @@ async fn only_the_build_that_grew_the_most_is_stopped() {
     }
     assert!(stop_big.is_cancelled());
     assert!(!stop_small.is_cancelled(), "the first one needs time to free its space");
+}
+
+/// A disk of 20 GB for the server and one of 50 GB for the build worker.
+async fn worker_lab() -> SpaceLab {
+    let lab = SpaceLab::with_config(20 * GB, |config| {
+        config.build_runner = "worker".to_string();
+        config.worker_dir = Some(config.data_dir.join("worker"));
+    })
+    .await;
+    lab.meter.mount(&lab.tmp.path().join("worker"), 50 * GB);
+    lab
+}
+
+/// A running build that has reserved 4 GB in the disk of the server and 5 GB in the one of the
+/// build worker.
+async fn worker_build() -> (SpaceLab, DiskReservation, CancellationToken) {
+    let lab = worker_lab().await;
+    lab.add_game("a").await;
+    lab.runner.worker_games.lock().unwrap().insert("a".to_string());
+    let plan = || {
+        SpacePlan::single(
+            PlaceBytes::of(DiskPlace::Work, 2 * GB)
+                .plus(DiskPlace::Builds, 2 * GB)
+                .plus(DiskPlace::Worker, 5 * GB),
+        )
+    };
+    let lock = lab.state.space.work_locks().try_lock("a").unwrap();
+    let request = SpaceRequest {
+        holder: SpaceHolder::Build { title: "Game a".to_string() },
+        plan: plan(),
+        known: plan(),
+        build: Some(BuildDetails {
+            game_id: "a",
+            lock: &lock,
+            place: DiskPlace::Worker,
+            ahead: &HashSet::new(),
+            plan_without_cache: plan(),
+            known_without_cache: plan(),
+        }),
+    };
+    let space = lab.state.space.reserve(request).await.unwrap();
+    drop(lock);
+    let stop = CancellationToken::new();
+    space.stop_with(stop.clone());
+    (lab, space, stop)
+}
+
+#[tokio::test]
+async fn the_disk_of_the_server_is_watched_too_if_the_worker_has_its_own() {
+    let (lab, space, stop) = worker_build().await;
+    space.set_written(DiskPlace::Work, 2 * GB); // the copy of the ROM
+    leave_free(&lab, GB / 2);
+    for _ in 0..2 {
+        assert_eq!(lab.state.space.watch_builds().await, Duration::from_secs(3));
+    }
+    assert!(!stop.is_cancelled());
+    lab.state.space.watch_builds().await;
+    assert!(stop.is_cancelled());
+    let reason = space.stop_reason().unwrap();
+    assert!(reason.contains("disk of the work folder was almost full"), "{reason}");
+}
+
+#[tokio::test]
+async fn finished_packages_do_not_stop_a_build_but_one_in_progress_does() {
+    let (lab, space, stop) = worker_build().await;
+    space.set_written(DiskPlace::Builds, 3 * GB);
+    leave_free(&lab, GB / 8);
+    for _ in 0..5 {
+        lab.state.space.watch_builds().await;
+    }
+    assert!(!stop.is_cancelled(), "its packages stay, so stopping it would free nothing");
+
+    let package = space.start_file(DiskPlace::Builds);
+    package.progress().set_written(GB);
+    lab.state.space.watch_builds().await;
+    assert!(stop.is_cancelled() && package.is_stopped());
+    let reason = space.stop_reason().unwrap();
+    assert!(reason.contains("disk of the builds folder was almost full"), "{reason}");
+}
+
+#[tokio::test]
+async fn only_what_is_on_the_full_disk_is_stopped() {
+    let worker = |lab: &SpaceLab| lab.tmp.path().join("worker");
+    let (lab, space, stop) = worker_build().await;
+    let package = space.start_file(DiskPlace::Builds);
+    package.progress().set_written(GB);
+    lab.meter.set_other_bytes(&worker(&lab), 50 * GB - GB / 8);
+    for _ in 0..5 {
+        lab.state.space.watch_builds().await;
+    }
+    assert!(!stop.is_cancelled(), "it has written nothing to that disk");
+
+    // The package of a build that has just finished can still be saved
+    let (lab, space, stop) = worker_build().await;
+    let package = space.start_file(DiskPlace::Builds);
+    package.progress().set_written(GB);
+    lab.meter.put(worker(&lab).join("games/a/cache/a.o"), 8 * GB);
+    lab.meter.set_other_bytes(&worker(&lab), 42 * GB - GB / 8);
+    lab.state.space.watch_builds().await;
+    assert!(stop.is_cancelled());
+    assert!(!package.is_stopped());
+}
+
+#[tokio::test]
+async fn the_input_of_the_worker_counts_as_written_while_it_is_copied() {
+    let (lab, _space, stop) = worker_build().await;
+    let worker = lab.tmp.path().join("worker");
+    let rest = || {
+        let holder = upload("rom.zip");
+        lab.state.space.reserve(SpaceRequest::temporary(holder, DiskPlace::Worker, 43 * GB))
+    };
+    lab.meter.put(worker.join("input/job/rom.zip"), 5 * GB);
+    assert!(rest().await.is_err(), "it counts twice");
+    lab.runner.inputs.lock().unwrap().insert("a".to_string(), 5 * GB);
+    let reads = lab.meter.folder_reads();
+    lab.state.space.watch_builds().await;
+    assert_eq!(lab.meter.folder_reads(), reads);
+    rest().await.unwrap();
+
+    // Stopping the build deletes it
+    lab.meter.set_other_bytes(&worker, 45 * GB - GB / 8);
+    lab.state.space.watch_builds().await;
+    assert!(stop.is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_fills_the_disk_is_stopped_while_it_is_written() {
+    let (lab, space, stop) = worker_build().await;
+    let path = lab.state.config.work_dir.join("a/rom/rom.zip");
+    lab.meter.put(path.clone(), GB);
+    let copy = space.start_file(DiskPlace::Work);
+    let writing = async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        Ok::<(), String>(())
+    };
+    let (written, ()) = tokio::join!(copy.follow(&path, writing), async {
+        tokio::time::sleep(Duration::from_secs(2)).await; // until its size is read
+        assert_eq!(copy.progress().written(), 1);
+        leave_free(&lab, GB / 8);
+        lab.state.space.watch_builds().await;
+    });
+    assert!(written.is_err());
+    assert!(stop.is_cancelled());
+    drop(copy);
+    // A stopped build does not start another one
+    assert!(space.start_file(DiskPlace::Builds).is_stopped());
 }
 
 #[tokio::test(start_paused = true)]

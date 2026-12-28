@@ -13,6 +13,7 @@ use crate::data::model::game::Game;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::builder::staged_files::{describe_skipped, list_staged_files};
 use crate::util::app_logger;
+use crate::util::file_progress::FileProgress;
 use crate::util::file_storage::sha256_file;
 
 #[derive(Debug, Clone)]
@@ -55,6 +56,7 @@ pub fn package_portable_zip(
     builds_dir: &Path,
     allow_stub_fallback: bool,
     zip_password: Option<&str>,
+    progress: &FileProgress,
 ) -> Result<PackagedArtifact, String> {
     let game_builds_dir = builds_dir.join(game_id);
     std::fs::create_dir_all(&game_builds_dir)
@@ -104,7 +106,7 @@ pub fn package_portable_zip(
                 resolve_entry_permissions(&file.name, &mut src, options).map_err(copy_error)?;
             zip.start_file(file.name.as_str(), entry_opts)
                 .map_err(|e| format!("zip start_file error: {}", e))?;
-            std::io::copy(&mut src, &mut zip).map_err(copy_error)?;
+            progress.copy(&mut src, &mut zip, &partial.0).map_err(copy_error)?;
         }
         wrote_from_staged = !staged.files.is_empty();
         skipped = staged.skipped;

@@ -21,6 +21,7 @@ use crate::di::app_state::AppState;
 use crate::engine::builder::portable_packager::package_portable_zip;
 use crate::util::app_logger;
 use crate::util::crypto::hash_password;
+use crate::util::file_progress::FileProgress;
 
 const MIN_DEMO_PASSWORD_LEN: usize = 6;
 
@@ -637,6 +638,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
                 &state.config.builds_dir,
                 true,
                 None,
+                &FileProgress::default(),
             )?;
             let art_created = (now - Duration::days(b.days_ago)).to_rfc3339();
             if b.is_current {

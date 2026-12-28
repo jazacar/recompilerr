@@ -103,7 +103,6 @@ impl Api {
                 game_id: "a",
                 lock: &lock,
                 place: DiskPlace::Work,
-                input_bytes: 0,
                 ahead: &HashSet::new(),
                 plan_without_cache: plan.clone(),
                 known_without_cache: plan,

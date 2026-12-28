@@ -54,12 +54,14 @@ use crate::engine::scheduler::running_job::RunningJob;
 use crate::engine::scheduler::work_locks::{WorkLock, WorkLocks};
 use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_manager::SpaceManager;
+use crate::engine::space::unfinished_file::UnfinishedFile;
 use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 use crate::util::cpu_count::CpuCountProvider;
+use crate::util::file_progress::FileProgress;
 use crate::util::file_storage::compute_storage_stats;
 use crate::util::system_cpu_count::SystemCpuCount;
 use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
@@ -1279,13 +1281,13 @@ impl RecompScheduler {
                         ),
                     );
                     self.save_build_state(&mut game).await;
-                    if let Err(err) = provider
-                        .download_file_to_path(&creds, &file_id, &tmp_cloud_rom)
-                        .await
-                    {
-                        self.mark_job_failed(&mut game, err).await;
+                    let file = space.start_file(DiskPlace::Work);
+                    let download = provider.download_file_to_path(&creds, &file_id, &tmp_cloud_rom);
+                    if let Err(err) = file.follow(&tmp_cloud_rom, download).await {
+                        self.fail_rom_copy(&mut game, job, &file, err).await;
                         return;
                     }
+                    drop(file);
                     space.set_written(DiskPlace::Work, file_size(&tmp_cloud_rom));
                     temp_rom_cleanup.push(tmp_cloud_rom.clone());
                     Some(tmp_cloud_rom)
@@ -1321,9 +1323,11 @@ impl RecompScheduler {
                 let src_clone = p.clone();
                 let dst_clone = plain_tmp.clone();
                 let work = job.hold();
+                let file = space.start_file(DiskPlace::Work);
+                let progress = file.progress().clone();
                 let dec_res = tokio::task::spawn_blocking(move || {
                     let _work = work;
-                    decrypt_zip_to_plain_streaming(&src_clone, &dst_clone, &pw)
+                    decrypt_zip_to_plain_streaming(&src_clone, &dst_clone, &pw, &progress)
                 })
                 .await
                 .map_err(|e| format!("decrypt task failed: {}", e))
@@ -1333,7 +1337,7 @@ impl RecompScheduler {
                         let _ = std::fs::remove_file(f);
                     }
                     let _ = std::fs::remove_file(&plain_tmp);
-                    self.mark_job_failed(&mut game, err).await;
+                    self.fail_rom_copy(&mut game, job, &file, err).await;
                     return;
                 }
                 // The encrypted download is not needed any more, and it is as big as the ROM
@@ -1666,14 +1670,20 @@ impl RecompScheduler {
                             .uploads_dir()
                             .join(format!("cloud_pkg_{}", Uuid::new_v4().simple()));
                         let remove_tmp = RemoveOnDrop::new(Some(tmp_pkg_dir.clone()), job);
+                        let file = space.start_file(DiskPlace::Work);
                         let packaging = package_in_background(
                             source,
                             tmp_pkg_dir.clone(),
                             Some(zip_pw),
                             remove_tmp,
+                            file.progress().clone(),
                         );
                         let (packaged, _remove_tmp) = match packaging.await {
                             Ok(done) => done,
+                            Err(_) if file.is_stopped() => {
+                                stop_reason = job.stop_reason();
+                                break;
+                            }
                             Err(err) => {
                                 let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
                                 for f in &temp_rom_cleanup {
@@ -1683,6 +1693,8 @@ impl RecompScheduler {
                                 return;
                             }
                         };
+
+                        drop(file); // it stops growing, and goes away once it is uploaded
 
                         let Some(provider) = self.cloud_registry.get(provider_id) else {
                             let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
@@ -1763,10 +1775,16 @@ impl RecompScheduler {
                     } else {
                         let builds_dir = self.config.builds_dir.clone();
                         let remove_file = RemoveOnDrop::new(None, job);
+                        let file = space.start_file(DiskPlace::Builds);
+                        let progress = file.progress().clone();
                         let packaging =
-                            package_in_background(source, builds_dir, None, remove_file);
+                            package_in_background(source, builds_dir, None, remove_file, progress);
                         let (packaged, remove_file) = match packaging.await {
                             Ok(done) => done,
+                            Err(_) if file.is_stopped() => {
+                                stop_reason = job.stop_reason();
+                                break;
+                            }
                             Err(err) => {
                                 for f in &temp_rom_cleanup {
                                     let _ = std::fs::remove_file(f);
@@ -1776,6 +1794,7 @@ impl RecompScheduler {
                             }
                         };
                         unregistered_file = Some(remove_file);
+                        drop(file);
                         local_package_bytes += packaged.size_bytes;
                         space.set_written(DiskPlace::Builds, local_package_bytes);
                         (
@@ -2126,6 +2145,23 @@ impl RecompScheduler {
         self.save_failed(game, diagnosis_message).await;
     }
 
+    /// Fails a job that could not copy its ROM, or that had to stop doing it.
+    async fn fail_rom_copy(
+        &self,
+        game: &mut JobGame,
+        job: &RunningJob,
+        file: &UnfinishedFile,
+        err: String,
+    ) {
+        match job.stop_reason().filter(|_| file.is_stopped()) {
+            Some(reason) => {
+                game.log("error", format!("[Scheduler] {}", reason));
+                self.save_failed(game, reason).await;
+            }
+            None => self.mark_job_failed(game, err).await,
+        }
+    }
+
     /// Needs the platforms of the running job, so call it before `close_job`.
     async fn save_failed(&self, game: &mut JobGame, diagnosis: String) {
         let targets = self.running_job(&game.id).and_then(|job| job.request.targets);
@@ -2353,6 +2389,7 @@ async fn package_in_background(
     dest_dir: PathBuf,
     zip_password: Option<String>,
     leftovers: RemoveOnDrop,
+    progress: FileProgress,
 ) -> Result<(PackagedArtifact, RemoveOnDrop), String> {
     tokio::task::spawn_blocking(move || {
         let mut leftovers = leftovers;
@@ -2367,6 +2404,7 @@ async fn package_in_background(
             &dest_dir,
             source.allow_stub,
             zip_password.as_deref(),
+            &progress,
         )?;
         leftovers.path.get_or_insert_with(|| packaged.file_path.clone());
         Ok((packaged, leftovers))

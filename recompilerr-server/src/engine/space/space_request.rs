@@ -24,8 +24,6 @@ pub struct BuildDetails<'a> {
     pub lock: &'a WorkLock,
     /// Where its folder is
     pub place: DiskPlace,
-    /// Copy of the ROM for the build worker
-    pub input_bytes: u64,
     /// Games before this one in the queue that wait for space
     pub ahead: &'a HashSet<String>,
     /// `plan` and `known` if the cache of the game is deleted first

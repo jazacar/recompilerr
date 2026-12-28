@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,6 +52,10 @@ pub struct SpaceRunner {
     pub worker_games: Mutex<HashSet<String>>,
     /// Bytes that the build of a game leaves in its cache
     pub writes: Mutex<HashMap<String, u64>>,
+    /// Bytes that are already copied for the build worker
+    pub inputs: Mutex<HashMap<String, u64>>,
+    /// Bytes that take a long time to package, without using any disk
+    pub output_bytes: AtomicU64,
     pub permits: Semaphore,
     pub started: Mutex<Vec<String>>,
     pub platforms: Mutex<Vec<TargetOs>>,
@@ -74,6 +78,10 @@ impl BuildRunner for SpaceRunner {
     fn own_build_dir(&self, game_id: &str) -> Option<PathBuf> {
         let is_worker_game = self.worker_games.lock().unwrap().contains(game_id);
         is_worker_game.then(|| self.worker_games_dir.join(game_id))
+    }
+
+    fn input_bytes(&self, game_id: &str) -> u64 {
+        self.inputs.lock().unwrap().get(game_id).copied().unwrap_or(0)
     }
 
     async fn remove_game(&self, game_id: &str) {
@@ -104,8 +112,25 @@ impl BuildRunner for SpaceRunner {
         let staged = req.work_dir.join(&req.game_id).join("staged-test");
         std::fs::create_dir_all(&staged).unwrap();
         std::fs::write(staged.join("game.exe"), b"MZ").unwrap();
+        let output_bytes = self.output_bytes.load(Ordering::SeqCst);
+        if output_bytes > 0 {
+            let data = staged.join("game.bin");
+            self.meter.put(data.clone(), 1);
+            std::fs::File::options().write(true).open(data).unwrap().set_len(output_bytes).unwrap();
+        }
         Ok(BuildOutput { staged_dir: Some(staged), logs: vec![] })
     }
+}
+
+/// The limit is long, because the machine can be busy.
+pub async fn wait_for(what: &str, is_done: impl Fn() -> bool) {
+    let done = async {
+        while !is_done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(60), done).await;
+    assert!(result.is_ok(), "waited too long for {what}");
 }
 
 pub struct SpaceLab {
@@ -155,6 +180,8 @@ impl SpaceLab {
             worker_games_dir: tmp.path().join("worker/games"),
             worker_games: Mutex::default(),
             writes: Mutex::default(),
+            inputs: Mutex::default(),
+            output_bytes: AtomicU64::new(0),
             permits: Semaphore::new(0),
             started: Mutex::default(),
             platforms: Mutex::default(),
@@ -274,6 +301,11 @@ impl SpaceLab {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("only these builds have started: {:?}", self.started());
+    }
+
+    /// Waits until the last job has ended, after the final status of its game.
+    pub async fn wait_until_idle(&self) {
+        wait_for("the end of the jobs", || self.state.scheduler.active_jobs_count() == 0).await;
     }
 
     pub async fn log_of(&self, id: &str) -> String {

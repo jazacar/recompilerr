@@ -62,6 +62,7 @@ use recompilerr_server::engine::cover::cover_fetcher::{
     detect_cover_bytes_extension, pick_best_nintendo_eu_image,
 };
 use recompilerr_server::engine::scheduler::recomp_scheduler::is_in_blackout_at;
+use recompilerr_server::util::file_progress::FileProgress;
 use recompilerr_server::util::crypto::{
     decoy_password_hash, hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt,
     verify_jwt, verify_password, JwtClaims,
@@ -548,6 +549,7 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
         &tmp.path().join("builds"),
         false,
         None,
+        &Default::default(),
     );
     assert!(err.is_err());
 
@@ -571,6 +573,7 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
         &tmp.path().join("builds"),
         false,
         None,
+        &Default::default(),
     )
     .unwrap();
     let zip_file = std::fs::File::open(&pkg.file_path).unwrap();
@@ -580,6 +583,19 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
         .collect();
     assert!(names.iter().any(|n| n == "game.exe"));
     assert!(!names.iter().any(|n| n.contains("recompilerr-saves")));
+}
+
+#[test]
+fn a_large_file_tells_its_size_and_can_be_stopped() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("copy");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let progress = FileProgress::default();
+    progress.copy(&mut &b"data"[..], &mut file, &path).unwrap();
+    assert_eq!(progress.written(), 4);
+    progress.stop();
+    assert!(progress.copy(&mut std::io::repeat(0), &mut file, &path).is_err(), "without an end");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -623,8 +639,13 @@ async fn test_aes256_zip_crypto_and_cloud_primary_storage_pipeline() {
 
     // Decrypt to plain temp zip for build tools
     let dec_zip = tmp.path().join("dec_rom.zip");
-    decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, "SuperSecretZip99!").unwrap();
+    decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, "SuperSecretZip99!", &Default::default())
+        .unwrap();
     assert!(!is_zip_encrypted(&dec_zip).unwrap());
+    let stopped = FileProgress::default();
+    stopped.stop();
+    let err = decrypt_zip_to_plain_streaming(&enc_zip, &dec_zip, "SuperSecretZip99!", &stopped);
+    assert!(err.unwrap_err().contains("almost full"));
 
     // 3. Full Cloud Primary Storage pipeline via FakeCloudStorageProvider
     let fake_drive = Arc::new(FakeCloudStorageProvider::new());
@@ -1028,7 +1049,7 @@ fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
     }
 
     let decrypted = tmp.path().join("decrypted.zip");
-    decrypt_zip_to_plain_streaming(&encrypted, &decrypted, &password).unwrap();
+    decrypt_zip_to_plain_streaming(&encrypted, &decrypted, &password, &Default::default()).unwrap();
     assert!(!is_zip_encrypted(&decrypted).unwrap());
     assert_eq!(read_zip_entry(&decrypted, "romfs/data.bin", None), big);
     assert_eq!(
@@ -1038,7 +1059,7 @@ fn test_zip_aes256_roundtrip_preserves_content_and_rejects_wrong_password() {
 
     // Wrong password: decrypting and re-encrypting must both fail.
     let out = tmp.path().join("must-not-be-valid.zip");
-    assert!(decrypt_zip_to_plain_streaming(&encrypted, &out, &new_password)
+    assert!(decrypt_zip_to_plain_streaming(&encrypted, &out, &new_password, &Default::default())
         .unwrap_err()
         .contains("Incorrect ZIP password"));
     assert!(
@@ -1085,7 +1106,7 @@ fn test_zip_reads_legacy_aes256_and_zipcrypto_archives() {
         assert_eq!(summary.entry_names, vec!["game/main.nso"], "{}", label);
 
         let dst = tmp.path().join(format!("{}-plain.zip", label));
-        decrypt_zip_to_plain_streaming(&src, &dst, &fixtures.password).unwrap();
+        decrypt_zip_to_plain_streaming(&src, &dst, &fixtures.password, &Default::default()).unwrap();
         assert_eq!(
             read_zip_entry(&dst, "game/main.nso", None),
             fixtures.content.as_bytes(),
@@ -1104,8 +1125,9 @@ fn test_zip_rejects_tampered_aes256_data() {
     bytes[92] ^= 0xff;
     let src = tmp.path().join("tampered.zip");
     std::fs::write(&src, bytes).unwrap();
+    let out = tmp.path().join("out.zip");
     assert!(
-        decrypt_zip_to_plain_streaming(&src, &tmp.path().join("out.zip"), &fixtures.password)
+        decrypt_zip_to_plain_streaming(&src, &out, &fixtures.password, &Default::default())
             .is_err()
     );
 }
@@ -1174,6 +1196,7 @@ fn test_encrypted_portable_package_keeps_exec_bits_zip64_and_excludes_saves() {
         &tmp.path().join("builds"),
         false,
         Some(&password),
+        &Default::default(),
     )
     .unwrap();
 

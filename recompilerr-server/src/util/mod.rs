@@ -3,6 +3,7 @@ pub mod clock;
 pub mod cpu_count;
 pub mod cpu_usage;
 pub mod crypto;
+pub mod file_progress;
 pub mod file_storage;
 pub mod gigabytes;
 pub mod password_worker;

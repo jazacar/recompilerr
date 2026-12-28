@@ -33,6 +33,8 @@ pub struct FakeCloudStorageProvider {
     uploads_fail: AtomicBool,
     /// Each deletion waits for one permit.
     pub deletes: Semaphore,
+    /// Downloads do not end while a test holds this.
+    pub downloading: tokio::sync::Mutex<()>,
     without_oauth: bool,
 }
 
@@ -44,6 +46,7 @@ impl FakeCloudStorageProvider {
             next_id: Mutex::new(1),
             uploads_fail: AtomicBool::new(false),
             deletes: Semaphore::new(Semaphore::MAX_PERMITS),
+            downloading: Default::default(),
             without_oauth: false,
         }
     }
@@ -280,6 +283,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(dest_path, &bytes).map_err(|e| e.to_string())?;
+        let _turn = self.downloading.lock().await;
         Ok(bytes.len() as u64)
     }
 

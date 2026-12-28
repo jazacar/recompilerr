@@ -13,6 +13,7 @@ use crate::engine::space::disk_state::DiskState;
 use crate::engine::space::place_bytes::PlaceBytes;
 use crate::engine::space::space_holder::SpaceHolder;
 use crate::engine::space::space_plan::SpacePlan;
+use crate::util::file_progress::FileProgress;
 
 #[derive(Default)]
 pub(super) struct SpaceLedger {
@@ -35,6 +36,8 @@ pub(super) struct LedgerEntry {
     pub plan: SpacePlan,
     /// Told by the holder
     pub written: PlaceBytes,
+    /// The file that a build is writing now outside its folder
+    pub unfinished: Option<(DiskPlace, FileProgress)>,
     pub build: Option<BuildEntry>,
 }
 
@@ -42,6 +45,7 @@ pub(super) struct LedgerEntry {
 pub(super) struct BuildEntry {
     pub game_id: String,
     pub place: DiskPlace,
+    /// Bytes of the copies for the build worker, as far as they are written
     pub input_bytes: u64,
     /// Bytes of its folder when it started
     pub cache_bytes: u64,
@@ -53,6 +57,7 @@ pub(super) struct BuildEntry {
     /// Cancelled when the build has to stop
     pub stop: CancellationToken,
     pub stop_reason: Option<String>,
+    pub stopped_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,19 +100,44 @@ impl BuildEntry {
     }
 
     fn written_on(&self, places: &[DiskPlace]) -> u64 {
-        if !places.contains(&self.place) || self.folder_bytes.is_none() {
-            return 0;
+        if places.contains(&self.place) {
+            self.growth().saturating_add(self.input_bytes)
+        } else {
+            0
         }
-        // It cannot write anything before its input is copied
-        let input = if self.growth() > 0 { self.input_bytes } else { 0 };
-        self.growth().saturating_add(input)
     }
 }
 
 impl LedgerEntry {
     pub fn written_on(&self, places: &[DiskPlace]) -> u64 {
         let build = self.build.as_ref().map_or(0, |build| build.written_on(places));
-        self.written.sum_on(places).saturating_add(build)
+        let unfinished = self.unfinished.as_ref().filter(|(place, _)| places.contains(place));
+        let unfinished = unfinished.map_or(0, |(_, file)| file.written());
+        self.written.sum_on(places).saturating_add(build).saturating_add(unfinished)
+    }
+
+    /// What goes away if the build is stopped: all that it has written but its finished packages.
+    pub fn temporary_on(&self, places: &[DiskPlace]) -> u64 {
+        let packages = PlaceBytes::of(DiskPlace::Builds, self.written.get(DiskPlace::Builds));
+        self.written_on(places).saturating_sub(packages.sum_on(places))
+    }
+
+    pub fn uses(&self, places: &[DiskPlace]) -> bool {
+        self.plan.need_on(places) > 0 || self.written_on(places) > 0
+    }
+
+    /// Stops the build because the disk of these places is almost full. A file that it is writing
+    /// to another disk goes on: it can be the package of a build that has just finished.
+    pub fn stop_build(&mut self, places: &[DiskPlace], reason: String) {
+        let Some(build) = &mut self.build else {
+            return;
+        };
+        build.stop_reason = Some(reason);
+        build.stopped_at = Some(Instant::now());
+        build.stop.cancel();
+        if let Some((_, file)) = self.unfinished.as_ref().filter(|(place, _)| places.contains(place)) {
+            file.stop();
+        }
     }
 
     pub fn unwritten_on(&self, places: &[DiskPlace]) -> u64 {

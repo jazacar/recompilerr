@@ -121,6 +121,7 @@ async fn a_job_uses_one_worker_and_leaves_everything_closed() {
     let lab = Lab::started().await;
     let (result, _) = lab.build(lab.request("a")).await;
     assert!(result.unwrap().staged_dir.unwrap().join("game").exists());
+    assert_eq!((lab.runner.input_bytes("a"), lab.runner.input_bytes("b")), (3, 0));
     let mut req2 = lab.request("a");
     req2.opencode_fallback_model = "opencode-go/deepseek-v4-pro".to_string();
     lab.build(req2).await.0.unwrap();
@@ -135,6 +136,7 @@ async fn a_job_uses_one_worker_and_leaves_everything_closed() {
     lab.runner.finish_job("a").await;
     assert_eq!(lab.received(), ["build a", "build a", "clean a"]);
     assert_eq!(lab.inputs(), 0);
+    assert_eq!(lab.runner.input_bytes("a"), 0);
     assert_eq!(mode(&lab.layout.game_root("a")), 0o700);
     assert!(lab.layout.unclean_games().is_empty());
 }

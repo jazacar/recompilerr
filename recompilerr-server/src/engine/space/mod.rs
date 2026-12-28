@@ -3,7 +3,7 @@
 //!
 //! `SpaceManager::reserve` gives a `DiskReservation`, which lasts until it is dropped: keep it until
 //! the files are deleted or in their final place. Meanwhile, tell it what is already written with
-//! `set_written`, and use `SpaceManager::resize` if the size changes. For a file that already exists
+//! `set_written` (or `start_file`, for a file that the watch can stop), and use `SpaceManager::resize` if the size changes. For a file that already exists
 //! and waits for something, such as a finished package to upload, use `SpaceManager::hold_existing`:
 //! builds then wait for it instead of failing.
 
@@ -24,5 +24,6 @@ pub mod space_refusal;
 pub mod space_request;
 mod space_watch;
 pub mod system_disk_meter;
+pub mod unfinished_file;
 pub mod unknown_disks;
 pub mod upload_space;

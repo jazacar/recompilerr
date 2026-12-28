@@ -313,6 +313,7 @@ fn test_packager_removes_the_partial_archive_on_failure() {
             &tmp.path().join("builds"),
             false,
             None,
+            &Default::default(),
         )
     };
     let files = || {

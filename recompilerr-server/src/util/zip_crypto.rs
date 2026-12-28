@@ -9,6 +9,7 @@ use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::util::file_progress::FileProgress;
 
 #[derive(Debug, Clone)]
 pub struct ZipInspectSummary {
@@ -229,6 +230,7 @@ pub fn decrypt_zip_to_plain_streaming(
     src_zip: &Path,
     dst_zip: &Path,
     password: &str,
+    progress: &FileProgress,
 ) -> Result<(), String> {
     let pw = password.trim();
     if pw.is_empty() {
@@ -283,7 +285,8 @@ pub fn decrypt_zip_to_plain_streaming(
             out_zip
                 .start_file(&name, plain_opts)
                 .map_err(|e| format!("zip start_file error: {}", e))?;
-            std::io::copy(&mut entry, &mut out_zip)
+            progress
+                .copy(&mut entry, &mut out_zip, dst_zip)
                 .map_err(|e| format!("zip stream decrypt copy error: {}", e))?;
         }
     }

@@ -62,6 +62,8 @@ struct Inner {
     /// Games that a worker could not clean. They are not tried again until another job ends, so
     /// that they cannot stop the builds of the others.
     not_cleaned: Mutex<Vec<String>>,
+    /// Game and size of the copies of the running job
+    input: Mutex<(String, u64)>,
 }
 
 struct ActiveJob {
@@ -85,6 +87,7 @@ impl WorkerRunner {
             last_seen: Mutex::new(None),
             broken: Mutex::new(None),
             not_cleaned: Mutex::default(),
+            input: Mutex::default(),
         };
         Self { inner: Arc::new(inner), active: tokio::sync::Mutex::new(None) }
     }
@@ -107,10 +110,11 @@ impl WorkerRunner {
         let start = "[Worker] Copying the files of the game for the isolated build worker.";
         let _ = progress_tx.send(step("info", start.to_string())).await;
 
-        let (layout, cancel) = (inner.layout.clone(), req.cancel.clone());
+        let (copying, cancel) = (Arc::clone(inner), req.cancel.clone());
         let (rom, keys) = (req.rom_path.clone(), req.keys_dir.clone());
+        *inner.input.lock().unwrap() = (req.game_id.clone(), 0);
         let (input, rom_path, keys_dir) = tokio::task::spawn_blocking(move || {
-            copy_input(&layout, rom.as_deref(), keys.as_deref(), &cancel)
+            copy_input(&copying, rom.as_deref(), keys.as_deref(), &cancel)
         })
         .await
         .map_err(|e| format!("copying the files failed: {}", e))??;
@@ -150,7 +154,7 @@ impl WorkerRunner {
         }
         self.inner.not_cleaned.lock().unwrap().clear();
         log_error("close_games", layout.close_games());
-        log_error("remove_inputs", layout.remove_inputs());
+        self.inner.remove_inputs();
     }
 
     async fn build(
@@ -292,6 +296,11 @@ impl WorkerRunner {
 }
 
 impl Inner {
+    fn remove_inputs(&self) {
+        log_error("remove_inputs", self.layout.remove_inputs());
+        *self.input.lock().unwrap() = Default::default();
+    }
+
     fn take_idle(&self) -> Option<WorkerSession> {
         let session = self.idle.lock().unwrap().take();
         session.filter(|session| !session.closed().is_cancelled())
@@ -471,17 +480,18 @@ fn check_output_size(staged_dir: &Path) -> Result<(), String> {
 type InputFiles = (PathBuf, Option<PathBuf>, Option<PathBuf>);
 
 fn copy_input(
-    layout: &WorkerLayout,
+    inner: &Inner,
     rom: Option<&Path>,
     keys: Option<&Path>,
     cancel: &CancellationToken,
 ) -> Result<InputFiles, String> {
+    let layout = &inner.layout;
     let input = layout.create_input()?;
     let mut rom_path = None;
     if let Some(rom) = rom {
         let extension = rom.extension().and_then(|e| e.to_str()).unwrap_or("zip");
         let copy = input.join(format!("rom.{}", extension));
-        copy_file(layout, rom, &copy, cancel)?;
+        copy_file(inner, rom, &copy, cancel)?;
         rom_path = Some(copy);
     }
     let mut keys_dir = None;
@@ -491,7 +501,7 @@ fn copy_input(
         layout.share_input(&copy)?;
         let entries = std::fs::read_dir(keys).map_err(|e| format!("cannot copy the keys: {}", e))?;
         for entry in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
-            copy_file(layout, &entry.path(), &copy.join(entry.file_name()), cancel)?;
+            copy_file(inner, &entry.path(), &copy.join(entry.file_name()), cancel)?;
         }
         keys_dir = Some(copy);
     }
@@ -499,7 +509,7 @@ fn copy_input(
 }
 
 fn copy_file(
-    layout: &WorkerLayout,
+    inner: &Inner,
     from: &Path,
     to: &Path,
     cancel: &CancellationToken,
@@ -509,10 +519,13 @@ fn copy_file(
     let mut source = std::fs::File::open(from).map_err(error)?;
     let mut target = std::fs::File::create_new(to).map_err(error)?;
     while !cancel.is_cancelled() {
-        if std::io::copy(&mut Read::by_ref(&mut source).take(PART), &mut target).map_err(error)? == 0 {
+        let mut part = Read::by_ref(&mut source).take(PART);
+        let copied = std::io::copy(&mut part, &mut target).map_err(error)?;
+        if copied == 0 {
             target.flush().map_err(error)?;
-            return layout.share_input(to);
+            return inner.layout.share_input(to);
         }
+        inner.input.lock().unwrap().1 += copied;
     }
     Err(BUILD_CANCELLED.to_string())
 }
@@ -615,8 +628,13 @@ impl BuildRunner for WorkerRunner {
             self.end_job(job).await;
         } else if active.is_none() {
             // A job that did not get to start can leave its copies
-            log_error("remove_inputs", self.inner.layout.remove_inputs());
+            self.inner.remove_inputs();
         }
+    }
+
+    fn input_bytes(&self, game_id: &str) -> u64 {
+        let input = self.inner.input.lock().unwrap();
+        if input.0 == game_id { input.1 } else { 0 }
     }
 
     async fn remove_game(&self, game_id: &str) {

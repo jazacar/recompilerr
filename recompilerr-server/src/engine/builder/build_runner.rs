@@ -142,6 +142,12 @@ pub trait BuildRunner: Send + Sync {
         None
     }
 
+    /// Bytes of the files that this runner has copied for the running job of a game, on the disk of
+    /// `own_build_dir`.
+    fn input_bytes(&self, _game_id: &str) -> u64 {
+        0
+    }
+
     /// Whether this runner still has to clean what an interrupted build of a game left, so its
     /// folder must not be deleted now.
     fn is_cleaning(&self, _game_id: &str) -> bool {

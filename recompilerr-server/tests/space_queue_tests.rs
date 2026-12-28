@@ -26,7 +26,7 @@ use tokio::sync::MutexGuard;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-use fakes::space_lab::{SpaceLab, GB};
+use fakes::space_lab::{wait_for, SpaceLab, GB};
 
 /// Enough for the queue to start a job that it should not start.
 const A_WHILE: Duration = Duration::from_millis(300);
@@ -453,9 +453,36 @@ async fn a_build_that_fills_the_disk_is_stopped_and_says_why() {
 }
 
 #[tokio::test]
-async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
+async fn a_package_that_fills_the_disk_of_the_server_is_stopped_and_deleted() {
+    let lab = SpaceLab::with_config(20 * GB, |config| {
+        config.build_runner = "worker".to_string();
+        config.worker_dir = Some(config.data_dir.join("worker"));
+    })
+    .await;
+    lab.meter.mount(&lab.tmp.path().join("worker"), 50 * GB);
+    lab.runner.worker_games.lock().unwrap().insert("a".to_string());
+    lab.runner.output_bytes.store(GB, Ordering::SeqCst);
+    lab.add_game("a").await;
+    lab.runner.permits.add_permits(1);
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    let packages = || {
+        let dir = std::fs::read_dir(lab.state.config.builds_dir.join("a"));
+        dir.into_iter().flatten().count()
+    };
+    wait_for("the package", || packages() > 0).await;
+
+    lab.meter.set_other_bytes(lab.tmp.path(), 20 * GB);
+    lab.state.space.watch_builds().await;
+    lab.wait_for_status("a", GameStatus::Failed).await;
+    let error = lab.game("a").await.error_diagnosis.unwrap();
+    assert!(error.contains("disk of the builds folder was almost full"), "{error}");
+    assert_eq!(packages(), 0);
+}
+
+/// Adds the game "a", with its encrypted ROM in the cloud.
+async fn add_cloud_game(lab: &SpaceLab) {
     const PASSWORD: &str = "SampleZip99!";
-    let lab = SpaceLab::new(50 * GB).await;
     let plain = lab.tmp.path().join("plain.zip");
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("0100000000010000/exefs/main.nso", SimpleFileOptions::default()).unwrap();
@@ -479,7 +506,12 @@ async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
         game.rom_size_bytes = 2 * GB;
     })
     .await;
+}
 
+#[tokio::test]
+async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
+    let lab = SpaceLab::new(50 * GB).await;
+    add_cloud_game(&lab).await;
     lab.state.scheduler.start_background_loops();
     lab.enqueue("a").await;
     lab.wait_until_started(1).await;
@@ -491,4 +523,31 @@ async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
     assert_eq!(copies, ["rom_build_plain.zip"]);
     lab.runner.permits.add_permits(1);
     lab.wait_for_status("a", GameStatus::Ready).await;
+}
+
+#[tokio::test]
+async fn a_download_that_fills_the_disk_is_stopped_and_says_why() {
+    let lab = SpaceLab::new(50 * GB).await;
+    add_cloud_game(&lab).await;
+    let _download = lab.drive.downloading.lock().await; // it never ends
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    let copy = lab.state.config.work_dir.join("a/rom/rom_cloud_tmp.zip");
+    wait_for("the download", || copy.exists()).await;
+    lab.meter.set_other_bytes(lab.tmp.path(), 50 * GB);
+    let watching = async {
+        loop {
+            lab.state.space.watch_builds().await; // stops it once its size is read, after a second
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        _ = lab.wait_until_idle() => {}
+        () = watching => {}
+    }
+    let game = lab.game("a").await;
+    assert_eq!(game.status, GameStatus::Failed);
+    let error = game.error_diagnosis.unwrap();
+    assert!(error.contains("disk of the work folder was almost full"), "{error}");
+    assert!(lab.started().is_empty() && !copy.exists());
 }
