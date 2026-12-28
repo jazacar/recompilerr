@@ -16,6 +16,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use chrono::{TimeDelta, Utc};
 use recompilerr_server::api::handlers::upload_handler::{reap_uploads, sweep_expired_uploads};
 use recompilerr_server::api::router::build_router;
 use recompilerr_server::config::ServerConfig;
@@ -28,6 +29,7 @@ use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::recomp_job::RecompJob;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
+use recompilerr_server::data::model::trash_use::TrashUse;
 use recompilerr_server::data::model::upload_session::{
     IncrementalSha256, UploadFinalizationState, UploadSession, UPLOAD_ABANDONED_TTL,
     UPLOAD_COMPLETED_CACHE_TTL, UPLOAD_IDLE_LIMIT,
@@ -197,6 +199,10 @@ impl GameRepository for InterceptingGameRepo {
 
     async fn delete(&self, id: &str) -> Result<Option<Game>, RepoError> {
         self.inner.delete(id).await
+    }
+
+    async fn uses_rom(&self, rom_path: &str, except_id: Option<&str>) -> Result<bool, RepoError> {
+        self.inner.uses_rom(rom_path, except_id).await
     }
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
@@ -1421,6 +1427,28 @@ async fn test_cancel_of_an_unconfirmed_cloud_upload_deletes_its_file() {
     let (status, body) = lab.cancel(&id).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(lab.drive.uploaded_count(), 1);
+}
+
+#[tokio::test]
+async fn test_the_cloud_file_of_a_lost_upload_is_deleted_later_after_a_failure() {
+    let lab = Lab::new(StorageBackendMode::Cloud).await;
+    lab.drive.fail_deletes(true);
+    // The database says that the game was not saved, and then it does not know
+    let id = lab.full_upload("Lost.zip", "Certainly Lost", false).await;
+    lab.games.fail_next_upsert();
+    assert_eq!(lab.complete(&id).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    let id = lab.unconfirmed_upload("Perhaps Lost", false, false, 0).await;
+    assert_eq!(lab.cancel(&id).await.0, StatusCode::OK);
+    assert_eq!(lab.drive.uploaded_count(), 2);
+
+    let deletions = &lab.state.cloud_deletions;
+    let waiting = deletions.pending().await.unwrap();
+    assert_eq!(waiting.len(), 2);
+    assert!(waiting.iter().all(|file| file.trash == TrashUse::Skip));
+    lab.drive.fail_deletes(false);
+    deletions.retry_due(Utc::now() + TimeDelta::minutes(2)).await.unwrap();
+    assert_eq!(deletions.pending().await.unwrap(), []);
+    assert_eq!(lab.drive.uploaded_count(), 0);
 }
 
 #[tokio::test]

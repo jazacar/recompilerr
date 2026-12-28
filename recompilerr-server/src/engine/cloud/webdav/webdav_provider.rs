@@ -7,6 +7,7 @@ use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::trash_use::TrashUse;
 use crate::data::model::webdav_test_step::WebdavTestStep;
 use crate::engine::cloud::cloud_storage_provider::{
     CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
@@ -26,7 +27,7 @@ use crate::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 const NAME: &str = "WebDAV";
 
 /// A WebDAV server as a provider. It connects, tests the connection and lists the files of the
-/// account. The server cannot store files in it yet.
+/// account. The server can delete files of a storage, but it cannot store them yet.
 pub struct WebdavProvider {
     timeouts: WebdavTimeouts,
 }
@@ -68,6 +69,11 @@ impl WebdavProvider {
 
     fn client(&self, credentials: &WebdavCredentials) -> Result<WebdavClient, CodedError> {
         WebdavClient::new(credentials.clone(), self.timeouts.clone())
+    }
+
+    fn storage(&self, creds: &CloudCredentials) -> Result<WebdavStorage, CodedError> {
+        let WebdavConnection { credentials, root, storage_id } = webdav_connection(creds)?;
+        Ok(WebdavStorage::open(self.client(credentials)?, root.clone(), *storage_id))
     }
 }
 
@@ -237,8 +243,14 @@ impl CloudStorageProvider for WebdavProvider {
         Err(cannot_store_yet())
     }
 
-    async fn delete_file(&self, _creds: &CloudCredentials, _file_id: &str) -> Result<(), CodedError> {
-        Err(cannot_store_yet())
+    async fn delete_file(
+        &self,
+        creds: &CloudCredentials,
+        file_id: &str,
+        trash: TrashUse,
+    ) -> Result<(), CodedError> {
+        let storage = self.storage(creds)?;
+        storage.delete_file(&storage.resolve(file_id)?, trash).await
     }
 }
 
@@ -251,11 +263,11 @@ fn webdav_connection(creds: &CloudCredentials) -> Result<&WebdavConnection, Code
     }
 }
 
-/// Of the operations with files, which are not ready.
+/// Of the operations with files that are not ready.
 pub fn cannot_store_yet() -> CodedError {
     CodedError::new(
         ErrorCode::CloudProviderNotEnabled,
-        "This version of the server cannot store, read or delete games in WebDAV yet. Change the storage mode to use the others.",
+        "This version of the server cannot store or read games in WebDAV yet. Change the storage mode to use the others.",
     )
     .with("provider", NAME)
 }

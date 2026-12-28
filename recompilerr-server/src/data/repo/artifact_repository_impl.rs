@@ -188,4 +188,12 @@ impl ArtifactRepository for ArtifactRepositoryImpl {
             .await?;
         Ok(existing)
     }
+
+    async fn uses_file(&self, file_path: &str) -> Result<bool, RepoError> {
+        let is_used = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM build_artifacts WHERE file_path = ?)")
+            .bind(file_path)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(is_used)
+    }
 }

@@ -13,6 +13,7 @@ use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::cloud_oauth_provider::{
     BrokerOAuthTokens, BrokerPickerConfig, CloudOAuthProvider, OAuthTokens,
 };
@@ -906,7 +907,12 @@ impl CloudStorageProvider for GoogleDriveProvider {
         })
     }
 
-    async fn delete_file(&self, creds: &CloudCredentials, file_id: &str) -> Result<(), CodedError> {
+    async fn delete_file(
+        &self,
+        creds: &CloudCredentials,
+        file_id: &str,
+        _trash: TrashUse,
+    ) -> Result<(), CodedError> {
         let token = self.get_access_token(creds).await.map_err(drive_error)?;
         let resp = self
             .http

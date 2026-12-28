@@ -10,6 +10,7 @@ use recompilerr_server::data::model::cloud_file_entry::CloudFileEntry;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::data::model::trash_use::TrashUse;
 use recompilerr_server::engine::cloud::cloud_oauth_provider::{
     BrokerOAuthTokens, BrokerPickerConfig, CloudOAuthProvider, OAuthTokens,
 };
@@ -35,6 +36,8 @@ pub struct FakeCloudStorageProvider {
     uploads_fail: AtomicBool,
     /// Each deletion waits for one permit.
     pub deletes: Semaphore,
+    deletes_fail: AtomicBool,
+    delete_requests: Mutex<Vec<String>>,
     /// Downloads do not end while a test holds this.
     pub downloading: tokio::sync::Mutex<()>,
     without_oauth: bool,
@@ -48,6 +51,8 @@ impl FakeCloudStorageProvider {
             next_id: Mutex::new(1),
             uploads_fail: AtomicBool::new(false),
             deletes: Semaphore::new(Semaphore::MAX_PERMITS),
+            deletes_fail: AtomicBool::new(false),
+            delete_requests: Mutex::default(),
             downloading: Default::default(),
             without_oauth: false,
         }
@@ -60,6 +65,15 @@ impl FakeCloudStorageProvider {
 
     pub fn fail_uploads(&self, fail: bool) {
         self.uploads_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_deletes(&self, fail: bool) {
+        self.deletes_fail.store(fail, Ordering::SeqCst);
+    }
+
+    /// The files of the deletions since the last call, also of those that failed.
+    pub fn take_delete_requests(&self) -> Vec<String> {
+        std::mem::take(&mut self.delete_requests.lock().unwrap())
     }
 
     pub fn seed_file(&self, id: &str, name: &str, folder_id: &str, bytes: Vec<u8>) {
@@ -348,8 +362,17 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         })
     }
 
-    async fn delete_file(&self, _creds: &CloudCredentials, file_id: &str) -> Result<(), CodedError> {
+    async fn delete_file(
+        &self,
+        _creds: &CloudCredentials,
+        file_id: &str,
+        _trash: TrashUse,
+    ) -> Result<(), CodedError> {
         self.deletes.acquire().await.unwrap().forget();
+        self.delete_requests.lock().unwrap().push(file_id.to_string());
+        if self.deletes_fail.load(Ordering::SeqCst) {
+            return Err(fake_error("the cloud does not answer".to_string()));
+        }
         self.files.lock().unwrap().remove(file_id);
         Ok(())
     }

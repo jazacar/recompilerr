@@ -17,6 +17,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::multistatus::{
     parse_http_date, parse_multistatus, parse_quota, ListedEntry, Quota,
@@ -29,6 +30,8 @@ use crate::engine::cloud::webdav::webdav_errors::{
 };
 use crate::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 
+/// In the address of every account of Nextcloud and ownCloud
+const NEXTCLOUD_PATH: &str = "/remote.php/";
 const UPLOAD_BLOCK_BYTES: usize = 256 * 1024;
 /// What is read of an answer that nobody needs, so that its connection can be used again
 const MAX_IGNORED_BYTES: usize = 64 * 1024;
@@ -443,17 +446,26 @@ impl WebdavClient {
     }
 
     /// Deletes without looking at what it is: many servers delete a folder with all that it contains.
-    pub(super) async fn delete_unchecked(&self, file: &StoragePath) -> Result<Outcome, CodedError> {
-        self.delete_at(file.account_path().file_url(self.credentials.url())).await
+    pub(super) async fn delete_unchecked(
+        &self,
+        file: &StoragePath,
+        trash: TrashUse,
+    ) -> Result<Outcome, CodedError> {
+        self.delete_at(file.account_path().file_url(self.credentials.url()), trash).await
     }
 
-    /// Deletes a folder with all that it contains. Apache needs its final slash.
+    /// Deletes a folder with all that it contains, which skips the trash. Apache needs its final slash.
     pub(super) async fn delete_folder(&self, folder: &StoragePath) -> Result<Outcome, CodedError> {
-        self.delete_at(folder.account_path().folder_url(self.credentials.url())).await
+        self.delete_at(folder.account_path().folder_url(self.credentials.url()), TrashUse::Skip).await
     }
 
-    async fn delete_at(&self, url: Url) -> Result<Outcome, CodedError> {
-        let request = self.request(Method::DELETE, url).timeout(self.timeouts.metadata);
+    async fn delete_at(&self, url: Url, trash: TrashUse) -> Result<Outcome, CodedError> {
+        let is_nextcloud = url.path().contains(NEXTCLOUD_PATH);
+        let mut request = self.request(Method::DELETE, url).timeout(self.timeouts.metadata);
+        if trash == TrashUse::Skip && is_nextcloud {
+            // A version that does not know it ignores it
+            request = request.header("X-NC-Skip-Trashbin", "true");
+        }
         outcome_of("DELETE", self.send(request, "DELETE").await)
     }
 

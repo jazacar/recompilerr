@@ -93,6 +93,8 @@ type Disk = Arc<Mutex<BTreeMap<String, Node>>>;
 struct State {
     faults: VecDeque<(&'static str, Fault)>,
     requests: Vec<String>,
+    /// Paths that were deleted without skipping the trash. Only Nextcloud has one
+    trash: Vec<String>,
     has_no_ranges: bool,
     has_no_etags: bool,
     has_no_dates: bool,
@@ -267,6 +269,10 @@ impl FakeWebdavServer {
     /// The requests since the last call, as `METHOD path`.
     pub fn take_requests(&self) -> Vec<String> {
         std::mem::take(&mut self.state().requests)
+    }
+
+    pub fn trash(&self) -> Vec<String> {
+        self.state().trash.clone()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -585,10 +591,18 @@ impl FakeWebdavServer {
         if is_folder && !request.has_final_slash && self.flavor == Flavor::ModDav {
             return Answer::new(301);
         }
+        let skips_trash = request.headers.contains_key("x-nc-skip-trashbin");
+        assert!(self.flavor == Flavor::Nextcloud || !skips_trash, "a header that is only of Nextcloud");
         let below = format!("{}/", request.path);
         let count = disk.len();
         disk.retain(|path, _| *path != request.path && !path.starts_with(&below));
-        Answer::new(if disk.len() == count { 404 } else { 204 })
+        if disk.len() == count {
+            return Answer::new(404);
+        }
+        if self.flavor == Flavor::Nextcloud && !skips_trash {
+            self.state().trash.push(request.path.clone());
+        }
+        Answer::new(204)
     }
 
     fn propfind(&self, request: &Request) -> Answer {

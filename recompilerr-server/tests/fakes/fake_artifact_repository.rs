@@ -156,4 +156,8 @@ impl ArtifactRepository for FakeArtifactRepository {
         *list = kept;
         Ok(removed)
     }
+
+    async fn uses_file(&self, file_path: &str) -> Result<bool, RepoError> {
+        Ok(self.artifacts.lock().unwrap().iter().any(|a| a.file_path == file_path))
+    }
 }

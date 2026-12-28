@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
 use crate::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot, CONTENT_FOLDERS};
@@ -85,6 +86,12 @@ impl WebdavStorage {
         Ok(storage)
     }
 
+    /// A storage that was connected before, without any request. Each operation that needs to be sure
+    /// that it is still there checks it.
+    pub fn open(client: WebdavClient, root: StorageRoot, id: Uuid) -> Self {
+        Self { client, root, id, is_new: false }
+    }
+
     pub fn id(&self) -> Uuid {
         self.id
     }
@@ -157,15 +164,18 @@ impl WebdavStorage {
     }
 
     /// Deletes a file. It is not an error if it does not exist, but it is if it is a folder.
-    pub async fn delete_file(&self, file: &StoragePath) -> Result<(), CodedError> {
-        match self.client.stat(&file.account_path()).await? {
+    pub async fn delete_file(&self, file: &StoragePath, trash: TrashUse) -> Result<(), CodedError> {
+        // Another storage in this folder can have a file with the same path
+        let path = file.account_path();
+        let ((), entry) = tokio::try_join!(self.verify(), self.client.stat(&path))?;
+        match entry {
             Some(entry) if entry.is_folder => {
                 return Err(provider_error("A folder cannot be deleted as if it were a file."))
             }
             Some(_) => {}
-            None => return self.verify().await,
+            None => return Ok(()),
         }
-        let result = self.client.delete_unchecked(file).await;
+        let result = self.client.delete_unchecked(file, trash).await;
         if matches!(result, Ok(Outcome::Done)) {
             return Ok(());
         }
@@ -323,7 +333,7 @@ impl WebdavStorage {
 
     /// Leftovers are not an error: they never have the name of a file in use.
     async fn discard(&self, temporary: &StoragePath) {
-        let _ = self.client.delete_unchecked(temporary).await;
+        let _ = self.client.delete_unchecked(temporary, TrashUse::Skip).await;
     }
 
     async fn size_of(&self, file: &StoragePath) -> Result<Option<u64>, CodedError> {

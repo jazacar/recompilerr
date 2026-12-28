@@ -39,7 +39,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` | — | Optional stateless Google Drive OAuth broker base URL (`tools/gdrive-oauth-broker/`) enabling one-click `drive.file` sign-in. Set to `""` to explicitly disable broker mode and enforce BYOC-only credentials |
 | `RECOMPILERR_GDRIVE_PICKER_API_KEY` | — | Optional Google Picker browser API key override (when unset in broker mode, fetched from `<broker>/google/picker-config`) |
 | `RECOMPILERR_GDRIVE_PICKER_APP_ID` | — | Optional Google Picker numeric Cloud project App ID override |
-| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, but it does not store games. It will be removed |
+| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and its games can be deleted (in Nextcloud, their files go to its trash), but it does not store new ones. It will be removed |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |

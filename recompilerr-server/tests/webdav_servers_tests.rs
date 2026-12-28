@@ -6,6 +6,7 @@ use std::io::{Cursor, Write};
 use futures::StreamExt;
 use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::data::model::trash_use::TrashUse;
 use recompilerr_server::engine::cloud::cloud_storage_provider::{
     CloudCredentials, CloudStorageProvider,
 };
@@ -90,6 +91,13 @@ fn target(url: &str, root: &str) -> WebdavTarget {
     }
 }
 
+/// Nextcloud shows its trash as another WebDAV folder. The others do not have one.
+async fn names_in_the_trash() -> Option<Vec<String>> {
+    let client = WebdavClient::new(target(&variable("WEBDAV_TRASH_URL")?, "/").credentials, WebdavTimeouts::default());
+    let files = client.unwrap().list(&path("/")).await.unwrap().unwrap();
+    Some(files.iter().filter_map(|file| file.path.name()).map(String::from).collect())
+}
+
 /// Some of the servers are broken on purpose, and `WEBDAV_ERROR` has what the test must say.
 #[tokio::test]
 #[ignore = "needs the servers of tests/webdav/run.py"]
@@ -129,6 +137,9 @@ async fn test_the_connection_test() {
     let again = provider.connect(target(&url, "New/Storage of the test")).await.unwrap();
     // Nothing was stored in it yet
     assert_eq!((again.storage_id, again.is_new_storage), (report.storage_id, true));
+
+    let names = names_in_the_trash().await.unwrap_or_default();
+    assert!(!names.iter().any(|name| name.contains("recompilerr-test")), "{names:?}");
 
     println!("- browse");
     let WebdavTarget { credentials, root, .. } = target(&url, "New/Storage of the test");
@@ -235,18 +246,30 @@ async fn test_a_real_server() {
         let growth = peak_memory() - before;
         println!("  5 GiB in {:.1} s, {} MiB more of memory", started.elapsed().as_secs_f32(), growth >> 20);
         assert!(growth < MAX_GROWTH_BYTES);
-        storage.delete_file(&large.path).await.unwrap();
+        storage.delete_file(&large.path, TrashUse::Keep).await.unwrap();
     }
 
     println!("- deletion");
     let folder = storage.resolve(&format!("{}/builds/game-1", storage.id())).unwrap();
-    assert_eq!(code_of(storage.delete_file(&folder).await), ErrorCode::CloudProviderError);
-    for file in [first.path, second.path, stored.path, copy.path] {
-        storage.delete_file(&file).await.unwrap();
+    assert_eq!(code_of(storage.delete_file(&folder, TrashUse::Keep).await), ErrorCode::CloudProviderError);
+    for (file, trash) in [
+        (first.path, TrashUse::Keep),
+        (second.path, TrashUse::Skip),
+        (stored.path, TrashUse::Keep),
+        (copy.path, TrashUse::Skip),
+    ] {
+        storage.delete_file(&file, trash).await.unwrap();
         assert_eq!(client.stat(&file.account_path()).await.unwrap(), None);
-        storage.delete_file(&file).await.unwrap();
+        storage.delete_file(&file, trash).await.unwrap();
     }
     storage.remove_leftovers().await.unwrap();
     let leftovers = client.list(&path("Backups/Recompilerr/.recompilerr/tmp")).await.unwrap();
     assert_eq!(leftovers.unwrap(), [], "an upload left its temporary file");
+    // Only what was deleted without skipping it, also after the uploads that failed
+    if let Some(mut names) = names_in_the_trash().await {
+        names.sort();
+        println!("  in the trash: {names:?}");
+        assert_eq!(names.len(), 2);
+        assert!(names[0].starts_with("Pok") && names[1].starts_with("game-2_encrypted.zip."), "{names:?}");
+    }
 }

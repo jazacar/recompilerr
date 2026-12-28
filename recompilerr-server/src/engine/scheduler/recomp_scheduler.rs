@@ -29,6 +29,7 @@ use crate::data::model::sse_event::SseEvent;
 use crate::data::model::storage_stats::StorageStats;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::model::trash_use::TrashUse;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
@@ -43,7 +44,7 @@ use crate::engine::builder::build_runner::{
 use crate::engine::builder::portable_packager::{package_portable_zip, PackagedArtifact};
 use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
-use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
+use crate::engine::cloud::cloud_path::{format_cloud_uri, is_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::engine::scheduler::candidate_fallback::{
@@ -56,6 +57,7 @@ use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_manager::SpaceManager;
 use crate::engine::space::unfinished_file::UnfinishedFile;
 use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::cloud_deletions::CloudDeletions;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_scope::StorageScope;
@@ -127,6 +129,7 @@ pub struct RecompScheduler {
     pub(super) active_games: Arc<ActiveGames>,
     pub(super) storage_gate: Arc<StorageGate>,
     cloud_registry: Arc<CloudStorageRegistry>,
+    cloud_deletions: Arc<CloudDeletions>,
     ai_provider: Arc<dyn AiProvider>,
     pub(super) discovery_service: Arc<DiscoveryService>,
     build_runner: Arc<dyn BuildRunner>,
@@ -157,6 +160,7 @@ impl RecompScheduler {
         active_games: Arc<ActiveGames>,
         storage_gate: Arc<StorageGate>,
         cloud_registry: Arc<CloudStorageRegistry>,
+        cloud_deletions: Arc<CloudDeletions>,
         ai_provider: Arc<dyn AiProvider>,
         discovery_service: Arc<DiscoveryService>,
         build_runner: Arc<dyn BuildRunner>,
@@ -172,6 +176,7 @@ impl RecompScheduler {
             active_games,
             storage_gate,
             cloud_registry,
+            cloud_deletions,
             ai_provider,
             discovery_service,
             build_runner,
@@ -191,6 +196,7 @@ impl RecompScheduler {
         active_games: Arc<ActiveGames>,
         storage_gate: Arc<StorageGate>,
         cloud_registry: Arc<CloudStorageRegistry>,
+        cloud_deletions: Arc<CloudDeletions>,
         ai_provider: Arc<dyn AiProvider>,
         discovery_service: Arc<DiscoveryService>,
         build_runner: Arc<dyn BuildRunner>,
@@ -208,6 +214,7 @@ impl RecompScheduler {
             active_games,
             storage_gate,
             cloud_registry,
+            cloud_deletions,
             ai_provider,
             discovery_service,
             build_runner,
@@ -1752,33 +1759,15 @@ impl RecompScheduler {
                                 }
                             };
 
-                        let folder = CloudFolder::Builds.ensure(
+                        let upload = CloudFolder::Builds.publish(
                             provider.as_ref(),
                             &creds,
                             &settings.cloud,
                             self.settings_repo.as_ref(),
+                            &packaged.file_path,
+                            &packaged.file_name,
                         );
-                        let builds_folder_id = match folder.await {
-                            Ok(fid) => fid,
-                            Err(err) => {
-                                let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                                for f in &temp_rom_cleanup {
-                                    let _ = std::fs::remove_file(f);
-                                }
-                                self.mark_job_failed(&mut game, err.message).await;
-                                return;
-                            }
-                        };
-
-                        let uploaded = match provider
-                            .upload_file_streaming(
-                                &creds,
-                                &packaged.file_path,
-                                &packaged.file_name,
-                                &builds_folder_id,
-                            )
-                            .await
-                        {
+                        let uploaded = match upload.await {
                             Ok(u) => u,
                             Err(err) => {
                                 let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
@@ -1864,7 +1853,7 @@ impl RecompScheduler {
                 // The package is ready: record it even if the job is cancelled now. From here on, only
                 // this task decides what happens to the file.
                 let artifact_repo = Arc::clone(&self.artifact_repo);
-                let cloud_registry = Arc::clone(&self.cloud_registry);
+                let cloud_deletions = Arc::clone(&self.cloud_deletions);
                 let (to_insert, cloud) = (artifact.clone(), settings.cloud.clone());
                 let work = job.hold();
                 let insert_task = tokio::spawn(async move {
@@ -1872,7 +1861,7 @@ impl RecompScheduler {
                     if let Some(file) = unregistered_file {
                         file.keep();
                     }
-                    register_artifact(artifact_repo, &cloud_registry, to_insert, &cloud).await
+                    register_artifact(artifact_repo, &cloud_deletions, to_insert, &cloud).await
                 });
                 let inserted = insert_task
                     .await
@@ -2128,7 +2117,7 @@ impl RecompScheduler {
         };
         for old in pruned {
             if !remaining.iter().any(|kept| kept.file_path == old.file_path) {
-                delete_artifact_file(&self.cloud_registry, &old.file_path, cloud).await;
+                delete_artifact_file(&self.cloud_deletions, &old.file_path, TrashUse::Keep, cloud).await;
             }
         }
     }
@@ -2447,7 +2436,7 @@ async fn package_in_background(
 /// Records a finished package, or deletes it if it could not be recorded.
 async fn register_artifact(
     artifact_repo: Arc<dyn ArtifactRepository>,
-    cloud_registry: &CloudStorageRegistry,
+    cloud_deletions: &CloudDeletions,
     artifact: BuildArtifact,
     cloud: &CloudConfig,
 ) -> Result<(), RepoError> {
@@ -2461,7 +2450,9 @@ async fn register_artifact(
     };
     // No row points to the new file, so nothing else would ever remove it.
     match artifact_repo.find_by_id(&artifact.id).await {
-        Ok(None) => delete_artifact_file(cloud_registry, &artifact.file_path, cloud).await,
+        Ok(None) => {
+            delete_artifact_file(cloud_deletions, &artifact.file_path, TrashUse::Skip, cloud).await
+        }
         Ok(Some(_)) => {}
         Err(e) => app_logger::warn(
             "RecompScheduler::run_build_job",
@@ -2472,17 +2463,13 @@ async fn register_artifact(
 }
 
 async fn delete_artifact_file(
-    cloud_registry: &CloudStorageRegistry,
+    cloud_deletions: &CloudDeletions,
     file_path: &str,
+    trash: TrashUse,
     cloud: &CloudConfig,
 ) {
-    if let Some((pid, fid)) = parse_cloud_uri(file_path) {
-        if let (Some(prov), Ok(creds)) = (
-            cloud_registry.get(pid),
-            cloud_registry.credentials_for(cloud),
-        ) {
-            let _ = prov.delete_file(&creds, &fid).await;
-        }
+    if is_cloud_uri(file_path) {
+        cloud_deletions.delete(file_path, trash, cloud).await;
     } else {
         let _ = std::fs::remove_file(file_path);
     }
