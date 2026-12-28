@@ -23,12 +23,15 @@ use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use crate::data::repo::cloud_deletion_repository::CloudDeletionRepository;
 use crate::data::repo::cloud_deletion_repository_impl::CloudDeletionRepositoryImpl;
+use crate::data::repo::cloud_import_repository::CloudImportRepository;
+use crate::data::repo::cloud_import_repository_impl::CloudImportRepositoryImpl;
 use crate::data::repo::disk_usage_repository::DiskUsageRepository;
 use crate::data::repo::disk_usage_repository_impl::DiskUsageRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::game_repository_impl::GameRepositoryImpl;
 use crate::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use crate::data::repo::in_memory_cloud_deletion_repository::InMemoryCloudDeletionRepository;
+use crate::data::repo::in_memory_cloud_import_repository::InMemoryCloudImportRepository;
 use crate::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
 use crate::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
 use crate::data::repo::settings_repository::SettingsRepository;
@@ -57,6 +60,7 @@ use crate::engine::space::system_disk_meter::SystemDiskMeter;
 use crate::engine::space::unknown_disks::UnknownDisks;
 use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
+use crate::engine::storage::cloud_imports::CloudImports;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_switch::StorageSwitch;
 use crate::seed::maybe_seed_demo_data;
@@ -87,6 +91,7 @@ pub struct AppState {
     pub console_registry: Arc<ConsoleRegistry>,
     pub cloud_registry: Arc<CloudStorageRegistry>,
     pub cloud_deletions: Arc<CloudDeletions>,
+    pub cloud_imports: Arc<CloudImports>,
     pub ai_provider: Arc<dyn AiProvider>,
     pub ai_registry: Arc<AiProviderRegistry>,
     pub discovery_service: Arc<DiscoveryService>,
@@ -172,6 +177,7 @@ impl AppState {
             cpu_count,
             usage_repo,
             Arc::new(CloudDeletionRepositoryImpl::new(pool.clone())),
+            Arc::new(CloudImportRepositoryImpl::new(pool.clone())),
             disk_meter,
         );
 
@@ -189,6 +195,10 @@ impl AppState {
         state.build_runner.remove_leftovers().await;
         // Then the files, so that no interrupted job is in the queue while its folder is cleaned.
         state.scheduler.clean_leftovers().await;
+        // Before the deletions start, which delete the files of the ones without a game
+        if let Err(err) = state.cloud_imports.recover().await {
+            app_logger::warn("AppState::from_config", &format!("interrupted imports: {err}"));
+        }
         // Before the seed, whose sample games show working statuses without a real job
         state.scheduler.recover_interrupted_jobs().await?;
 
@@ -380,6 +390,7 @@ impl AppState {
             cpu_count,
             Arc::new(InMemoryDiskUsageRepository::default()),
             Arc::new(InMemoryCloudDeletionRepository::default()),
+            Arc::new(InMemoryCloudImportRepository::default()),
             disk_meter,
         )
     }
@@ -401,6 +412,7 @@ impl AppState {
         cpu_count: Arc<dyn CpuCountProvider>,
         disk_usage_repo: Arc<dyn DiskUsageRepository>,
         cloud_deletion_repo: Arc<dyn CloudDeletionRepository>,
+        cloud_import_repo: Arc<dyn CloudImportRepository>,
         disk_meter: Arc<dyn DiskMeter>,
     ) -> Self {
         let (sse_tx, _) = broadcast::channel(256);
@@ -448,6 +460,11 @@ impl AppState {
             Arc::clone(&artifact_repo),
             Arc::clone(&settings_repo),
             Arc::clone(&cloud_registry),
+        ));
+        let cloud_imports = Arc::new(CloudImports::new(
+            cloud_import_repo,
+            Arc::clone(&game_repo),
+            Arc::clone(&cloud_deletions),
         ));
         let scheduler = Arc::new(RecompScheduler::new_with_cpu_count(
             Arc::clone(&config),
@@ -497,6 +514,7 @@ impl AppState {
             console_registry,
             cloud_registry,
             cloud_deletions,
+            cloud_imports,
             ai_provider,
             ai_registry,
             discovery_service,

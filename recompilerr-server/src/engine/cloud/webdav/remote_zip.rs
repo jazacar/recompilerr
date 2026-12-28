@@ -24,13 +24,13 @@ pub async fn inspect_remote_zip(
     entry: &RemoteEntry,
     password: Option<Secret>,
 ) -> Result<ZipInspectSummary, CodedError> {
-    let size = entry.size_bytes.filter(|_| !entry.is_folder).ok_or_else(|| {
+    let version = entry.version().ok_or_else(|| {
         CodedError::new(ErrorCode::FileNotZip, "Only a .zip file of the WebDAV server can be inspected.")
     })?;
     let mut reader = RemoteReader {
         client: client.clone(),
         file: entry.path.clone(),
-        version: FileVersion::new(size, entry.etag.as_deref(), entry.modified_at),
+        version,
         position: 0,
         blocks: VecDeque::new(),
         requests: 0,

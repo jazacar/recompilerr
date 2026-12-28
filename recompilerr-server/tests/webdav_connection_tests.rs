@@ -618,7 +618,7 @@ async fn test_agents_browse_the_account_too() {
 }
 
 #[tokio::test]
-async fn test_games_can_be_uploaded_and_deleted_but_not_imported_or_exported_yet() {
+async fn test_builds_cannot_be_exported_yet_and_a_game_can_be_deleted() {
     let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     server.write("Zelda.zip", b"12345");
@@ -628,20 +628,12 @@ async fn test_games_can_be_uploaded_and_deleted_but_not_imported_or_exported_yet
     lab.add_game("webdav-game", &format!("cloud://webdav/{id}/roms/rom.zip")).await;
     server.write("Recompilerr/roms/rom.zip", b"rom");
     let paths = server.paths();
-    let import = json!({ "file_id": "/Zelda.zip", "file_name": "Zelda.zip", "console_id": "switch",
-        "game_name": "Zelda" });
-    for (method, uri, body) in [
-        (Method::POST, "/api/v1/cloud/import-rom", import),
-        (Method::POST, "/api/v1/games/webdav-game/export-cloud", Value::Null),
-    ] {
-        let (status, error) = lab.send(method, uri, body).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {error}");
-        assert_eq!(error["code"], "cloud_provider_not_enabled", "{uri}");
-        assert_eq!(error["params"]["provider"], "WebDAV");
-    }
+    let (status, error) =
+        lab.send(Method::POST, "/api/v1/games/webdav-game/export-cloud", Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(error["code"], "cloud_provider_not_enabled");
+    assert_eq!(error["params"]["provider"], "WebDAV");
     assert_eq!(server.paths(), paths);
-    let uploads = std::fs::read_dir(lab.state.config.uploads_dir());
-    assert_eq!(uploads.map_or(0, |files| files.count()), 0);
 
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "delete_game", "arguments": { "id": "webdav-game" } } });

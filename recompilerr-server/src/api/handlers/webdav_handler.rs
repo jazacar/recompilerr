@@ -149,7 +149,7 @@ pub async fn connect_webdav(
     }))
 }
 
-/// For the imports and the exports, until the server can do them in WebDAV (#163).
+/// For the exports, until the server can do them in WebDAV (#163).
 pub(super) fn refuse_games_in_webdav(scope: StorageScope) -> Result<(), CodedError> {
     match scope.webdav_storage() {
         Some(_) => Err(cannot_store_yet()),

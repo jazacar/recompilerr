@@ -17,7 +17,9 @@ use recompilerr_server::engine::cloud::webdav::webdav_client::WebdavClient;
 use recompilerr_server::engine::cloud::webdav::webdav_connection::WebdavConnection;
 use recompilerr_server::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
 use recompilerr_server::engine::cloud::webdav::webdav_provider::{WebdavProvider, WebdavTarget};
-use recompilerr_server::engine::cloud::webdav::webdav_storage::{MissingStorageId, WebdavStorage};
+use recompilerr_server::engine::cloud::webdav::webdav_storage::{
+    CopyResult, MissingStorageId, StoredFile, WebdavStorage,
+};
 use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 use recompilerr_server::util::secret::Secret;
 use tempfile::NamedTempFile;
@@ -88,6 +90,13 @@ fn target(url: &str, root: &str) -> WebdavTarget {
         root: StorageRoot::new(path(root)),
         can_create_root: true,
         if_missing: UNUSED,
+    }
+}
+
+fn copied(result: Result<CopyResult, CodedError>) -> StoredFile {
+    match result.unwrap() {
+        CopyResult::Stored(file) => file,
+        CopyResult::Refused(reason) => panic!("{reason}"),
     }
 }
 
@@ -180,14 +189,18 @@ async fn test_a_real_server() {
     }
 
     println!("- storage-id, also when several start at once");
-    // With 4 at once, Apache almost never shows the problem that this looks for
-    for i in 0..3 {
+    // With few at once, Apache almost never shows the problem that this looks for. With many, a slow
+    // server refuses some of them, but the others must have the same ID
+    for (i, count) in [3, 24, 24, 24].into_iter().enumerate() {
         let root = StorageRoot::new(path(&format!("Backups/Several {i}")));
         let connect = || WebdavStorage::connect(client.clone(), root.clone(), UNUSED);
-        let storages = futures::future::join_all((0..24).map(|_| connect())).await;
+        let storages = futures::future::join_all((0..count).map(|_| connect())).await;
+        let (storages, refused): (Vec<_>, Vec<_>) = storages.into_iter().partition(Result::is_ok);
+        println!("  {} of {count}", storages.len());
+        assert!(count > 3 || refused.is_empty(), "{:?}", refused.into_iter().find_map(Result::err));
         let ids: Vec<_> = storages.into_iter().map(|storage| storage.unwrap().id()).collect();
         let last = connect().await.unwrap().id();
-        assert!(ids.iter().all(|id| *id == last), "{i}: {ids:?}, and then {last}");
+        assert!(!ids.is_empty() && ids.iter().all(|id| *id == last), "{i}: {ids:?}, and then {last}");
     }
     let storage = WebdavStorage::connect(client.clone(), root.clone(), UNUSED).await.unwrap();
 
@@ -207,12 +220,11 @@ async fn test_a_real_server() {
 
     println!("- a file of the user, outside the folder of Recompilerr");
     let own = path("Own files/Sample & más [0100] 100%.zip");
-    let before = client.stat(&own).await.unwrap().expect("run.py creates it");
+    let (before, summary) = storage.inspect(&own, None).await.unwrap();
+    assert_eq!((summary.entry_count, summary.encrypted), (1, false));
     let listed = client.list(&path("Own files")).await.unwrap().unwrap();
     assert!(listed.iter().any(|entry| entry.path == own && entry.size_bytes == before.size_bytes));
-    let summary = inspect_remote_zip(&client, &before, None).await.unwrap();
-    assert_eq!((summary.entry_count, summary.encrypted), (1, false));
-    let copy = storage.publish_copy(&own, &root.new_rom("game-1", "own.zip")).await.unwrap();
+    let copy = copied(storage.publish_copy(&before, &root.new_rom("game-1", "own.zip")).await);
     assert_eq!(Some(copy.size_bytes), before.size_bytes);
     let after = client.stat(&own).await.unwrap().unwrap();
     assert_eq!((after.size_bytes, after.modified_at), (before.size_bytes, before.modified_at));
@@ -229,13 +241,16 @@ async fn test_a_real_server() {
     println!("- a copy larger than the limit of an upload");
     let large = path("Own files/large.zip");
     let started = std::time::Instant::now();
-    let copy = storage.publish_copy(&large, &root.new_rom("game-3", "large.zip")).await.unwrap();
+    let source = client.stat(&large).await.unwrap().expect("run.py creates it");
+    let copy = copied(storage.publish_copy(&source, &root.new_rom("game-3", "large.zip")).await);
     println!("  {} MiB in {:.1} s", copy.size_bytes >> 20, started.elapsed().as_secs_f32());
     assert!(copy.size_bytes > 1 << 30);
 
     let date = client.stat(&copy.path.account_path()).await.unwrap().unwrap().modified_at;
-    let source_date = client.stat(&large).await.unwrap().unwrap().modified_at;
-    println!("  the copy has the date of its source: {}", date == source_date);
+    println!("  the copy has the date of its source: {}", date == source.modified_at);
+    let local = NamedTempFile::new().unwrap();
+    storage.download_source(&before, local.path(), |_| {}).await.unwrap();
+    assert_eq!(Some(local.as_file().metadata().unwrap().len()), before.size_bytes);
 
     println!("- the size of an upload, without sending it");
     let started = std::time::Instant::now();
@@ -295,9 +310,9 @@ async fn test_a_slow_deletion() {
     let client = client(&variable("WEBDAV_PASSWORD").unwrap(), None);
     let root = StorageRoot::new(path(&format!("{folder}/Recompilerr")));
     let storage = WebdavStorage::connect(client.clone(), root.clone(), UNUSED).await.unwrap();
+    let source = client.stat(&path("Own files/large.zip")).await.unwrap().expect("run.py creates it");
     let started = std::time::Instant::now();
-    let source = path("Own files/large.zip");
-    let copy = storage.publish_copy(&source, &root.new_rom("game-1", "large.zip")).await.unwrap();
+    let copy = copied(storage.publish_copy(&source, &root.new_rom("game-1", "large.zip")).await);
     println!("- copied in {:.1} s", started.elapsed().as_secs_f32());
 
     let started = std::time::Instant::now();
