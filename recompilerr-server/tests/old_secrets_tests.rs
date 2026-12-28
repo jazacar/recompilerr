@@ -34,9 +34,9 @@ fn files_have(dir: &Path, text: &str) -> bool {
 
 #[track_caller]
 fn assert_erased(dir: &Path, secrets: &[String]) {
-    for secret in secrets {
+    for (i, secret) in secrets.iter().enumerate() {
         let start: String = secret.chars().take(40).collect();
-        assert!(!files_have(dir, &start), "{start} is still in the files");
+        assert!(!files_have(dir, &start), "number {i} is still in the files");
     }
 }
 
@@ -91,8 +91,8 @@ async fn replaced_and_removed_secrets_of_the_settings_are_erased() {
 
     save(&repo, Some(&first)).await;
     // Or the next checks would prove nothing
-    for secret in &first {
-        assert!(files_have(tmp.path(), secret), "{secret} was not stored");
+    for (i, secret) in first.iter().enumerate() {
+        assert!(files_have(tmp.path(), secret), "number {i} was not stored");
     }
     save(&repo, Some(&second)).await;
     assert_erased(tmp.path(), &first);
@@ -237,7 +237,7 @@ async fn wait_until_erased(dir: &Path, secret: &str) {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("{secret} is still in the files");
+    panic!("it is still in the files");
 }
 
 #[tokio::test]
@@ -258,6 +258,43 @@ async fn a_secret_is_erased_once_the_reader_that_was_open_ends() {
 
     reader.commit().await.unwrap();
     for secret in &first {
+        wait_until_erased(tmp.path(), secret).await;
+    }
+}
+
+#[tokio::test]
+async fn changes_during_a_long_reader_share_one_retry() {
+    let tmp = TempDir::new().unwrap();
+    let pool = database(tmp.path()).await;
+    let repo = SettingsRepositoryImpl::new(pool.clone());
+    let rounds: Vec<Vec<String>> = (0..6).map(|i| secrets(&format!("round-{i}"))).collect();
+    save(&repo, Some(&rounds[0])).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT COUNT(*) FROM settings").fetch_one(&mut *reader).await.unwrap();
+
+    save(&repo, Some(&rounds[1])).await;
+    let tasks = || tokio::runtime::Handle::current().metrics().num_alive_tasks();
+    let with_one_retry = tasks();
+    for round in &rounds[2..] {
+        save(&repo, Some(round)).await;
+    }
+    save(&repo, None).await;
+    assert_eq!(tasks(), with_one_retry, "each change started its own retry");
+    assert!(files_have(tmp.path(), &rounds[5][1]), "the reader did not hold back the erasure");
+
+    // The shared retry erases what every change left
+    reader.commit().await.unwrap();
+    for secret in rounds.iter().flatten() {
+        wait_until_erased(tmp.path(), secret).await;
+    }
+    // And the next change that has to wait gets another one
+    let last = secrets("last");
+    save(&repo, Some(&last)).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT COUNT(*) FROM settings").fetch_one(&mut *reader).await.unwrap();
+    save(&repo, None).await;
+    reader.commit().await.unwrap();
+    for secret in &last {
         wait_until_erased(tmp.path(), secret).await;
     }
 }

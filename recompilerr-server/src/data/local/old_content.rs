@@ -6,6 +6,8 @@
 //!   zero. So the tables with secrets, which are small, are also written again: emptying a table
 //!   zeroes all its pages.
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Row, SqliteConnection, SqlitePool};
@@ -65,10 +67,39 @@ impl Drop for SecretChange {
     }
 }
 
+/// The retry that is waiting for each pool, by `pool_id`. There is at most one, which erases what
+/// every change left meanwhile.
+static RETRIES: LazyLock<Mutex<HashMap<usize, Retry>>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct Retry {
+    /// A change came after the last attempt started, so that attempt may not have erased it
+    has_new_change: bool,
+    needs_rewrite: bool,
+}
+
+/// Removes the retry of a pool when its task ends, also if the runtime stops it.
+struct RetryGuard(usize);
+
+impl Drop for RetryGuard {
+    fn drop(&mut self) {
+        retries().remove(&self.0);
+    }
+}
+
+fn retries() -> MutexGuard<'static, HashMap<usize, Retry>> {
+    RETRIES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The same for all the clones of a pool. No other pool has it while one of them exists.
+fn pool_id(pool: &SqlitePool) -> usize {
+    Arc::as_ptr(&pool.connect_options()) as usize
+}
+
 /// Erases what was removed or replaced, now or, if the database is in use, as soon as it is free.
 pub async fn erase(pool: &SqlitePool) {
-    let mut is_rewritten = false;
-    match try_erase(pool, &mut is_rewritten).await {
+    let mut needs_rewrite = true;
+    match try_erase(pool, &mut needs_rewrite).await {
         Ok(true) => return,
         Ok(false) => app_logger::info(
             "old_content::erase",
@@ -79,25 +110,54 @@ pub async fn erase(pool: &SqlitePool) {
             &format!("could not erase the old content yet: {}", err),
         ),
     }
-    let pool = pool.clone();
-    tokio::spawn(async move {
-        let mut wait = FIRST_RETRY;
-        // A restart erases it too, so nothing is lost if this does not get to the end
-        while !pool.is_closed() {
-            tokio::time::sleep(wait).await;
-            if matches!(try_erase(&pool, &mut is_rewritten).await, Ok(true)) {
-                return;
-            }
-            wait = (wait * 2).min(LAST_RETRY);
+    retry_later(pool, needs_rewrite);
+}
+
+/// Joins the retry that is waiting, or starts one.
+fn retry_later(pool: &SqlitePool, needs_rewrite: bool) {
+    let id = pool_id(pool);
+    let mut retries = retries();
+    let is_waiting = retries.contains_key(&id);
+    let retry = retries.entry(id).or_default();
+    retry.has_new_change = true;
+    retry.needs_rewrite |= needs_rewrite;
+    if !is_waiting {
+        tokio::spawn(retry_until_erased(pool.clone(), RetryGuard(id)));
+    }
+}
+
+async fn retry_until_erased(pool: SqlitePool, guard: RetryGuard) {
+    let mut wait = FIRST_RETRY;
+    // A restart erases it too, so nothing is lost if this does not get to the end
+    while !pool.is_closed() {
+        tokio::time::sleep(wait).await;
+        let mut needs_rewrite = {
+            let mut retries = retries();
+            let retry = retries.entry(guard.0).or_default();
+            retry.has_new_change = false;
+            std::mem::take(&mut retry.needs_rewrite)
+        };
+        let is_erased = matches!(try_erase(&pool, &mut needs_rewrite).await, Ok(true));
+        let mut retries = retries();
+        let retry = retries.entry(guard.0).or_default();
+        retry.needs_rewrite |= needs_rewrite;
+        if is_erased && !retry.has_new_change {
+            // With the same lock, so that no change joins a retry that is ending
+            retries.remove(&guard.0);
+            drop(retries);
+            std::mem::forget(guard); // another retry can already have its place
+            return;
         }
-    });
+        wait = (wait * 2).min(LAST_RETRY);
+    }
 }
 
 /// Returns false if a reader did not let it end.
-async fn try_erase(pool: &SqlitePool, is_rewritten: &mut bool) -> Result<bool, sqlx::Error> {
+async fn try_erase(pool: &SqlitePool, needs_rewrite: &mut bool) -> Result<bool, sqlx::Error> {
     let mut connection = own_connection(pool).await?;
-    let rewrite = if *is_rewritten { Ok(()) } else { rewrite_secret_tables(&mut connection).await };
-    *is_rewritten = rewrite.is_ok();
+    let rewrite =
+        if *needs_rewrite { rewrite_secret_tables(&mut connection).await } else { Ok(()) };
+    *needs_rewrite = rewrite.is_err();
     // Also after a failure, because the WAL still has the previous versions
     let is_truncated = truncate_wal(&mut connection).await?;
     connection.close().await?;

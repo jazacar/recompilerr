@@ -366,7 +366,7 @@ docker compose pull
 docker compose up -d
 ```
 
-**First start after upgrading from a version that kept removed secrets in the database:** the server rewrites the database once to erase them. Keep free space of about the size of the database, both for `./data` and for Docker (the temporary files of the container). It takes about a minute per GB on a busy disk. Without enough space the server starts anyway, logs a warning and tries again at the next start.
+**First start after upgrading from a version that kept removed secrets in the database:** the server rewrites the database once to erase them. Keep free space of about the size of the database, both for `./data` and for Docker (the temporary files of the container). It takes about a minute per GB on a busy disk. Without enough space the server starts anyway, logs a warning and tries again at the next start. This is done only once: if you go back to an earlier version and remove a secret there, revoke it, because the next upgrade may not erase it.
 
 **Installed before the build worker existed?** Builds keep running inside the server, with a warning in its log, until you copy the new [`docker-compose.yml`](docker-compose.yml): the `./worker` volume and `RECOMPILERR_WORKER_DIR` of the server, and the `recompilerr-build-worker` and `recompilerr-build-proxy` services. Remove the `/var/run/docker.sock` volume if you had it. The first build of each game then starts from zero. The old caches are not used any more: to free their space, delete the folders of the games in `./data/work` while the server is stopped, but not `.opencode`.
 
