@@ -27,6 +27,8 @@ use recompilerr_server::engine::builder::build_runner::{
 };
 use recompilerr_server::engine::cloud::cloud_storage_provider::CloudStorageProvider;
 use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use recompilerr_server::engine::cloud::webdav::webdav_provider::WebdavProvider;
+use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use recompilerr_server::engine::space::disk_meter::DiskMeter;
 use recompilerr_server::util::system_cpu_count::SystemCpuCount;
@@ -200,7 +202,8 @@ impl SpaceLab {
             Arc::new(InMemoryUpstreamMetadataRepository::default()),
             Arc::new(ConsoleRegistry::new_default()),
             Arc::new(CloudStorageRegistry::with_providers(vec![
-                Arc::clone(&drive) as Arc<dyn CloudStorageProvider>
+                Arc::clone(&drive) as Arc<dyn CloudStorageProvider>,
+                Arc::new(WebdavProvider::new(WebdavTimeouts::default())),
             ])),
             Arc::new(FakeAiProvider::found()),
             Arc::clone(&runner) as Arc<dyn BuildRunner>,

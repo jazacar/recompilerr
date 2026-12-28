@@ -4,7 +4,7 @@
 mod fakes;
 
 use std::io::{Cursor, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -38,6 +38,7 @@ fn timeouts() -> WebdavTimeouts {
         finish_base: Duration::from_secs(4),
         finish_bytes_per_sec: 1 << 30,
         poll: Duration::from_millis(50),
+        announce: Duration::from_millis(200),
         retry: Duration::from_millis(10),
     }
 }
@@ -60,7 +61,12 @@ fn path(raw: &str) -> AccountPath {
 }
 
 fn rom() -> StoragePath {
-    root().rom("game-1", "My Game.zip")
+    stored("roms/game-1_My_Game.zip")
+}
+
+/// The path of a file below the root folder.
+fn stored(relative: &str) -> StoragePath {
+    root().resolve(relative).unwrap()
 }
 
 async fn connect(
@@ -252,18 +258,21 @@ async fn test_a_slow_upload_leaves_time_for_the_work_of_the_server() {
 #[tokio::test]
 async fn test_a_move_that_did_nothing_is_tried_again() {
     let file = local_file(b"synthetic rom");
-    let (server, storage) = new_storage(Flavor::Nextcloud).await;
-    server.fail_next("MOVE", Fault::Refuse(503));
-    // The first one still holds the file
-    server.fail_next("MOVE", Fault::Refuse(423));
-    storage.publish(file.path(), &rom()).await.unwrap();
-    assert_eq!(stored_files(&server), [ROM]);
+    // The first one still holds the file, or has part of it with its final name
+    for second in [423, 412] {
+        let (server, storage) = new_storage(Flavor::Nextcloud).await;
+        server.fail_next("MOVE", Fault::Refuse(503));
+        server.fail_next("MOVE", Fault::Refuse(second));
+        storage.publish(file.path(), &rom()).await.unwrap();
+        assert_eq!(stored_files(&server), [ROM], "{second}");
+    }
 
     // Not forever, and without the final name
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
     for _ in 0..3 {
         server.fail_next("MOVE", Fault::Refuse(503));
     }
-    let other = root().rom("game-2", "Other.zip");
+    let other = stored("roms/game-2_Other.zip");
     assert_eq!(error_of(storage.publish(file.path(), &other).await), ErrorCode::CloudUnreachable);
     assert!(!stored_files(&server).iter().any(|file| file.contains("game-2")));
 
@@ -279,17 +288,52 @@ async fn test_publish_never_replaces_what_has_its_name() {
     for flavor in Flavor::ALL {
         let (server, storage) = new_storage(flavor).await;
         server.write(ROM, b"other file");
-        let stored = storage.publish(file.path(), &rom()).await.unwrap();
+        assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudProviderError);
         assert_eq!(server.read(ROM).unwrap(), b"other file", "{flavor:?}");
-        let name = format!("Recompilerr/{}", stored.path.relative());
-        assert!(name.starts_with("Recompilerr/roms/game-1_My_Game-") && name.ends_with(".zip"), "{name}");
-        assert_eq!(server.read(&name).unwrap(), b"new content", "{flavor:?}");
+        assert_eq!(stored_files(&server), [ROM], "{flavor:?}");
 
         server.remove(ROM);
-        server.write(&format!("{ROM}/inside.zip"), b"inside a folder");
-        storage.publish(file.path(), &rom()).await.unwrap();
-        assert!(server.read(&format!("{ROM}/inside.zip")).is_some(), "{flavor:?}");
+        let inside = format!("{ROM}/inside.zip");
+        server.write(&inside, b"inside a folder");
+        assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudProviderError);
+        assert_eq!(stored_files(&server), [inside.as_str()], "{flavor:?}");
     }
+}
+
+/// The server only answers before the content if it refuses the size.
+#[tokio::test]
+async fn test_the_size_of_an_upload_is_checked_without_sending_it() {
+    const MIB: u64 = 1 << 20;
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        server.set_upload_limit(Some(1 << 30));
+        let started = Instant::now();
+        let error = error_of(storage.check_upload_size(1025 * MIB).await);
+        assert_eq!(error, ErrorCode::CloudFileTooLarge, "{flavor:?}");
+        assert!(started.elapsed() < timeouts().announce, "{flavor:?}: it waited after the answer");
+        storage.check_upload_size(1024 * MIB).await.unwrap();
+        assert_eq!(stored_files(&server), [""; 0], "{flavor:?}");
+        assert_eq!(server.trash(), [""; 0]);
+
+        // One that is not announced, because it is small
+        server.take_requests();
+        storage.check_upload_size(MIB).await.unwrap();
+        assert_eq!(server.take_requests(), [""; 0]);
+    }
+
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.remove(ID_FILE);
+    server.create_folder("Recompilerr/roms");
+    assert_eq!(error_of(storage.check_upload_size(300 * MIB).await), ErrorCode::CloudStorageIdMissing);
+    for (status, code) in [(507, ErrorCode::CloudStorageFull), (503, ErrorCode::CloudUnreachable)] {
+        let (server, storage) = new_storage(Flavor::Nextcloud).await;
+        server.fail_next("PUT", Fault::Refuse(status));
+        assert_eq!(error_of(storage.check_upload_size(300 * MIB).await), code);
+    }
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.reject_everyone();
+    let error = error_of(storage.check_upload_size(300 * MIB).await);
+    assert_eq!(error, ErrorCode::CloudCredentialsRejected);
 }
 
 #[tokio::test]
@@ -305,11 +349,53 @@ async fn test_an_empty_or_missing_local_file_is_not_sent() {
 #[tokio::test]
 async fn test_leftovers_are_removed_after_a_day() {
     let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    // The temporary file of a copy that is running, with the date of its source
+    let file = local_file(b"synthetic rom");
+    let running = stored("roms/running.zip");
+    server.fail_next("MOVE", Fault::Refuse(503));
+    server.fail_next("MOVE", Fault::Refuse(503));
+    server.fail_next("MOVE", Fault::Refuse(503));
+    storage.publish(file.path(), &running).await.unwrap_err();
+    let in_use = stored_files(&server).remove(0);
+    server.write_dated(&in_use, b"partial", hours_ago(500));
+
     server.write_dated("Recompilerr/.recompilerr/tmp/old", b"partial", hours_ago(25));
     server.write_dated("Recompilerr/.recompilerr/tmp/recent", b"partial", hours_ago(23));
     server.write_dated(ROM, b"rom", hours_ago(1000));
-    storage.remove_leftovers().await.unwrap();
-    assert_eq!(stored_files(&server), ["Recompilerr/.recompilerr/tmp/recent", ROM]);
+    let recent = "Recompilerr/.recompilerr/tmp/recent";
+    let old = storage.old_temporary_files().await.unwrap();
+    storage.remove_leftovers(old, std::slice::from_ref(&running)).await;
+    let mut left = [in_use.as_str(), recent, ROM];
+    left.sort();
+    assert_eq!(stored_files(&server), left);
+
+    let old = storage.old_temporary_files().await.unwrap();
+    storage.remove_leftovers(old, &[rom()]).await;
+    assert_eq!(stored_files(&server), [recent, ROM]);
+}
+
+/// A file that never was in the library can be under any of its two names, or in none.
+#[tokio::test]
+async fn test_a_deletion_that_skips_the_trash_also_deletes_the_temporary_file() {
+    let file = local_file(b"synthetic rom");
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        for _ in 0..3 {
+            server.fail_next("MOVE", Fault::Refuse(503));
+        }
+        storage.publish(file.path(), &rom()).await.unwrap_err();
+        assert_eq!(stored_files(&server).len(), 1, "a move in progress could still need it");
+        storage.delete_file(&rom(), TrashUse::Skip).await.unwrap();
+        assert_eq!(stored_files(&server), [""; 0], "{flavor:?}");
+        storage.delete_file(&rom(), TrashUse::Skip).await.unwrap();
+
+        // While the temporary file cannot be deleted, the other one could still appear
+        server.write("Recompilerr/roms/other.zip", b"other");
+        storage.publish(file.path(), &rom()).await.unwrap();
+        server.always_refuse("DELETE", 423);
+        let error = error_of(storage.delete_file(&rom(), TrashUse::Skip).await);
+        assert_eq!(error, ErrorCode::CloudFileLocked);
+    }
 }
 
 // Copy inside the server
@@ -336,10 +422,11 @@ async fn test_a_copy_of_a_file_of_the_user_only_reads_it() {
 async fn test_a_copy_that_ends_after_the_answer_of_a_proxy_is_used() {
     let (server, storage) = new_storage(Flavor::Nextcloud).await;
     server.write("own.zip", b"own file");
-    for fault in [Fault::WorkLater(Duration::from_millis(300)), Fault::LoseAnswer] {
+    let later = Fault::WorkLater(Duration::from_millis(300));
+    for (fault, target) in [(later, "roms/first.zip"), (Fault::LoseAnswer, "roms/second.zip")] {
         server.fail_next("COPY", fault);
-        let stored = storage.publish_copy(&path("own.zip"), &rom()).await.unwrap();
-        assert_eq!(server.read(&format!("Recompilerr/{}", stored.path.relative())).unwrap(), b"own file");
+        storage.publish_copy(&path("own.zip"), &stored(target)).await.unwrap();
+        assert_eq!(server.read(&format!("Recompilerr/{target}")).unwrap(), b"own file");
     }
 }
 
@@ -464,7 +551,7 @@ async fn test_nothing_is_written_or_forgotten_without_the_storage() {
     storage.publish(file.path(), &rom()).await.unwrap();
     server.unmount();
     let missing = ErrorCode::CloudStorageIdMissing;
-    let other = root().rom("game-2", "Other.zip");
+    let other = stored("roms/game-2_Other.zip");
     assert_eq!(error_of(storage.publish(file.path(), &other).await), missing);
     // The file is not deleted: its disk is not there
     assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), missing);
@@ -530,7 +617,8 @@ async fn test_only_files_of_the_library_go_to_the_trash() {
         server.fail_next("PUT", Fault::Truncate(5));
         assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudProviderError);
         server.write_dated("Recompilerr/.recompilerr/tmp/old", b"old", hours_ago(25));
-        storage.remove_leftovers().await.unwrap();
+        let old = storage.old_temporary_files().await.unwrap();
+        storage.remove_leftovers(old, &[]).await;
         storage.publish(file.path(), &rom()).await.unwrap();
         storage.delete_file(&rom(), TrashUse::Skip).await.unwrap();
         assert_eq!(stored_files(&server), [""; 0], "{flavor:?}");
@@ -740,7 +828,12 @@ fn test_the_names_of_the_storage_are_good_for_every_server() {
         let export = root().export("export-1", name);
         assert_eq!(export.relative(), format!("downloads/export-1/{expected}"), "{name}");
     }
-    assert_eq!(root().rom("../id", "../../a.zip").relative(), "roms/id_a.zip");
+    let long = "x".repeat(300);
+    for (game, name, start) in [("../id", "../../a.zip", "roms/id_a-"), (&long, &long, "roms/xxx")] {
+        let rom = root().new_rom(game, name).relative();
+        assert!(rom.starts_with(start) && rom.ends_with(".zip") && rom.len() < 260, "{rom}");
+        assert_ne!(rom, root().new_rom(game, name).relative(), "a name is never used twice");
+    }
 }
 
 // Download

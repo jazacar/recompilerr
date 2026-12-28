@@ -11,6 +11,7 @@ use crate::engine::cloud::google_drive_credentials::GoogleDriveCredentials;
 use crate::engine::cloud::google_drive_provider::GoogleDriveProvider;
 use crate::engine::cloud::webdav::webdav_connection::WebdavConnection;
 use crate::engine::cloud::webdav::webdav_provider::WebdavProvider;
+use crate::engine::cloud::webdav::webdav_storage::WebdavStorage;
 use crate::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 
 pub struct CloudStorageRegistry {
@@ -90,6 +91,19 @@ impl CloudStorageRegistry {
                 }
             })
             .collect()
+    }
+
+    /// The connected WebDAV storage. It makes no request.
+    pub fn webdav_storage(&self, cloud: &CloudConfig) -> Result<WebdavStorage, CodedError> {
+        let credentials = self.credentials_for(cloud)?;
+        let provider = self.get(cloud.active_provider);
+        match provider.as_ref().and_then(|provider| provider.webdav()) {
+            Some(webdav) => webdav.storage(&credentials),
+            None => Err(CodedError::new(
+                ErrorCode::CloudNotConnected,
+                "WebDAV is not the active provider.",
+            )),
+        }
     }
 
     /// The credentials of the active provider, from the settings.

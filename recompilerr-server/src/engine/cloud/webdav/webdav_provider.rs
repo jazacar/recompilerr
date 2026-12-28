@@ -27,7 +27,8 @@ use crate::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 const NAME: &str = "WebDAV";
 
 /// A WebDAV server as a provider. It connects, tests the connection and lists the files of the
-/// account. The server can delete files of a storage, but it cannot store them yet.
+/// account. Games are stored with `WebdavStorage`, which knows more than a provider. The server
+/// cannot store or read builds yet.
 pub struct WebdavProvider {
     timeouts: WebdavTimeouts,
 }
@@ -71,7 +72,7 @@ impl WebdavProvider {
         WebdavClient::new(credentials.clone(), self.timeouts.clone())
     }
 
-    fn storage(&self, creds: &CloudCredentials) -> Result<WebdavStorage, CodedError> {
+    pub fn storage(&self, creds: &CloudCredentials) -> Result<WebdavStorage, CodedError> {
         let WebdavConnection { credentials, root, storage_id } = webdav_connection(creds)?;
         Ok(WebdavStorage::open(self.client(credentials)?, root.clone(), *storage_id))
     }
@@ -267,7 +268,7 @@ fn webdav_connection(creds: &CloudCredentials) -> Result<&WebdavConnection, Code
 pub fn cannot_store_yet() -> CodedError {
     CodedError::new(
         ErrorCode::CloudProviderNotEnabled,
-        "This version of the server cannot store or read games in WebDAV yet. Change the storage mode to use the others.",
+        "This version of the server cannot import, build or export games in WebDAV yet.",
     )
     .with("provider", NAME)
 }

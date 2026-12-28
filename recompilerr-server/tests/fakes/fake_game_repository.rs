@@ -205,6 +205,14 @@ impl GameRepository for FakeGameRepository {
         Ok(games.values().any(|g| g.rom_path.as_deref() == Some(rom_path) && Some(g.id.as_str()) != except_id))
     }
 
+    async fn count_encrypted_roms(&self, uri_prefix: &str) -> Result<u64, RepoError> {
+        let games = self.games.lock().unwrap();
+        let is_counted = |game: &&Game| {
+            game.rom_encrypted && game.rom_path.as_deref().is_some_and(|rom| rom.starts_with(uri_prefix))
+        };
+        Ok(games.values().filter(is_counted).count() as u64)
+    }
+
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
         Ok(self.jobs.lock().unwrap().clone())
     }

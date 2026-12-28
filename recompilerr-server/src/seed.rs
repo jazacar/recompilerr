@@ -673,6 +673,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             rom_path: None,
             rom_file_name: Some(format!("{}_Dump.zip", spec.id)),
             rom_size_bytes: 2_400_000_000,
+            rom_encrypted: false,
             status: spec.status,
             progress: spec.progress,
             progress_label: spec.progress_label.map(String::from),

@@ -5,6 +5,8 @@ use utoipa::ToSchema;
 
 use super::cloud_oauth_mode::CloudOAuthMode;
 use super::cloud_provider_id::CloudProviderId;
+use super::coded_error::CodedError;
+use super::error_code::ErrorCode;
 use super::storage_backend_mode::StorageBackendMode;
 use super::webdav_config::WebdavConfig;
 use crate::util::crypto::mask_secret;
@@ -201,10 +203,29 @@ impl CloudConfig {
         };
     }
 
-    /// Whether files are stored only with the ZIP password. The server does not store anything in
-    /// WebDAV yet.
-    pub fn needs_zip_password(&self) -> bool {
-        self.active_provider != CloudProviderId::Webdav
+    /// Whether new files are stored with the ZIP password: in WebDAV, as the administrator wants.
+    pub fn encrypts_files(&self) -> bool {
+        match self.active_provider {
+            CloudProviderId::Webdav => self.webdav.as_ref().is_some_and(|webdav| webdav.encrypt_files),
+            _ => true,
+        }
+    }
+
+    /// It is an error if the server stores games in the cloud, encrypted, and has no ZIP password.
+    pub fn require_zip_password(&self) -> Result<(), CodedError> {
+        let is_local = self.storage_backend == StorageBackendMode::Local;
+        if is_local || !self.encrypts_files() || self.zip_password().is_some() {
+            return Ok(());
+        }
+        Err(CodedError::new(
+            ErrorCode::CloudZipPasswordMissing,
+            "Set the ZIP password (AES-256) before using cloud storage with encryption.",
+        ))
+    }
+
+    /// The ZIP password, if there is one.
+    pub fn zip_password(&self) -> Option<&str> {
+        self.zip_password_raw.as_deref().map(str::trim).filter(|password| !password.is_empty())
     }
 
     /// Whether the provider and its account are still the ones of `other`.

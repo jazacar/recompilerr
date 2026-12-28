@@ -197,8 +197,7 @@ async fn test_a_real_server() {
     let target = root.build("game-1", "build-1", "Pokémon: sample.zip");
     let first = storage.publish(file.path(), &target).await.unwrap();
     assert_eq!(first.path, target);
-    let second = storage.publish(file.path(), &target).await.unwrap();
-    assert_ne!(second.path, first.path);
+    assert_eq!(code_of(storage.publish(file.path(), &target).await), ErrorCode::CloudProviderError);
     let mut stream = storage.download(&first.path).await.unwrap().into_stream();
     let mut received = Vec::new();
     while let Some(block) = stream.next().await {
@@ -213,14 +212,14 @@ async fn test_a_real_server() {
     assert!(listed.iter().any(|entry| entry.path == own && entry.size_bytes == before.size_bytes));
     let summary = inspect_remote_zip(&client, &before, None).await.unwrap();
     assert_eq!((summary.entry_count, summary.encrypted), (1, false));
-    let copy = storage.publish_copy(&own, &root.rom("game-1", "own.zip")).await.unwrap();
+    let copy = storage.publish_copy(&own, &root.new_rom("game-1", "own.zip")).await.unwrap();
     assert_eq!(Some(copy.size_bytes), before.size_bytes);
     let after = client.stat(&own).await.unwrap().unwrap();
     assert_eq!((after.size_bytes, after.modified_at), (before.size_bytes, before.modified_at));
 
     println!("- an encrypted zip");
     let encrypted = local_file(&sample_zip(Some(ZIP_PASSWORD)));
-    let stored = storage.publish(encrypted.path(), &root.rom("game-2", "encrypted.zip")).await.unwrap();
+    let stored = storage.publish(encrypted.path(), &root.new_rom("game-2", "encrypted.zip")).await.unwrap();
     let entry = client.stat(&stored.path.account_path()).await.unwrap().unwrap();
     let summary = inspect_remote_zip(&client, &entry, Some(Secret::new(ZIP_PASSWORD))).await.unwrap();
     assert!(summary.encrypted);
@@ -230,12 +229,26 @@ async fn test_a_real_server() {
     println!("- a copy larger than the limit of an upload");
     let large = path("Own files/large.zip");
     let started = std::time::Instant::now();
-    let copy = storage.publish_copy(&large, &root.rom("game-3", "large.zip")).await.unwrap();
+    let copy = storage.publish_copy(&large, &root.new_rom("game-3", "large.zip")).await.unwrap();
     println!("  {} MiB in {:.1} s", copy.size_bytes >> 20, started.elapsed().as_secs_f32());
     assert!(copy.size_bytes > 1 << 30);
 
+    let date = client.stat(&copy.path.account_path()).await.unwrap().unwrap().modified_at;
+    let source_date = client.stat(&large).await.unwrap().unwrap().modified_at;
+    println!("  the copy has the date of its source: {}", date == source_date);
+
+    println!("- the size of an upload, without sending it");
+    let started = std::time::Instant::now();
+    let checked = storage.check_upload_size(LARGE_BYTES).await;
+    println!("  {:.1} s", started.elapsed().as_secs_f32());
+    if variable("WEBDAV_HAS_UPLOAD_LIMIT").is_some() && variable("WEBDAV_HIDES_UPLOAD_LIMIT").is_none() {
+        assert_eq!(code_of(checked), ErrorCode::CloudFileTooLarge);
+    } else {
+        checked.unwrap();
+    }
+
     println!("- a large upload");
-    let rom = root.rom("game-4", "upload.zip");
+    let rom = root.new_rom("game-4", "upload.zip");
     if variable("WEBDAV_HAS_UPLOAD_LIMIT").is_some() {
         let result = storage.publish(sparse_file(LARGE_BYTES).path(), &rom).await;
         assert_eq!(code_of(result), ErrorCode::CloudFileTooLarge);
@@ -254,7 +267,6 @@ async fn test_a_real_server() {
     assert_eq!(code_of(storage.delete_file(&folder, TrashUse::Keep).await), ErrorCode::CloudProviderError);
     for (file, trash) in [
         (first.path, TrashUse::Keep),
-        (second.path, TrashUse::Skip),
         (stored.path, TrashUse::Keep),
         (copy.path, TrashUse::Skip),
     ] {
@@ -262,7 +274,8 @@ async fn test_a_real_server() {
         assert_eq!(client.stat(&file.account_path()).await.unwrap(), None);
         storage.delete_file(&file, trash).await.unwrap();
     }
-    storage.remove_leftovers().await.unwrap();
+    let old = storage.old_temporary_files().await.unwrap();
+    storage.remove_leftovers(old, &[]).await;
     let leftovers = client.list(&path("Backups/Recompilerr/.recompilerr/tmp")).await.unwrap();
     assert_eq!(leftovers.unwrap(), [], "an upload left its temporary file");
     // Only what was deleted without skipping it, also after the uploads that failed
@@ -270,6 +283,6 @@ async fn test_a_real_server() {
         names.sort();
         println!("  in the trash: {names:?}");
         assert_eq!(names.len(), 2);
-        assert!(names[0].starts_with("Pok") && names[1].starts_with("game-2_encrypted.zip."), "{names:?}");
+        assert!(names[0].starts_with("Pok") && names[1].starts_with("game-2_encrypted-"), "{names:?}");
     }
 }

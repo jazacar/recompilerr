@@ -11,221 +11,25 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use axum::Router;
 use futures::StreamExt;
-use http_body_util::BodyExt;
-use recompilerr_server::api::router::build_router;
-use recompilerr_server::config::ServerConfig;
-use recompilerr_server::data::local::database::init_database;
-use recompilerr_server::data::model::app_settings::AppSettings;
-use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::sse_event::SseEvent;
-use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
-use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
-use recompilerr_server::data::repo::user_repository_impl::UserRepositoryImpl;
-use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
-use recompilerr_server::engine::cloud::webdav::webdav_provider::WebdavProvider;
-use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
-use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
-use tempfile::TempDir;
 use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
 
-use fakes::fake_ai_provider::FakeAiProvider;
-use fakes::fake_build_runner::FakeBuildRunner;
-use fakes::fake_cloud_provider::FakeCloudStorageProvider;
 use fakes::fake_webdav_server::{FakeWebdavServer, Fault, Flavor, PASSWORD, USERNAME};
-use fakes::sample_game::sample_game;
+use fakes::webdav_lab::{first_connection, WebdavLab};
 
-const ADMIN_PASSWORD: &str = "SamplePassword123!";
 const ID_FILE: &str = "Recompilerr/.recompilerr/storage-id";
 const GOOGLE_TOKEN: &str = "sample-google-token";
 const STEPS: [&str; 10] = [
     "address", "root_folder", "create_folder", "upload", "stat", "rename", "list", "read", "delete",
     "storage_id",
 ];
-
-fn timeouts() -> WebdavTimeouts {
-    WebdavTimeouts {
-        connect: Duration::from_secs(5),
-        metadata: Duration::from_secs(5),
-        idle: Duration::from_secs(1),
-        finish_base: Duration::from_secs(4),
-        finish_bytes_per_sec: 1 << 30,
-        poll: Duration::from_millis(50),
-        retry: Duration::from_millis(10),
-    }
-}
-
-struct Lab {
-    pool: SqlitePool,
-    state: AppState,
-    app: Router,
-    admin: String,
-    user: String,
-    _tmp: TempDir,
-}
-
-impl Lab {
-    async fn new() -> Self {
-        let webdav = Arc::new(WebdavProvider::new(timeouts()));
-        let drive = Arc::new(FakeCloudStorageProvider::new());
-        Self::with_registry(CloudStorageRegistry::with_providers(vec![drive, webdav])).await
-    }
-
-    async fn with_registry(registry: CloudStorageRegistry) -> Self {
-        let tmp = TempDir::new().unwrap();
-        let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
-        let pool = init_database(&config.db_path()).await.unwrap();
-        let state = Self::state_of(config, &pool, registry);
-        let app = build_router(state.clone());
-        let mut lab = Self { pool, state, app, admin: String::new(), user: String::new(), _tmp: tmp };
-        let admin = json!({ "username": "admin", "password": ADMIN_PASSWORD });
-        let (_, body) = lab.send(Method::POST, "/api/v1/auth/setup", admin).await;
-        lab.admin = body["token"].as_str().unwrap().to_string();
-        let user = json!({
-            "username": "player", "display_name": "Player", "password": ADMIN_PASSWORD, "role": "USER",
-        });
-        lab.send(Method::POST, "/api/v1/users", user).await;
-        let login = json!({ "username": "player", "password": ADMIN_PASSWORD });
-        let (_, body) = lab.send(Method::POST, "/api/v1/auth/login", login).await;
-        lab.user = body["token"].as_str().unwrap().to_string();
-        lab
-    }
-
-    fn state_of(config: Arc<ServerConfig>, pool: &SqlitePool, registry: CloudStorageRegistry) -> AppState {
-        AppState::from_parts_with_cloud(
-            config,
-            Arc::new(UserRepositoryImpl::new(pool.clone())),
-            Arc::new(GameRepositoryImpl::new(pool.clone())),
-            Arc::new(ArtifactRepositoryImpl::new(pool.clone())),
-            Arc::new(SettingsRepositoryImpl::new(pool.clone())),
-            Arc::new(ConsoleRegistry::new_default()),
-            Arc::new(registry),
-            Arc::new(FakeAiProvider::not_found()),
-            Arc::new(FakeBuildRunner::succeeding()),
-        )
-    }
-
-    /// The same database in a server that starts again with these providers.
-    fn restart(&mut self, registry: CloudStorageRegistry) {
-        self.state = Self::state_of(Arc::clone(&self.state.config), &self.pool, registry);
-        self.app = build_router(self.state.clone());
-    }
-
-    /// Google Drive, connected before WebDAV.
-    async fn with_google() -> Self {
-        let lab = Self::new().await;
-        let cloud = CloudConfig {
-            connected: true,
-            account_email: Some("gamer@example.com".to_string()),
-            client_id: Some("sample-client".to_string()),
-            client_secret_raw: Some("sample-client-secret".to_string()),
-            refresh_token_raw: Some(GOOGLE_TOKEN.to_string()),
-            zip_password_raw: Some("SampleZip99!".to_string()),
-            roms_folder_id: Some("roms-folder".to_string()),
-            ..Default::default()
-        };
-        let settings = AppSettings { cloud, ..Default::default() };
-        lab.state.settings_repo.save_settings(&settings).await.unwrap();
-        lab
-    }
-
-    async fn send_as(&self, token: &str, method: Method, uri: &str, body: Value) -> (StatusCode, Value) {
-        let request = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
-            .body(if body.is_null() { Body::empty() } else { Body::from(body.to_string()) })
-            .unwrap();
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
-    }
-
-    async fn send(&self, method: Method, uri: &str, body: Value) -> (StatusCode, Value) {
-        self.send_as(&self.admin, method, uri, body).await
-    }
-
-    async fn get(&self, uri: &str) -> Value {
-        let (status, body) = self.send(Method::GET, uri, Value::Null).await;
-        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-        body
-    }
-
-    async fn post(&self, uri: &str, body: Value) -> Value {
-        let (status, answer) = self.send(Method::POST, uri, body).await;
-        assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
-        answer
-    }
-
-    async fn try_connect(&self, body: Value) -> (StatusCode, Value) {
-        self.send(Method::POST, "/api/v1/cloud/webdav/connect", body).await
-    }
-
-    async fn connect(&self, body: Value) -> Value {
-        self.post("/api/v1/cloud/webdav/connect", body).await
-    }
-
-    /// The error of a connection that must not work.
-    async fn refused(&self, body: Value) -> (StatusCode, Value) {
-        let (status, answer) = self.try_connect(body).await;
-        assert!(status.is_client_error(), "{status}: {answer}");
-        (status, answer)
-    }
-
-    async fn save(&self, body: Value) -> (StatusCode, Value) {
-        self.send(Method::PUT, "/api/v1/settings", body).await
-    }
-
-    /// Changes the storage as the web does, with one or two of its settings.
-    async fn show(&self, body: Value) {
-        let (status, answer) = self.save(body).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-    }
-
-    async fn status(&self) -> Value {
-        self.get("/api/v1/server/status").await
-    }
-
-    async fn add_game(&self, id: &str, rom_path: &str) {
-        let mut game = sample_game(id);
-        game.rom_path = Some(rom_path.to_string());
-        self.state.game_repo.upsert(&game).await.unwrap();
-    }
-
-    async fn games(&self) -> Vec<String> {
-        let games = self.get("/api/v1/games").await;
-        games.as_array().unwrap().iter().map(|game| game["id"].as_str().unwrap().to_string()).collect()
-    }
-
-    async fn stored(&self, key: &str) -> Option<String> {
-        let query = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?").bind(key);
-        query.fetch_optional(&self.pool).await.unwrap()
-    }
-
-    async fn browse(&self, query: &[(&str, &str)]) -> Vec<Value> {
-        let mut url = reqwest::Url::parse("http://localhost/api/v1/cloud/files").unwrap();
-        url.query_pairs_mut().extend_pairs(query);
-        let uri = format!("{}?{}", url.path(), url.query().unwrap_or_default());
-        self.get(&uri).await.as_array().unwrap().clone()
-    }
-}
-
-/// What a client sends to connect a server for the first time.
-fn first_connection(server: &FakeWebdavServer) -> Value {
-    json!({
-        "url": server.url, "username": USERNAME, "password": PASSWORD, "create_root_folder": true,
-    })
-}
 
 fn with(mut body: Value, changes: Value) -> Value {
     let fields = body.as_object_mut().unwrap();
@@ -248,7 +52,7 @@ fn assert_no_test_files(server: &FakeWebdavServer, case: &str) {
 #[tokio::test]
 async fn test_connect_creates_the_storage_only_when_it_is_allowed() {
     for flavor in Flavor::ALL {
-        let lab = Lab::new().await;
+        let lab = WebdavLab::new().await;
         let server = FakeWebdavServer::start(flavor).await;
         server.write("Own files/game.zip", b"own");
         let before = server.paths();
@@ -311,7 +115,7 @@ async fn test_each_failure_of_the_connection_test_says_what_is_wrong_and_leaves_
         ("no ranges", |s| s.disable_ranges(), "cloud_server_unsupported", "read"),
     ];
     for flavor in Flavor::ALL {
-        let lab = Lab::new().await;
+        let lab = WebdavLab::new().await;
         for (case, break_it, code, step) in cases {
             let server = FakeWebdavServer::start(flavor).await;
             break_it(&server);
@@ -334,7 +138,7 @@ async fn test_each_failure_of_the_connection_test_says_what_is_wrong_and_leaves_
 
 #[tokio::test]
 async fn test_an_address_without_the_user_of_nextcloud_is_not_sent() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let (host, _) = server.url.split_once("/remote.php").unwrap();
     for path in ["/remote.php", "/remote.php/dav/", "/remote.php/dav/files", "/cloud/remote.php/dav/files/"] {
@@ -349,7 +153,7 @@ async fn test_an_address_without_the_user_of_nextcloud_is_not_sent() {
 #[tokio::test]
 async fn test_the_files_of_the_test_are_deleted_after_problems() {
     // The server did not delete the folder at first
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     server.fail_next("DELETE", Fault::Refuse(423));
     lab.connect(first_connection(&server)).await;
@@ -387,7 +191,7 @@ async fn wait_until<F: Future<Output = bool>>(mut is_ready: impl FnMut() -> F) {
 
 #[tokio::test]
 async fn test_the_space_of_the_account_is_unknown_without_a_limit() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     for (quota, used, limit) in [
         (None, Value::Null, Value::Null),
@@ -406,7 +210,7 @@ async fn test_the_space_of_the_account_is_unknown_without_a_limit() {
 
 #[tokio::test]
 async fn test_the_saved_password_is_only_used_where_it_was_typed() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::ModDav).await;
     let other = FakeWebdavServer::start(Flavor::ModDav).await;
     let first = with(first_connection(&server), json!({ "root_folder": "My storage" }));
@@ -468,7 +272,7 @@ async fn test_the_password_never_leaves_the_server() {
     let subscriber = subscriber.with_max_level(tracing::Level::TRACE).finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let mut texts = vec![lab.connect(first_connection(&server)).await.to_string()];
     server.always_refuse("MOVE", 502);
@@ -504,7 +308,7 @@ async fn test_the_password_never_leaves_the_server() {
 
 #[tokio::test]
 async fn test_google_drive_and_webdav_keep_their_connections() {
-    let lab = Lab::with_google().await;
+    let lab = WebdavLab::with_google().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     lab.connect(first_connection(&server)).await;
     let provider = |status: &Value, id: &str| {
@@ -539,7 +343,7 @@ async fn test_google_drive_and_webdav_keep_their_connections() {
 
 #[tokio::test]
 async fn test_disconnect_forgets_only_the_password_of_webdav() {
-    let lab = Lab::with_google().await;
+    let lab = WebdavLab::with_google().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let request = with(first_connection(&server), json!({ "root_folder": "My storage" }));
     lab.connect(request).await;
@@ -568,7 +372,7 @@ async fn test_disconnect_forgets_only_the_password_of_webdav() {
 
 #[tokio::test]
 async fn test_only_a_complete_google_sign_in_replaces_webdav() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     lab.connect(first_connection(&server)).await;
     lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
@@ -592,7 +396,7 @@ async fn test_only_a_complete_google_sign_in_replaces_webdav() {
 
 #[tokio::test]
 async fn test_each_storage_shows_only_its_games_and_nothing_is_deleted() {
-    let lab = Lab::with_google().await;
+    let lab = WebdavLab::with_google().await;
     let first = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let second = FakeWebdavServer::start(Flavor::ModDav).await;
     let id_of = |answer: Value| {
@@ -647,7 +451,7 @@ async fn test_each_storage_shows_only_its_games_and_nothing_is_deleted() {
 
 #[tokio::test]
 async fn test_events_tell_two_webdav_storages_apart() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let first = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let second = FakeWebdavServer::start(Flavor::Nextcloud).await;
     lab.connect(first_connection(&first)).await;
@@ -680,7 +484,7 @@ async fn test_events_tell_two_webdav_storages_apart() {
 
 #[tokio::test]
 async fn test_a_storage_that_lost_its_id_needs_an_answer() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let request = first_connection(&server);
     let known_id = lab.connect(request.clone()).await["settings"]["cloud"]["webdav"]["storage_id"].clone();
@@ -715,7 +519,7 @@ async fn test_a_storage_that_lost_its_id_needs_an_answer() {
     assert_eq!((&tested["ok"], &tested["code"]), (&json!(false), &json!("cloud_storage_mismatch")));
 
     // A server that never had a storage has nothing to restore
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let (_, error) = lab.refused(with(request, json!({ "missing_id_action": "restore" }))).await;
     assert_eq!(error["code"], "invalid_request");
 }
@@ -727,7 +531,7 @@ async fn test_browsing_shows_the_whole_account_and_only_reads_it() {
         "back\\slash \"quoted\" <b>.zip",
     ];
     for flavor in Flavor::ALL {
-        let lab = Lab::new().await;
+        let lab = WebdavLab::new().await;
         let server = FakeWebdavServer::start(flavor).await;
         for name in strange {
             server.write(&format!("Año 1+1 #2 [50%]/{name}"), b"1234");
@@ -780,7 +584,7 @@ async fn test_browsing_shows_the_whole_account_and_only_reads_it() {
 
 #[tokio::test]
 async fn test_browsing_a_folder_with_many_files() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     for i in 0..10_000 {
         server.write(&format!("Many/Sample game with a long name [{i:05}].zip"), b"x");
@@ -796,7 +600,7 @@ async fn test_browsing_a_folder_with_many_files() {
 
 #[tokio::test]
 async fn test_agents_browse_the_account_too() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     server.write("Games/Zelda.zip", b"12345");
     lab.connect(first_connection(&server)).await;
@@ -814,8 +618,8 @@ async fn test_agents_browse_the_account_too() {
 }
 
 #[tokio::test]
-async fn test_games_can_be_deleted_but_not_stored_in_webdav_yet() {
-    let lab = Lab::new().await;
+async fn test_games_can_be_uploaded_and_deleted_but_not_imported_or_exported_yet() {
+    let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     server.write("Zelda.zip", b"12345");
     let answer = lab.connect(first_connection(&server)).await;
@@ -824,12 +628,9 @@ async fn test_games_can_be_deleted_but_not_stored_in_webdav_yet() {
     lab.add_game("webdav-game", &format!("cloud://webdav/{id}/roms/rom.zip")).await;
     server.write("Recompilerr/roms/rom.zip", b"rom");
     let paths = server.paths();
-    let upload = json!({ "file_name": "sample.zip", "total_bytes": 100, "console_id": "switch",
-        "game_name": "Sample", "auto_recompile": false });
     let import = json!({ "file_id": "/Zelda.zip", "file_name": "Zelda.zip", "console_id": "switch",
         "game_name": "Zelda" });
     for (method, uri, body) in [
-        (Method::POST, "/api/v1/uploads", upload),
         (Method::POST, "/api/v1/cloud/import-rom", import),
         (Method::POST, "/api/v1/games/webdav-game/export-cloud", Value::Null),
     ] {
@@ -852,7 +653,7 @@ async fn test_games_can_be_deleted_but_not_stored_in_webdav_yet() {
 
 #[tokio::test]
 async fn test_the_storage_does_not_change_during_work() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let first = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let second = FakeWebdavServer::start(Flavor::Nextcloud).await;
     lab.connect(first_connection(&first)).await;
@@ -872,7 +673,7 @@ async fn test_the_storage_does_not_change_during_work() {
     // The same storage is not a change
     lab.connect(first_connection(&first)).await;
     // In local mode, no game is shown or hidden
-    let local = Lab::new().await;
+    let local = WebdavLab::new().await;
     let local_work = local.state.storage_gate.enter().await.start_work();
     local.connect(first_connection(&second)).await;
     drop((work, local_work));
@@ -882,7 +683,7 @@ async fn test_the_storage_does_not_change_during_work() {
 
 #[tokio::test]
 async fn test_a_connection_that_is_not_saved_works_the_next_time() {
-    let lab = Lab::new().await;
+    let lab = WebdavLab::new().await;
     let first = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let second = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let id_of = |server: &FakeWebdavServer| String::from_utf8(server.read(ID_FILE).unwrap()).unwrap();
@@ -919,7 +720,7 @@ async fn test_a_connection_that_is_not_saved_works_the_next_time() {
 
     // Another server of Recompilerr finds a storage in use
     second.write("Recompilerr/roms/rom.zip", b"rom");
-    let answer = Lab::new().await.connect(first_connection(&second)).await;
+    let answer = WebdavLab::new().await.connect(first_connection(&second)).await;
     assert_eq!(answer["is_new_storage"], false);
 }
 
@@ -931,7 +732,7 @@ async fn test_webdav_is_only_available_in_the_preview() {
         assert_eq!(webdav["id"], "webdav");
         (webdav["enabled"].as_bool().unwrap(), webdav["future"].as_bool().unwrap())
     };
-    let mut lab = Lab::with_registry(CloudStorageRegistry::new_default().with_webdav_preview(false)).await;
+    let mut lab = WebdavLab::with_registry(CloudStorageRegistry::new_default().with_webdav_preview(false)).await;
     assert_eq!(webdav_of(lab.get("/api/v1/cloud/providers").await), (false, true));
     let (status, error) = lab.refused(first_connection(&server)).await;
     assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("cloud_provider_not_enabled")));
@@ -955,7 +756,7 @@ async fn test_webdav_is_only_available_in_the_preview() {
 /// An earlier version replaces all the settings with the default ones if it cannot read them.
 #[tokio::test]
 async fn test_an_earlier_version_can_read_the_settings() {
-    let lab = Lab::with_google().await;
+    let lab = WebdavLab::with_google().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     lab.connect(first_connection(&server)).await;
     lab.show(json!({ "cloud_storage_backend": "cloud" })).await;

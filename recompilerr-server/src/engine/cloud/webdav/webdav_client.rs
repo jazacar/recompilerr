@@ -407,6 +407,24 @@ impl WebdavClient {
         }
     }
 
+    /// Announces an upload of this size and sends nothing of it. It is an error if the server rejects
+    /// it already, as Nextcloud and Apache do with one over their limit. The others wait for the
+    /// content, and some of them create an empty file.
+    pub(super) async fn announce(&self, size_bytes: u64, to: &StoragePath) -> Result<(), CodedError> {
+        let request = self
+            .request(Method::PUT, to.account_path().file_url(self.credentials.url()))
+            .header(CONTENT_LENGTH, size_bytes)
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(Body::wrap_stream(futures::stream::pending::<std::io::Result<Bytes>>()));
+        let Ok(result) = timeout(self.timeouts.announce, self.send(request, "PUT")).await else {
+            return Ok(());
+        };
+        match outcome_of("PUT", result)? {
+            Outcome::Unclear(e) if e.code == ErrorCode::CloudUnreachable => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Renames a file. It never replaces another one.
     pub(super) async fn rename(
         &self,

@@ -14,6 +14,9 @@ pub struct WebdavTimeouts {
     pub finish_bytes_per_sec: u64,
     /// Before looking again at a file whose answer was lost
     pub poll: Duration,
+    /// For a server that rejects the size of an upload before its content comes. One that accepts it
+    /// says nothing
+    pub announce: Duration,
     /// Before repeating a request that is harmless to repeat, and before reading a new `storage-id` back
     pub retry: Duration,
 }
@@ -33,6 +36,7 @@ impl Default for WebdavTimeouts {
             finish_base: Duration::from_secs(120),
             finish_bytes_per_sec: 10_000_000,
             poll: Duration::from_secs(5),
+            announce: Duration::from_secs(3),
             retry: Duration::from_secs(1),
         }
     }

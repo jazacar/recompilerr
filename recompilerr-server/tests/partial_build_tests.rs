@@ -188,6 +188,7 @@ fn new_game() -> Game {
         rom_path: None,
         rom_file_name: None,
         rom_size_bytes: 0,
+        rom_encrypted: false,
         status: GameStatus::Uncompiled,
         progress: 0,
         progress_label: None,

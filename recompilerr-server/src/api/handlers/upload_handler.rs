@@ -18,7 +18,6 @@ use uuid::Uuid;
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
-use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
@@ -43,6 +42,7 @@ use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
+use crate::engine::storage::webdav_roms::WebdavRoms;
 use crate::util::app_logger;
 use crate::util::zip_crypto::encrypt_zip_aes256_streaming;
 
@@ -132,6 +132,11 @@ impl UploadRemoveOnDrop {
 
     fn keep(&mut self) {
         self.path = None;
+    }
+
+    /// Deletes the file now, without blocking the runtime.
+    async fn remove(self) {
+        let _ = tokio::task::spawn_blocking(move || drop(self)).await;
     }
 }
 
@@ -272,6 +277,7 @@ pub fn is_orphan_upload_file_name(name: &str) -> bool {
     responses(
         (status = 201, description = "Upload session created, with its disk space reserved", body = UploadSession),
         (status = 409, description = "The storage mode has just changed: try again"),
+        (status = 400, description = "Invalid value, or the WebDAV server does not accept a file of this size (`cloud_file_too_large`)"),
         (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
     )
 )]
@@ -301,11 +307,15 @@ pub async fn create_upload(
         ));
     }
 
-    // Before the storage gate, because deleting caches to make room can take a while
-    let storage_scope = state.active_games.scope().await?;
-    refuse_games_in_webdav(storage_scope)?;
+    // Before the storage gate, because a WebDAV server, or deleting caches to make room, can take a while
+    let cloud = state.settings_repo.get_settings().await?.cloud;
+    let storage_scope = StorageScope::active(&cloud);
+    if storage_scope.webdav_storage().is_some() {
+        let roms = WebdavRoms::new(&state.cloud_registry, &state.cloud_deletions, &cloud)?;
+        roms.storage().check_upload_size(req.total_bytes).await?;
+    }
     let target = if storage_scope != StorageScope::Local {
-        UploadTarget::Cloud
+        UploadTarget::in_cloud(&cloud)
     } else if state.space.can_move_to(state.config.roms_dir.join(req.console_id.as_str())).await {
         UploadTarget::MovedRom
     } else {
@@ -666,6 +676,7 @@ async fn publish_completed_upload(
     auto_recompile: bool,
 ) {
     reset_guard.committed = Some(game.clone());
+    state.cloud_deletions.keep_rom(&game).await;
 
     let _ = state
         .sse_tx
@@ -739,17 +750,16 @@ async fn finalize_upload_task(
         .ok_or_else(|| ApiError::internal("console adapter missing"))?;
 
     if let Some(space) = &snapshot.space {
-        let refused = space.ensure(snapshot.uploaded_bytes).await;
+        let bytes = snapshot.uploaded_bytes;
+        let refused = match snapshot.storage_scope {
+            StorageScope::Local => space.ensure(bytes).await,
+            // The encryption of WebDAV can have changed since the upload started
+            _ => space.ensure_for(UploadTarget::in_cloud(&settings.cloud), bytes).await,
+        };
         refused.map_err(|refusal| refusal.file_error())?;
     }
 
-    let zip_pw = settings
-        .cloud
-        .zip_password_raw
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
+    let zip_pw = settings.cloud.zip_password().map(String::from);
 
     let inspection = tokio::task::spawn_blocking({
         let temp_path = snapshot.temp_path.clone();
@@ -803,8 +813,35 @@ async fn finalize_upload_task(
     let mut local_rollback: Option<(PathBuf, LocalMoveOutcome)> = None;
     let mut cloud_rollback: Option<CloudRollbackTarget> = None;
 
-    let (stored_rom_path, storage_log) =
-        if let Some(provider_id) = snapshot.storage_scope.cloud_provider() {
+    let (stored_rom_path, rom_encrypted, storage_log) =
+        if snapshot.storage_scope.webdav_storage().is_some() {
+            let roms = WebdavRoms::new(&state.cloud_registry, &state.cloud_deletions, &settings.cloud)?;
+            // A file that has the ZIP password already is stored as it is
+            let encrypts = settings.cloud.encrypts_files() && !inspection.encrypted;
+            let copy = match zip_pw.filter(|_| encrypts) {
+                Some(password) => Some(encrypt_upload(&state, &snapshot.temp_path, password, &work).await?),
+                None => None,
+            };
+            let zip = copy.as_ref().and_then(|copy| copy.path.as_deref()).unwrap_or(&snapshot.temp_path);
+            let uploaded = roms.upload(zip, &game_id, &snapshot.file_name).await;
+            if let Some(copy) = copy {
+                copy.remove().await;
+            }
+            // If upload failed, `temp_path` stays intact so the client can retry `/complete`.
+            let file_id = uploaded?;
+            let uri = format_cloud_uri(CloudProviderId::Webdav, &file_id);
+            cloud_rollback = Some((CloudProviderId::Webdav, file_id));
+            let is_encrypted = encrypts || inspection.encrypted;
+            let encryption = if is_encrypted { "with the ZIP password" } else { "without encryption" };
+            (
+                uri,
+                is_encrypted,
+                format!(
+                    "[Cloud] Uploaded to WebDAV {encryption} ({} bytes) — no permanent copy on local disk.",
+                    snapshot.uploaded_bytes
+                ),
+            )
+        } else if let Some(provider_id) = snapshot.storage_scope.cloud_provider() {
             let pw = zip_pw.ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::CloudZipPasswordMissing,
@@ -817,21 +854,7 @@ async fn finalize_upload_task(
                 .ok_or_else(cloud_provider_unavailable)?;
             let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
-            let enc_tmp = state
-                .config
-                .uploads_dir()
-                .join(format!("cloud_upload_enc_{}.zip", Uuid::new_v4().simple()));
-            let enc_guard = UploadRemoveOnDrop::new(enc_tmp.clone(), work.clone());
-            let enc_guard = tokio::task::spawn_blocking({
-                let src = snapshot.temp_path.clone();
-                let dst = enc_tmp.clone();
-                move || {
-                    encrypt_zip_aes256_streaming(&src, &dst, Some(&pw), &pw).map(|()| enc_guard)
-                }
-            })
-            .await
-            .map_err(|e| ApiError::internal(format!("encrypt task failed: {}", e)))??;
-
+            let encrypted = encrypt_upload(&state, &snapshot.temp_path, pw, &work).await?;
             let cloud_name = format!("{}_{}", game_id, safe_name);
             let uploaded = CloudFolder::Roms
                 .publish(
@@ -839,17 +862,18 @@ async fn finalize_upload_task(
                     &creds,
                     &settings.cloud,
                     state.settings_repo.as_ref(),
-                    &enc_tmp,
+                    encrypted.path.as_deref().unwrap_or(&snapshot.temp_path),
                     &cloud_name,
                 )
                 .await;
-            let _ = tokio::task::spawn_blocking(move || drop(enc_guard)).await;
+            encrypted.remove().await;
             // If upload failed, `temp_path` stays intact so the client can retry `/complete`.
             let uploaded = uploaded?;
             cloud_rollback = Some((provider_id, uploaded.file_id.clone()));
 
             (
                 format_cloud_uri(provider_id, &uploaded.file_id),
+                true,
                 format!(
                     "[Cloud] Uploaded with AES-256 encryption to {} ({}, {} bytes) — no permanent copy on local disk.",
                     provider.name(),
@@ -872,6 +896,7 @@ async fn finalize_upload_task(
             local_rollback = Some((final_rom_path.clone(), outcome));
             (
                 final_rom_path.to_string_lossy().to_string(),
+                false,
                 format_local_ingest_log(
                     &snapshot.file_name,
                     snapshot.uploaded_bytes,
@@ -892,6 +917,7 @@ async fn finalize_upload_task(
         rom_path: Some(stored_rom_path),
         rom_file_name: Some(snapshot.file_name),
         rom_size_bytes: snapshot.uploaded_bytes,
+        rom_encrypted,
         status: GameStatus::Uncompiled,
         progress: 0,
         progress_label: None,
@@ -966,6 +992,23 @@ async fn finalize_upload_task(
     remove_temp_upload_async(snapshot.temp_path, work).await;
 
     Ok(created)
+}
+
+/// Encrypts an upload with the ZIP password into a second file.
+async fn encrypt_upload(
+    state: &AppState,
+    upload: &Path,
+    password: String,
+    work: &StorageWork,
+) -> Result<UploadRemoveOnDrop, ApiError> {
+    let name = format!("cloud_upload_enc_{}.zip", Uuid::new_v4().simple());
+    let encrypted = state.config.uploads_dir().join(name);
+    let guard = UploadRemoveOnDrop::new(encrypted.clone(), work.clone());
+    let upload = upload.to_path_buf();
+    let task = tokio::task::spawn_blocking(move || {
+        encrypt_zip_aes256_streaming(&upload, &encrypted, Some(&password), &password).map(|()| guard)
+    });
+    Ok(task.await.map_err(|e| ApiError::internal(format!("encrypt task failed: {}", e)))??)
 }
 
 async fn find_game_with_retries(

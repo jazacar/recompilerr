@@ -885,6 +885,7 @@ pub async fn import_rom_from_cloud(
         rom_path: Some(stored_rom_path),
         rom_file_name: Some(file_name.clone()),
         rom_size_bytes: downloaded_bytes,
+        rom_encrypted: true,
         status: GameStatus::Uncompiled,
         progress: 0,
         progress_label: None,

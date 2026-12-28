@@ -96,6 +96,7 @@ impl Lab {
             root_folder: "/Recompilerr".to_string(),
             storage_id,
             ca_certificate: None,
+            encrypt_files: false,
             password: Some(Secret::new(PASSWORD)),
         };
         let active_provider = CloudProviderId::Webdav;

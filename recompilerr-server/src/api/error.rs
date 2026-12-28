@@ -186,6 +186,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::StorageBusyBuilds
         | ErrorCode::StorageBusyUpload
         | ErrorCode::StorageBusyWork
+        | ErrorCode::ZipPasswordInUse
         | ErrorCode::ApiAuthLockedByConfig => StatusCode::CONFLICT,
 
         ErrorCode::RequestTooLarge | ErrorCode::CoverTooLarge | ErrorCode::ChunkTooLarge => {

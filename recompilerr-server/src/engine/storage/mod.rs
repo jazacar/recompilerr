@@ -4,3 +4,4 @@ pub mod cloud_folder;
 pub mod storage_gate;
 pub mod storage_scope;
 pub mod storage_switch;
+pub mod webdav_roms;

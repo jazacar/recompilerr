@@ -18,6 +18,7 @@ use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
+use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::engine::space::disk_place::DiskPlace;
 use recompilerr_server::engine::space::space_holder::SpaceHolder;
@@ -500,6 +501,7 @@ async fn add_cloud_game(lab: &SpaceLab) {
     lab.add_game_with("a", |game| {
         game.rom_path = Some("cloud://google_drive/rom".to_string());
         game.rom_size_bytes = 2 * GB;
+        game.rom_encrypted = true;
     })
     .await;
 }
@@ -519,6 +521,23 @@ async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
     assert_eq!(copies, ["rom_build_plain.zip"]);
     lab.runner.permits.add_permits(1);
     lab.wait_for_status("a", GameStatus::Ready).await;
+}
+
+#[tokio::test]
+async fn only_an_encrypted_rom_of_the_cloud_needs_space_to_decrypt_it() {
+    // For a ROM of 2 GB and a small build, but not for a second copy of the ROM
+    let lab = SpaceLab::with_config(9 * GB / 2, |config| config.build_size_bytes = None).await;
+    add_cloud_game(&lab).await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_for_status("a", GameStatus::Failed).await;
+    assert_eq!(lab.started(), [""; 0]);
+
+    let mut plain = lab.game("a").await;
+    plain.rom_encrypted = false;
+    lab.games.upsert(&plain).await.unwrap();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
 }
 
 /// Everything that the web is told about "a" once its job starts.

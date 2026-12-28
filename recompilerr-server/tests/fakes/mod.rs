@@ -23,4 +23,6 @@ pub mod fake_webdav_server;
 pub mod fake_worker;
 pub mod sample_game;
 #[allow(dead_code)]
+pub mod webdav_lab;
+#[allow(dead_code)]
 pub mod space_lab;

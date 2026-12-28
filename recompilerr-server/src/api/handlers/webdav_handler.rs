@@ -7,6 +7,7 @@ use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::enabled_provider;
 use crate::data::model::app_settings::AppSettings;
+use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
@@ -37,6 +38,9 @@ pub struct WebdavConnectRequest {
     pub root_folder: Option<String>,
     /// PEM text of the authority that signed the certificate of the server. Empty to remove it
     pub ca_certificate: Option<String>,
+    /// Stores new files with the ZIP password, which must be set to use the storage. False if there is
+    /// no saved value
+    pub encrypt_files: Option<bool>,
     /// Without it, a root folder that does not exist is an error (`cloud_root_folder_missing`)
     #[serde(default)]
     pub create_root_folder: bool,
@@ -75,7 +79,7 @@ pub struct WebdavConnectResponse {
     request_body = WebdavConnectRequest,
     responses(
         (status = 200, description = "Tested, saved and active. The storage mode does not change, and the connection with another provider stays saved", body = WebdavConnectResponse),
-        (status = 400, description = "The connection test failed and nothing was saved. `step` says where"),
+        (status = 400, description = "The connection test failed and nothing was saved. `step` says where. Or the storage would be in use with encryption and without a ZIP password (`cloud_zip_password_missing`)"),
         (status = 409, description = "It needs an answer (`cloud_root_folder_missing`, `cloud_storage_id_missing`), or the storage would change while there is work in progress (`storage_busy_builds`, `storage_busy_upload`, `storage_busy_work`). If the work starts during the connection test, an empty storage can stay on the WebDAV server: the next try uses it")
     )
 )]
@@ -91,7 +95,10 @@ pub async fn connect_webdav(
     let cloud = state.settings_repo.get_settings().await?.cloud;
     let scope = StorageScope::active(&cloud);
     let known_id = cloud.webdav.as_ref().map(|saved| saved.storage_id);
-    let (target, config) = target_of(req, cloud.webdav)?;
+    let (target, config) = target_of(req, cloud.webdav.clone())?;
+    // Before the test. Again when it is saved, because the settings can change meanwhile
+    let active_provider = CloudProviderId::Webdav;
+    CloudConfig { active_provider, webdav: Some(config.clone()), ..cloud }.require_zip_password()?;
     // Before the server has anything new. If work starts during the test, or the settings cannot be
     // saved, an empty storage stays there: deleting it is not safe, because another server can already
     // use it. The next try finds it
@@ -116,7 +123,7 @@ pub async fn connect_webdav(
         .update_settings(|settings| {
             settings.cloud.webdav = Some(config);
             settings.cloud.activate(CloudProviderId::Webdav);
-            Ok::<_, ApiError>(())
+            settings.cloud.require_zip_password()
         })
         .await?;
     app_logger::info(
@@ -142,7 +149,7 @@ pub async fn connect_webdav(
     }))
 }
 
-/// For the operations with files, until the server can store and read games in WebDAV (#163).
+/// For the imports and the exports, until the server can do them in WebDAV (#163).
 pub(super) fn refuse_games_in_webdav(scope: StorageScope) -> Result<(), CodedError> {
     match scope.webdav_storage() {
         Some(_) => Err(cannot_store_yet()),
@@ -192,6 +199,8 @@ fn target_of(
         }
     };
 
+    let saved_encryption = same.as_ref().is_some_and(|saved| saved.encrypt_files);
+
     let if_missing = match (req.missing_id_action, known_id) {
         (Some(WebdavMissingIdAction::StartNew), _) => MissingStorageId::StartNew,
         (Some(WebdavMissingIdAction::Restore), Some(id)) => MissingStorageId::Restore(id),
@@ -216,6 +225,7 @@ fn target_of(
         root_folder: root.to_string(),
         storage_id: known_id.unwrap_or_default(),
         ca_certificate: certificate,
+        encrypt_files: req.encrypt_files.unwrap_or(saved_encryption),
         password: Some(password),
     };
     let target = WebdavTarget {

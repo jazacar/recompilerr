@@ -22,7 +22,7 @@ pub(super) fn status_error(method: &str, status: StatusCode) -> CodedError {
         }
         413 => (
             ErrorCode::CloudFileTooLarge,
-            "The file is larger than what the WebDAV server accepts in one upload",
+            "The file is larger than what the WebDAV server accepts in one upload. Raise the limit in the server and in its proxy (APACHE_BODY_LIMIT in the image of Nextcloud), or put the file in the account in another way and import it without encryption",
         ),
         423 => (ErrorCode::CloudFileLocked, "The file is locked on the WebDAV server"),
         507 => (ErrorCode::CloudStorageFull, "The WebDAV server has no space left for this file"),

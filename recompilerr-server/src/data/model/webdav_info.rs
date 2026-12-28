@@ -17,6 +17,9 @@ pub struct WebdavInfo {
     pub has_ca_certificate: bool,
     /// The address has no encryption: show a warning, because the password can be read in the network
     pub insecure_http: bool,
+    /// Whether new files are stored with the ZIP password. `cloud_encrypt_files` of the settings
+    /// changes it
+    pub encrypt_files: bool,
 }
 
 impl From<&WebdavConfig> for WebdavInfo {
@@ -29,6 +32,7 @@ impl From<&WebdavConfig> for WebdavInfo {
             connected: config.password.is_some(),
             has_ca_certificate: config.ca_certificate.is_some(),
             insecure_http: config.is_insecure_http(),
+            encrypt_files: config.encrypt_files,
         }
     }
 }

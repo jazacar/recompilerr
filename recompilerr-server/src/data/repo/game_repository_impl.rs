@@ -86,6 +86,7 @@ impl GameRepositoryImpl {
             rom_path: row.get("rom_path"),
             rom_file_name: row.get("rom_file_name"),
             rom_size_bytes: rom_size_i64.max(0) as u64,
+            rom_encrypted: row.get("rom_encrypted"),
             status,
             progress: progress_i64.clamp(0, 100) as u8,
             progress_label: row.get("progress_label"),
@@ -159,8 +160,8 @@ impl GameRepositoryImpl {
                 has_build, latest_build_size_bytes, latest_build_at, os_ready_json, repo_json,
                 platform_repos_json, update_summary, error_diagnosis, improvements_json, strategy_json,
                 candidates_json, logs_json, last_search_at, created_at, updated_at, stalled_since,
-                build_activity_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                build_activity_json, rom_encrypted
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 console_id = excluded.console_id,
                 title = excluded.title,
@@ -190,7 +191,8 @@ impl GameRepositoryImpl {
                 last_search_at = excluded.last_search_at,
                 updated_at = excluded.updated_at,
                 stalled_since = excluded.stalled_since,
-                build_activity_json = excluded.build_activity_json",
+                build_activity_json = excluded.build_activity_json,
+                rom_encrypted = excluded.rom_encrypted",
         )
         .bind(&game.id)
         .bind(game.console_id.as_str())
@@ -223,6 +225,7 @@ impl GameRepositoryImpl {
         .bind(&game.updated_at)
         .bind(&game.stalled_since)
         .bind(Self::activity_json(game)?)
+        .bind(game.rom_encrypted)
         .execute(conn)
         .await?;
         Ok(())
@@ -428,6 +431,16 @@ impl GameRepository for GameRepositoryImpl {
                 .fetch_one(&self.pool)
                 .await?;
         Ok(is_used)
+    }
+
+    async fn count_encrypted_roms(&self, uri_prefix: &str) -> Result<u64, RepoError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM games WHERE rom_encrypted = 1 AND substr(rom_path, 1, length(?1)) = ?1",
+        )
+        .bind(uri_prefix)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count.max(0) as u64)
     }
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {

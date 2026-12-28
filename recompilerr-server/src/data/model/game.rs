@@ -31,6 +31,10 @@ pub struct Game {
     pub rom_path: Option<String>,
     pub rom_file_name: Option<String>,
     pub rom_size_bytes: u64,
+    /// Whether the file of a ROM in the cloud has the ZIP password. Always false for one in the local
+    /// disk of the server, which can have it too
+    #[serde(default)]
+    pub rom_encrypted: bool,
     pub status: GameStatus,
     pub progress: u8,
     pub progress_label: Option<String>,

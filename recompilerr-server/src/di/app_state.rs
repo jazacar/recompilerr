@@ -471,6 +471,7 @@ impl AppState {
         let storage_switch = Arc::new(StorageSwitch::new(
             Arc::clone(&storage_gate),
             Arc::clone(&settings_repo),
+            Arc::clone(&game_repo),
             Arc::clone(&scheduler),
             Arc::clone(&cover_fetcher),
             Arc::clone(&upload_sessions),

@@ -64,6 +64,7 @@ fn sample_game(status: GameStatus) -> Game {
         rom_path: None,
         rom_file_name: None,
         rom_size_bytes: 0,
+        rom_encrypted: false,
         status,
         progress: 0,
         progress_label: None,

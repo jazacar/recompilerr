@@ -61,7 +61,10 @@ pub struct UpdateSettingsRequest {
     pub cloud_active_provider: Option<CloudProviderId>,
     pub cloud_client_id: Option<String>,
     pub cloud_client_secret: Option<String>,
+    /// It cannot change while WebDAV has files with the current one (`zip_password_in_use`)
     pub cloud_zip_password: Option<String>,
+    /// Stores new files in WebDAV with the ZIP password. The ones that are there do not change
+    pub cloud_encrypt_files: Option<bool>,
     pub cloud_roms_folder_name: Option<String>,
     pub cloud_builds_folder_name: Option<String>,
     pub cloud_exports_folder_name: Option<String>,
@@ -198,8 +201,8 @@ pub async fn get_settings(
     request_body = UpdateSettingsRequest,
     responses(
         (status = 200, description = "Updated server settings", body = AppSettings),
-        (status = 400, description = "Invalid value, or cloud storage without a connected provider and, except for WebDAV, a ZIP password"),
-        (status = 409, description = "The storage mode cannot change while builds, uploads, searches, imports or exports are in progress, or API auth is locked by RECOMPILERR_FORCE_AUTH")
+        (status = 400, description = "Invalid value, or cloud storage without a connected provider or, unless it is WebDAV without encryption, a ZIP password"),
+        (status = 409, description = "The storage mode cannot change while builds, uploads, searches, imports or exports are in progress, the ZIP password cannot change while WebDAV has files with it (`zip_password_in_use`), or API auth is locked by RECOMPILERR_FORCE_AUTH")
     )
 )]
 pub async fn update_settings(
@@ -455,6 +458,13 @@ fn apply_update(
         let trimmed = sec.trim().to_string();
         settings.cloud.client_secret_raw = if trimmed.is_empty() { None } else { Some(trimmed) };
     }
+    let is_encryption_changed = req.cloud_zip_password.is_some() || req.cloud_encrypt_files.is_some();
+    if let Some(encrypt_files) = req.cloud_encrypt_files {
+        let webdav = settings.cloud.webdav.as_mut().ok_or_else(|| {
+            ApiError::invalid_request("Only a WebDAV storage can have files without encryption. Connect one first.")
+        })?;
+        webdav.encrypt_files = encrypt_files;
+    }
     if let Some(pw) = req.cloud_zip_password {
         let trimmed = pw.trim().to_string();
         if !trimmed.is_empty() && trimmed.len() < MIN_ZIP_PASSWORD_LEN {
@@ -520,21 +530,16 @@ fn apply_update(
     let is_provider_changed = settings.cloud.active_provider != previous_provider;
     if req.cloud_storage_backend.is_some() || is_provider_changed {
         let mode = req.cloud_storage_backend.unwrap_or(settings.cloud.storage_backend);
-        if mode == StorageBackendMode::Cloud {
-            if !settings.cloud.connected {
-                return Err(ApiError::new(
-                    ErrorCode::CloudNotConnected,
-                    "Connect a cloud provider before enabling cloud storage.",
-                ));
-            }
-            if settings.cloud.needs_zip_password() && !settings.cloud.zip_password_set {
-                return Err(ApiError::new(
-                    ErrorCode::CloudZipPasswordMissing,
-                    "Set the ZIP password (AES-256) before enabling cloud storage.",
-                ));
-            }
+        if mode == StorageBackendMode::Cloud && !settings.cloud.connected {
+            return Err(ApiError::new(
+                ErrorCode::CloudNotConnected,
+                "Connect a cloud provider before enabling cloud storage.",
+            ));
         }
         settings.cloud.storage_backend = mode;
+        settings.cloud.require_zip_password()?;
+    } else if is_encryption_changed && settings.cloud.active_provider == CloudProviderId::Webdav {
+        settings.cloud.require_zip_password()?;
     }
 
     Ok(())

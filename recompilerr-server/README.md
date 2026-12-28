@@ -39,7 +39,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` | — | Optional stateless Google Drive OAuth broker base URL (`tools/gdrive-oauth-broker/`) enabling one-click `drive.file` sign-in. Set to `""` to explicitly disable broker mode and enforce BYOC-only credentials |
 | `RECOMPILERR_GDRIVE_PICKER_API_KEY` | — | Optional Google Picker browser API key override (when unset in broker mode, fetched from `<broker>/google/picker-config`) |
 | `RECOMPILERR_GDRIVE_PICKER_APP_ID` | — | Optional Google Picker numeric Cloud project App ID override |
-| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and its games can be deleted (in Nextcloud, their files go to its trash), but it does not store new ones. It will be removed |
+| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores uploaded ROMs, with the ZIP password only if `encrypt_files` is on. Deleted ROMs go to the trash of Nextcloud. Imports, builds and exports do not work yet. It will be removed |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |
@@ -50,6 +50,18 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_SIMULATE_PIPELINE` | `false` | Fast simulated discovery/build producing genuine portable `.zip` packages |
 | `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
 | `RECOMPILERR_DEMO_PASSWORD` | — | Password for the seeded demo accounts, including `admin` (at least 6 characters) |
+
+## WebDAV: size of an upload
+
+WebDAV storage is not ready yet (see `RECOMPILERR_WEBDAV_PREVIEW`). Most servers, and the proxies in front of them, refuse uploads over a limit, and ROMs are often larger. Raise it in each one:
+
+| Where | Setting | Default |
+|---|---|---|
+| Docker image of Nextcloud | `APACHE_BODY_LIMIT`, in bytes (`0` = no limit) | 1 GiB |
+| Apache | `LimitRequestBody`, in bytes (`0` = no limit) | 1 GiB |
+| nginx | `client_max_body_size` (`0` = no limit) | 1 MB |
+
+Recompilerr asks the server before a large upload starts, so a file over the limit is refused at once. With nginx in front of the server, add `proxy_request_buffering off;` too: without it, nginx hides that answer, and the error only comes when Recompilerr has the whole file. Nothing stays in the WebDAV storage. The received file waits on the disk of Recompilerr for 2 hours, to complete the upload after raising the limit. Cancel the upload to delete it before.
 
 ## Quick Start
 

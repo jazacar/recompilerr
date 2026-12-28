@@ -17,8 +17,10 @@ use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::build_cache_mode::BuildCacheMode;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
+use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::upload_session::UPLOAD_IDLE_LIMIT;
+use recompilerr_server::data::model::webdav_config::WebdavConfig;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use recompilerr_server::engine::space::disk_place::DiskPlace;
@@ -27,8 +29,10 @@ use recompilerr_server::engine::space::place_bytes::PlaceBytes;
 use recompilerr_server::engine::space::space_holder::SpaceHolder;
 use recompilerr_server::engine::space::space_plan::SpacePlan;
 use recompilerr_server::engine::space::space_request::{BuildDetails, SpaceRequest};
+use recompilerr_server::util::secret::Secret;
 use serde_json::{json, Value};
 use tower::ServiceExt;
+use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -235,6 +239,51 @@ async fn an_idle_upload_gives_back_what_it_has_not_used_and_can_go_on() {
     let (status, body) =
         api.send(Method::POST, &format!("{upload}/complete"), Value::Null).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// A connected WebDAV storage. No test reaches it, because nothing is in its address.
+async fn use_webdav(api: &Api, encrypt_files: bool) {
+    let webdav = WebdavConfig {
+        url: "http://127.0.0.1:9".to_string(),
+        username: "sample".to_string(),
+        root_folder: "/Recompilerr".to_string(),
+        storage_id: Uuid::nil(),
+        ca_certificate: None,
+        encrypt_files,
+        password: Some(Secret::new(PASSWORD)),
+    };
+    let cloud = CloudConfig {
+        storage_backend: StorageBackendMode::Cloud,
+        active_provider: CloudProviderId::Webdav,
+        connected: true,
+        zip_password_raw: Some("SampleZip99!".to_string()),
+        webdav: Some(webdav),
+        ..Default::default()
+    };
+    let settings = AppSettings { cloud, ..Default::default() };
+    api.lab.settings.save_settings(&settings).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_upload_to_webdav_reserves_a_second_copy_only_to_encrypt_it() {
+    let api = Api::new(1000 * KB).await;
+    use_webdav(&api, true).await;
+    let (status, body) = api.create_upload(600 * KB).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+    use_webdav(&api, false).await;
+    let rom = sample_zip(600 * KB);
+    let upload = api.start_upload(rom.len() as u64).await;
+    assert_eq!(api.raw(Method::PATCH, &upload, rom).await.0, StatusCode::OK);
+
+    // The encryption can change before the end of the upload
+    use_webdav(&api, true).await;
+    let complete = format!("{upload}/complete");
+    let (status, body) = api.send(Method::POST, &complete, Value::Null).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+    assert_eq!(api.parts(), 1, "the client can try again");
+    use_webdav(&api, false).await;
+    let (_, body) = api.send(Method::POST, &complete, Value::Null).await;
+    assert_eq!(body["code"], "cloud_unreachable", "{body}");
 }
 
 #[tokio::test]
