@@ -1,4 +1,5 @@
 import type { CloudExportResult } from '../model/CloudExportResult';
+import type { CloudImport } from '../model/CloudImport';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
 import type { ConsoleDetection } from '../model/ConsoleDetection';
 import type { ConsoleInfo } from '../model/ConsoleInfo';
@@ -43,7 +44,9 @@ export interface GameRepository {
   ): Promise<UploadSession>;
   completeUpload(uploadId: string): Promise<NewGame>;
   cancelUpload(uploadId: string): Promise<void>;
-  importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame>;
+  /** Gives the game, or the import that goes on in the server if the storage is WebDAV. */
+  importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame | CloudImport>;
+  listCloudImports(options?: RequestOptions): Promise<CloudImport[]>;
   exportBuildToCloud(gameId: string, os?: string, artifactId?: string): Promise<CloudExportResult>;
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void;
 }

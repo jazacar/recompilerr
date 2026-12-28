@@ -742,11 +742,43 @@
   flex-direction: column;
   gap: var(--space-3);
 }
-.upload-widget--fixed {
+.floating-widgets {
   position: fixed;
   right: var(--space-6);
   bottom: var(--space-6);
   z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+.cloud-imports {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: min(40vh, 280px);
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.upload-widget .cloud-imports {
+  padding: 0;
+}
+.cloud-import {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.cloud-import[data-status="completed"] .od-icon {
+  color: var(--status-ready-text);
+}
+.cloud-import[data-status="failed"] .od-row-top > .od-icon,
+.cloud-import[data-status="interrupted"] .od-row-top > .od-icon,
+.cloud-import__reason {
+  color: var(--status-error-text);
+}
+.cloud-import__reason {
+  overflow-wrap: anywhere;
 }
 .upload-widget__top {
   display: flex;

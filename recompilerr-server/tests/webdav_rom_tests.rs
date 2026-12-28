@@ -365,7 +365,7 @@ async fn test_the_zip_password_cannot_change_while_webdav_has_files_with_it() {
     lab.show(json!({ "cloud_storage_backend": "local" })).await;
     assert_in_use(2).await;
     let other = FakeWebdavServer::start(Flavor::ModDav).await;
-    lab.connect(first_connection(&other)).await;
+    lab.start_new(&other).await;
     assert_in_use(2).await;
     lab.connect(first_connection(&server)).await;
     lab.show(json!({ "cloud_storage_backend": "cloud" })).await;

@@ -18,7 +18,7 @@ use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 
 /// How the URI of a file in any WebDAV storage starts
-const WEBDAV_FILES: &str = "cloud://webdav/";
+pub const WEBDAV_FILES: &str = "cloud://webdav/";
 
 /// Saves the settings that can change the storage mode, and rejects the change while something is
 /// working in the current one. It also protects the ZIP password that the files of WebDAV need.

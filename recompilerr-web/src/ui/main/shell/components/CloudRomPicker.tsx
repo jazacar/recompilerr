@@ -8,6 +8,7 @@ import { FormatHelper } from '../../../../util/FormatHelper';
 import { GooglePickerHelper } from '../../../../util/GooglePickerHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { useRequestOrder } from '../../../app/useRequestOrder';
+import { useStorageMode } from '../../../app/useStorageMode';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
 import { CloudFilesSkeleton } from './CloudFilesSkeleton';
@@ -28,6 +29,8 @@ export function CloudRomPicker({
   const { t } = useI18n();
   const describeError = useErrorMessage();
   const startRequest = useRequestOrder();
+  // WebDAV searches only in one folder, and Google Drive in all of them
+  const { isWebdav } = useStorageMode();
 
   const [breadcrumbs, setBreadcrumbs] = useState<FolderCrumb[]>([
     { id: undefined, name: t('main_upload_cloud_root') },
@@ -66,7 +69,7 @@ export function CloudRomPicker({
     setErrorMessage(null);
     try {
       const list = await settingsRepository.listCloudFiles(
-        appliedQuery.trim() ? undefined : currentFolder?.id,
+        appliedQuery.trim() && !isWebdav ? undefined : currentFolder?.id,
         appliedQuery.trim() || undefined,
       );
       if (!isCurrent()) return;
@@ -78,7 +81,7 @@ export function CloudRomPicker({
       setEntries([]);
       setIsLoading(false);
     }
-  }, [appliedQuery, currentFolder?.id, describeError, settingsRepository, startRequest]);
+  }, [appliedQuery, currentFolder?.id, describeError, isWebdav, settingsRepository, startRequest]);
 
   useEffect(() => {
     void loadFiles();
@@ -113,6 +116,34 @@ export function CloudRomPicker({
 
   const selectedOutsideList =
     selectedFile !== null && !entries.some((entry) => entry.id === selectedFile.id);
+  const outsideSelection =
+    selectedOutsideList && selectedFile ? (
+      <div
+        className="od-row"
+        data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_PICKER_SELECTED}
+        style={{ justifyContent: 'space-between', '--od-gap': '8px' } as React.CSSProperties}
+      >
+        <span className="od-row od-fill" style={{ '--od-gap': '8px', minWidth: 0 } as React.CSSProperties}>
+          <AppIcon name="fileArchive" size="15px" />
+          <span className="t-body od-truncate">{selectedFile.name}</span>
+          {selectedFile.size_bytes > 0 ? (
+            <span className="t-mono t-caption od-nowrap">
+              {FormatHelper.formatBytes(selectedFile.size_bytes)}
+            </span>
+          ) : null}
+        </span>
+        <AppButton
+          variant="ghost"
+          size="sm"
+          icon="x"
+          iconSize="13px"
+          aria-label={t('common_close')}
+          onClick={() => onSelectFile(null)}
+        >
+          <span>{t('common_clear')}</span>
+        </AppButton>
+      </div>
+    ) : null;
 
   return (
     <div className="od-stack" style={{ '--od-gap': '10px' } as React.CSSProperties}>
@@ -142,41 +173,19 @@ export function CloudRomPicker({
               <span>{t('main_upload_cloud_picker_btn')}</span>
             </AppButton>
           </div>
-          {selectedOutsideList && selectedFile ? (
-            <div
-              className="od-row"
-              data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_PICKER_SELECTED}
-              style={{ justifyContent: 'space-between', '--od-gap': '8px' } as React.CSSProperties}
-            >
-              <span className="od-row od-fill" style={{ '--od-gap': '8px', minWidth: 0 } as React.CSSProperties}>
-                <AppIcon name="fileArchive" size="15px" />
-                <span className="t-body od-truncate">{selectedFile.name}</span>
-                {selectedFile.size_bytes > 0 ? (
-                  <span className="t-mono t-caption od-nowrap">
-                    {FormatHelper.formatBytes(selectedFile.size_bytes)}
-                  </span>
-                ) : null}
-              </span>
-              <AppButton
-                variant="ghost"
-                size="sm"
-                icon="x"
-                iconSize="13px"
-                aria-label={t('common_close')}
-                onClick={() => onSelectFile(null)}
-              >
-                <span>{t('common_clear')}</span>
-              </AppButton>
-            </div>
-          ) : null}
+          {outsideSelection}
         </div>
-      ) : null}
+      ) : (
+        outsideSelection
+      )}
 
       <div className="od-row" style={{ '--od-gap': '8px' } as React.CSSProperties}>
         <input
           type="search"
           className="form-input od-fill"
-          placeholder={t('main_upload_cloud_search_placeholder')}
+          placeholder={t(
+            isWebdav ? 'main_upload_cloud_search_folder' : 'main_upload_cloud_search_placeholder',
+          )}
           data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_SEARCH_INPUT}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}

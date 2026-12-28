@@ -1,5 +1,6 @@
 import { AppLogger } from '../../util/AppLogger';
 import type { CloudExportResult } from '../model/CloudExportResult';
+import type { CloudImport } from '../model/CloudImport';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
 import type { ConsoleDetection } from '../model/ConsoleDetection';
 import type { ConsoleInfo } from '../model/ConsoleInfo';
@@ -200,12 +201,16 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
-  async importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame> {
+  async importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame | CloudImport> {
     AppLogger.debug(TAG, `importRomFromCloud - fileId=${req.file_id} name=${req.file_name}`);
-    return this.apiClient.requestJson<NewGame>('/api/v1/cloud/import-rom', {
+    return this.apiClient.requestJson<NewGame | CloudImport>('/api/v1/cloud/import-rom', {
       method: 'POST',
       body: req,
     });
+  }
+
+  async listCloudImports(options?: RequestOptions): Promise<CloudImport[]> {
+    return this.apiClient.requestJson<CloudImport[]>('/api/v1/cloud/imports', options);
   }
 
   async exportBuildToCloud(

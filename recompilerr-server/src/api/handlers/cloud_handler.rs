@@ -17,6 +17,7 @@ use crate::api::handlers::webdav_export::export_to_webdav;
 use crate::api::handlers::webdav_handler::{is_last_storage, missing_id_of};
 use crate::api::handlers::webdav_import::import_from_webdav;
 use crate::api::optional_json::OptionalJson;
+use crate::api::typed_secret::typed_secret;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export::CloudExport;
@@ -78,6 +79,7 @@ pub struct CloudOAuthStartRequest {
     pub provider_id: Option<CloudProviderId>,
     pub mode: Option<CloudOAuthMode>,
     pub client_id: Option<String>,
+    #[serde(default, deserialize_with = "typed_secret")]
     pub client_secret: Option<String>,
     pub redirect_uri: Option<String>,
     pub return_url: Option<String>,

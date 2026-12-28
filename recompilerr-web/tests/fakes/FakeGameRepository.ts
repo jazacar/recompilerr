@@ -1,4 +1,5 @@
 import type { CloudExportResult } from '../../src/data/model/CloudExportResult';
+import type { CloudImport } from '../../src/data/model/CloudImport';
 import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomRequest';
 import type { ConsoleDetection } from '../../src/data/model/ConsoleDetection';
 import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
@@ -24,6 +25,12 @@ export class FakeGameRepository implements GameRepository {
   importedCloudRequests: CloudImportRomRequest[] = [];
   /** Error of the next imports from the cloud. */
   importError: Error | null = null;
+  /** What a WebDAV storage does with an import in the background. */
+  importsInBackground = false;
+  cloudImports: CloudImport[] = [];
+  /** What is different in the answer to the next imports, which can have ended already. */
+  importAnswer: Partial<CloudImport> = {};
+  listImportsCalls = 0;
   /** Error of the next download links. */
   downloadError: Error | null = null;
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
@@ -281,10 +288,33 @@ export class FakeGameRepository implements GameRepository {
     this.uploads.delete(uploadId);
   }
 
-  async importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame> {
+  async listCloudImports(): Promise<CloudImport[]> {
+    this.listImportsCalls += 1;
+    return this.cloudImports.map((item) => ({ ...item }));
+  }
+
+  async importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame | CloudImport> {
     if (this.importError) throw this.importError;
     this.importedCloudRequests.push(req);
     const console_id = req.console_id === 'auto' ? this.detection.console_id : req.console_id;
+    if (this.importsInBackground && req.background) {
+      const started: CloudImport = {
+        id: `import-${this.cloudImports.length + 1}`,
+        file_id: req.file_id,
+        file_name: req.file_name,
+        status: 'running',
+        step: 'inspecting',
+        cleanup_pending: false,
+        started_at: new Date().toISOString(),
+        ...this.importAnswer,
+      };
+      // The server only knows it after it looks inside the file
+      const failure: Partial<CloudImport> = console_id
+        ? {}
+        : { status: 'failed', error: { error: 'Unknown console', code: 'console_undetermined' } };
+      this.cloudImports = [{ ...started, ...failure }, ...this.cloudImports];
+      return { ...started };
+    }
     if (!console_id) throw new ApiError(409, 'Unknown console', 'console_undetermined');
     const game: Game = {
       id: `cloud-game-${Date.now()}`,

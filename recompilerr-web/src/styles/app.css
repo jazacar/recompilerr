@@ -993,9 +993,13 @@
   .app-main {
     padding: var(--space-4) var(--space-4) 96px;
   }
-  .upload-widget--fixed {
+  .floating-widgets {
     right: var(--space-3);
     bottom: 76px;
+  }
+  /* It would cover too much. The storage settings, where it matters, say it too */
+  .cloud-imports__note {
+    display: none;
   }
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);

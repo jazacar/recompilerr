@@ -4,6 +4,8 @@ import { useSession } from './useSession';
 export interface StorageModeInfo {
   mode: StorageBackendMode;
   isCloud: boolean;
+  /** The games are in a WebDAV storage. */
+  isWebdav: boolean;
   cloudConnected: boolean;
   /** Changes when the server shows the games of another storage. */
   scope: string;
@@ -23,6 +25,7 @@ export function useStorageMode(): StorageModeInfo {
   return {
     mode,
     isCloud,
+    isWebdav: isCloud && providerId === 'webdav',
     cloudConnected: serverStatus?.cloud_connected ?? cloudStatus?.connected ?? false,
     scope: isCloud ? `cloud:${providerId ?? ''}:${serverStatus?.storage_id ?? ''}` : 'local',
     providerName: provider?.name ?? 'Cloud',
