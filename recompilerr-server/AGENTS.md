@@ -266,6 +266,7 @@ recompilerr-server/
 
 ### 4.5 Multi-Console Extensibility (`src/engine/console/`)
 - To add a new console (e.g. N64 or Xbox 360): create `<console>_adapter.rs` implementing `ConsoleAdapter` (with `match_dump` if its dumps can be told apart; `DumpMatch::Hint` is only enough for a warning), register it in `ConsoleRegistry::new_default()`, and extend the `CoverFetcher` sources if applicable. No HTTP handler needs console-specific changes.
+- **Dump of another console:** the warning (`other_console_warning`) works only for a Switch 2 dump added as Switch. Nothing tells a dump of the first Switch from a Switch 2 one, so the other way around there is none. A `.nup` next to a `0100` title ID is not a sign: both consoles have such files.
 
 ### 4.6 Storage Modes (`src/engine/storage/`)
 - The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.

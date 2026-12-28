@@ -70,7 +70,8 @@ impl ConsoleAdapter for FutureConsoleAdapter {
     }
 }
 
-/// A warning if a dump that was added as `selected` is, or could be, for another console.
+/// A warning if a dump that was added as `selected` is, or could be, for another console. Only for a
+/// Switch 2 dump added as Switch: no sign tells a dump of the first Switch from a Switch 2 one.
 pub fn other_console_warning(
     selected: ConsoleId,
     title_id: &str,
