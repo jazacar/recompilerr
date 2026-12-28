@@ -40,22 +40,30 @@ use recompilerr_server::data::model::platform_verdict::PlatformVerdict;
 use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
+use recompilerr_server::data::model::upstream_project_metadata::UpstreamProjectMetadata;
 use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
+use recompilerr_server::data::repo::repo_error::RepoError;
+use recompilerr_server::data::repo::upstream_metadata_repository::UpstreamMetadataRepository;
 use recompilerr_server::di::app_state::AppState;
 use recompilerr_server::engine::ai::ai_provider::{
     AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
 };
-use recompilerr_server::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryOutcome};
+use recompilerr_server::engine::ai::discovery_service::{
+    DiscoveryFollowUp, DiscoveryOutcome, DiscoveryService,
+};
 use recompilerr_server::engine::ai::opencode_provider::{
     build_candidate_evaluation_prompt_for_target, CandidateDossier, OpenCodeProvider,
 };
-use recompilerr_server::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
+use recompilerr_server::engine::ai::upstream_enrichment::{
+    build_simulated_upstream_metadata, UpstreamEnrichmentService,
+};
 use recompilerr_server::engine::builder::build_runner::BuildRunner;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use fakes::fake_ai_provider::FakeAiProvider;
 use fakes::fake_artifact_repository::FakeArtifactRepository;
@@ -898,6 +906,20 @@ async fn search_again_with(ai: Arc<dyn AiProvider>, game: &Game, token: Option<&
     outcome.game
 }
 
+/// Knows the metadata of every repository. Without it, the server would ask GitHub for them.
+struct KnownUpstream;
+
+#[async_trait]
+impl UpstreamMetadataRepository for KnownUpstream {
+    async fn get(&self, url: &str) -> Result<Option<UpstreamProjectMetadata>, RepoError> {
+        Ok(Some(build_simulated_upstream_metadata(url, url, "Sample Game")))
+    }
+
+    async fn upsert(&self, _url: &str, _metadata: &UpstreamProjectMetadata) -> Result<(), RepoError> {
+        Ok(())
+    }
+}
+
 async fn discover_again(
     ai: Arc<dyn AiProvider>,
     game: &Game,
@@ -912,21 +934,16 @@ async fn discover_again(
         target_os,
         ..Default::default()
     };
-    let state = AppState::from_parts(
+    let service = DiscoveryService::new(
         Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap()),
-        Arc::new(FakeUserRepository::new()),
         games,
-        Arc::new(FakeArtifactRepository::new()),
         Arc::new(FakeSettingsRepository::new(settings)),
-        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(InMemoryUserAiSettingsRepository::new()),
         ai,
-        Arc::new(FakeBuildRunner::succeeding()),
+        Arc::new(UpstreamEnrichmentService::new(Arc::new(KnownUpstream))),
+        broadcast::channel(16).0,
     );
-    state
-        .discovery_service
-        .run_discovery(&game.id, DiscoveryFollowUp::Build)
-        .await
-        .unwrap()
+    service.run_discovery(&game.id, DiscoveryFollowUp::Build).await.unwrap()
 }
 
 /// A game with a viable project that was never built.
