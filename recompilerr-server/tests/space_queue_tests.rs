@@ -191,6 +191,9 @@ async fn quiet_hours_also_stop_a_job_that_waits_for_space() {
 
     let quiet = always_quiet();
     lab.settings.save_settings(&quiet).await.unwrap();
+    lab.state.scheduler.notify_settings_changed();
+    let is_paused = |label: &str| label.starts_with("Paused during quiet hours");
+    lab.wait_until("b", |game| game.progress_label.as_deref().is_some_and(is_paused)).await;
     lab.runner.permits.add_permits(2);
     lab.wait_for_status("a", GameStatus::Ready).await;
     tokio::time::sleep(A_WHILE).await;

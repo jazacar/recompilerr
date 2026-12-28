@@ -882,7 +882,8 @@ impl RecompScheduler {
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
         let max_concurrency = (settings.concurrency.max(1) as usize)
             .min(self.build_runner.max_parallel_builds().unwrap_or(usize::MAX));
-        let (quiet_active, _) = is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+        let (quiet_active, resume_time) =
+            is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
 
         // Jobs that got no disk space in this pass. They keep it from the ones behind them.
         let mut without_space: HashSet<String> = HashSet::new();
@@ -948,9 +949,29 @@ impl RecompScheduler {
 
         // The jobs that are paused, cancelled or running no longer keep space from uploads
         let q = self.queue.lock().await;
-        self.space.retain_waiting(|game_id| {
+        let not_waiting = self.space.retain_waiting(|game_id| {
             q.iter().any(|job| job.game_id == game_id && (job.force || !quiet_active))
         });
+        for game_id in not_waiting {
+            let Some(idx) = q.iter().position(|job| job.game_id == game_id) else {
+                continue;
+            };
+            // The quiet hours stop it now, not the disk
+            let mut is_queued = false;
+            let saved = self
+                .game_repo
+                .update(&game_id, &mut |game| {
+                    is_queued = game.status == GameStatus::Queued;
+                    if is_queued {
+                        show_as_queued(game, idx as u32 + 1, true, resume_time.as_deref());
+                    }
+                    is_queued
+                })
+                .await;
+            if let (Ok(Some(game)), true) = (saved, is_queued) {
+                let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game)));
+            }
+        }
     }
 
     /// Ends a running job: shows its game as queued if another build was requested meanwhile, or
