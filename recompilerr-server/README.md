@@ -39,7 +39,6 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` | — | Optional stateless Google Drive OAuth broker base URL (`tools/gdrive-oauth-broker/`) enabling one-click `drive.file` sign-in. Set to `""` to explicitly disable broker mode and enforce BYOC-only credentials |
 | `RECOMPILERR_GDRIVE_PICKER_API_KEY` | — | Optional Google Picker browser API key override (when unset in broker mode, fetched from `<broker>/google/picker-config`) |
 | `RECOMPILERR_GDRIVE_PICKER_APP_ID` | — | Optional Google Picker numeric Cloud project App ID override |
-| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores ROMs, builds and exports, with the ZIP password only if `encrypt_files` is on. Deleted files go to the trash of Nextcloud. It will be removed |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |
@@ -63,7 +62,30 @@ Uploads and imports from Google Drive are checked when Recompilerr has the whole
 
 ## WebDAV storage
 
-It is not ready yet (see `RECOMPILERR_WEBDAV_PREVIEW`).
+The games are stored in Nextcloud or in any other WebDAV server. The disk of Recompilerr is only a work area.
+
+### Connection
+
+An administrator connects it in **Settings → Storage**, with an address, a user and a password:
+
+- **Nextcloud:** use the WebDAV address that the settings of Files show, which has `/remote.php/dav/files/` and the ID of the user, and an app password.
+- **Other servers:** use the address of the WebDAV folder. If its certificate is from your own authority, add the certificate of that authority too. `http://` works, but it sends the password and the files without encryption.
+
+Before it saves the connection, Recompilerr tries all that it needs in a folder that it deletes at the end. It keeps its files in a folder of its own in the account, and never changes the others.
+
+`.recompilerr/storage-id` in that folder identifies the storage: do not delete it. With it, the games stay after a change of the address or the password. Connecting another storage hides the games of the first one until it is connected again, and does not move any file.
+
+### Encryption
+
+Files are stored as they are, so whoever can read the account can open them. With `encrypt_files` (off by default), the new ones get the ZIP password of Recompilerr, and the ones that were already there do not change. That password cannot be changed while a stored file needs it. Google Drive always encrypts its files.
+
+### Known limits
+
+- **It is not a backup of the server.** The database, the settings and the covers are only on the server: [copy them too](../README.md#safe-upgrades--backups).
+- Only one storage is active at a time, and files cannot be moved from one to another.
+- Each build needs space on the disk of the server for the ROM, the build and its package.
+- It is tested with Nextcloud, Apache (`mod_dav`) and rclone. The ones of Synology, QNAP and TrueNAS are not tested.
+- Do not connect two Recompilerr servers to the same new folder at the same moment. One of them can keep another ID, and then it says that the storage is not the same: connect it again.
 
 ### Imports
 
@@ -79,6 +101,12 @@ A large file can take minutes. After 50 seconds the request answers 409 `cloud_i
 The server downloads the ROM to its own disk for each build, and uploads the packages to `builds/<game>/<build>/`. Nothing of it stays on the disk of the server, except the build cache. A package only has the ZIP password if `encrypt_files` was on when the build started, and `encrypted` says it in each build. Downloads go through Recompilerr, so users do not need the WebDAV account.
 
 If a package cannot be uploaded, it stays on the disk of the server, and only its upload is tried again: after 1, 5, 15, 30 and then every 60 minutes, and after a restart. This is the same with Google Drive. `pending_uploads` of the game says what waits, why, and how much disk space it takes (`size_bytes`). That space is reserved, so other builds can have to wait for it. A game that was never built asks for 10 GB or more (see `RECOMPILERR_BUILD_SIZE_GB`), so on a small disk even a small package can hold it back until the cloud works again or the package is deleted. An administrator can try the uploads at once with `POST /api/v1/games/:id/pending-uploads/retry`, or delete a finished build that waits with `DELETE /api/v1/games/:id/pending-uploads/:upload_id`. A new build of the same platform replaces the one that waits.
+
+### Exports
+
+`POST /api/v1/games/:id/export-cloud` puts a copy of a build in `downloads/<export>/`, for the user. Recompilerr never deletes it, not even with its game. The WebDAV server makes the copy itself. Only to add the ZIP password, or if the server refuses to copy, Recompilerr downloads the build and uploads it, with the limit of the [last section](#size-of-an-upload).
+
+As with the imports, after 50 seconds the request answers 409 `cloud_export_running` and the export goes on, and with `"background": true` the answer is 202 from the start. `GET /api/v1/cloud/exports` lists the last ones. That list is empty after a restart, and an export that was running has to be repeated: it leaves no file.
 
 ### Deletions
 

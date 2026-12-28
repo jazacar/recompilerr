@@ -17,7 +17,7 @@ Recompilerr keeps backend and frontend strictly decoupled over REST (`/api/v1/*`
 
 ### Great First Contributions
 
-- **New Cloud Providers**: implement `CloudStorageProvider` in `recompilerr-server/src/engine/cloud/` (e.g., Dropbox, OneDrive, Nextcloud WebDAV, S3-compatible).
+- **New Cloud Providers**: implement `CloudStorageProvider` in `recompilerr-server/src/engine/cloud/` (e.g., Dropbox, OneDrive, S3-compatible).
 - **New Console Adapters**: implement `ConsoleAdapter` in `recompilerr-server/src/engine/console/` (e.g., N64Recomp, XenonRecomp / Xbox 360).
 - **Target OS Improvements**: macOS Apple Silicon packaging, SteamOS / Linux portability refinements.
 - **Translations & Accessibility**: additional languages under `recompilerr-web/src/i18n/`.

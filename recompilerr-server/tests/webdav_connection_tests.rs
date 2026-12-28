@@ -831,33 +831,24 @@ async fn test_a_connection_that_is_not_saved_works_the_next_time() {
     assert_eq!(answer["is_new_storage"], false);
 }
 
+/// With the providers of a real server.
 #[tokio::test]
-async fn test_webdav_is_only_available_in_the_preview() {
+async fn test_webdav_is_available_without_any_setting() {
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
-    let webdav_of = |status: Value| {
-        let webdav = status["providers"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!(webdav["id"], "webdav");
-        (webdav["enabled"].as_bool().unwrap(), webdav["future"].as_bool().unwrap())
+    let lab = WebdavLab::with_registry(CloudStorageRegistry::new_default()).await;
+    let status = lab.get("/api/v1/cloud/providers").await;
+    let providers = status["providers"].as_array().unwrap();
+    let is_enabled = |id: &str| {
+        let provider = providers.iter().find(|provider| provider["id"] == id).unwrap();
+        assert_ne!(provider["enabled"], provider["future"], "{id}");
+        provider["enabled"].as_bool().unwrap()
     };
-    let mut lab = WebdavLab::with_registry(CloudStorageRegistry::new_default().with_webdav_preview(false)).await;
-    assert_eq!(webdav_of(lab.get("/api/v1/cloud/providers").await), (false, true));
-    let (status, error) = lab.refused(first_connection(&server)).await;
-    assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("cloud_provider_not_enabled")));
-    let (_, error) = lab.save(json!({ "cloud_active_provider": "webdav" })).await;
-    assert_eq!(error["code"], "cloud_provider_not_enabled");
-    assert!(server.take_requests().is_empty());
+    assert!(is_enabled("google_drive") && is_enabled("webdav"));
+    assert!(!is_enabled("dropbox") && !is_enabled("onedrive"));
 
-    lab.restart(CloudStorageRegistry::new_default().with_webdav_preview(true));
-    assert_eq!(webdav_of(lab.get("/api/v1/cloud/providers").await), (true, false));
     lab.connect(first_connection(&server)).await;
     lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
-
-    // Without the preview again: it shows no games, and the administrator can leave it
-    lab.restart(CloudStorageRegistry::new_default());
     assert!(lab.games().await.is_empty());
-    let (_, error) = lab.send(Method::GET, "/api/v1/cloud/files", Value::Null).await;
-    assert_eq!(error["code"], "cloud_provider_not_enabled");
-    lab.show(json!({ "cloud_storage_backend": "local" })).await;
 }
 
 /// An earlier version replaces all the settings with the default ones if it cannot read them.

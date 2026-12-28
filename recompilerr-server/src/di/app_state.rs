@@ -155,9 +155,7 @@ impl AppState {
 
         let console_registry = Arc::new(ConsoleRegistry::new_default());
         let broker_url = config.gdrive_oauth_broker_url.clone();
-        let cloud_registry = CloudStorageRegistry::new_default_with_broker(broker_url)
-            .with_webdav_preview(config.webdav_preview);
-        let cloud_registry = Arc::new(cloud_registry);
+        let cloud_registry = Arc::new(CloudStorageRegistry::new_default_with_broker(broker_url));
         let ai_provider: Arc<dyn AiProvider> = Arc::new(OpenCodeProvider::with_config(
             config.opencode_home_dir(),
             config.opencode_model.clone(),

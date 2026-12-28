@@ -35,14 +35,6 @@ impl FutureCloudProvider {
         }
     }
 
-    pub fn webdav() -> Self {
-        Self {
-            id: CloudProviderId::Webdav,
-            name: "WebDAV",
-            short_name: "WebDAV",
-        }
-    }
-
     fn not_available(&self) -> CodedError {
         CodedError::new(
             ErrorCode::CloudProviderNotEnabled,

@@ -1,15 +1,22 @@
 //! The WebDAV client against a real server. `tests/webdav/run.py` starts Nextcloud, Apache and rclone,
 //! and runs this for each one. CI does not: it needs Docker images that nothing else uses.
 
+#[allow(dead_code)]
+mod fakes;
+
 use std::io::{Cursor, Write};
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use futures::StreamExt;
+use http_body_util::BodyExt;
 use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::trash_use::TrashUse;
 use recompilerr_server::engine::cloud::cloud_storage_provider::{
     CloudCredentials, CloudStorageProvider,
 };
+use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use recompilerr_server::engine::cloud::webdav::account_path::AccountPath;
 use recompilerr_server::engine::cloud::webdav::remote_zip::inspect_remote_zip;
 use recompilerr_server::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
@@ -21,10 +28,16 @@ use recompilerr_server::engine::cloud::webdav::webdav_storage::{
     CopyResult, MissingStorageId, StoredFile, WebdavStorage,
 };
 use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
+use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::util::secret::Secret;
+use serde_json::{json, Value};
 use tempfile::NamedTempFile;
+use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
+
+use fakes::sample_rom::{opens, sample_rom};
+use fakes::webdav_lab::WebdavLab;
 
 const UNUSED: MissingStorageId = MissingStorageId::CreateIfUnused { known: None };
 const ZIP_PASSWORD: &str = "SampleZip99!";
@@ -381,4 +394,86 @@ async fn test_a_slow_deletion() {
     assert_eq!(client.stat(&copy.path.account_path()).await.unwrap(), None);
     let names = names_in_the_trash().await.unwrap();
     assert!(names.len() == 1 && names[0].starts_with("game-1_large-"), "{names:?}");
+}
+
+/// Sends the bytes of a build from `start`, as a browser that resumes its download does.
+async fn download(lab: &WebdavLab, uri: &str, start: usize, etag: &str) -> (StatusCode, String, Vec<u8>) {
+    let mut request = Request::builder().uri(uri).header("authorization", format!("Bearer {}", lab.user));
+    if start > 0 {
+        request = request.header("range", format!("bytes={start}-")).header("if-range", etag);
+    }
+    let response = lab.app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let etag = parts.headers.get("etag").map_or("", |etag| etag.to_str().unwrap()).to_string();
+    (parts.status, etag, body.collect().await.unwrap().to_bytes().to_vec())
+}
+
+/// Everything that a user does, through the API and with the providers of a normal server.
+#[tokio::test]
+#[ignore = "needs the servers of tests/webdav/run.py"]
+async fn test_the_whole_path_of_a_game() {
+    if variable("WEBDAV_ERROR").is_some() {
+        return;
+    }
+    let (url, root) = (variable("WEBDAV_URL").unwrap(), "Whole path");
+    let connection = target(&url, root);
+    let client = WebdavClient::new(connection.credentials, WebdavTimeouts::default()).unwrap();
+    let ca_certificate = variable("WEBDAV_CA").map(|path| std::fs::read_to_string(path).unwrap());
+    let lab = WebdavLab::with_registry(CloudStorageRegistry::new_default()).await;
+    lab.connect(json!({
+        "url": url, "username": variable("WEBDAV_USER"), "password": variable("WEBDAV_PASSWORD"),
+        "root_folder": root, "create_root_folder": true, "ca_certificate": ca_certificate,
+    }))
+    .await;
+    let only_windows = json!({ "windows": true, "linux": false, "steamdeck": false, "macos": false });
+    lab.show(json!({
+        "cloud_storage_backend": "cloud", "cloud_zip_password": ZIP_PASSWORD, "target_os": only_windows,
+    }))
+    .await;
+
+    for is_encrypted in [false, true] {
+        lab.set_encryption(is_encrypted).await;
+        let password = is_encrypted.then_some(ZIP_PASSWORD);
+        let id = lab.upload("Sample", &sample_rom("synthetic rom", None)).await.id;
+        lab.state.scheduler.execute_build_job(id.clone()).await;
+        let game = lab.game(&id).await;
+        assert_eq!((game.status, game.pending_uploads.len()), (GameStatus::Ready, 0), "{:?}", game.logs);
+        assert_eq!((game.rom_encrypted, game.builds[0].encrypted), (is_encrypted, is_encrypted));
+
+        let uri = format!("/api/v1/games/{id}/download?artifact_id={}", game.builds[0].id);
+        let (status, mut etag, package) = download(&lab, &uri, 0, "").await;
+        assert_eq!((status, package.len() as u64), (StatusCode::OK, game.builds[0].size_bytes));
+        assert!(opens(&package, password));
+        // Apache only has a strong ETag when the file is some seconds old
+        for _ in 0..10 {
+            if etag.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                etag = download(&lab, &uri, 0, "").await.1;
+            }
+        }
+        assert!(!etag.is_empty(), "the download cannot be resumed");
+        let (status, _, rest) = download(&lab, &uri, 20, &etag).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert!(rest == package[20..]);
+        println!("- encrypted: {is_encrypted}");
+
+        let export = lab.post(&format!("/api/v1/games/{id}/export-cloud"), Value::Null).await;
+        assert_eq!(export["encrypted_aes256"], json!(is_encrypted));
+        let (_, exported) = export["file_id"].as_str().unwrap().split_once('/').unwrap();
+        let exported = path(&format!("{root}/{exported}"));
+        assert_eq!(client.stat(&exported).await.unwrap().unwrap().size_bytes, Some(package.len() as u64));
+
+        let files = [game.rom_path.unwrap(), game.builds[0].file_path.clone()].map(|uri| {
+            let (_, file) = uri.strip_prefix("cloud://webdav/").unwrap().split_once('/').unwrap();
+            path(&format!("{root}/{file}"))
+        });
+        for file in &files {
+            assert!(client.stat(file).await.unwrap().is_some(), "{file:?}");
+        }
+        lab.delete_game(&id).await;
+        for file in &files {
+            assert_eq!(client.stat(file).await.unwrap(), None);
+        }
+        assert!(client.stat(&exported).await.unwrap().is_some(), "an export is of the user");
+    }
 }
