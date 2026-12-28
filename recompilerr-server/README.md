@@ -86,11 +86,18 @@ If a file cannot be deleted, the server tries again later, up to once an hour, a
 
 ### Size of an upload
 
-Most servers, and the proxies in front of them, refuse uploads over a limit, and ROMs are often larger. Raise it in each one:
+**Nextcloud** needs no change with its official Apache image. A file of more than 95 MiB goes in parts of that size, which Nextcloud joins at the end, so the limit is only for each part. A part that is cut is sent again alone.
+
+- The address must be the one that the settings of Files show, with `/remote.php/dav/files/` and the ID of the user. With the old one, `/remote.php/webdav/`, each file goes in one request.
+- Behind nginx, `client_max_body_size` must allow at least one part: set it to `100m` or more. The same goes for any other proxy with a limit.
+- While Nextcloud joins the parts, it can need free space for the file twice.
+- If an upload fails, Recompilerr deletes its parts, also after a restart. Nextcloud deletes what is left with its daily background job, after 24 hours without changes. They are not in the files or in the trash of the account.
+
+In the other servers a file goes in one request. Most of them, and the proxies in front of them, refuse one over a limit, and ROMs are often larger. Raise it in each one:
 
 | Where | Setting | Default |
 |---|---|---|
-| Docker image of Nextcloud | `APACHE_BODY_LIMIT`, in bytes (`0` = no limit) | 1 GiB |
+| Docker image of Nextcloud, only with its old address | `APACHE_BODY_LIMIT`, in bytes (`0` = no limit) | 1 GiB |
 | Apache | `LimitRequestBody`, in bytes (`0` = no limit) | 1 GiB |
 | nginx | `client_max_body_size` (`0` = no limit) | 1 MB |
 

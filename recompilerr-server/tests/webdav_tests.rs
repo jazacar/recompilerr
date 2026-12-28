@@ -12,6 +12,7 @@ use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::trash_use::TrashUse;
 use recompilerr_server::engine::cloud::webdav::account_path::AccountPath;
+use recompilerr_server::engine::cloud::webdav::nextcloud_upload::{uploads_in_parts, PART_BYTES};
 use recompilerr_server::engine::cloud::webdav::remote_zip::inspect_remote_zip;
 use recompilerr_server::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
 use recompilerr_server::engine::cloud::webdav::webdav_client::WebdavClient;
@@ -29,7 +30,9 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
 
-use fakes::fake_webdav_server::{hours_ago, FakeWebdavServer, Fault, Flavor, PASSWORD, USERNAME};
+use fakes::fake_webdav_server::{
+    hours_ago, FakeWebdavServer, Fault, Flavor, PASSWORD, UPLOADS, USERNAME,
+};
 
 const ID_FILE: &str = "Recompilerr/.recompilerr/storage-id";
 const ROM: &str = "Recompilerr/roms/game-1_My_Game.zip";
@@ -502,7 +505,8 @@ async fn test_publish_never_replaces_what_has_its_name() {
 #[tokio::test]
 async fn test_the_size_of_an_upload_is_checked_without_sending_it() {
     const MIB: u64 = 1 << 20;
-    for flavor in Flavor::ALL {
+    // Nextcloud takes a large file in parts, see `test_the_parts_are_checked_without_sending_them`
+    for flavor in [Flavor::ModDav, Flavor::Rclone] {
         let (server, storage) = new_storage(flavor).await;
         server.set_upload_limit(Some(1 << 30));
         let started = Instant::now();
@@ -531,7 +535,7 @@ async fn test_the_size_of_an_upload_is_checked_without_sending_it() {
         (500, ErrorCode::CloudProviderError),
         (207, ErrorCode::CloudProviderError),
     ] {
-        let (server, storage) = new_storage(Flavor::Nextcloud).await;
+        let (server, storage) = new_storage(Flavor::ModDav).await;
         server.fail_next("PUT", Fault::Refuse(status));
         assert_eq!(error_of(storage.check_upload_size(300 * MIB).await), code);
     }
@@ -539,6 +543,353 @@ async fn test_the_size_of_an_upload_is_checked_without_sending_it() {
     server.reject_everyone();
     let error = error_of(storage.check_upload_size(300 * MIB).await);
     assert_eq!(error, ErrorCode::CloudCredentialsRejected);
+}
+
+// Upload in parts
+
+const TEST_PART: u64 = 5_000_000;
+/// Of `sample_content`
+const PARTS: usize = 3;
+const NO_FAULT: Fault = Fault::AnswerLate(Duration::ZERO);
+
+/// `new_storage` on Nextcloud, with parts of `TEST_PART`, and with the parts of another program.
+async fn storage_with_parts() -> (FakeWebdavServer, WebdavStorage) {
+    let (server, _) = new_storage(Flavor::Nextcloud).await;
+    server.write(&other_parts(), b"of another program");
+    let storage = open_with_parts(&server, timeouts()).await;
+    server.take_requests();
+    (server, storage)
+}
+
+async fn open_with_parts(server: &FakeWebdavServer, timeouts: WebdavTimeouts) -> WebdavStorage {
+    let client = client_with(server, timeouts).with_part_bytes(TEST_PART);
+    WebdavStorage::connect(client, root(), UNUSED).await.unwrap()
+}
+
+fn other_parts() -> String {
+    format!("{UPLOADS}/web-file-upload-1/1")
+}
+
+/// The files of Recompilerr, also the parts, after a look at the ones of the other program.
+fn own_files(server: &FakeWebdavServer) -> Vec<String> {
+    let mut files = stored_files(server);
+    let count = files.len();
+    files.retain(|file| *file != other_parts());
+    assert_eq!(files.len(), count - 1, "the parts of another program are gone");
+    files
+}
+
+/// How many times each part was sent.
+fn sent_parts(requests: &[String]) -> Vec<usize> {
+    let count = |part: usize| {
+        let name = format!("/{part:05}");
+        requests.iter().filter(|r| r.starts_with("parts:PUT ") && r.ends_with(&name)).count()
+    };
+    (1..=PARTS).map(count).collect()
+}
+
+fn methods(requests: &[String]) -> Vec<&str> {
+    requests.iter().map(|request| request.split(' ').next().unwrap()).collect()
+}
+
+fn single_uploads(requests: &[String]) -> usize {
+    requests.iter().filter(|request| request.starts_with("PUT ")).count()
+}
+
+fn has_parts_folder(server: &FakeWebdavServer) -> bool {
+    server.paths().iter().any(|path| path.starts_with(&format!("{UPLOADS}/recompilerr-")))
+}
+
+#[tokio::test]
+async fn test_a_large_file_goes_to_nextcloud_in_parts() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let (server, storage) = storage_with_parts().await;
+    // The whole file would be refused
+    server.set_upload_limit(Some(TEST_PART as usize));
+    let stored = storage.publish(file.path(), &rom()).await.unwrap();
+    assert_eq!((stored.path, stored.size_bytes), (rom(), content.len() as u64));
+    assert!(server.read(ROM).unwrap() == content);
+    assert_eq!(own_files(&server), [ROM]);
+    assert!(!has_parts_folder(&server));
+
+    let requests = server.take_requests();
+    let expected = [
+        "GET", "MKCOL", "MKCOL", "parts:MKCOL", "parts:PUT", "parts:PUT", "parts:PUT", "GET", "DELETE",
+        "parts:MOVE", "PROPFIND", "MOVE", "PROPFIND",
+    ];
+    assert_eq!(methods(&requests), expected);
+    assert_eq!(server.trash(), [""; 0]);
+
+    // One that is not larger than a part
+    let small = local_file(&content[..TEST_PART as usize]);
+    storage.publish(small.path(), &stored_rom("small")).await.unwrap();
+    let requests = server.take_requests();
+    assert_eq!(methods(&requests), ["GET", "MKCOL", "PUT", "PROPFIND", "MOVE", "PROPFIND"]);
+}
+
+fn stored_rom(name: &str) -> StoragePath {
+    stored(&format!("roms/{name}.zip"))
+}
+
+/// Some servers have the addresses of Nextcloud without its protocol. The others are never asked.
+#[tokio::test]
+async fn test_a_server_without_parts_gets_a_single_upload() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let others = Flavor::ALL.map(|flavor| (flavor, 405));
+    let refusals = [403, 404, 409, 410, 501].map(|status| (Flavor::Nextcloud, status));
+    for (flavor, status) in others.into_iter().chain(refusals) {
+        let (server, _) = new_storage(flavor).await;
+        server.disable_parts(status);
+        let storage = open_with_parts(&server, timeouts()).await;
+        server.take_requests();
+        storage.publish(file.path(), &rom()).await.unwrap();
+        assert!(server.read(ROM).unwrap() == content, "{flavor:?} {status}");
+        assert_eq!(stored_files(&server), [ROM], "{flavor:?} {status}");
+        let requests = server.take_requests();
+        assert_eq!(single_uploads(&requests), 1, "{flavor:?} {status}");
+        let has_asked = requests.iter().any(|request| request.starts_with("parts:"));
+        assert_eq!(has_asked, flavor == Flavor::Nextcloud);
+    }
+}
+
+#[tokio::test]
+async fn test_only_the_part_that_is_cut_is_sent_again() {
+    let content = sample_content();
+    let file = local_file(&content);
+    for fault in [Fault::Cut(1_000_000), Fault::Freeze(1_000_000), Fault::LoseAnswer] {
+        let (server, storage) = storage_with_parts().await;
+        server.fail_next("parts:PUT", NO_FAULT);
+        server.fail_next("parts:PUT", fault);
+        server.fail_next("parts:PUT", Fault::Cut(2_000_000));
+        // Nextcloud can still have the part locked by the request that was cut
+        server.fail_next("parts:PUT", Fault::Refuse(423));
+        storage.publish(file.path(), &rom()).await.unwrap();
+        assert!(server.read(ROM).unwrap() == content, "{fault:?}");
+        assert_eq!(own_files(&server), [ROM], "{fault:?}");
+        assert_eq!(sent_parts(&server.take_requests()), [1, 4, 1], "{fault:?}");
+    }
+
+    let (server, storage) = storage_with_parts().await;
+    server.fail_next("parts:PUT", NO_FAULT);
+    for _ in 0..5 {
+        server.fail_next("parts:PUT", Fault::Cut(1_000_000));
+    }
+    assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudUnreachable);
+    assert_eq!(sent_parts(&server.take_requests()), [1, 5, 0]);
+    assert_eq!(own_files(&server), [""; 0]);
+    assert!(!has_parts_folder(&server));
+}
+
+#[tokio::test]
+async fn test_a_part_that_the_server_refuses_is_not_sent_again() {
+    let file = local_file(&sample_content());
+    for (status, code) in [
+        (401, ErrorCode::CloudCredentialsRejected),
+        (403, ErrorCode::CloudPermissionDenied),
+        // Their folder is gone, which does not mean that the server takes no parts
+        (404, ErrorCode::CloudProviderError),
+        (413, ErrorCode::CloudFileTooLarge),
+        (423, ErrorCode::CloudFileLocked),
+        (429, ErrorCode::CloudUnreachable),
+        (500, ErrorCode::CloudProviderError),
+        (503, ErrorCode::CloudUnreachable),
+        (507, ErrorCode::CloudStorageFull),
+    ] {
+        let (server, storage) = storage_with_parts().await;
+        server.fail_next("parts:PUT", NO_FAULT);
+        server.fail_next("parts:PUT", Fault::Refuse(status));
+        assert_eq!(error_of(storage.publish(file.path(), &rom()).await), code, "{status}");
+        let requests = server.take_requests();
+        assert_eq!((sent_parts(&requests), single_uploads(&requests)), (vec![1, 1, 0], 0), "{status}");
+        assert_eq!(own_files(&server), [""; 0], "{status}");
+        assert!(!has_parts_folder(&server), "{status}");
+    }
+}
+
+/// A proxy that does not wait for the server, with a part and with the join.
+#[tokio::test]
+async fn test_an_unclear_answer_about_the_parts_is_checked() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let later = Fault::WorkLater(Duration::from_millis(300));
+    for (method, fault) in [
+        ("parts:PUT", later),
+        ("parts:PUT", Fault::AnswerAfterWork(500)),
+        ("parts:MOVE", later),
+        ("parts:MOVE", Fault::LoseAnswer),
+        ("parts:MOVE", Fault::AnswerAfterWork(500)),
+        ("parts:MOVE", Fault::AnswerAfterWork(504)),
+    ] {
+        let (server, storage) = storage_with_parts().await;
+        server.fail_next(method, fault);
+        storage.publish(file.path(), &rom()).await.unwrap();
+        assert!(server.read(ROM).unwrap() == content, "{method} {fault:?}");
+        assert_eq!(own_files(&server), [ROM], "{method} {fault:?}");
+        let requests = server.take_requests();
+        assert_eq!(sent_parts(&requests), [1; PARTS], "{method} {fault:?}");
+        assert_eq!(requests.iter().filter(|r| r.starts_with("parts:MOVE")).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn test_a_join_that_fails_leaves_nothing() {
+    let file = local_file(&sample_content());
+    for (method, fault, code) in [
+        ("parts:MOVE", Fault::Refuse(404), ErrorCode::CloudProviderError),
+        ("parts:MOVE", Fault::Refuse(423), ErrorCode::CloudFileLocked),
+        ("parts:MOVE", Fault::Refuse(500), ErrorCode::CloudProviderError),
+        ("parts:MOVE", Fault::Refuse(507), ErrorCode::CloudStorageFull),
+        // The server did nothing, and says it in no way
+        ("parts:MOVE", Fault::Refuse(504), ErrorCode::CloudUnreachable),
+        // The sizes of the parts are not the one of the file
+        ("parts:PUT", Fault::Truncate(1_000_000), ErrorCode::CloudProviderError),
+    ] {
+        let (server, _) = storage_with_parts().await;
+        let finish_base = Duration::from_millis(300);
+        let storage = open_with_parts(&server, WebdavTimeouts { finish_base, ..timeouts() }).await;
+        server.fail_next(method, fault);
+        assert_eq!(error_of(storage.publish(file.path(), &rom()).await), code, "{fault:?}");
+        assert_eq!(single_uploads(&server.take_requests()), 0, "{fault:?}");
+        assert_eq!(own_files(&server), [""; 0], "{fault:?}");
+        assert!(!has_parts_folder(&server), "{fault:?}");
+    }
+}
+
+/// The disk of the server can be another one after hours of parts, which are outside it.
+#[tokio::test]
+async fn test_the_parts_are_only_joined_in_the_same_storage() {
+    let file = local_file(&sample_content());
+    let (server, storage) = storage_with_parts().await;
+    server.fail_next("GET", NO_FAULT);
+    server.fail_next("GET", Fault::Refuse(404));
+    let error = error_of(storage.publish(file.path(), &rom()).await);
+    assert_eq!(error, ErrorCode::CloudStorageIdMissing);
+    assert!(!server.take_requests().iter().any(|request| request.starts_with("parts:MOVE")));
+    assert_eq!(own_files(&server), [""; 0]);
+}
+
+#[tokio::test]
+async fn test_a_file_in_parts_never_replaces_another_one() {
+    let file = local_file(&sample_content());
+    let (server, storage) = storage_with_parts().await;
+    server.write(ROM, b"another game");
+    assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudProviderError);
+    assert_eq!(server.read(ROM).unwrap(), b"another game");
+    assert_eq!(own_files(&server), [ROM]);
+}
+
+/// The server stops in the middle. Later, or after it starts again, it deletes the file or uploads it.
+#[tokio::test]
+async fn test_the_parts_of_a_crash_are_deleted() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let forever = Duration::from_secs(600);
+    for uploads_again in [false, true] {
+        for (method, fault) in [("parts:PUT", Fault::Freeze(100)), ("parts:MOVE", Fault::AnswerLate(forever))] {
+            let (server, storage) = storage_with_parts().await;
+            if method == "parts:PUT" {
+                server.fail_next(method, NO_FAULT);
+            }
+            server.fail_next(method, fault);
+            {
+                let target = rom();
+                let publish = storage.publish(file.path(), &target);
+                let mut requests = Vec::new();
+                let progress = async {
+                    let count = if method == "parts:PUT" { 2 } else { 1 };
+                    while requests.iter().filter(|r: &&String| r.starts_with(method)).count() < count {
+                        requests.extend(server.take_requests());
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                };
+                tokio::select! {
+                    result = publish => panic!("{method}: {result:?}"),
+                    _ = timeout(Duration::from_secs(10), progress) => {}
+                }
+            }
+            assert!(has_parts_folder(&server), "{method}");
+
+            let storage = open_with_parts(&server, timeouts()).await;
+            if uploads_again {
+                storage.publish(file.path(), &rom()).await.unwrap();
+                assert!(server.read(ROM).unwrap() == content, "{method}");
+                assert_eq!(own_files(&server), [ROM], "{method}");
+            } else {
+                storage.delete_file(&rom(), TrashUse::Skip).await.unwrap();
+                assert_eq!(own_files(&server), [""; 0], "{method}");
+            }
+            assert!(!has_parts_folder(&server), "{method}");
+        }
+    }
+}
+
+/// While the parts cannot be deleted, the server could still join them.
+#[tokio::test]
+async fn test_a_deletion_waits_for_the_parts() {
+    let (server, storage) = storage_with_parts().await;
+    for (status, code) in [(423, ErrorCode::CloudFileLocked), (503, ErrorCode::CloudUnreachable)] {
+        server.fail_next("parts:DELETE", Fault::Refuse(status));
+        assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Skip).await), code);
+    }
+    // A server without them
+    for status in [403, 405] {
+        server.fail_next("parts:DELETE", Fault::Refuse(status));
+        storage.delete_file(&rom(), TrashUse::Skip).await.unwrap();
+    }
+    // Only a file that never was in the library can have parts
+    server.write(ROM, b"rom");
+    server.take_requests();
+    storage.delete_file(&rom(), TrashUse::Keep).await.unwrap();
+    assert!(!server.take_requests().iter().any(|request| request.starts_with("parts:")));
+}
+
+#[tokio::test]
+async fn test_the_parts_are_checked_without_sending_them() {
+    const LARGE: u64 = 20 << 30;
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.set_upload_limit(Some(1 << 30));
+    storage.check_upload_size(LARGE).await.unwrap();
+    assert!(!has_parts_folder(&server));
+    let requests = server.take_requests();
+    let expected = ["GET", "MKCOL", "parts:MKCOL", "parts:PUT", "parts:DELETE"];
+    assert_eq!(methods(&requests), expected);
+
+    server.set_upload_limit(Some(PART_BYTES as usize - 1));
+    assert_eq!(error_of(storage.check_upload_size(LARGE).await), ErrorCode::CloudFileTooLarge);
+    server.set_upload_limit(None);
+    server.fail_next("parts:PUT", Fault::Refuse(507));
+    assert_eq!(error_of(storage.check_upload_size(LARGE).await), ErrorCode::CloudStorageFull);
+    assert!(!has_parts_folder(&server));
+
+    // Then it is about the whole file
+    server.disable_parts(404);
+    server.set_upload_limit(Some(1 << 30));
+    assert_eq!(error_of(storage.check_upload_size(LARGE).await), ErrorCode::CloudFileTooLarge);
+
+    // Nothing is created in a folder where the disk is not mounted
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.unmount();
+    storage.check_upload_size(LARGE).await.unwrap_err();
+    assert_eq!(server.paths(), [""; 0]);
+}
+
+#[test]
+fn test_the_address_says_who_takes_parts() {
+    for (url, expected) in [
+        ("https://cloud.example/remote.php/dav/files/sample-user/", true),
+        ("https://cloud.example/nextcloud/remote.php/dav/files/sample%20user", true),
+        ("https://cloud.example/remote.php/dav/files/sample-user/Games/", true),
+        ("https://cloud.example/remote.php/dav/files/", false),
+        ("https://cloud.example/remote.php/webdav/", false),
+        ("https://nas.example/dav/files/", false),
+        ("not an address", false),
+    ] {
+        assert_eq!(uploads_in_parts(url), expected, "{url}");
+    }
+    // The limits of the protocol, and the ones that many servers and proxies have
+    const { assert!(PART_BYTES > 5_000_000 && PART_BYTES < 100_000_000) };
 }
 
 #[tokio::test]

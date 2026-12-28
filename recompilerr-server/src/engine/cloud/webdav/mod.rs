@@ -1,6 +1,7 @@
 pub mod account_path;
 mod connection_test;
 mod multistatus;
+pub mod nextcloud_upload;
 pub mod remote_entry;
 pub mod remote_zip;
 pub mod storage_path;

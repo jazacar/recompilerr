@@ -22,6 +22,7 @@ use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::multistatus::{
     parse_http_date, parse_multistatus, parse_quota, ListedEntry, Quota,
 };
+use crate::engine::cloud::webdav::nextcloud_upload::PART_BYTES;
 use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
 use crate::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
 use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
@@ -41,7 +42,7 @@ const MAX_LISTING_BYTES: usize = 32 * 1024 * 1024;
 const QUOTA_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><quota-used-bytes/><quota-available-bytes/></prop></propfind>"#;
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/><getcontentlength/><getetag/><getlastmodified/></prop></propfind>"#;
 /// For a request that is harmless to repeat
-const MAX_TRIES: u32 = 3;
+pub(super) const MAX_TRIES: u32 = 3;
 /// Apache closes a connection without requests after 5 seconds
 const IDLE_CONNECTION: Duration = Duration::from_secs(4);
 /// For a server to notice that the client left in the middle of an upload.
@@ -54,6 +55,7 @@ pub struct WebdavClient {
     http: Client,
     credentials: WebdavCredentials,
     timeouts: WebdavTimeouts,
+    part_bytes: u64,
 }
 
 /// What a request that changes files did.
@@ -68,6 +70,14 @@ pub(super) enum Outcome {
     Unclear(CodedError),
     /// The connection of an upload ended without an answer, and before all its content was sent
     Cut(CodedError),
+}
+
+/// How the request of an upload ended.
+pub(super) struct Upload {
+    /// `Err` if there was no answer
+    pub answer: Result<StatusCode, CodedError>,
+    /// The last bytes can still be in the buffers of the connection
+    pub was_all_sent: bool,
 }
 
 /// Identifies the content of a file between two requests: by its ETag, or by its date on a server
@@ -130,7 +140,16 @@ impl WebdavClient {
                 format!("The certificate of the WebDAV server cannot be used: {}", e.without_url()),
             )
         })?;
-        Ok(Self { http, credentials, timeouts })
+        Ok(Self { http, credentials, timeouts, part_bytes: PART_BYTES })
+    }
+
+    /// Another size for the parts of an upload to Nextcloud. Only for the tests.
+    pub fn with_part_bytes(self, part_bytes: u64) -> Self {
+        Self { part_bytes, ..self }
+    }
+
+    pub(super) fn part_bytes(&self) -> u64 {
+        self.part_bytes
     }
 
     pub fn timeouts(&self) -> &WebdavTimeouts {
@@ -295,7 +314,7 @@ impl WebdavClient {
         Ok(answer.map(|(quota, _)| quota).unwrap_or_default())
     }
 
-    async fn list_entries(
+    pub(super) async fn list_entries(
         &self,
         url: Url,
         depth: &'static str,
@@ -381,6 +400,30 @@ impl WebdavClient {
         size_bytes: u64,
         to: &StoragePath,
     ) -> Result<Outcome, CodedError> {
+        let request = self.upload_request(to.account_path().file_url(self.credentials.url()), size_bytes);
+        let Upload { answer, was_all_sent } = self.upload(request, content, size_bytes).await;
+        let is_answered = answer.is_ok();
+        match outcome_of("PUT", answer)? {
+            Outcome::Unclear(e) if !was_all_sent && is_answered => Err(e),
+            Outcome::Unclear(e) if !was_all_sent => Ok(Outcome::Cut(e)),
+            outcome => Ok(outcome),
+        }
+    }
+
+    /// A `PUT` without its content.
+    pub(super) fn upload_request(&self, url: Url, size_bytes: u64) -> RequestBuilder {
+        self.request(Method::PUT, url)
+            .header(CONTENT_LENGTH, size_bytes)
+            .header(CONTENT_TYPE, "application/octet-stream")
+    }
+
+    /// Sends `size_bytes` of `content` with a request of `upload_request`.
+    pub(super) async fn upload(
+        &self,
+        request: RequestBuilder,
+        content: impl AsyncRead + Send + 'static,
+        size_bytes: u64,
+    ) -> Upload {
         let sent_bytes = Arc::new(AtomicU64::new(0));
         // The connection drops its end of this channel when it has all the content
         let (progress, mut moved) = watch::channel(());
@@ -391,11 +434,7 @@ impl WebdavClient {
                 counter.fetch_add(len, Ordering::Relaxed);
                 progress.send_replace(());
             });
-        let request = self
-            .request(Method::PUT, to.account_path().file_url(self.credentials.url()))
-            .header(CONTENT_LENGTH, size_bytes)
-            .header(CONTENT_TYPE, "application/octet-stream")
-            .body(Body::wrap_stream(content));
+        let request = request.body(Body::wrap_stream(content));
         let watchdog = async {
             while let Ok(changed) = timeout(self.timeouts.idle, moved.changed()).await {
                 if changed.is_err() {
@@ -405,28 +444,25 @@ impl WebdavClient {
             }
             "the transfer stopped"
         };
-        let result = tokio::select! {
-            result = self.send(request, "PUT") => result,
+        let answer = tokio::select! {
+            answer = self.send(request, "PUT") => answer,
             reason = watchdog => Err(no_answer("PUT", reason)),
         };
-        let was_all_sent = sent_bytes.load(Ordering::Relaxed) == size_bytes;
-        let is_answered = result.is_ok();
-        match outcome_of("PUT", result)? {
-            Outcome::Unclear(e) if !was_all_sent && is_answered => Err(e),
-            Outcome::Unclear(e) if !was_all_sent => Ok(Outcome::Cut(e)),
-            outcome => Ok(outcome),
-        }
+        Upload { answer, was_all_sent: sent_bytes.load(Ordering::Relaxed) == size_bytes }
     }
 
     /// Announces an upload of this size and sends nothing of it. It is an error if the server rejects
     /// it already, as Nextcloud and Apache do with one over their limit, or if it fails: the upload
     /// would get the same answer. The others wait for the content, and some of them create an empty file.
     pub(super) async fn announce(&self, size_bytes: u64, to: &StoragePath) -> Result<(), CodedError> {
-        let request = self
-            .request(Method::PUT, to.account_path().file_url(self.credentials.url()))
-            .header(CONTENT_LENGTH, size_bytes)
-            .header(CONTENT_TYPE, "application/octet-stream")
-            .body(Body::wrap_stream(futures::stream::pending::<std::io::Result<Bytes>>()));
+        let url = to.account_path().file_url(self.credentials.url());
+        self.announce_upload(self.upload_request(url, size_bytes)).await
+    }
+
+    /// `announce` for a request of `upload_request`.
+    pub(super) async fn announce_upload(&self, request: RequestBuilder) -> Result<(), CodedError> {
+        let request =
+            request.body(Body::wrap_stream(futures::stream::pending::<std::io::Result<Bytes>>()));
         let Ok(result) = timeout(self.timeouts.announce, self.send(request, "PUT")).await else {
             // rclone closes its empty file then. If it was deleted before, it appears again
             sleep(LEAVING).await;
@@ -493,7 +529,12 @@ impl WebdavClient {
         self.delete_at(url, TrashUse::Skip, self.timeouts.metadata).await
     }
 
-    async fn delete_at(&self, url: Url, trash: TrashUse, limit: Duration) -> Result<Outcome, CodedError> {
+    pub(super) async fn delete_at(
+        &self,
+        url: Url,
+        trash: TrashUse,
+        limit: Duration,
+    ) -> Result<Outcome, CodedError> {
         let is_nextcloud = url.path().contains(NEXTCLOUD_PATH);
         let mut request = self.request(Method::DELETE, url).timeout(limit);
         if trash == TrashUse::Skip && is_nextcloud {
@@ -577,13 +618,13 @@ impl WebdavClient {
         self.send(request, "MKCOL").await
     }
 
-    fn request(&self, method: Method, url: Url) -> RequestBuilder {
+    pub(super) fn request(&self, method: Method, url: Url) -> RequestBuilder {
         self.http
             .request(method, url)
             .basic_auth(self.credentials.username(), Some(self.credentials.password().expose()))
     }
 
-    async fn send(&self, request: RequestBuilder, method: &str) -> Result<StatusCode, CodedError> {
+    pub(super) async fn send(&self, request: RequestBuilder, method: &str) -> Result<StatusCode, CodedError> {
         let response = request.send().await.map_err(|e| transport_error(method, e))?;
         let status = response.status();
         let mut ignored = 0;
@@ -602,7 +643,7 @@ impl WebdavClient {
 }
 
 /// `Err` only for an answer that says that nothing changed.
-fn outcome_of(
+pub(super) fn outcome_of(
     method: &'static str,
     result: Result<StatusCode, CodedError>,
 ) -> Result<Outcome, CodedError> {
@@ -624,7 +665,7 @@ fn outcome_of(
     }
 }
 
-fn webdav_method(name: &'static str) -> Method {
+pub(super) fn webdav_method(name: &'static str) -> Method {
     // Only fails for a name with characters that a method cannot have
     Method::from_bytes(name.as_bytes()).unwrap_or_default()
 }
