@@ -6,6 +6,7 @@ pub mod consoles_handler;
 pub mod downloads_handler;
 pub mod events_handler;
 pub mod games_handler;
+pub mod i18n_handler;
 pub mod settings_handler;
 pub mod upload_handler;
 pub mod user_ai_handler;

@@ -2,6 +2,7 @@ import type { User } from '../../../../data/model/User';
 import { useI18n } from '../../../../i18n/useI18n';
 import { AppButton } from '../../../components/AppButton';
 import { BrandLogo } from '../../../components/BrandLogo';
+import { LanguageSelector } from '../../../components/LanguageSelector';
 
 export function MobileTopbar({
   user,
@@ -30,6 +31,7 @@ export function MobileTopbar({
         <BrandLogo height={28} />
       </button>
       <div className="od-row" style={{ '--od-gap': '8px' } as React.CSSProperties}>
+        <LanguageSelector />
         {isAdmin ? (
           <AppButton variant="primary" size="sm" icon="plus" iconSize="15px" onClick={onOpenUpload}>
             <span>{t('main_library_add_game')}</span>

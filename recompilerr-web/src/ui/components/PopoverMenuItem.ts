@@ -5,7 +5,9 @@ export interface PopoverMenuItem {
   label: string;
   icon?: IconName;
   danger?: boolean;
+  active?: boolean;
   disabled?: boolean;
   separatorBefore?: boolean;
+  testId?: string;
   onSelect: () => void;
 }

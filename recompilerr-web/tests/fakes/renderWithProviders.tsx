@@ -13,6 +13,7 @@ import { ToastRegion } from '../../src/ui/components/ToastRegion';
 import { AppRouter } from '../../src/ui/main/route/AppRouter';
 import { RecompilerrTheme } from '../../src/ui/theme/RecompilerrTheme';
 import { FakeApiTokenRepository } from './FakeApiTokenRepository';
+import { FakeI18nRepository } from './FakeI18nRepository';
 
 export function renderWithProviders({
   container,
@@ -21,7 +22,7 @@ export function renderWithProviders({
   ui,
 }: {
   /** Without an activity, the global loading bar never shows. */
-  container: Omit<AppContainerType, 'requestActivity' | 'apiTokenRepository'> &
+  container: Omit<AppContainerType, 'requestActivity' | 'apiTokenRepository' | 'i18nRepository'> &
     Partial<AppContainerType>;
   initialEntries?: string[];
   lang?: LanguageCode;
@@ -30,6 +31,7 @@ export function renderWithProviders({
   const fullContainer: AppContainerType = {
     requestActivity: new RequestActivity(),
     apiTokenRepository: new FakeApiTokenRepository(),
+    i18nRepository: new FakeI18nRepository(),
     ...container,
   };
   return render(
