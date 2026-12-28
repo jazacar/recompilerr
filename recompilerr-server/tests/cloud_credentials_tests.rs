@@ -212,6 +212,17 @@ fn stored_cloud(oauth_mode: &str) -> Value {
     })
 }
 
+/// The same as this version shows and writes it.
+fn current_cloud(oauth_mode: &str) -> Value {
+    let mut cloud = stored_cloud(oauth_mode);
+    for key in ["client_secret_masked", "zip_password_masked"] {
+        if !cloud[key].is_null() {
+            cloud[key] = json!("••••••••");
+        }
+    }
+    cloud
+}
+
 fn stored_rows(oauth_mode: &str) -> Vec<(&'static str, String)> {
     let settings = json!({
         "opencode_connected": false, "opencode_model": "opencode/big-pickle",
@@ -296,17 +307,86 @@ async fn test_a_connection_of_an_earlier_version_keeps_working() {
         let change = json!({ "concurrency": 2 });
         let (status, body) = server.send(Method::PUT, "/api/v1/settings", change).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(json_of(&body)["cloud"], stored_cloud(mode));
+        assert_eq!(json_of(&body)["cloud"], current_cloud(mode));
         let body = String::from_utf8(body).unwrap();
         for secret in [CLIENT_SECRET, REFRESH_TOKEN, ZIP_PASSWORD] {
             assert!(!body.contains(secret), "{mode}");
         }
         let stored = server.stored_settings().await;
         let settings: Value = serde_json::from_str(&stored[0].1).unwrap();
-        assert_eq!(settings["cloud"], stored_cloud(mode));
+        assert_eq!(settings["cloud"], current_cloud(mode));
         let secrets: Vec<_> = stored[1..].iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         assert_eq!(secrets, rows[1..]);
     }
+}
+
+/// A client may send back everything that it was shown, also by an earlier version.
+#[tokio::test]
+async fn test_the_labels_of_saved_secrets_are_never_saved() {
+    let (url, _) = spawn_google().await;
+    let server = Server::new(&[], google_drive(&url, "/token"), None).await;
+    let key = "sample_key_0123456789";
+    let secrets = |value: &str| {
+        json!({
+            "opencode_token": value, "ai_api_key": value, "github_token": value,
+            "cloud_client_secret": value, "cloud_zip_password": value
+        })
+    };
+    let settings = "/api/v1/settings";
+    let mut change = secrets(key);
+    change["ai_config_mode"] = json!("per_user");
+    let (status, body) = server.send(Method::PUT, settings, change).await;
+    assert_eq!(status, StatusCode::OK);
+    let shown = json_of(&body);
+    assert_eq!(shown["cloud"]["zip_password_masked"], "••••••••");
+    for text in [
+        &shown["opencode_token_masked"],
+        &shown["ai"]["api_key_masked"],
+        &shown["github_token_masked"],
+        &shown["cloud"]["client_secret_masked"],
+    ] {
+        assert_eq!(text, "••••••••6789");
+    }
+    let own_key = json!({ "api_key": key });
+    let (status, _) = server.send(Method::PUT, "/api/v1/me/ai", own_key).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for label in ["••••••••", "••••••••6789", "sample_k••••6789"] {
+        for (method, uri, body) in [
+            (Method::PUT, settings, secrets(label)),
+            (Method::POST, "/api/v1/settings/test-opencode", json!({ "token": label })),
+            (Method::POST, "/api/v1/settings/ai/test", json!({ "api_key": label, "persist": true })),
+            (Method::PUT, "/api/v1/me/ai", json!({ "api_key": label })),
+            (Method::POST, "/api/v1/me/ai/test", json!({ "api_key": label, "persist": true })),
+            (
+                Method::POST,
+                "/api/v1/cloud/oauth/start",
+                json!({ "client_id": CLIENT_ID, "client_secret": label }),
+            ),
+        ] {
+            let (status, body) = server.send(method, uri, body).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {}", json_of(&body));
+        }
+        let saved = server.state.settings_repo.get_settings().await.unwrap();
+        for value in [
+            saved.opencode_token_raw,
+            saved.ai.api_key_raw,
+            saved.github_token_raw,
+            saved.cloud.client_secret_raw,
+            saved.cloud.zip_password_raw,
+        ] {
+            assert_eq!(value.as_deref(), Some(key), "{label}");
+        }
+        let users = server.state.user_repo.list().await.unwrap();
+        let own = server.state.user_ai_repo.get(&users[0].id).await.unwrap().unwrap();
+        assert_eq!(own.api_key_raw.as_deref(), Some(key), "{label}");
+    }
+
+    // An empty value still removes the saved one
+    let (_, body) = server.send(Method::PUT, settings, secrets("")).await;
+    let shown = json_of(&body);
+    assert_eq!(shown["github_token_set"], false);
+    assert_eq!(shown["cloud"]["zip_password_set"], false);
 }
 
 /// `CloudFolder::publish` creates the folder once and then uses its ID.

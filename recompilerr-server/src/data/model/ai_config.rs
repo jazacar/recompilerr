@@ -6,7 +6,7 @@ use utoipa::ToSchema;
 use super::ai_provider_id::AiProviderId;
 use super::ai_transport_mode::AiTransportMode;
 use super::app_settings::DEFAULT_OPENCODE_MODEL;
-use crate::util::crypto::mask_secret;
+use crate::util::crypto::mask_key;
 
 fn default_ai_model() -> String {
     DEFAULT_OPENCODE_MODEL.to_string()
@@ -22,6 +22,7 @@ pub struct AiConfig {
     pub model: String,
     #[serde(default)]
     pub connected: bool,
+    /// Text to show for the saved key: dots, and the end of a long one
     #[serde(default)]
     pub api_key_masked: Option<String>,
     #[serde(default)]
@@ -105,7 +106,7 @@ impl AiConfig {
         }
         self.api_key_raw = active_key;
         self.api_key_set = self.api_key_raw.is_some();
-        self.api_key_masked = mask_secret(self.api_key_raw.as_deref());
+        self.api_key_masked = mask_key(self.api_key_raw.as_deref());
 
         let mut set_map = HashMap::new();
         for pid in AiProviderId::ALL {
