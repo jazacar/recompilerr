@@ -9,12 +9,13 @@ import type { ServerEvent } from '../model/ServerEvent';
 import type { UpdateGameRequest } from '../model/UpdateGameRequest';
 import type { UploadSession } from '../model/UploadSession';
 import type { UploadSessionInitRequest } from '../model/UploadSessionInitRequest';
+import type { RequestOptions } from '../remote/RequestOptions';
 
 export interface GameRepository {
-  listConsoles(): Promise<ConsoleInfo[]>;
+  listConsoles(options?: RequestOptions): Promise<ConsoleInfo[]>;
   uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo>;
-  listGames(params?: GameQueryParams): Promise<Game[]>;
-  getGame(id: string): Promise<Game>;
+  listGames(params?: GameQueryParams, options?: RequestOptions): Promise<Game[]>;
+  getGame(id: string, options?: RequestOptions): Promise<Game>;
   updateGame(id: string, req: UpdateGameRequest): Promise<Game>;
   uploadGameCover(id: string, file: File): Promise<Game>;
   fetchOnlineCover(id: string): Promise<Game>;
@@ -25,8 +26,9 @@ export interface GameRepository {
   cancelBuild(id: string): Promise<Game>;
   /** Complete build logs, newest first (administrators only) */
   getBuildLogs(id: string): Promise<BuildLogInfo[]>;
-  getBuildLogUrl(gameId: string, logId: string): string;
-  getDownloadUrl(gameId: string, os?: string, artifactId?: string): string;
+  /** These two return an address that expires soon: open it at once. */
+  createBuildLogUrl(gameId: string, logId: string): Promise<string>;
+  createDownloadUrl(gameId: string, os?: string, artifactId?: string): Promise<string>;
   createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession>;
   uploadChunk(
     uploadId: string,

@@ -84,6 +84,8 @@ pub enum ErrorCode {
     BuildNotFound,
     BuildFileMissing,
     BuildLogNotFound,
+    /// The link has expired, is for another file, or its user can no longer download it
+    DownloadLinkInvalid,
 
     // ROM files and uploads
     FileNotZip,

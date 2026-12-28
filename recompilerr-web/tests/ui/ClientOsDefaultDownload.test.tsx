@@ -5,6 +5,7 @@ import type { Game } from '../../src/data/model/Game';
 import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { User } from '../../src/data/model/User';
 import type { ClientNavigatorInfo } from '../../src/util/ClientNavigatorInfo';
+import { HttpError } from '../../src/data/remote/HttpError';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
 import { FakeGameRepository } from '../fakes/FakeGameRepository';
@@ -460,4 +461,13 @@ describe('Client OS default download platform (Library & Game Detail)', () => {
       expect(downloadBtn).toHaveTextContent(expected);
     },
   );
+
+  it.each(['/library', '/games/zelda-botw'])('says in %s why a download could not start', async (path) => {
+    const { gameRepository, ui } = renderApp({ path });
+    gameRepository.downloadError = new HttpError(405);
+    const testId = path === '/library' ? `${T.MAIN_LIBRARY_GAME_ACTION_PREFIX}zelda-botw` : T.MAIN_GAME_DETAIL_BTN_DOWNLOAD;
+    await ui.click(await screen.findByTestId(testId));
+    expect(await screen.findByText(/does not have this function yet/)).toBeInTheDocument();
+    expect(downloads).toEqual([]);
+  });
 });

@@ -426,33 +426,6 @@ pub async fn run_simulated_pipeline(
     })
 }
 
-pub fn strip_ansi_codes(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if matches!(chars.peek(), Some('[')) {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ch.is_ascii_alphabetic() || ch == 'm' || ch == '~' {
-                        break;
-                    }
-                }
-            } else if matches!(chars.peek(), Some(']')) {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ch == '\x07' {
-                        break;
-                    }
-                }
-            }
-        } else if !c.is_control() || c == '\t' {
-            out.push(c);
-        }
-    }
-    out
-}
-
 pub fn configured_build_timeout() -> Option<u64> {
     std::env::var("RECOMPILERR_BUILD_TIMEOUT_SECS")
         .ok()

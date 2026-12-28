@@ -4,11 +4,13 @@ import type { GameStatus } from '../../../data/model/GameStatus';
 import type { LibraryFilter } from '../../../data/model/LibraryFilter';
 import type { LibrarySort } from '../../../data/model/LibrarySort';
 import type { LibraryViewMode } from '../../../data/model/LibraryViewMode';
+import type { RequestOptions } from '../../../data/remote/RequestOptions';
 import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { ClientOsHelper } from '../../../util/ClientOsHelper';
+import { openDownload } from '../../../util/openDownload';
 import { usePendingActions } from '../../app/usePendingActions';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
@@ -54,17 +56,28 @@ export function useLibraryViewModel() {
   });
 
   const lastLoadRef = useRef(0);
+  /** Games of the events since the last load started, or null if deleted: its answer can be older. */
+  const liveGamesRef = useRef(new Map<string, Game | null>());
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (options?: RequestOptions) => {
     const load = ++lastLoadRef.current;
+    const liveGames = new Map<string, Game | null>();
+    liveGamesRef.current = liveGames;
     AppLogger.debug(TAG, 'loadData - fetching consoles and games');
-    setState((prev) => ({ ...prev, isLoading: true, errorMessage: null }));
+    if (!options?.background) {
+      setState((prev) => ({ ...prev, isLoading: true, errorMessage: null }));
+    }
     try {
-      const [consoles, games] = await Promise.all([
-        gameRepository.listConsoles(),
-        gameRepository.listGames(),
+      const [consoles, loadedGames] = await Promise.all([
+        gameRepository.listConsoles(options),
+        gameRepository.listGames(undefined, options),
       ]);
       if (load !== lastLoadRef.current) return;
+      const loadedIds = new Set(loadedGames.map((g) => g.id));
+      const games = [
+        ...[...liveGames.values()].filter((g) => g !== null && !loadedIds.has(g.id)),
+        ...loadedGames.map((g) => (liveGames.has(g.id) ? liveGames.get(g.id) : g)),
+      ].filter((g) => g != null);
       setState((prev) => {
         const hasSelected = consoles.some((c) => c.id === prev.selectedConsole);
         const defaultConsole = hasSelected
@@ -73,6 +86,7 @@ export function useLibraryViewModel() {
         return {
           ...prev,
           isLoading: false,
+          errorMessage: null,
           consoles,
           games,
           selectedConsole: defaultConsole,
@@ -81,11 +95,12 @@ export function useLibraryViewModel() {
     } catch (err) {
       if (load !== lastLoadRef.current) return;
       AppLogger.error(TAG, 'loadData - failed', err);
-      setState((prev) => ({
-        ...prev,
-        isLoading: false,
-        errorMessage: errorMessage(err),
-      }));
+      setState((prev) =>
+        // The user did not ask for a background load, so the games on the screen stay
+        options?.background && !prev.isLoading
+          ? prev
+          : { ...prev, isLoading: false, errorMessage: errorMessage(err) },
+      );
     }
   }, [errorMessage, gameRepository]);
 
@@ -99,6 +114,7 @@ export function useLibraryViewModel() {
     return subscribeEvents((event) => {
       if (event.type === 'game_updated') {
         const updated = event.payload;
+        liveGamesRef.current.set(updated.id, updated);
         setState((prev) => {
           const exists = prev.games.some((g) => g.id === updated.id);
           const nextGames = exists
@@ -108,13 +124,16 @@ export function useLibraryViewModel() {
         });
       } else if (event.type === 'game_deleted') {
         const deletedId = event.payload.id;
+        liveGamesRef.current.set(deletedId, null);
         setState((prev) => ({
           ...prev,
           games: prev.games.filter((g) => g.id !== deletedId),
         }));
+      } else if (event.type === 'reconnected') {
+        void loadData({ background: true });
       }
     });
-  }, [subscribeEvents]);
+  }, [loadData, subscribeEvents]);
 
   useEffect(() => {
     return subscribeUploadCompleted((createdGame) => {
@@ -159,19 +178,18 @@ export function useLibraryViewModel() {
   }, []);
 
   const downloadGame = useCallback(
-    (game: Game) => {
+    async (game: Game) => {
       const targetOs = ClientOsHelper.resolvePreferredOs(game);
-      const url = gameRepository.getDownloadUrl(game.id, targetOs);
       AppLogger.debug(TAG, `downloadGame - gameId=${game.id} os=${targetOs}`);
-      const link = document.createElement('a');
-      link.href = url;
-      link.rel = 'noopener';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      showToast(t('main_library_toast_download_started', { title: game.title }), 'success');
+      try {
+        openDownload(await gameRepository.createDownloadUrl(game.id, targetOs));
+        showToast(t('main_library_toast_download_started', { title: game.title }), 'success');
+      } catch (err) {
+        AppLogger.error(TAG, 'downloadGame - failed', err);
+        showToast(errorMessage(err), 'error');
+      }
     },
-    [gameRepository, showToast, t],
+    [errorMessage, gameRepository, showToast, t],
   );
 
   const exportGameToCloud = useCallback(
@@ -312,7 +330,7 @@ export function useLibraryViewModel() {
     setSort,
     setViewMode,
     clearFilters,
-    downloadGame,
+    downloadGame: (game: Game) => run(`download:${game.id}`, 'download', () => downloadGame(game)),
     isGameBusy: (gameId: string) => pendingAction(gameId) !== undefined,
     isExportingGame: (gameId: string) => pendingAction(`export:${gameId}`) !== undefined,
     isDeleting: pendingAction(`delete:${state.pendingDeleteGame?.id}`) !== undefined,

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Game } from '../../src/data/model/Game';
 import type { User } from '../../src/data/model/User';
+import { HttpError } from '../../src/data/remote/HttpError';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
 import { FakeGameRepository } from '../fakes/FakeGameRepository';
@@ -57,6 +58,7 @@ async function renderGame(role: User['role'], logIds: string[]) {
     initialEntries: [`/games/${GAME.id}`],
   });
   await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN);
+  return gameRepository;
 }
 
 describe('Full build log', () => {
@@ -69,6 +71,14 @@ describe('Full build log', () => {
     await renderGame('ADMIN', ['newest', 'older']);
     await userEvent.click(screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_FULL_LOG));
     await expect.poll(() => downloads).toEqual(['/api/v1/games/sample-game/build-logs/newest']);
+  });
+
+  it('says why the log could not be downloaded', async () => {
+    const gameRepository = await renderGame('ADMIN', ['newest']);
+    gameRepository.downloadError = new HttpError(405);
+    await userEvent.click(screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_FULL_LOG));
+    expect(await screen.findByText(/does not have this function yet/)).toBeInTheDocument();
+    expect(downloads).toEqual([]);
   });
 
   it('explains when there is no log yet', async () => {
