@@ -116,6 +116,34 @@ export function CloudRomPicker({
 
   const selectedOutsideList =
     selectedFile !== null && !entries.some((entry) => entry.id === selectedFile.id);
+  const outsideSelection =
+    selectedOutsideList && selectedFile ? (
+      <div
+        className="od-row"
+        data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_PICKER_SELECTED}
+        style={{ justifyContent: 'space-between', '--od-gap': '8px' } as React.CSSProperties}
+      >
+        <span className="od-row od-fill" style={{ '--od-gap': '8px', minWidth: 0 } as React.CSSProperties}>
+          <AppIcon name="fileArchive" size="15px" />
+          <span className="t-body od-truncate">{selectedFile.name}</span>
+          {selectedFile.size_bytes > 0 ? (
+            <span className="t-mono t-caption od-nowrap">
+              {FormatHelper.formatBytes(selectedFile.size_bytes)}
+            </span>
+          ) : null}
+        </span>
+        <AppButton
+          variant="ghost"
+          size="sm"
+          icon="x"
+          iconSize="13px"
+          aria-label={t('common_close')}
+          onClick={() => onSelectFile(null)}
+        >
+          <span>{t('common_clear')}</span>
+        </AppButton>
+      </div>
+    ) : null;
 
   return (
     <div className="od-stack" style={{ '--od-gap': '10px' } as React.CSSProperties}>
@@ -145,35 +173,11 @@ export function CloudRomPicker({
               <span>{t('main_upload_cloud_picker_btn')}</span>
             </AppButton>
           </div>
-          {selectedOutsideList && selectedFile ? (
-            <div
-              className="od-row"
-              data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_PICKER_SELECTED}
-              style={{ justifyContent: 'space-between', '--od-gap': '8px' } as React.CSSProperties}
-            >
-              <span className="od-row od-fill" style={{ '--od-gap': '8px', minWidth: 0 } as React.CSSProperties}>
-                <AppIcon name="fileArchive" size="15px" />
-                <span className="t-body od-truncate">{selectedFile.name}</span>
-                {selectedFile.size_bytes > 0 ? (
-                  <span className="t-mono t-caption od-nowrap">
-                    {FormatHelper.formatBytes(selectedFile.size_bytes)}
-                  </span>
-                ) : null}
-              </span>
-              <AppButton
-                variant="ghost"
-                size="sm"
-                icon="x"
-                iconSize="13px"
-                aria-label={t('common_close')}
-                onClick={() => onSelectFile(null)}
-              >
-                <span>{t('common_clear')}</span>
-              </AppButton>
-            </div>
-          ) : null}
+          {outsideSelection}
         </div>
-      ) : null}
+      ) : (
+        outsideSelection
+      )}
 
       <div className="od-row" style={{ '--od-gap': '8px' } as React.CSSProperties}>
         <input

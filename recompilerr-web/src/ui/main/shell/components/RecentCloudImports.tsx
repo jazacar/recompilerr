@@ -7,7 +7,7 @@ const MAX_ITEMS = 3;
 
 /** Also the hidden ones, so the reason of a failure can be read again. */
 export function RecentCloudImports() {
-  const { imports } = useCloudImports();
+  const { imports, askConsole } = useCloudImports();
   const { t } = useI18n();
 
   if (imports.length === 0) return null;
@@ -22,9 +22,16 @@ export function RecentCloudImports() {
         aria-labelledby="recent-imports-label"
         data-testid={RecompilerrTestTags.MODAL_UPLOAD_CLOUD_IMPORTS}
       >
-        {imports.slice(0, MAX_ITEMS).map((item) => (
-          <CloudImportItem key={item.id} item={item} />
-        ))}
+        {imports.slice(0, MAX_ITEMS).map((item) => {
+          const wasTriedAgain = imports.find(({ file_id }) => file_id === item.file_id) !== item;
+          return (
+            <CloudImportItem
+              key={item.id}
+              item={item}
+              onChooseConsole={wasTriedAgain ? undefined : () => askConsole(item)}
+            />
+          );
+        })}
       </ul>
     </div>
   );

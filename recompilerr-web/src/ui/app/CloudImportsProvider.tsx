@@ -57,6 +57,7 @@ export function CloudImportsProvider({ children }: { children: ReactNode }) {
   const startRequest = useRequestOrder();
   const [imports, setImports] = useState<CloudImport[]>([]);
   const [hidden, setHidden] = useState(loadHidden);
+  const [consoleQuestion, askConsole] = useState<CloudImport | null>(null);
 
   const importsRef = useRef<CloudImport[]>([]);
   const wakeRef = useRef<() => void>(() => undefined);
@@ -146,9 +147,11 @@ export function CloudImportsProvider({ children }: { children: ReactNode }) {
       isRunning: imports.some((item) => item.status === 'running'),
       followImport,
       refreshImports,
+      consoleQuestion,
+      askConsole,
       hideNotice,
     }),
-    [followImport, hidden, hideNotice, imports, refreshImports],
+    [consoleQuestion, followImport, hidden, hideNotice, imports, refreshImports],
   );
 
   return (

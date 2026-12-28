@@ -41,6 +41,7 @@ export const RecompilerrTestTags = {
   MAIN_SHELL_IMPORTS_WIDGET: 'main_shell_imports_widget',
   MAIN_SHELL_IMPORT_PREFIX: 'main_shell_import_',
   MAIN_SHELL_IMPORT_HIDE_PREFIX: 'main_shell_hide_import_',
+  MAIN_SHELL_IMPORT_CONSOLE_PREFIX: 'main_shell_console_import_',
 
   // Route: main.library
   MAIN_LIBRARY_SCREEN: 'main_library_screen',
@@ -232,6 +233,8 @@ export const RecompilerrTestTags = {
   // Modals
   MODAL_UPLOAD_DIALOG: 'modal_upload_dialog',
   MODAL_UPLOAD_CONSOLE_SELECT: 'modal_upload_console_select',
+  MODAL_UPLOAD_CONSOLE_HINT: 'modal_upload_console_hint',
+  MODAL_UPLOAD_CONSOLE_WARNING: 'modal_upload_console_warning',
   MODAL_UPLOAD_FILE_INPUT: 'modal_upload_file_input',
   MODAL_UPLOAD_SOURCE_LOCAL: 'modal_upload_source_local',
   MODAL_UPLOAD_SOURCE_CLOUD: 'modal_upload_source_cloud',

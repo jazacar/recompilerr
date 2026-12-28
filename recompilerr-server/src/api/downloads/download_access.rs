@@ -14,6 +14,8 @@ pub struct DownloadAccess {
     pub user: User,
     /// None without a link: the user can ask for any file.
     pub link_target: Option<DownloadTarget>,
+    /// Of the link. Never write it to a log.
+    pub ticket: Option<String>,
 }
 
 impl FromRequestParts<AppState> for DownloadAccess {
@@ -29,13 +31,14 @@ impl FromRequestParts<AppState> for DownloadAccess {
             .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("ticket=")));
         let Some(ticket) = ticket else {
             let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
-            return Ok(Self { user, link_target: None });
+            return Ok(Self { user, link_target: None, ticket: None });
         };
 
-        let (user_id, target) = state.download_links.find(ticket).ok_or_else(invalid_link)?;
+        let ticket = ticket.to_string();
+        let (user_id, target) = state.download_links.find(&ticket).ok_or_else(invalid_link)?;
         let user = state.user_repo.find_by_id(&user_id).await?;
         let user = user.filter(|user| user.active).ok_or_else(invalid_link)?;
-        Ok(Self { user, link_target: Some(target) })
+        Ok(Self { user, link_target: Some(target), ticket: Some(ticket) })
     }
 }
 

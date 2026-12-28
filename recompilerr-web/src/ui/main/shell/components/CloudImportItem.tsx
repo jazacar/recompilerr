@@ -10,9 +10,12 @@ import { ProgressBar } from '../../../components/ProgressBar';
 
 export function CloudImportItem({
   item,
+  onChooseConsole,
   onHide,
 }: {
   item: CloudImport;
+  /** To try again, if the import failed because its console is not known. */
+  onChooseConsole?: () => void;
   onHide?: () => void;
 }) {
   const { t } = useI18n();
@@ -70,6 +73,16 @@ export function CloudImportItem({
           {reason}
           {item.cleanup_pending ? ` ${t('main_upload_import_cleanup')}` : null}
         </span>
+      ) : null}
+      {onChooseConsole && item.status === 'failed' && item.error?.code === 'console_undetermined' ? (
+        <AppButton
+          variant="secondary"
+          size="sm"
+          data-testid={`${RecompilerrTestTags.MAIN_SHELL_IMPORT_CONSOLE_PREFIX}${item.id}`}
+          onClick={onChooseConsole}
+        >
+          <span>{t('main_upload_import_choose_console')}</span>
+        </AppButton>
       ) : null}
     </li>
   );

@@ -194,6 +194,68 @@ describe('Imports from WebDAV', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('asks for the console if the server cannot tell it, and the second try works', async () => {
+    const { gameRepository, ui } = await open();
+    gameRepository.detection = { console_id: null };
+    await openCloudFiles(ui);
+    await ui.click(await screen.findByTestId(`${T.MODAL_UPLOAD_CLOUD_FILE_PREFIX}${FILE.id}`));
+    await ui.type(screen.getByLabelText('Game title (optional)'), 'My Name');
+    await ui.click(screen.getByRole('checkbox'));
+    const importButton = screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN);
+    await waitFor(() => expect(importButton).toBeEnabled());
+    await ui.click(importButton);
+
+    // It fails in the background, when the dialog is closed
+    const widget = await screen.findByTestId(T.MAIN_SHELL_IMPORTS_WIDGET);
+    await comeBack();
+    await waitFor(() => expect(widget).toHaveTextContent('could not tell the console'));
+    await ui.click(within(widget).getByRole('button', { name: 'Choose the console' }));
+
+    // The dialog keeps the file and what was written, and guesses nothing
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose it and try again');
+    const select = screen.getByTestId(T.MODAL_UPLOAD_CONSOLE_SELECT);
+    expect(select).toHaveValue('');
+    expect(within(select).queryByText('Detect automatically')).not.toBeInTheDocument();
+    expect(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN)).toBeDisabled();
+    await ui.selectOptions(select, 'switch2');
+    await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
+
+    await waitFor(() => expect(gameRepository.importedCloudRequests).toHaveLength(2));
+    const [first, second] = gameRepository.importedCloudRequests;
+    expect([first.console_id, second.console_id]).toEqual(['auto', 'switch2']);
+    expect(second).toEqual({ ...first, console_id: 'switch2' });
+    expect(second).toMatchObject({ file_id: FILE.id, game_name: 'My Name', auto_recompile: false });
+    await waitFor(() => expect(widget).toHaveTextContent('Checking the file'));
+    expect(within(widget).getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('asks for the console after a reload, also if the console cannot be checked', async () => {
+    const failed = cloudImport({
+      status: 'failed',
+      error: { error: 'raw', code: 'console_undetermined' },
+      finished_at: new Date().toISOString(),
+    });
+    const gameRepository = new FakeGameRepository({ games: [] });
+    gameRepository.detectError = new ApiError(404, 'raw');
+    const { ui } = await open({ imports: [failed], gameRepository });
+    await ui.click(await screen.findByTestId(`${T.MAIN_SHELL_IMPORT_CONSOLE_PREFIX}${failed.id}`));
+    const select = await screen.findByTestId(T.MODAL_UPLOAD_CONSOLE_SELECT);
+    expect(select).toHaveValue('');
+    // It is not in the open folder
+    expect(await screen.findByTestId(T.MODAL_UPLOAD_CLOUD_PICKER_SELECTED)).toHaveTextContent(
+      failed.file_name,
+    );
+    await ui.selectOptions(select, 'switch');
+    await ui.click(screen.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN));
+    await waitFor(() =>
+      expect(gameRepository.importedCloudRequests[0]).toMatchObject({
+        file_id: failed.file_id,
+        file_name: failed.file_name,
+        console_id: 'switch',
+      }),
+    );
+  });
+
   it('does not say that an import started if it had already failed', async () => {
     const { gameRepository, ui } = await open();
     gameRepository.importAnswer = {

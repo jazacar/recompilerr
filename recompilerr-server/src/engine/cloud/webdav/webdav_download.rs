@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::Path;
 
 use bytes::Bytes;
@@ -23,6 +24,8 @@ pub struct WebdavDownload {
     file: AccountPath,
     version: FileVersion,
     position: u64,
+    /// Where it stops: the size of the file, or the end of a part
+    end: u64,
     body: Option<BoxStream<'static, reqwest::Result<Bytes>>>,
     cuts: u32,
 }
@@ -31,7 +34,20 @@ impl WebdavDownload {
     pub(super) async fn open(client: WebdavClient, file: AccountPath) -> Result<Self, CodedError> {
         let (response, version) = client.read(|| client.open(&file)).await?;
         let body = Some(response.bytes_stream().boxed());
-        Ok(Self { client, file, version, position: 0, body, cuts: 0 })
+        let end = version.size_bytes;
+        Ok(Self { client, file, version, position: 0, end, body, cuts: 0 })
+    }
+
+    /// Only `part` of a file that must still be `version`. See `WebdavClient::open_range`.
+    pub(super) async fn open_part(
+        client: WebdavClient,
+        file: AccountPath,
+        version: FileVersion,
+        part: Range<u64>,
+    ) -> Result<Self, CodedError> {
+        let response = client.read(|| client.open_range(&file, part.clone(), &version)).await?;
+        let body = Some(response.bytes_stream().boxed());
+        Ok(Self { client, file, version, position: part.start, end: part.end, body, cuts: 0 })
     }
 
     pub fn size_bytes(&self) -> u64 {
@@ -68,12 +84,12 @@ impl WebdavDownload {
     }
 
     async fn next_block(&mut self) -> Result<Option<Bytes>, CodedError> {
-        while self.position < self.version.size_bytes {
+        while self.position < self.end {
             let cut = match self.read_on().await {
                 Ok(block) => {
                     self.position += block.len() as u64;
-                    if self.position > self.version.size_bytes {
-                        return Err(provider_error("The WebDAV server sent more than the whole file."));
+                    if self.position > self.end {
+                        return Err(provider_error("The WebDAV server sent more than what it was asked for."));
                     }
                     self.cuts = 0;
                     return Ok(Some(block));
@@ -95,7 +111,7 @@ impl WebdavDownload {
         let body = match &mut self.body {
             Some(body) => body,
             None => {
-                let rest = self.position..self.version.size_bytes;
+                let rest = self.position..self.end;
                 let response = self.client.open_range(&self.file, rest, &self.version).await?;
                 self.body.insert(response.bytes_stream().boxed())
             }
