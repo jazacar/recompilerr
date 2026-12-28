@@ -180,7 +180,8 @@ recompilerr-server/
 │       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 │       ├── gigabytes.rs              # Sizes in messages
 │       ├── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
-│       └── terminal_text.rs          # Output of a command without terminal codes, for logs and errors
+│       ├── terminal_text.rs          # Output of a command without terminal codes, for logs and errors
+│       └── upload_connection.rs      # How long the HTTP clients let a cloud server take nothing of an upload
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
@@ -312,11 +313,12 @@ recompilerr-server/
   - A `DELETE` can take as long as a copy: Nextcloud copies the file to its trash if that is on another disk, or if another account shares the folder. It goes on when the client leaves, and answers 423 to another deletion meanwhile. The limit of any request that can move the content of a file must be `WebdavTimeouts::finish`, which has a margin of 5 times over the slowest copy that was measured. `LONGEST_WORK` in `cloud_deletions.rs` must stay longer than it.
   - **Imports (`webdav_import.rs`):** the source is only read. `FakeWebdavServer::protect` finds any request that could change it. A `COPY` is only right if the source is still the same afterwards. Without encryption, never download the file unless the server refuses the `COPY`, and reserve disk space only for a download.
   - An import runs in its own task, because it can take longer than what a proxy waits. `CloudImports` joins two requests for the same file of the same storage, and keeps the game of an import whose client left for the next request (1 hour). `cloud_imports` has the last 50, and `CloudImports::recover` says after a restart how each one ended.
-  - The temporary name of a file comes from its final one, so that a deletion after a restart finds both. In Nextcloud and rclone a copy has the date of its source: before you delete an old temporary file, look whether something in `cloud_deletions` uses it.
+  - The temporary names of a file come from its final one, so that a deletion after a restart finds all of them. In Nextcloud and rclone a copy has the date of its source: before you delete an old temporary file, look whether something in `cloud_deletions` uses it.
   - Files have no password unless `WebdavConfig::encrypt_files` is on, and changing it only affects new ones. `Game::rom_encrypted` and `BuildArtifact::encrypted` say what each file has: never guess it from the setting. `StorageSwitch` refuses to change the ZIP password while a ROM or a build of any WebDAV storage needs it, also one that is not connected now, or while a build runs.
   - A build has its own folder, `builds/<game>/<build>/`, which is deleted with it if it is empty. Never delete the one of the game: a `DELETE` of a folder takes all that it has, and a new build could be getting into it.
   - Many servers limit the size of an upload (1 GiB in Nextcloud and Apache by default), but not of a `COPY`. `check_upload_size` asks before the client sends its file. Some proxies hide the answer, so the upload must still accept that error.
-  - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated.
+  - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated. The only upload that starts again, once and with another temporary name (`StorageRoot::temporaries_of`), is one whose connection was cut before all of it was sent (`Outcome::Cut`). An answer never starts it again, also not a 429 or a 502. A small file can be in the buffers of the connection and count as sent: if it is cut, it does not start again.
+  - A server that reads nothing for minutes is not gone: it can be waiting for its disk. By default, `reqwest` tells the kernel to cut it after 30 seconds (`TCP_USER_TIMEOUT`). Create the client of a cloud provider with `with_send_limit`, and do not make `WebdavTimeouts::idle`, `metadata` or `finish_base` shorter.
   - Join two parts of a file only if `FileVersion` says that they are of the same content: by the ETag, or else by the date. The same size is not enough.
   - Do not follow redirects, and keep the address, the user and the answer of the server out of the errors.
   - Each request can take half a second on Nextcloud: a test counts those of an upload.
