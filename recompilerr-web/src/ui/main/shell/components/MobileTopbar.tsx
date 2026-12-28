@@ -1,5 +1,6 @@
 import type { User } from '../../../../data/model/User';
 import { useI18n } from '../../../../i18n/useI18n';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { BrandLogo } from '../../../components/BrandLogo';
 import { LanguageSelector } from '../../../components/LanguageSelector';
@@ -20,7 +21,7 @@ export function MobileTopbar({
   const { t } = useI18n();
 
   return (
-    <div className="mobile-topbar">
+    <div className="mobile-topbar" data-testid={RecompilerrTestTags.MAIN_SHELL_MOBILE_TOPBAR}>
       <button
         type="button"
         className="app-btn app-btn--ghost"
@@ -30,10 +31,18 @@ export function MobileTopbar({
       >
         <BrandLogo height={28} />
       </button>
-      <div className="od-row" style={{ '--od-gap': '8px' } as React.CSSProperties}>
+      <div className="mobile-topbar__actions">
         <LanguageSelector />
         {isAdmin ? (
-          <AppButton variant="primary" size="sm" icon="plus" iconSize="15px" onClick={onOpenUpload}>
+          <AppButton
+            variant="primary"
+            size="sm"
+            icon="plus"
+            iconSize="18px"
+            // Its text is hidden on a phone
+            aria-label={t('main_library_add_game')}
+            onClick={onOpenUpload}
+          >
             <span>{t('main_library_add_game')}</span>
           </AppButton>
         ) : null}

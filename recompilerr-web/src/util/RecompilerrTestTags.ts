@@ -30,6 +30,7 @@ export const RecompilerrTestTags = {
 
   // Route: main.shell
   MAIN_SHELL_SIDEBAR: 'main_shell_sidebar',
+  MAIN_SHELL_MOBILE_TOPBAR: 'main_shell_mobile_topbar',
   MAIN_SHELL_NAV_LIBRARY: 'main_shell_nav_library',
   MAIN_SHELL_NAV_SETTINGS: 'main_shell_nav_settings',
   MAIN_SHELL_NAV_USERS: 'main_shell_nav_users',

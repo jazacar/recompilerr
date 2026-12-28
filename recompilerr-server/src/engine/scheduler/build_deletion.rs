@@ -54,7 +54,7 @@ impl RecompScheduler {
         let build = self.artifact_repo.find_by_id(id).await?.filter(|build| build.game_id == game_id);
         let build = build.ok_or_else(build_not_found)?;
         // A job has its own copy of what is built, and would store it again
-        if game.status.is_working() || self.has_job(game_id).await {
+        if game.status.is_working() || self.has_unfinished_job(game_id).await {
             return Err(CodedError::new(
                 ErrorCode::GameBusy,
                 "the game is being searched or built: wait for it, or cancel it, before deleting a build",
@@ -105,10 +105,13 @@ impl RecompScheduler {
         Ok((game, cloud_file))
     }
 
-    async fn has_job(&self, game_id: &str) -> bool {
+    /// A job that saved its result only cleans its work folder. A cancelled one is released before its
+    /// processes stop, so it counts until its end.
+    async fn has_unfinished_job(&self, game_id: &str) -> bool {
         // A job goes from the queue to `running` with the queue locked
         let queue = self.queue.lock().await;
-        queue.iter().any(|job| job.game_id == game_id) || self.running_job(game_id).is_some()
+        queue.iter().any(|job| job.game_id == game_id)
+            || self.running_job(game_id).is_some_and(|job| !job.settled.is_cancelled() || job.is_released())
     }
 
     /// Leaves the file if something uses it, if that is not known, or if it is not in the folder of the

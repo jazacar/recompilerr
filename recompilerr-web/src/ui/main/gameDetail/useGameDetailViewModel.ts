@@ -54,6 +54,8 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
 
   /** The last event of the open game: it can be newer than the answer of a load in flight. */
   const liveGameRef = useRef<Game | null>(null);
+  const openGameIdRef = useRef(gameId);
+  openGameIdRef.current = gameId;
 
   const loadGame = useCallback(async (options?: RequestOptions) => {
     AppLogger.debug(TAG, `loadGame - fetching gameId=${gameId}`);
@@ -410,9 +412,18 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     async ({ id, target_os, version }: GameBuildArtifact) => {
       if (!state.game) return;
       AppLogger.debug(TAG, `deleteBuild - gameId=${state.game.id} buildId=${id}`);
+      const reload = () => {
+        if (openGameIdRef.current === gameId) void loadGame({ background: true });
+      };
+      const isCurrent = startRequest('game');
       try {
         const updated = await gameRepository.deleteBuild(state.game.id, id);
-        setState((prev) => (prev.game?.id === updated.id ? { ...prev, game: updated } : prev));
+        if (isCurrent()) {
+          setState((prev) => (prev.game?.id === updated.id ? { ...prev, game: updated } : prev));
+        } else {
+          // Another deletion or load started meanwhile, and any of the answers can be the older one
+          reload();
+        }
         showToast(
           t('main_game_detail_toast_build_deleted', { os: t(osLabelKey(target_os)), version }),
           'success',
@@ -425,10 +436,10 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
           showToast(errorMessage(err), 'error');
         }
         // Its builds or its status are not the ones on the screen
-        void loadGame({ background: true });
+        reload();
       }
     },
-    [errorMessage, gameRepository, loadGame, showToast, state.game, t],
+    [errorMessage, gameId, gameRepository, loadGame, showToast, startRequest, state.game, t],
   );
 
   const openDeleteConfirm = useCallback(() => {

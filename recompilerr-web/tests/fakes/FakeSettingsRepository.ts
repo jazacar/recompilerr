@@ -55,8 +55,10 @@ export class FakeSettingsRepository implements SettingsRepository {
   pickerSession: CloudPickerSession | null;
   /** Error of the server when it rejects a change of storage mode. */
   switchError: ApiError | null = null;
-  /** Null if the server does not offer WebDAV yet, as a normal one. */
-  webdavServer: FakeWebdavServer | null;
+  /** The storage that `connectWebdav` finds. */
+  webdavServer: FakeWebdavServer;
+  /** False like a server that is older than WebDAV. */
+  private offersWebdav: boolean;
   webdavConnectCalls: WebdavConnectRequest[] = [];
   listFilesCalls: { folderId?: string; query?: string }[] = [];
   /** The connections of the providers, which are kept while another one is active. */
@@ -84,8 +86,10 @@ export class FakeSettingsRepository implements SettingsRepository {
     storageBackend?: StorageBackendMode;
     cloudFiles?: CloudFileEntry[];
     webdavServer?: FakeWebdavServer;
+    offersWebdav?: boolean;
   }) {
-    this.webdavServer = options?.webdavServer ?? null;
+    this.webdavServer = options?.webdavServer ?? new FakeWebdavServer();
+    this.offersWebdav = options?.offersWebdav ?? true;
     this.googleConnected = options?.cloudConnected ?? false;
     this.serverStatus = options?.serverStatus ?? {
       version: 'v1.0.0',
@@ -823,13 +827,13 @@ export class FakeSettingsRepository implements SettingsRepository {
           id: 'webdav',
           name: 'WebDAV',
           short_name: 'WebDAV',
-          enabled: this.webdavServer !== null,
-          future: this.webdavServer === null,
+          enabled: this.offersWebdav,
+          future: !this.offersWebdav,
           connected: isWebdav && this.settings.cloud.connected,
           has_connection: this.webdavPassword !== null,
           account_email: this.webdavPassword === null ? null : this.webdavAccount(),
-          supports_primary_storage: this.webdavServer !== null,
-          supports_direct_transfer: this.webdavServer !== null,
+          supports_primary_storage: this.offersWebdav,
+          supports_direct_transfer: this.offersWebdav,
         },
         {
           id: 'dropbox',
@@ -864,7 +868,7 @@ export class FakeSettingsRepository implements SettingsRepository {
             has_ca_certificate: Boolean(webdav.ca_certificate),
             insecure_http: webdav.url.startsWith('http://'),
             encrypt_files: webdav.encrypt_files,
-            uploads_in_parts: this.webdavServer?.uploadsInParts,
+            uploads_in_parts: this.webdavServer.uploadsInParts,
           }
         : null,
     };
@@ -881,7 +885,7 @@ export class FakeSettingsRepository implements SettingsRepository {
     this.webdavConnectCalls.push(req);
     signal?.throwIfAborted();
     const server = this.webdavServer;
-    if (!server) throw new ApiError(400, 'raw', 'cloud_provider_not_enabled');
+    if (!this.offersWebdav) throw new ApiError(400, 'raw', 'cloud_provider_not_enabled');
     const saved = this.settings.cloud.webdav;
     const isSameAccount =
       saved && new URL(saved.url).origin === new URL(req.url).origin && saved.username === req.username;
@@ -992,7 +996,7 @@ export class FakeSettingsRepository implements SettingsRepository {
 
   async testCloudConnection(_signal?: AbortSignal): Promise<CloudTestResponse> {
     const { webdav } = this.settings.cloud;
-    if (this.settings.cloud.active_provider === 'webdav' && webdav && this.webdavServer) {
+    if (this.settings.cloud.active_provider === 'webdav' && webdav) {
       const quota = {
         storage_used_bytes: this.webdavServer.usedBytes,
         storage_limit_bytes: this.webdavServer.limitBytes,

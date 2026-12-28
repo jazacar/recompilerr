@@ -63,6 +63,20 @@ describe('ApiClient.uploadFormData', () => {
     expect(FakeXhr.last.headers.Authorization).toBe('Bearer sample-token');
   });
 
+  it('counts as a request in flight until it ends, well or not', async () => {
+    const saved = upload();
+    expect(client.activity.isActive()).toBe(true);
+    FakeXhr.last.answer(200, {});
+    await saved;
+    expect(client.activity.isActive()).toBe(false);
+
+    const cut = upload();
+    expect(client.activity.isActive()).toBe(true);
+    FakeXhr.last.onerror();
+    await expect(cut).rejects.toBeInstanceOf(NetworkError);
+    expect(client.activity.isActive()).toBe(false);
+  });
+
   it('gives the errors of the API and of the network like the other requests', async () => {
     const refused = upload();
     FakeXhr.last.answer(400, { error: 'x', code: 'firmware_invalid' });

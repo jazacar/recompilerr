@@ -4,6 +4,7 @@
 mod fakes;
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -390,6 +391,57 @@ async fn test_a_build_stays_while_its_game_is_queued_or_built() {
     wait_until("the end of the job", async || delete(&lab, &build.id).await.0 == StatusCode::OK).await;
     let game = lab.game(GAME).await;
     assert_eq!((game.status, game.os_ready.windows, game.os_ready.linux), (GameStatus::Ready, true, false));
+}
+
+#[tokio::test]
+async fn test_a_build_can_be_deleted_while_the_job_that_ended_cleans_up() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let cleanup_gate = Arc::new(Semaphore::new(1));
+    let runner = FakeBuildRunner { cleanup_gate: Some(Arc::clone(&cleanup_gate)), ..Default::default() };
+    let lab = WebdavLab::with_storage_and_runner(&server, runner).await;
+    add_game(&lab).await;
+    compile(&lab).await;
+
+    let scheduler = &lab.state.scheduler;
+    scheduler.enqueue_targets(GAME.to_string(), true, vec![TargetOs::Windows]).await.unwrap();
+    scheduler.start_background_loops();
+    wait_until("the cleanup", async || lab.runner.cleanups.load(Ordering::SeqCst) == 2).await;
+    let game = lab.game(GAME).await;
+    assert_eq!((game.status, scheduler.active_jobs_count()), (GameStatus::Ready, 1));
+    let (windows, linux) = (build_of(&game, TargetOs::Windows), build_of(&game, TargetOs::Linux));
+    delete_well(&lab, &linux.id).await;
+
+    // A build that was asked for meanwhile still protects the others
+    scheduler.enqueue_targets(GAME.to_string(), true, vec![TargetOs::Linux]).await.unwrap();
+    assert_refused(&lab, &windows.id, 409, "game_busy").await;
+    cleanup_gate.add_permits(2);
+    wait_until("the end of the jobs", async || {
+        scheduler.active_jobs_count() == 0 && scheduler.queue_len().await == 0
+    })
+    .await;
+    let game = lab.game(GAME).await;
+    assert_eq!((game.status, game.os_ready.windows, game.os_ready.linux), (GameStatus::Ready, true, true));
+}
+
+#[tokio::test]
+async fn test_a_build_stays_until_a_cancelled_job_ends() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let gate = Arc::new(Semaphore::new(2));
+    let runner = FakeBuildRunner::succeeding_when_released(Arc::clone(&gate));
+    let lab = WebdavLab::with_storage_and_runner(&server, runner).await;
+    add_game(&lab).await;
+    let build = build_of(&compile(&lab).await, TargetOs::Linux);
+
+    let scheduler = &lab.state.scheduler;
+    scheduler.enqueue_targets(GAME.to_string(), true, vec![TargetOs::Windows]).await.unwrap();
+    scheduler.start_background_loops();
+    wait_until("the build", async || lab.runner.requested.lock().unwrap().len() == 3).await;
+    scheduler.cancel_build(GAME).await.unwrap().unwrap();
+    assert_eq!(lab.game(GAME).await.status, GameStatus::Ready);
+    assert_refused(&lab, &build.id, 409, "game_busy").await;
+    gate.add_permits(1);
+    wait_until("the end of the job", async || scheduler.active_jobs_count() == 0).await;
+    delete_well(&lab, &build.id).await;
 }
 
 #[tokio::test]
