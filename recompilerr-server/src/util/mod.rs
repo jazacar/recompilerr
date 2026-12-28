@@ -6,6 +6,8 @@ pub mod crypto;
 pub mod file_progress;
 pub mod file_storage;
 pub mod gigabytes;
+pub mod limited_reader;
+pub mod nup_header;
 pub mod password_worker;
 pub mod secret;
 pub mod secret_redactor;

@@ -1,6 +1,9 @@
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::Path;
+use std::rc::Rc;
 
 use zip::read::ZipFile;
 use zip::result::ZipError;
@@ -10,6 +13,14 @@ use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
 use crate::util::file_progress::FileProgress;
+use crate::util::limited_reader::LimitedReader;
+use crate::util::nup_header;
+
+const NUP_EXTENSION: &str = ".nup";
+/// The `.nup` files of an archive whose headers are read
+const MAX_NUP_HEADERS: usize = 16;
+/// What all those headers can take from the archive. Each one is at most 129 KiB if it is not compressed.
+const MAX_NUP_READ_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ZipInspectSummary {
@@ -17,6 +28,8 @@ pub struct ZipInspectSummary {
     pub total_uncompressed_bytes: u64,
     pub encrypted: bool,
     pub entry_names: Vec<String>,
+    /// The title IDs in the headers of its `.nup` files, not in their names. See `read_nup_title_ids`.
+    pub nup_title_ids: Vec<String>,
 }
 
 fn invalid_zip(message: String) -> CodedError {
@@ -103,13 +116,16 @@ pub fn inspect_zip_archive(
         entry_count: archive.len(),
         total_uncompressed_bytes: total_uncompressed,
         encrypted,
+        nup_title_ids: File::open(zip_path)
+            .map(|file| read_nup_title_ids(file, &entry_names, password))
+            .unwrap_or_default(),
         entry_names,
     })
 }
 
 /// Like `inspect_zip_archive`, but it only reads the list of files at the end of the archive and, if
 /// it is encrypted, the start of one file. For an archive where each read is a request to a server.
-/// It does not find damage in the files themselves.
+/// It does not find damage in the files themselves, and leaves `nup_title_ids` empty.
 pub fn inspect_zip_directory<R: Read + Seek>(
     reader: R,
     password: Option<&str>,
@@ -159,7 +175,46 @@ pub fn inspect_zip_directory<R: Read + Seek>(
         total_uncompressed_bytes: total_uncompressed,
         encrypted,
         entry_names,
+        nup_title_ids: Vec::new(),
     })
+}
+
+/// The title IDs in the headers of the `.nup` files of an archive, whose names are `entry_names`. It
+/// only reads the start of those files. A header that cannot be read has no IDs, and is not an error.
+pub fn read_nup_title_ids<R: Read + Seek>(
+    reader: R,
+    entry_names: &[String],
+    password: Option<&str>,
+) -> Vec<String> {
+    let is_nup = |name: &str| {
+        let start = name.len().saturating_sub(NUP_EXTENSION.len());
+        name.get(start..).is_some_and(|end| end.eq_ignore_ascii_case(NUP_EXTENSION))
+    };
+    let nups = entry_names.iter().enumerate().filter(|(_, name)| is_nup(name)).map(|(i, _)| i);
+    let nups: Vec<usize> = nups.take(MAX_NUP_HEADERS).collect();
+    if nups.is_empty() {
+        return Vec::new();
+    }
+    // The list of files was read before, so it has no limit
+    let budget = Rc::new(Cell::new(u64::MAX));
+    let Ok(mut archive) = ZipArchive::new(LimitedReader::new(reader, Rc::clone(&budget))) else {
+        return Vec::new();
+    };
+    budget.set(MAX_NUP_READ_BYTES);
+    let password = password.map(str::trim).unwrap_or_default();
+    let mut title_ids = BTreeSet::new();
+    for i in nups {
+        let is_encrypted = archive.by_index_data(i).is_ok_and(|entry| entry.encrypted());
+        let entry = if is_encrypted {
+            archive.by_index_decrypt(i, password.as_bytes())
+        } else {
+            archive.by_index(i)
+        };
+        let Ok(entry) = entry else { continue };
+        let size = entry.size();
+        title_ids.extend(nup_header::read_title_ids(entry, size).unwrap_or_default());
+    }
+    title_ids.into_iter().map(|id| format!("{id:016X}")).collect()
 }
 
 /// Checks whether a `.zip` archive contains any password-protected entries.

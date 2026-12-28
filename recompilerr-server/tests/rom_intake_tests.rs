@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-use fakes::fake_webdav_server::{FakeWebdavServer, Flavor};
+use fakes::fake_webdav_server::{Fault, FakeWebdavServer, Flavor};
+use fakes::sample_nup::{sample_nup, ADDON, BASE, UPDATE};
 use fakes::webdav_lab::{assert_logged, WebdavLab};
 
 const SWITCH: &str = "Sample [01000000DEAD0000].nsp";
@@ -25,17 +26,27 @@ const UNKNOWN: &str = "game.bin";
 const UPLOADS: &str = "/api/v1/uploads";
 
 fn zip_of(names: &[&str]) -> Vec<u8> {
+    let files: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, b"synthetic".as_slice())).collect();
+    zip_with(&files)
+}
+
+/// The files are not compressed.
+fn zip_with(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    for name in names {
-        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-        zip.write_all(b"synthetic").unwrap();
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, content) in files {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(content).unwrap();
     }
     zip.finish().unwrap().into_inner()
 }
 
 /// The address of a complete upload of an archive with these files.
 async fn upload(lab: &WebdavLab, console: &str, names: &[&str]) -> String {
-    let rom = zip_of(names);
+    upload_zip(lab, console, &zip_of(names)).await
+}
+
+async fn upload_zip(lab: &WebdavLab, console: &str, rom: &[u8]) -> String {
     let body = json!({
         "file_name": "dump.zip", "total_bytes": rom.len(), "console_id": console,
         "game_name": "Sample", "auto_recompile": false,
@@ -44,7 +55,7 @@ async fn upload(lab: &WebdavLab, console: &str, names: &[&str]) -> String {
     assert_eq!(status, StatusCode::CREATED, "{session}");
     assert_eq!(session["console_id"], console);
     let uri = format!("{UPLOADS}/{}", session["id"].as_str().unwrap());
-    assert_eq!(lab.send_chunk(&uri, &rom).await, StatusCode::OK);
+    assert_eq!(lab.send_chunk(&uri, rom).await, StatusCode::OK);
     uri
 }
 
@@ -200,4 +211,78 @@ async fn an_import_from_webdav_decides_before_it_copies_anything() {
     assert_eq!((status, &game["console_warning"]), (StatusCode::CREATED, &Value::Null), "{game}");
     let (_, game) = import("switch2", "switch").await;
     assert!(game["console_warning"].as_str().unwrap().contains("looks like a Nintendo Switch 2"), "{game}");
+}
+
+#[tokio::test]
+async fn the_header_of_a_nup_tells_the_console_of_an_upload() {
+    let lab = WebdavLab::new().await;
+    let switch2 = sample_nup(&[(0x0400_0000_DEAD_0000, BASE), (0x0400_0000_DEAD_0800, UPDATE)], 64);
+    let edition = sample_nup(&[(0x0100_0000_DEAD_0000, BASE), (0x0400_0000_DEAD_0001, BASE)], 64);
+    for (name, nup, title_id, confidence) in [
+        ("game.nup", &switch2, "04000000DEAD0000", "strong"),
+        // Without the header, nothing tells the console of this one
+        ("Sample [01000000DEAD0000].nup", &edition, "01000000DEAD0000", "likely"),
+    ] {
+        let uri = upload_zip(&lab, "auto", &zip_with(&[(name, nup)])).await;
+        let (status, body) = lab.complete(&uri).await;
+        assert_eq!((status, &body["console_id"]), (StatusCode::CREATED, &json!("switch2")), "{body}");
+        assert_eq!(body["title_id"], title_id);
+        let game = lab.game(body["id"].as_str().unwrap()).await;
+        let line = format!("detected from the names in the archive and the headers of its .nup files ({confidence}:");
+        assert_logged(&game, &line);
+    }
+
+    // Both consoles have games with this ID
+    let shared = sample_nup(&[(0x0100_0000_DEAD_0000, BASE), (0x0100_0000_DEAD_1001, ADDON)], 64);
+    let uri = upload_zip(&lab, "auto", &zip_with(&[("game.nup", &shared)])).await;
+    assert_eq!(code(&lab.complete(&uri).await), (409, "console_undetermined"));
+}
+
+#[tokio::test]
+async fn the_header_of_a_nup_never_changes_a_chosen_console() {
+    let lab = WebdavLab::new().await;
+    for (title_id, chosen, warning) in [
+        (0x0400_0000_DEAD_0000, "switch", Some("looks like a Nintendo Switch 2 dump")),
+        (0x0400_0000_DEAD_0000, "switch2", None),
+        (0x0100_0000_DEAD_0000, "switch", None),
+        (0x0100_0000_DEAD_0000, "switch2", None),
+    ] {
+        let rom = zip_with(&[("game.nup", &sample_nup(&[(title_id, BASE)], 64))]);
+        let uri = upload_zip(&lab, chosen, &rom).await;
+        let (status, body) = lab.complete(&uri).await;
+        assert_eq!((status, &body["console_id"]), (StatusCode::CREATED, &json!(chosen)), "{body}");
+        assert_eq!(body["title_id"], format!("{title_id:016X}"));
+        let got = body["console_warning"].as_str();
+        assert_eq!(got.is_some(), warning.is_some(), "{title_id:X} {chosen}: {got:?}");
+        assert!(warning.is_none_or(|text| got.unwrap().contains(text)), "{got:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_import_from_webdav_reads_the_header_of_a_nup_without_a_download() {
+    const FILE: &str = "/My ROMs/dump.zip";
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    // The header is far from the list of files
+    let nup = sample_nup(&[(0x0400_0000_DEAD_0000, BASE)], 3 << 20);
+    server.write("My ROMs/dump.zip", &zip_with(&[("game.nup", &nup)]));
+    let lab = WebdavLab::with_storage(&server).await;
+    lab.set_encryption(false).await;
+    let import = async || {
+        server.take_requests();
+        let body = json!({ "file_id": FILE, "file_name": "dump.zip", "console_id": "auto" });
+        let (status, game) = lab.send(Method::POST, "/api/v1/cloud/import-rom", body).await;
+        assert_eq!((status, &game["console_id"]), (StatusCode::CREATED, &json!("switch2")), "{game}");
+        let reads = server.take_requests().iter().filter(|r| *r == "GET My ROMs/dump.zip").count();
+        (lab.game(game["id"].as_str().unwrap()).await, reads)
+    };
+    let (game, reads) = import().await;
+    assert_eq!((game.title_id.as_str(), reads), ("04000000DEAD0000", 2));
+    assert_logged(&game, "(strong:");
+
+    // The list of files can be read, but not the header
+    server.fail_next("GET", Fault::AnswerLate(Duration::ZERO));
+    server.fail_next("GET", Fault::Refuse(403));
+    let (game, reads) = import().await;
+    assert_eq!(reads, 2);
+    assert_logged(&game, "detected from the names in the archive (likely: format nup)");
 }

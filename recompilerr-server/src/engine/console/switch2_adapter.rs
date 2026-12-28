@@ -197,7 +197,7 @@ impl ConsoleAdapter for Switch2Adapter {
         }
 
         let names = std::iter::once(original_file_name)
-            .chain(zip.entry_names.iter().map(String::as_str));
+            .chain(zip.entry_names.iter().chain(&zip.nup_title_ids).map(String::as_str));
         let title_id = Self::detect_title_id(names)
             .unwrap_or_else(|| Self::fallback_title_id(original_file_name));
         let inferred_title = {
