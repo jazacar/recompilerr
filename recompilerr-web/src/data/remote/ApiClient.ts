@@ -136,6 +136,38 @@ export class ApiClient {
     );
   }
 
+  /** Body of an endless `text/event-stream` answer, which ends when `signal` is aborted. */
+  async openEventStream(
+    path: string,
+    options: { signal: AbortSignal; lastEventId?: string },
+  ): Promise<ReadableStream<Uint8Array>> {
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    const token = this.tokenStore.getToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (options.lastEventId) {
+      headers['Last-Event-ID'] = options.lastEventId;
+    }
+
+    AppLogger.trace(TAG, `openEventStream - ${path}`);
+    const response = await this.fetchResponse(path, {
+      headers,
+      cache: 'no-store',
+      signal: options.signal,
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok) {
+      await this.parseResponse(response);
+    }
+    if (!response.body || !contentType.includes('text/event-stream')) {
+      // A page of a proxy
+      void response.body?.cancel();
+      throw new HttpError(response.status);
+    }
+    return response.body;
+  }
+
   private async send<T>(
     path: string,
     init: RequestInit,
