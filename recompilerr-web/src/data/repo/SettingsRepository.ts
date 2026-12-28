@@ -45,7 +45,7 @@ export interface SettingsRepository {
   startCloudOAuth(params: CloudOAuthStartRequest): Promise<CloudOAuthStartResponse>;
   exchangeCloudOAuth(params: CloudOAuthExchangeRequest): Promise<AppSettings>;
   createCloudPickerSession(): Promise<CloudPickerSession>;
-  testCloudConnection(): Promise<CloudTestResponse>;
+  testCloudConnection(signal?: AbortSignal): Promise<CloudTestResponse>;
   /** Tests the connection and saves it only if it works. Aborting it saves nothing. */
   connectWebdav(req: WebdavConnectRequest, signal?: AbortSignal): Promise<WebdavConnectResponse>;
   disconnectCloud(): Promise<AppSettings>;

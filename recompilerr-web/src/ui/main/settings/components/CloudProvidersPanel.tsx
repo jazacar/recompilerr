@@ -39,7 +39,7 @@ export function CloudProvidersPanel({
   onTestConnection,
   onDisconnect,
   onConnectWebdav,
-  onCancelWebdavConnect,
+  onCancelWebdavTest,
   onDismissWebdavOutcome,
 }: {
   settings: AppSettings;
@@ -63,7 +63,7 @@ export function CloudProvidersPanel({
   onTestConnection: () => void;
   onDisconnect: () => void;
   onConnectWebdav: (req: WebdavConnectRequest) => Promise<boolean>;
-  onCancelWebdavConnect: () => void;
+  onCancelWebdavTest: () => void;
   onDismissWebdavOutcome: () => void;
 }) {
   const { t } = useI18n();
@@ -132,7 +132,7 @@ export function CloudProvidersPanel({
             testLoading={cloudTestLoading}
             isPending={isPending}
             onConnect={onConnectWebdav}
-            onCancelTest={onCancelWebdavConnect}
+            onCancelTest={onCancelWebdavTest}
             onDismissOutcome={onDismissWebdavOutcome}
             onTestConnection={onTestConnection}
             onDisconnect={onDisconnect}

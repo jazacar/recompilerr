@@ -828,7 +828,7 @@ export class FakeSettingsRepository implements SettingsRepository {
           has_connection: this.webdavPassword !== null,
           account_email: this.webdavPassword === null ? null : this.webdavAccount(),
           supports_primary_storage: this.webdavServer !== null,
-          supports_direct_transfer: false,
+          supports_direct_transfer: this.webdavServer !== null,
         },
         {
           id: 'dropbox',
@@ -988,7 +988,7 @@ export class FakeSettingsRepository implements SettingsRepository {
     return { ...this.pickerSession };
   }
 
-  async testCloudConnection(): Promise<CloudTestResponse> {
+  async testCloudConnection(_signal?: AbortSignal): Promise<CloudTestResponse> {
     const { webdav } = this.settings.cloud;
     if (this.settings.cloud.active_provider === 'webdav' && webdav && this.webdavServer) {
       const quota = {

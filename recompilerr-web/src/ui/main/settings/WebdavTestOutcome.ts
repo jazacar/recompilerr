@@ -8,7 +8,7 @@ export interface WebdavTestOutcome {
   step?: string;
   /** The folder that does not exist, with `cloud_root_folder_missing`. */
   folder?: string;
-  /** Whether the server knows which storage lost its ID, with `cloud_storage_id_missing`. */
+  /** Whether the folder has games of the last storage, with `cloud_storage_id_missing`. */
   canRestore?: boolean;
   usedBytes?: number | null;
   limitBytes?: number | null;

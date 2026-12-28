@@ -11,6 +11,6 @@ export interface WebdavConnectRequest {
   encrypt_files?: boolean;
   /** Answer to `cloud_root_folder_missing`. */
   create_root_folder?: boolean;
-  /** Answer to `cloud_storage_id_missing`. */
+  /** Answer to `cloud_storage_id_missing`. `restore` only if the error has `storage_id`. */
   missing_id_action?: WebdavMissingIdAction;
 }

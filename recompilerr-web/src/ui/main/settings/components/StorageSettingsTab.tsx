@@ -52,7 +52,7 @@ export function StorageSettingsTab({
   onTestConnection,
   onDisconnect,
   onConnectWebdav,
-  onCancelWebdavConnect,
+  onCancelWebdavTest,
   onDismissWebdavOutcome,
 }: {
   settings: AppSettings;
@@ -78,7 +78,7 @@ export function StorageSettingsTab({
   onTestConnection: () => void;
   onDisconnect: () => void;
   onConnectWebdav: (req: WebdavConnectRequest) => Promise<boolean>;
-  onCancelWebdavConnect: () => void;
+  onCancelWebdavTest: () => void;
   onDismissWebdavOutcome: () => void;
 }) {
   const { search, hash } = useLocation();
@@ -174,7 +174,7 @@ export function StorageSettingsTab({
           onTestConnection={onTestConnection}
           onDisconnect={onDisconnect}
           onConnectWebdav={onConnectWebdav}
-          onCancelWebdavConnect={onCancelWebdavConnect}
+          onCancelWebdavTest={onCancelWebdavTest}
           onDismissWebdavOutcome={onDismissWebdavOutcome}
         />
       )}
