@@ -236,7 +236,7 @@ impl GameRepositoryImpl {
         game_id: &str,
     ) -> Result<Vec<BuildArtifact>, RepoError> {
         let rows = sqlx::query(
-            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, repo_name, repo_url
+            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, is_encrypted, repo_name, repo_url
              FROM build_artifacts
              WHERE game_id = ?
              ORDER BY is_current DESC, created_at DESC",
@@ -444,9 +444,15 @@ impl GameRepository for GameRepositoryImpl {
         Ok(is_used)
     }
 
-    async fn count_encrypted_roms(&self, uri_prefix: &str) -> Result<u64, RepoError> {
+    async fn count_encrypted_games(&self, uri_prefix: &str) -> Result<u64, RepoError> {
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM games WHERE rom_encrypted = 1 AND substr(rom_path, 1, length(?1)) = ?1",
+            "SELECT COUNT(*) FROM games
+             WHERE (rom_encrypted = 1 AND substr(rom_path, 1, length(?1)) = ?1)
+                OR EXISTS (
+                    SELECT 1 FROM build_artifacts
+                    WHERE game_id = games.id AND is_encrypted = 1
+                      AND substr(file_path, 1, length(?1)) = ?1
+                )",
         )
         .bind(uri_prefix)
         .fetch_one(&self.pool)

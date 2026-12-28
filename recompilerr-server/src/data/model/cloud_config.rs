@@ -9,7 +9,7 @@ use super::coded_error::CodedError;
 use super::error_code::ErrorCode;
 use super::storage_backend_mode::StorageBackendMode;
 use super::webdav_config::WebdavConfig;
-use crate::util::crypto::mask_secret;
+use crate::util::crypto::{mask_key, mask_password};
 use crate::util::secret::Secret;
 
 fn default_roms_folder() -> String {
@@ -42,12 +42,14 @@ pub struct CloudConfig {
     pub client_id: Option<String>,
     #[serde(default)]
     pub client_secret_set: bool,
+    /// Text to show for the saved secret: dots, and the end of a long one
     #[serde(default)]
     pub client_secret_masked: Option<String>,
     #[serde(default)]
     pub refresh_token_set: bool,
     #[serde(default)]
     pub zip_password_set: bool,
+    /// Text to show for the saved password: always the same dots
     #[serde(default)]
     pub zip_password_masked: Option<String>,
     #[serde(default)]
@@ -243,7 +245,7 @@ impl CloudConfig {
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
-        self.client_secret_masked = mask_secret(self.client_secret_raw.as_deref());
+        self.client_secret_masked = mask_key(self.client_secret_raw.as_deref());
 
         self.refresh_token_set = self
             .refresh_token_raw
@@ -256,6 +258,6 @@ impl CloudConfig {
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
-        self.zip_password_masked = mask_secret(self.zip_password_raw.as_deref());
+        self.zip_password_masked = mask_password(self.zip_password_raw.as_deref());
     }
 }

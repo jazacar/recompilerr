@@ -209,8 +209,8 @@ impl GameRepository for InterceptingGameRepo {
         self.inner.uses_rom(rom_path).await
     }
 
-    async fn count_encrypted_roms(&self, uri_prefix: &str) -> Result<u64, RepoError> {
-        self.inner.count_encrypted_roms(uri_prefix).await
+    async fn count_encrypted_games(&self, uri_prefix: &str) -> Result<u64, RepoError> {
+        self.inner.count_encrypted_games(uri_prefix).await
     }
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {

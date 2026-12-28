@@ -10,7 +10,6 @@ use axum::http::{Method, StatusCode};
 use chrono::{TimeDelta, Utc};
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::game::Game;
-use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use serde_json::{json, Value};
@@ -461,22 +460,6 @@ async fn test_a_connection_can_say_whether_files_are_encrypted() {
     assert!(!is_encrypted().await);
 }
 
-// Builds, which are not ready
-
-#[tokio::test]
-async fn test_a_build_ends_before_it_compiles_anything() {
-    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
-    let lab = WebdavLab::with_storage(&server).await;
-    let game = lab.upload("Sample", &sample_rom("synthetic rom", None)).await;
-    lab.state.scheduler.start_background_loops();
-    lab.state.scheduler.enqueue_recompile("sample".to_string(), false).await.unwrap();
-    wait_until("the end", async || lab.game("sample").await.status == GameStatus::Failed).await;
-    let error = "This version of the server cannot build or export games in WebDAV yet.";
-    assert_logged(&lab.game("sample").await, error);
-    assert!(lab.runner.requested.lock().unwrap().is_empty());
-    assert_eq!(server.stored_files(), [rom_of(&game)]);
-}
-
 // Database
 
 #[tokio::test]
@@ -502,8 +485,8 @@ async fn test_the_games_of_an_earlier_version_know_whether_they_are_encrypted() 
     for (id, expected) in [("google", true), ("local", false), ("without-rom", false)] {
         assert_eq!(repo.find_by_id(id).await.unwrap().unwrap().rom_encrypted, expected, "{id}");
     }
-    assert_eq!(repo.count_encrypted_roms("cloud://google_drive/").await.unwrap(), 1);
-    assert_eq!(repo.count_encrypted_roms("cloud://webdav/").await.unwrap(), 0);
+    assert_eq!(repo.count_encrypted_games("cloud://google_drive/").await.unwrap(), 1);
+    assert_eq!(repo.count_encrypted_games("cloud://webdav/").await.unwrap(), 0);
     // A part of a name is not a pattern
-    assert_eq!(repo.count_encrypted_roms("cloud://google%").await.unwrap(), 0);
+    assert_eq!(repo.count_encrypted_games("cloud://google%").await.unwrap(), 0);
 }

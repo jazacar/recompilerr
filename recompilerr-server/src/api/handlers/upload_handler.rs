@@ -44,7 +44,7 @@ use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
-use crate::engine::storage::webdav_roms::WebdavRoms;
+use crate::engine::storage::webdav_files::WebdavFiles;
 use crate::util::app_logger;
 use crate::util::zip_crypto::{encrypt_zip_aes256_streaming, inspect_zip_archive};
 
@@ -312,7 +312,7 @@ pub async fn create_upload(
     let cloud = state.settings_repo.get_settings().await?.cloud;
     let storage_scope = StorageScope::active(&cloud);
     if storage_scope.webdav_storage().is_some() {
-        let roms = WebdavRoms::new(&state.cloud_registry, &state.cloud_deletions, &cloud)?;
+        let roms = WebdavFiles::new(&state.cloud_registry, &state.cloud_deletions, &cloud)?;
         roms.storage().check_upload_size(req.total_bytes).await?;
     }
     let target = if storage_scope != StorageScope::Local {
@@ -830,7 +830,7 @@ async fn finalize_upload_task(
 
     let (stored_rom_path, rom_encrypted, storage_log) =
         if snapshot.storage_scope.webdav_storage().is_some() {
-            let roms = WebdavRoms::new(&state.cloud_registry, &state.cloud_deletions, &settings.cloud)?;
+            let roms = WebdavFiles::new(&state.cloud_registry, &state.cloud_deletions, &settings.cloud)?;
             // A file that has the ZIP password already is stored as it is
             let encrypts = settings.cloud.encrypts_files() && !inspection.encrypted;
             let copy = match zip_pw.filter(|_| encrypts) {

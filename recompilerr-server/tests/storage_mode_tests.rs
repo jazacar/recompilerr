@@ -162,6 +162,7 @@ impl Lab {
             sha256: "00".to_string(),
             is_current: true,
             created_at: now,
+            encrypted: false,
             repo_name: None,
             repo_url: None,
         };
