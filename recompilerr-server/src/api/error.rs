@@ -173,6 +173,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         ErrorCode::AlreadyExists
         | ErrorCode::SetupAlreadyDone
         | ErrorCode::UsernameTaken
+        | ErrorCode::GameBusy
         | ErrorCode::TargetsAlreadyBuilt
         | ErrorCode::NoActiveBuild
         | ErrorCode::UploadAlreadyCompleting

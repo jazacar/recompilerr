@@ -86,11 +86,11 @@ pub fn other_console_warning(
     let (own, other) = (own.name(), other.name());
     Some(if dump_match == DumpMatch::Strong {
         format!(
-            "this looks like a {other} dump, but it was added as {own}. Projects for {own} cannot use it: delete the game and upload it again as {other}."
+            "this looks like a {other} dump, but it was added as {own}. Projects for {own} cannot use it: change the console of the game to {other}."
         )
     } else {
         format!(
-            "this could be a {other} dump, but it was added as {own}. If it is for {other}, delete the game and upload it again as {other}."
+            "this could be a {other} dump, but it was added as {own}. If it is for {other}, change the console of the game."
         )
     })
 }

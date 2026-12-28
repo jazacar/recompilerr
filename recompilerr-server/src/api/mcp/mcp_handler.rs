@@ -228,7 +228,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "update_game",
-            "description": "Update a game's display title, clear its cover, or select a project candidate.",
+            "description": "Update a game's display title, clear its cover, select a project candidate, or move it to another console. A new console clears the projects of the game; search again with search_game_projects.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -236,7 +236,8 @@ fn tool_definitions() -> Value {
                     "id": { "type": "string" },
                     "title": { "type": "string" },
                     "clear_cover": { "type": "boolean" },
-                    "selected_candidate_url": { "type": "string", "description": "Repository URL of a candidate in game.candidates to select as the active project" }
+                    "selected_candidate_url": { "type": "string", "description": "Repository URL of a candidate in game.candidates to select as the active project" },
+                    "console_id": { "type": "string", "enum": ["switch", "switch2"], "description": "Console of the game. Builds made for the old console stay, but may not work. Not possible while the game is being searched or built" }
                 },
                 "additionalProperties": false
             },
@@ -456,7 +457,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
         "get_game_logs" => &["id", "limit"],
         "list_cloud_files" => &["q", "folder_id"],
         "recompile_game" => &["id", "force", "targets"],
-        "update_game" => &["id", "title", "clear_cover", "selected_candidate_url"],
+        "update_game" => &["id", "title", "clear_cover", "selected_candidate_url", "console_id"],
         "update_settings" => &[
             "cpu_assigned",
             "concurrency",
@@ -756,12 +757,20 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             let selected_candidate_url = args
                 .get("selected_candidate_url")
                 .and_then(|v| v.as_str());
+            let console_id = match args.get("console_id").filter(|v| !v.is_null()) {
+                None => None,
+                Some(value) => match value.as_str().and_then(ConsoleId::from_storage_value) {
+                    Some(console_id) => Some(console_id),
+                    None => return tool_err("console_id must be a known console"),
+                },
+            };
             match games_handler::perform_update_game(
                 state,
                 id,
                 title,
                 clear_cover,
                 selected_candidate_url,
+                console_id,
             )
             .await
             {
