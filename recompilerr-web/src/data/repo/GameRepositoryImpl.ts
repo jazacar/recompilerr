@@ -132,12 +132,20 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
-  getBuildLogUrl(gameId: string, logId: string): string {
-    return this.apiClient.buildLogUrl(gameId, logId);
+  async createBuildLogUrl(gameId: string, logId: string): Promise<string> {
+    AppLogger.debug(TAG, `createBuildLogUrl - gameId=${gameId} logId=${logId}`);
+    return this.apiClient.createDownloadUrl(
+      `/api/v1/games/${encodeURIComponent(gameId)}/build-logs/${encodeURIComponent(logId)}`,
+    );
   }
 
-  getDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {
-    return this.apiClient.buildDownloadUrl(gameId, os, artifactId);
+  async createDownloadUrl(gameId: string, os = 'windows', artifactId?: string): Promise<string> {
+    AppLogger.debug(TAG, `createDownloadUrl - gameId=${gameId} os=${os}`);
+    const params = new URLSearchParams({ os });
+    if (artifactId) params.set('artifact_id', artifactId);
+    return this.apiClient.createDownloadUrl(
+      `/api/v1/games/${encodeURIComponent(gameId)}/download?${params.toString()}`,
+    );
   }
 
   async createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession> {

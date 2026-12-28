@@ -76,6 +76,7 @@ describe('describeError', () => {
 
   it.each([
     [new NetworkError(new TypeError('Failed to fetch')), 'No se ha podido conectar'],
+    [new HttpError(405), 'Actualízalo a la última versión'],
     [new HttpError(413), 'demasiado grande'],
     [new HttpError(429), 'Demasiadas peticiones'],
     [new HttpError(502), 'El servidor no responde'],

@@ -10,6 +10,7 @@ import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { ClientOsHelper } from '../../../util/ClientOsHelper';
+import { openDownload } from '../../../util/openDownload';
 import { usePendingActions } from '../../app/usePendingActions';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
@@ -177,19 +178,18 @@ export function useLibraryViewModel() {
   }, []);
 
   const downloadGame = useCallback(
-    (game: Game) => {
+    async (game: Game) => {
       const targetOs = ClientOsHelper.resolvePreferredOs(game);
-      const url = gameRepository.getDownloadUrl(game.id, targetOs);
       AppLogger.debug(TAG, `downloadGame - gameId=${game.id} os=${targetOs}`);
-      const link = document.createElement('a');
-      link.href = url;
-      link.rel = 'noopener';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      showToast(t('main_library_toast_download_started', { title: game.title }), 'success');
+      try {
+        openDownload(await gameRepository.createDownloadUrl(game.id, targetOs));
+        showToast(t('main_library_toast_download_started', { title: game.title }), 'success');
+      } catch (err) {
+        AppLogger.error(TAG, 'downloadGame - failed', err);
+        showToast(errorMessage(err), 'error');
+      }
     },
-    [gameRepository, showToast, t],
+    [errorMessage, gameRepository, showToast, t],
   );
 
   const exportGameToCloud = useCallback(
@@ -333,7 +333,7 @@ export function useLibraryViewModel() {
     setSort,
     setViewMode,
     clearFilters,
-    downloadGame,
+    downloadGame: (game: Game) => run(`download:${game.id}`, 'download', () => downloadGame(game)),
     isGameBusy: (gameId: string) => pendingAction(gameId) !== undefined,
     isExportingGame: (gameId: string) => pendingAction(`export:${gameId}`) !== undefined,
     isDeleting: pendingAction(`delete:${state.pendingDeleteGame?.id}`) !== undefined,

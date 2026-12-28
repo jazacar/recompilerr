@@ -152,7 +152,9 @@ export class EventStreamClient {
       this.watchSilence(connection);
       const messages = parser.push(value);
       if (parser.lastEventId) this.lastEventId = parser.lastEventId;
-      if (parser.retry !== null) this.firstWait = Math.min(parser.retry, MAX_WAIT_MS);
+      if (parser.retry !== null) {
+        this.firstWait = Math.min(Math.max(parser.retry, FIRST_WAIT_MS), MAX_WAIT_MS);
+      }
       for (const message of messages) {
         this.handleMessage(message);
         // A listener can end the session

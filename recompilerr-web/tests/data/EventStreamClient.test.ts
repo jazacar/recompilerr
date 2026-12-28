@@ -233,4 +233,16 @@ describe('EventStreamClient', () => {
     expect(server.connections).toHaveLength(2);
     expect(server.last.headers.get('Last-Event-ID')).toBe('7');
   });
+
+  it('waits also when the server asks for no wait', async () => {
+    await subscribe();
+    server.last.send(`retry: 0\n${deleted('a')}`);
+    await flush();
+    server.failure = badGateway;
+    server.last.close();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(server.connections).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(server.connections.length).toBeLessThan(12);
+  });
 });
