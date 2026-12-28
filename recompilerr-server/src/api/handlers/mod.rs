@@ -12,3 +12,4 @@ pub mod upload_handler;
 pub mod user_ai_handler;
 pub mod users_handler;
 pub mod webdav_handler;
+pub mod webdav_import;

@@ -16,7 +16,7 @@ use recompilerr_server::engine::cloud::webdav::remote_zip::inspect_remote_zip;
 use recompilerr_server::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
 use recompilerr_server::engine::cloud::webdav::webdav_client::WebdavClient;
 use recompilerr_server::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
-use recompilerr_server::engine::cloud::webdav::webdav_storage::{MissingStorageId, WebdavStorage};
+use recompilerr_server::engine::cloud::webdav::webdav_storage::{CopyResult, MissingStorageId, WebdavStorage};
 use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 use recompilerr_server::util::secret::Secret;
 use tempfile::NamedTempFile;
@@ -40,6 +40,7 @@ fn timeouts() -> WebdavTimeouts {
         finish_bytes_per_sec: 1 << 30,
         poll: Duration::from_millis(50),
         announce: Duration::from_millis(200),
+        client_wait: Duration::from_secs(20),
         retry: Duration::from_millis(10),
     }
 }
@@ -94,6 +95,17 @@ fn local_file(content: &[u8]) -> NamedTempFile {
     let mut file = NamedTempFile::new().unwrap();
     file.write_all(content).unwrap();
     file
+}
+
+/// Copies a file as it is now.
+async fn copy(
+    server: &FakeWebdavServer,
+    storage: &WebdavStorage,
+    source: &str,
+    target: &StoragePath,
+) -> Result<CopyResult, CodedError> {
+    let entry = client(server).stat(&path(source)).await.unwrap().unwrap();
+    storage.publish_copy(&entry, target).await
 }
 
 fn stored_files(server: &FakeWebdavServer) -> Vec<String> {
@@ -462,14 +474,15 @@ async fn test_a_copy_of_a_file_of_the_user_only_reads_it() {
         let (server, storage) = new_storage(flavor).await;
         let source = "My ROMs/Pokémon & más [0100] 100%.zip";
         server.write(source, &content);
-        let stored = storage.publish_copy(&path(source), &rom()).await.unwrap();
-        assert_eq!(stored.size_bytes, content.len() as u64);
+        let copied = copy(&server, &storage, source, &rom()).await.unwrap();
+        assert!(matches!(copied, CopyResult::Stored(file) if file.size_bytes == content.len() as u64));
         assert!(server.read(source).unwrap() == content && server.read(ROM).unwrap() == content);
         assert_eq!(stored_files(&server).len(), 2, "{flavor:?}");
         let requests = server.take_requests();
         assert!(!requests.iter().any(|r| r.starts_with("PUT")), "{requests:?}");
-        let changes: Vec<_> = requests.iter().filter(|r| r.contains("My ROMs")).collect();
-        assert_eq!(changes, [&format!("PROPFIND {source}"), &format!("COPY {source}")]);
+        let about_it: Vec<_> = requests.iter().filter(|r| r.contains("My ROMs")).collect();
+        let look = format!("PROPFIND {source}");
+        assert_eq!(about_it, [&look, &format!("COPY {source}"), &look]);
     }
 }
 
@@ -480,28 +493,69 @@ async fn test_a_copy_that_ends_after_the_answer_of_a_proxy_is_used() {
     let later = Fault::WorkLater(Duration::from_millis(300));
     for (fault, target) in [(later, "roms/first.zip"), (Fault::LoseAnswer, "roms/second.zip")] {
         server.fail_next("COPY", fault);
-        storage.publish_copy(&path("own.zip"), &stored(target)).await.unwrap();
+        copy(&server, &storage, "own.zip", &stored(target)).await.unwrap();
         assert_eq!(server.read(&format!("Recompilerr/{target}")).unwrap(), b"own file");
     }
 }
 
+/// Another way to store the file can work only after some of the errors.
 #[tokio::test]
 async fn test_a_copy_that_the_server_refuses_leaves_nothing() {
     let (server, storage) = new_storage(Flavor::ModDav).await;
     server.write("folder/own.zip", b"own file");
-    for (status, code) in [
-        (403, ErrorCode::CloudPermissionDenied),
-        (501, ErrorCode::CloudServerUnsupported),
-        (507, ErrorCode::CloudStorageFull),
+    for (status, code, can_be_downloaded) in [
+        (403, ErrorCode::CloudPermissionDenied, true),
+        (405, ErrorCode::CloudServerUnsupported, true),
+        (501, ErrorCode::CloudServerUnsupported, true),
+        (400, ErrorCode::CloudProviderError, true),
+        (500, ErrorCode::CloudProviderError, true),
+        (401, ErrorCode::CloudCredentialsRejected, false),
+        (404, ErrorCode::CloudFileNotFound, false),
+        (423, ErrorCode::CloudFileLocked, false),
+        (507, ErrorCode::CloudStorageFull, false),
     ] {
         server.fail_next("COPY", Fault::Refuse(status));
-        assert_eq!(error_of(storage.publish_copy(&path("folder/own.zip"), &rom()).await), code);
+        let started = Instant::now();
+        let error = match copy(&server, &storage, "folder/own.zip", &rom()).await {
+            Ok(CopyResult::Refused(error)) if can_be_downloaded => error,
+            Err(error) if !can_be_downloaded => error,
+            other => panic!("{status}: {other:?}"),
+        };
+        assert_eq!(error.code, code);
+        // It ended, so there is nothing to wait for
+        assert!(started.elapsed() < Duration::from_secs(2), "{status}: {:?}", started.elapsed());
+        assert_eq!(stored_files(&server), ["folder/own.zip"]);
     }
-    let folder = storage.publish_copy(&path("folder"), &rom()).await;
+    let folder = copy(&server, &storage, "folder", &rom()).await;
     assert_eq!(error_of(folder), ErrorCode::CloudProviderError);
-    let missing = storage.publish_copy(&path("folder/none.zip"), &rom()).await;
-    assert_eq!(error_of(missing), ErrorCode::CloudFileNotFound);
+    // The rest of the steps are not about the copy
+    server.fail_next("MOVE", Fault::Refuse(403));
+    let not_moved = copy(&server, &storage, "folder/own.zip", &rom()).await;
+    assert_eq!(error_of(not_moved), ErrorCode::CloudPermissionDenied);
     assert_eq!(stored_files(&server), ["folder/own.zip"]);
+}
+
+#[tokio::test]
+async fn test_a_file_that_changes_during_its_copy_is_not_used() {
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        server.write_dated("own.zip", b"one file", hours_ago(2));
+        for replacement in [Some(b"new file"), None] {
+            server.fail_next("COPY", Fault::AnswerLate(Duration::from_millis(300)));
+            let change = async {
+                sleep(Duration::from_millis(150)).await;
+                match replacement {
+                    Some(content) => server.write("own.zip", content),
+                    None => server.remove("own.zip"),
+                }
+            };
+            let target = rom();
+            let (copied, ()) = tokio::join!(copy(&server, &storage, "own.zip", &target), change);
+            let code = if replacement.is_some() { ErrorCode::CloudProviderError } else { ErrorCode::CloudFileNotFound };
+            assert_eq!(error_of(copied), code, "{flavor:?}");
+            assert_eq!(server.stored_files(), [""; 0], "{flavor:?}");
+        }
+    }
 }
 
 // Identity of the storage
@@ -719,7 +773,7 @@ async fn test_no_request_follows_a_redirect() {
             assert_eq!(error_of(storage.publish(file.path(), &rom()).await), refused, "{method}");
         }
         server.fail_next("COPY", Fault::Refuse(status));
-        assert_eq!(error_of(storage.publish_copy(&path("own.zip"), &rom()).await), refused);
+        assert_eq!(error_of(copy(&server, &storage, "own.zip", &rom()).await), refused);
         server.fail_next("DELETE", Fault::Refuse(status));
         assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), refused);
         server.fail_next("GET", Fault::Refuse(status));

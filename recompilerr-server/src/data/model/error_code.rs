@@ -22,6 +22,7 @@ use utoipa::ToSchema;
 /// - `cloud_root_folder_missing`: `folder` (path in the account)
 /// - `cloud_storage_id_missing`: `storage_id` (the one of the last connected storage, if there was one)
 /// - All the errors of a WebDAV connection test: `step` (see `WebdavTestStep`)
+/// - `cloud_import_running`: `import_id` (see `GET /api/v1/cloud/imports`)
 /// - `storage_busy_builds`, `zip_password_in_use`: `count`
 /// - `disk_space_insufficient`, `disk_space_reserved`: `missing_bytes`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -172,6 +173,8 @@ pub enum ErrorCode {
     /// The `storage-id` file has other content
     CloudStorageIdInvalid,
     CloudStorageInactive,
+    /// Not a failure: the import takes long and goes on without the request
+    CloudImportRunning,
     BuildInOtherCloud,
     StorageBusyBuilds,
     StorageBusyUpload,

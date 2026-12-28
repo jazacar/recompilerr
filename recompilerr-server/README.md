@@ -39,7 +39,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` | — | Optional stateless Google Drive OAuth broker base URL (`tools/gdrive-oauth-broker/`) enabling one-click `drive.file` sign-in. Set to `""` to explicitly disable broker mode and enforce BYOC-only credentials |
 | `RECOMPILERR_GDRIVE_PICKER_API_KEY` | — | Optional Google Picker browser API key override (when unset in broker mode, fetched from `<broker>/google/picker-config`) |
 | `RECOMPILERR_GDRIVE_PICKER_APP_ID` | — | Optional Google Picker numeric Cloud project App ID override |
-| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores uploaded ROMs, with the ZIP password only if `encrypt_files` is on. Deleted ROMs go to the trash of Nextcloud. Imports, builds and exports do not work yet. It will be removed |
+| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores uploaded and imported ROMs, with the ZIP password only if `encrypt_files` is on. Deleted ROMs go to the trash of Nextcloud. Builds and exports do not work yet. It will be removed |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |
@@ -54,6 +54,15 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 ## WebDAV storage
 
 It is not ready yet (see `RECOMPILERR_WEBDAV_PREVIEW`).
+
+### Imports
+
+`POST /api/v1/cloud/import-rom` accepts a `.zip` of any folder of the account, and only reads it: it is never moved, changed or deleted. Its password, if it has one, must be the ZIP password of Recompilerr.
+
+- **Without encryption**, or if the file already has the ZIP password, the WebDAV server copies it. Recompilerr only reads the list of files of the `.zip`, and uses no local disk. The game log says `[Cloud] Copied inside WebDAV`.
+- **With `encrypt_files`**, or if the server refuses to copy, Recompilerr downloads the file, encrypts it if needed and uploads it. That needs the size of the file on the local disk, or twice the size with encryption, and the upload has the limit of the [last section](#size-of-an-upload). The game log says `[Cloud] Downloaded and uploaded to WebDAV`.
+
+A large file can take minutes. After 50 seconds the request answers 409 `cloud_import_running`, before a proxy closes it, and the import goes on. It also goes on if the client leaves. The same request again waits for it, and does not start another one. With `"background": true`, the answer is 202 from the start. `GET /api/v1/cloud/imports` lists the last imports, with their step and how they ended. After a restart, an import that was running is either `completed` or `interrupted`. What an interrupted one stored is deleted. The WebDAV server can go on with a copy after Recompilerr stopped, so Recompilerr looks for its file every 10 minutes for 2 hours, and `cleanup_pending` is `true` meanwhile.
 
 ### Deletions
 

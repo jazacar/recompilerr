@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
+use tokio::io::AsyncWriteExt;
 use tokio::time::{sleep, timeout};
 
 use crate::data::model::coded_error::CodedError;
@@ -33,6 +36,26 @@ impl WebdavDownload {
 
     pub fn size_bytes(&self) -> u64 {
         self.version.size_bytes
+    }
+
+    pub(super) fn version(&self) -> &FileVersion {
+        &self.version
+    }
+
+    /// Writes the content in a new local file, which is not complete after an error. `on_written`
+    /// gets how many bytes it has each time.
+    pub(super) async fn save(
+        mut self,
+        local: &Path,
+        on_written: impl Fn(u64) + Send,
+    ) -> Result<(), CodedError> {
+        let failed = |e: std::io::Error| CodedError::internal(format!("could not write {local:?}: {e}"));
+        let mut file = tokio::fs::File::create(local).await.map_err(failed)?;
+        while let Some(block) = self.next_block().await? {
+            file.write_all(&block).await.map_err(failed)?;
+            on_written(self.position);
+        }
+        file.flush().await.map_err(failed)
     }
 
     /// The content. It ends with an error if a part of it is missing.

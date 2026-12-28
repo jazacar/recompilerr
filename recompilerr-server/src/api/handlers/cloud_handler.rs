@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -14,10 +15,12 @@ use crate::api::error::ApiError;
 use crate::api::handlers::new_game;
 use crate::api::handlers::upload_handler::unsupported_console;
 use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
+use crate::api::handlers::webdav_import::import_from_webdav;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
+use crate::data::model::cloud_import::CloudImport;
 use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
@@ -146,6 +149,8 @@ pub struct CloudImportRomRequest {
     pub console_id: ConsoleId,
     pub game_name: Option<String>,
     pub auto_recompile: Option<bool>,
+    /// Only for WebDAV. Answers 202 at once, and `GET /api/v1/cloud/imports` tells the rest
+    pub background: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -713,7 +718,8 @@ pub async fn list_cloud_files(
     request_body = CloudImportRomRequest,
     responses(
         (status = 201, description = "Imported ROM from cloud storage and created game", body = Game),
-        (status = 409, description = "Cloud storage is not the active storage mode"),
+        (status = 202, description = "The import goes on, for a request with `background` to WebDAV", body = CloudImport),
+        (status = 409, description = "Cloud storage is not the active storage mode, or the import takes long and goes on without this request (`cloud_import_running`, only with WebDAV). The same request joins it, and gets the game if it has ended"),
         (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
     )
 )]
@@ -721,7 +727,7 @@ pub async fn import_rom_from_cloud(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
     Json(req): Json<CloudImportRomRequest>,
-) -> Result<(StatusCode, Json<Game>), ApiError> {
+) -> Result<Response, ApiError> {
     let adapter = state
         .console_registry
         .get(req.console_id)
@@ -742,9 +748,11 @@ pub async fn import_rom_from_cloud(
         ));
     }
 
-    let (settings, _work) = start_cloud_work(&state).await?;
+    let (settings, work) = start_cloud_work(&state).await?;
     let provider_id = require_cloud_mode(&settings)?;
-    refuse_games_in_webdav(StorageScope::active(&settings.cloud))?;
+    if provider_id == CloudProviderId::Webdav {
+        return import_from_webdav(state, adapter, file_name, req, settings.cloud, work).await;
+    }
     let provider = state
         .cloud_registry
         .get(provider_id)
@@ -889,7 +897,7 @@ pub async fn import_rom_from_cloud(
         ),
     );
 
-    Ok((StatusCode::CREATED, Json(created)))
+    Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
 #[utoipa::path(

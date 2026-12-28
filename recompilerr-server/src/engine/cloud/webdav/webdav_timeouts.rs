@@ -18,6 +18,9 @@ pub struct WebdavTimeouts {
     /// For a server that rejects the size of an upload before its content comes. One that accepts it
     /// says nothing
     pub announce: Duration,
+    /// How long the request of a client waits for an import, which goes on after it. Many proxies
+    /// close a request after 60 seconds
+    pub client_wait: Duration,
     /// Before repeating a request that is harmless to repeat, and before reading a new `storage-id` back
     pub retry: Duration,
 }
@@ -38,6 +41,7 @@ impl Default for WebdavTimeouts {
             finish_bytes_per_sec: 10_000_000,
             poll: Duration::from_secs(5),
             announce: Duration::from_secs(3),
+            client_wait: Duration::from_secs(50),
             retry: Duration::from_secs(1),
         }
     }

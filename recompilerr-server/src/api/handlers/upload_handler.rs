@@ -114,14 +114,14 @@ type CloudRollbackTarget = (CloudProviderId, String);
 
 /// Removes a temporary staging file unless explicitly kept, holding `StorageWork` until cleanup
 /// completes so a storage mode switch cannot observe half-cleaned files.
-struct UploadRemoveOnDrop {
-    path: Option<PathBuf>,
+pub(super) struct UploadRemoveOnDrop {
+    pub(super) path: Option<PathBuf>,
     // Field drop order runs after `Drop::drop`, so `work` outlives file removal.
     _work: StorageWork,
 }
 
 impl UploadRemoveOnDrop {
-    fn new(path: PathBuf, work: StorageWork) -> Self {
+    pub(super) fn new(path: PathBuf, work: StorageWork) -> Self {
         Self {
             path: Some(path),
             _work: work,
@@ -133,7 +133,7 @@ impl UploadRemoveOnDrop {
     }
 
     /// Deletes the file now, without blocking the runtime.
-    async fn remove(self) {
+    pub(super) async fn remove(self) {
         let _ = tokio::task::spawn_blocking(move || drop(self)).await;
     }
 }
@@ -807,18 +807,18 @@ async fn finalize_upload_task(
                 None => None,
             };
             let zip = copy.as_ref().and_then(|copy| copy.path.as_deref()).unwrap_or(&snapshot.temp_path);
-            let uploaded = roms.upload(zip, &game_id, &snapshot.file_name).await;
+            let rom = roms.new_rom(&game_id, &snapshot.file_name);
+            let uploaded = roms.upload(zip, &rom).await;
             if let Some(copy) = copy {
                 copy.remove().await;
             }
             // If upload failed, `temp_path` stays intact so the client can retry `/complete`.
-            let file_id = uploaded?;
-            let uri = format_cloud_uri(CloudProviderId::Webdav, &file_id);
-            cloud_rollback = Some((CloudProviderId::Webdav, file_id));
+            uploaded?;
+            cloud_rollback = Some((CloudProviderId::Webdav, rom.file_id));
             let is_encrypted = encrypts || inspection.encrypted;
             let encryption = if is_encrypted { "with the ZIP password" } else { "without encryption" };
             (
-                uri,
+                rom.uri,
                 is_encrypted,
                 format!(
                     "[Cloud] Uploaded to WebDAV {encryption} ({} bytes) — no permanent copy on local disk.",
@@ -951,13 +951,13 @@ async fn finalize_upload_task(
     Ok(created)
 }
 
-/// Encrypts an upload with the ZIP password into a second file.
-async fn encrypt_upload(
+/// Encrypts a new ROM with the ZIP password into a second file.
+pub(super) async fn encrypt_upload(
     state: &AppState,
     upload: &Path,
     password: String,
     work: &StorageWork,
-) -> Result<UploadRemoveOnDrop, ApiError> {
+) -> Result<UploadRemoveOnDrop, CodedError> {
     let name = format!("cloud_upload_enc_{}.zip", Uuid::new_v4().simple());
     let encrypted = state.config.uploads_dir().join(name);
     let guard = UploadRemoveOnDrop::new(encrypted.clone(), work.clone());
@@ -965,7 +965,7 @@ async fn encrypt_upload(
     let task = tokio::task::spawn_blocking(move || {
         encrypt_zip_aes256_streaming(&upload, &encrypted, Some(&password), &password).map(|()| guard)
     });
-    Ok(task.await.map_err(|e| ApiError::internal(format!("encrypt task failed: {}", e)))??)
+    task.await.map_err(|e| CodedError::internal(format!("encrypt task failed: {}", e)))?
 }
 
 async fn find_game_with_retries(

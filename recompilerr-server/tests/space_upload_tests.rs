@@ -36,7 +36,9 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use fakes::fake_webdav_server::{FakeWebdavServer, Flavor};
 use fakes::space_lab::{SpaceLab, GB};
+use fakes::webdav_lab::first_connection;
 
 const PASSWORD: &str = "SamplePassword123!";
 const KB: u64 = 1024;
@@ -314,6 +316,52 @@ async fn an_import_reserves_the_download_and_its_encrypted_copy() {
     drop(build);
     let (status, body) = api.send(Method::POST, "/api/v1/cloud/import-rom", import).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    api.reserve_build(900 * KB).await;
+}
+
+#[tokio::test]
+async fn an_import_from_webdav_only_needs_space_to_download_the_file() {
+    let api = Api::new(1000 * KB).await;
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    server.write("rom.zip", &sample_zip(600 * KB));
+    let import = |title: &str| {
+        let body = json!({ "file_id": "/rom.zip", "file_name": "rom.zip", "console_id": "switch",
+            "game_name": title });
+        api.send(Method::POST, "/api/v1/cloud/import-rom", body)
+    };
+    let connection = first_connection(&server);
+    let (status, body) = api.send(Method::POST, "/api/v1/cloud/webdav/connect", connection).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let encryption = |encrypts: bool| {
+        let settings = json!({ "cloud_storage_backend": "cloud", "cloud_zip_password": "SampleZip99!",
+            "cloud_encrypt_files": encrypts });
+        api.send(Method::PUT, "/api/v1/settings", settings)
+    };
+    let downloads = |requests: Vec<String>| requests.iter().filter(|r| *r == "GET /rom.zip").count();
+
+    // A copy inside the server works also with a full disk
+    assert_eq!(encryption(false).await.0, StatusCode::OK);
+    let full = api.reserve_build(900 * KB).await;
+    server.take_requests();
+    let (status, body) = import("Copied").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let inspection = downloads(server.take_requests());
+    drop(full);
+
+    // The file and its encrypted copy do not fit, and that is known before the download
+    assert_eq!(encryption(true).await.0, StatusCode::OK);
+    server.take_requests();
+    let (status, body) = import("Encrypted").await;
+    assert_eq!((status, &body["code"]), (StatusCode::INSUFFICIENT_STORAGE, &json!("disk_space_insufficient")));
+    assert_eq!(downloads(server.take_requests()), inspection);
+    assert_eq!(api.parts(), 0);
+
+    // The file alone fits
+    assert_eq!(encryption(false).await.0, StatusCode::OK);
+    server.always_refuse("COPY", 405);
+    let (status, body) = import("Downloaded").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(api.parts(), 0);
     api.reserve_build(900 * KB).await;
 }
 

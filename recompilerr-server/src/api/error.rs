@@ -179,6 +179,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::UploadAlreadyCompleted
         | ErrorCode::UploadStorageChanged
         | ErrorCode::CloudStorageInactive
+        | ErrorCode::CloudImportRunning
         | ErrorCode::CloudRootFolderMissing
         | ErrorCode::CloudStorageMismatch
         | ErrorCode::CloudStorageIdMissing

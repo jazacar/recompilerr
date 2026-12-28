@@ -101,7 +101,8 @@ class Container:
             ["docker", "exec", "-i", "-u", user, self.id, "sh", "-ec", f"cat > {quoted}/'{OWN_FILE}'"],
             input=sample_zip(), check=True,
         )
-        self.execute(f"dd if=/dev/zero of={quoted}/large.zip bs=1M count={LARGE_MIB} 2>/dev/null", user)
+        # Without writing it, which a container with a slow disk and little memory does not survive
+        self.execute(f"truncate -s {LARGE_MIB}M {quoted}/large.zip", user)
 
     @classmethod
     def remove_all(cls):

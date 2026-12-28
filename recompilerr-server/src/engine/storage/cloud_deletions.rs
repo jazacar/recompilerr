@@ -29,6 +29,10 @@ const WAITS_MINUTES: [i64; 5] = [1, 5, 15, 30, 60];
 const BUSY: TimeDelta = TimeDelta::hours(1);
 /// For a file that is being created, which can take hours. Only the next start makes it due.
 const UNTIL_RESTART: TimeDelta = TimeDelta::days(36_500);
+/// A WebDAV server goes on with a copy whose client left, and Nextcloud says until its end that the
+/// file does not exist. So a file that could be one is looked at again until this time.
+const LONGEST_COPY: TimeDelta = TimeDelta::hours(2);
+const NEXT_LOOK: TimeDelta = TimeDelta::minutes(10);
 
 /// Deletes the files of the cloud that the server no longer uses. This is the only place that does it.
 /// What cannot be deleted now is written down and tried again later, and never without looking first
@@ -92,7 +96,7 @@ impl CloudDeletions {
     /// Deletes a file that no game or build uses, now or later.
     pub async fn delete(&self, uri: &str, trash: TrashUse, cloud: &CloudConfig) {
         match self.try_delete(uri, trash, cloud).await {
-            Ok(()) => self.forget(uri).await,
+            Ok(_) => self.forget(uri).await,
             Err(error) => {
                 let now = Utc::now();
                 let file = new_deletion(uri.to_string(), trash, now, now);
@@ -116,9 +120,18 @@ impl CloudDeletions {
             let Some(file) = self.deletion_repo.take_due(&prefix, now, now + BUSY).await? else {
                 return Ok(());
             };
-            if let Err(error) = self.try_delete(&file.uri, file.trash, &cloud).await {
-                self.retry_later(file, Some(error), now).await;
-                return Ok(());
+            let is_gone = match self.try_delete(&file.uri, file.trash, &cloud).await {
+                Ok(is_gone) => is_gone,
+                Err(error) => {
+                    self.retry_later(file, Some(error), now).await;
+                    return Ok(());
+                }
+            };
+            if is_gone && can_still_appear(&file, now) {
+                let next_attempt_at = now + NEXT_LOOK;
+                let file = CloudDeletion { next_attempt_at, last_error: None, ..file };
+                self.deletion_repo.save(&file).await?;
+                continue;
             }
             self.deletion_repo.remove(&file.uri).await?;
             app_logger::info("CloudDeletions::retry_due", &format!("{} no longer waits", file.uri));
@@ -183,13 +196,13 @@ impl CloudDeletions {
         guard
     }
 
-    /// It is not an error if the file does not exist, or if something uses it: then it is not deleted.
+    /// Whether the file no longer exists. It is `false`, and not an error, if something uses it.
     async fn try_delete(
         &self,
         uri: &str,
         trash: TrashUse,
         cloud: &CloudConfig,
-    ) -> Result<(), CodedError> {
+    ) -> Result<bool, CodedError> {
         let scope = StorageScope::of_file(uri);
         let provider = parse_cloud_uri(uri)
             .and_then(|(id, file)| Some((self.cloud_registry.get(id)?, file)))
@@ -203,9 +216,10 @@ impl CloudDeletions {
         let credentials = self.cloud_registry.credentials_for(cloud)?;
         if self.game_repo.uses_rom(uri).await? || self.artifact_repo.uses_file(uri).await? {
             app_logger::warn("CloudDeletions::try_delete", &format!("kept {uri}, which is in use"));
-            return Ok(());
+            return Ok(false);
         }
-        provider.delete_file(&credentials, &file, trash).await
+        provider.delete_file(&credentials, &file, trash).await?;
+        Ok(true)
     }
 
     async fn forget(&self, uri: &str) {
@@ -257,6 +271,12 @@ impl GameFilesDeletion {
             self.owner.retry_later(file, None, Utc::now()).await;
         }
     }
+}
+
+/// Only a file that never was in the library can be one that the server is still copying.
+fn can_still_appear(file: &CloudDeletion, now: DateTime<Utc>) -> bool {
+    let is_in_webdav = StorageScope::of_file(&file.uri).webdav_storage().is_some();
+    is_in_webdav && file.trash == TrashUse::Skip && now - file.created_at < LONGEST_COPY
 }
 
 fn new_deletion(
