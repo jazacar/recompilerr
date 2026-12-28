@@ -359,7 +359,6 @@
   "main_pending_upload_delete_desc": "No está en la nube, así que se pierde. Para tenerla habrá que compilar el juego otra vez.",
   "main_pending_upload_toast_retry": "La subida empieza ahora.",
   "main_pending_upload_toast_deleted": "Se eliminó la compilación terminada.",
-  "main_pending_upload_toast_stored": "Ya estaba en la nube, así que la compilación no se eliminó.",
   "main_game_detail_logs_toggle": "Consola técnica de compilación",
   "main_game_detail_logs_errors_only": "Solo errores",
   "main_game_detail_logs_go_to_latest": "Ir al final",

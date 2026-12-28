@@ -139,7 +139,7 @@ describe('Builds that wait for their upload', () => {
     );
   });
 
-  it('does not say that a build was deleted if its upload ended before', async () => {
+  it('keeps a build whose upload ended before the deletion, and shows it', async () => {
     const { gameRepository, ui } = await open({ uploads: [upload()] });
     await ui.click(await screen.findByTestId(`${T.MAIN_GAME_DETAIL_PENDING_DELETE_PREFIX}art-1`));
     const { id, target_os, version, commit_hash } = upload();
@@ -149,13 +149,17 @@ describe('Builds that wait for their upload', () => {
         status: 'ready',
         has_build: true,
         builds: [{ id, target_os, version, commit_hash, is_current: true }],
+        pending_uploads: [],
       },
     ];
     const dialog = screen
       .getAllByTestId(T.MODAL_CONFIRM_DIALOG)
       .find((one) => one.textContent?.includes('Delete this finished build?'))!;
     await ui.click(within(dialog).getByText('Delete'));
-    expect(await screen.findByText(/It was already in the cloud/)).toBeInTheDocument();
+    expect(await screen.findByText(/No finished build of this game waits/)).toBeInTheDocument();
+    const history = screen.getByTestId(T.MAIN_GAME_DETAIL_BUILD_HISTORY);
+    await waitFor(() => expect(history).toHaveTextContent('v1.0.0'));
+    expect(screen.queryByTestId(T.MAIN_GAME_DETAIL_PENDING_UPLOADS)).not.toBeInTheDocument();
     expect(screen.queryByText('The finished build was deleted.')).not.toBeInTheDocument();
   });
 
