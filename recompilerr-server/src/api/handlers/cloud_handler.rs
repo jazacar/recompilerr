@@ -797,7 +797,7 @@ pub async fn import_rom_from_cloud(
 
     // Only for its size. If the provider does not tell it, it is reserved after the download
     let download = provider
-        .open_download_stream(&creds, &req.file_id)
+        .open_download_stream(&creds, &req.file_id, None)
         .await?;
     let expected_bytes = download.content_length.unwrap_or(0);
     drop(download);
@@ -1110,7 +1110,7 @@ fn oauth_of(provider: &dyn CloudStorageProvider) -> Result<&dyn CloudOAuthProvid
     })
 }
 
-pub(super) fn cloud_provider_unavailable() -> ApiError {
+pub fn cloud_provider_unavailable() -> ApiError {
     ApiError::new(ErrorCode::CloudProviderUnavailable, "cloud provider is not available")
 }
 

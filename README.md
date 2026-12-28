@@ -215,6 +215,9 @@ Every compiled package is self-contained and designed to run without installers 
 - **Linux x86_64** — Download the Linux `.zip`, extract it, and run the included **`.sh` launcher** (`chmod +x` is pre-applied; required shared libraries are bundled under `lib/` via `$ORIGIN/lib`).
 - **Steam Deck (SteamOS)** — Switch to **Desktop Mode**, extract the Steam Deck `.zip`, right-click the **`*-SteamDeck.sh`** launcher and select **Add to Steam**, then switch back to **Gaming Mode** to play at native 1280×800 via Vulkan RADV and Gamescope.
 
+> [!NOTE]
+> **Interrupted downloads:** press *Resume* in the browser and the download goes on from where it was, up to 12 hours after the cut and 3 days after it began. If the server restarted in between, or the time is over, the browser discards the part that it had: start the download again from the web. Builds in a cloud storage that cannot identify its files (for example a WebDAV server without ETags) always start from the beginning.
+
 > [!TIP]
 > **Upgrading Without Losing Saves (`recompilerr-saves/`)**
 >

@@ -92,7 +92,7 @@
   "common_error_build_not_found": "No hay ninguna compilación para esta plataforma.",
   "common_error_build_file_missing": "El archivo de esta compilación ya no está en el servidor.",
   "common_error_build_log_not_found": "Este registro de compilación ya no existe.",
-  "common_error_download_link_invalid": "Este enlace de descarga ya no es válido. Vuelve a iniciar la descarga.",
+  "common_error_download_link_invalid": "Este enlace de descarga ya no es válido, así que su descarga no se puede reanudar. Iníciala de nuevo desde el principio.",
   "common_error_file_not_zip": "El archivo debe ser un .zip.",
   "common_error_zip_invalid": "El archivo .zip está dañado o no es válido.",
   "common_error_zip_empty": "El archivo .zip está vacío.",

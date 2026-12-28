@@ -92,7 +92,7 @@
   "common_error_build_not_found": "There is no build for this platform.",
   "common_error_build_file_missing": "The file of this build is no longer on the server.",
   "common_error_build_log_not_found": "This build log no longer exists.",
-  "common_error_download_link_invalid": "This download link is no longer valid. Start the download again.",
+  "common_error_download_link_invalid": "This download link is no longer valid, so its download cannot be resumed. Start it again from the beginning.",
   "common_error_file_not_zip": "The file must be a .zip archive.",
   "common_error_zip_invalid": "The .zip file is damaged or is not a valid archive.",
   "common_error_zip_empty": "The .zip file is empty.",

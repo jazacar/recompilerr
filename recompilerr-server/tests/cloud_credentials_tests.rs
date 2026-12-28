@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
@@ -75,9 +75,16 @@ async fn spawn_google() -> (String, Received) {
         answer.insert("location", format!("http://{host}/session").parse().unwrap());
         (answer, String::new())
     }
-    async fn download(Path(id): Path<String>, headers: HeaderMap) -> (StatusCode, &'static [u8]) {
+    async fn file(Path(id): Path<String>, uri: Uri, headers: HeaderMap) -> (StatusCode, Vec<u8>) {
         let is_known = id == "build-1" && headers["authorization"] == "Bearer ya29.sample";
-        if is_known { (StatusCode::OK, BUILD) } else { (StatusCode::NOT_FOUND, b"") }
+        if !is_known {
+            return (StatusCode::NOT_FOUND, vec![]);
+        }
+        if uri.query().is_some_and(|query| query.contains("alt=media")) {
+            return (StatusCode::OK, BUILD.to_vec());
+        }
+        let description = json!({ "size": BUILD.len().to_string(), "md5Checksum": "sample" });
+        (StatusCode::OK, description.to_string().into_bytes())
     }
     async fn copy(State(received): State<Received>, body: String) -> Json<Value> {
         received.lock().unwrap().push(format!("copy {body}"));
@@ -93,7 +100,7 @@ async fn spawn_google() -> (String, Received) {
         .route("/refuse/google/redeem", post(refuse))
         .route("/drive/about", get(|| async { Json(about) }))
         .route("/drive/files", post(|| async { Json(json!({ "id": "folder-new" })) }))
-        .route("/drive/files/{id}", get(download))
+        .route("/drive/files/{id}", get(file))
         .route("/drive/files/{id}/copy", post(copy))
         .route("/upload/files", post(start_upload))
         .route("/session", put(|| async { Json(json!({ "id": "rom-1", "name": "rom.zip" })) }))

@@ -75,6 +75,8 @@ recompilerr-server/
 │   │   │   └── host_resolver.rs      # HostResolver trait (system_host_resolver.rs: real implementation)
 │   │   ├── downloads/                # Short-lived links to download builds and logs, in memory
 │   │   │   ├── download_links.rs     # Tickets: creates them, and finds the ones that have not expired
+│   │   │   ├── byte_range.rs         # Range, If-Range and If-Match of a request
+│   │   │   ├── build_source.rs       # The package of a build, local or in the cloud: its version, and a part of it
 │   │   │   ├── download_target.rs    # The only file that a link opens
 │   │   │   └── download_access.rs    # DownloadAccess extractor: the session, or a link
 │   │   ├── login/                    # Limit of failed logins, in memory
@@ -184,6 +186,7 @@ recompilerr-server/
     ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── download_link_tests.rs        # Links to download builds and logs: file, user, time and logs
+    ├── download_resume_tests.rs      # Downloads that go on after a cut: parts, changed files, Google Drive, WebDAV and how long links last
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
     ├── space_*_tests.rs              # Disk space of the manager, the queue and the uploads, on disks in memory
@@ -215,6 +218,7 @@ recompilerr-server/
 - **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
 - **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
 - **Download links (`downloads/`):** a browser cannot send a header with a download, so the client asks for a link with a `POST` to the path of the file and opens it. Its ticket is only in memory, for one user and one file, and for 5 minutes, which count for the start of a download. It can be used again in that time, because download managers repeat and split the request. Handlers of files use `DownloadAccess`, which reads the user again, and must compare `link_target` with the requested file and check the role. Never write a ticket to a log: the span of the requests has only the path.
+- **Resumed downloads:** a build can be asked for in parts, so that a cut download goes on. Never join two contents: the `ETag` is of the exact file (`BuildSource`), Chromium sends it in `If-Range` and Firefox in `If-Match`, and a `Range` that does not say its content only gets a part if the build is known and is still what the link sent first. A link that started to send a build lasts while it has a connection and `RESUME_LIFETIME` more, up to `MAX_LINK_LIFETIME`. After all the bytes were sent it only has `LINK_LIFETIME` left, because the last ones can still be lost. A restart of the server ends the links, and then both browsers drop what they had: the download starts from zero. A cloud provider allows parts with `file_version`, which needs a strong identifier of the content that is known without downloading it. Without one the file is only sent whole, with `Accept-Ranges: none`.
 - **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.
 - **Removed secrets (`data/local/old_content.rs`):** they must not stay in the database files. A write that removes or replaces a secret calls `SecretChange::begin` before it and `finish` after it, and a new table with such secrets is added to `REWRITE_SECRET_TABLES`.
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
