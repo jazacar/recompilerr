@@ -667,7 +667,7 @@ async fn an_admin_can_select_a_refused_project_that_the_last_search_did_not_list
     assert!(verdict_of(&game, "b", Linux).is_refused());
     assert!(!game.candidates.iter().any(|c| c.matches_url(&url("a"))));
 
-    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")), None)
         .await
         .unwrap();
     assert_eq!(project_of(&game, Linux), "owner/b");
@@ -835,7 +835,7 @@ async fn a_search_of_the_whole_game_or_a_selection_also_ends_the_wait() {
     }
 
     let lab = Lab::new(game_without_linux().await, PlatformRunner::default()).await;
-    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")), None)
         .await
         .unwrap();
     assert!(game.platform_repos.iter().all(|p| !p.search_pending));
