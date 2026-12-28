@@ -32,6 +32,7 @@ pub mod console_id;
 pub mod console_info;
 pub mod create_api_token_request;
 pub mod create_api_token_response;
+pub mod download_link;
 pub mod error_code;
 pub mod error_param;
 pub mod game;

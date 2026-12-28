@@ -26,8 +26,9 @@ export interface GameRepository {
   cancelBuild(id: string): Promise<Game>;
   /** Complete build logs, newest first (administrators only) */
   getBuildLogs(id: string): Promise<BuildLogInfo[]>;
-  getBuildLogUrl(gameId: string, logId: string): string;
-  getDownloadUrl(gameId: string, os?: string, artifactId?: string): string;
+  /** These two return an address that expires soon: open it at once. */
+  createBuildLogUrl(gameId: string, logId: string): Promise<string>;
+  createDownloadUrl(gameId: string, os?: string, artifactId?: string): Promise<string>;
   createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession>;
   uploadChunk(
     uploadId: string,
