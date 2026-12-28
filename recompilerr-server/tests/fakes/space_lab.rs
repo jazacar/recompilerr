@@ -261,6 +261,11 @@ impl SpaceLab {
         self.usage.save(&usage).await.unwrap();
     }
 
+    /// Runs this each time that a disk is going to be read, after the reservations were copied.
+    pub fn before_disk_reads(&self, call: impl FnMut() + Send + 'static) {
+        *self.meter.before_disk_read.lock().unwrap() = Some(Box::new(call));
+    }
+
     pub fn cache_file(&self, id: &str) -> PathBuf {
         self.state.config.work_dir.join(id).join("cache/a.o")
     }

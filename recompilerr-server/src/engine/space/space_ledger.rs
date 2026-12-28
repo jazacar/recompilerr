@@ -23,13 +23,16 @@ pub(super) struct SpaceLedger {
 }
 
 /// The numbers at one moment. To compare them with the disks, take a `SpaceLedger::snapshot` before
-/// reading the disks: what is written or deleted in between then counts twice, and whoever asks
-/// waits. The other way round it would not count at all.
+/// reading the disks: what is written in between then counts twice, and whoever asks waits. After
+/// other changes the snapshot is wrong, so ask the ledger before using the result: `needs_more_than`
+/// to accept a request, and `needs_less_than` to refuse it.
 #[derive(Clone, Default)]
 pub(super) struct LedgerState {
     next_id: u64,
-    /// Grows with every change that can move bytes between the ledger, the caches and the disks
-    changes: u64,
+    /// Changes that need more space than before. Bytes that are only written are not one.
+    increases: u64,
+    /// Changes that free space, or that make it possible later
+    decreases: u64,
     entries: HashMap<u64, LedgerEntry>,
     /// Queued builds without space, by game
     waiting: HashMap<String, WaitingBuild>,
@@ -54,7 +57,9 @@ pub(super) struct BuildEntry {
     pub input_bytes: u64,
     /// Bytes of its folder when it started
     pub cache_bytes: u64,
-    /// Bytes of its folder now, or `None` if it was not measured yet
+    /// Bytes of its folder when it was last read, or `None` if it was not measured yet. Reading it
+    /// takes too long to do it for each request. So what the build deletes counts as free, and not as
+    /// something that it can write again, until the next read: the watch is there for that.
     pub folder_bytes: Option<u64>,
     pub peak_bytes: u64,
     pub started_at: Instant,
@@ -167,18 +172,23 @@ impl SpaceLedger {
     }
 
     pub fn notify_freed(&self) {
-        self.mark_changed();
         self.freed.notify_one();
     }
 
-    /// Call it after deleting a cache and before its size changes, so that a refusal that saw the
-    /// new size with the old free space is noticed.
-    pub fn mark_changed(&self) {
-        self.state().changes += 1;
+    /// For the space of a cache, which is not in the ledger. Call it once the files are deleted and
+    /// before the size of the cache is forgotten, or nobody notices a refusal that saw neither.
+    pub fn mark_cache_deleted(&self) {
+        self.state().decreases += 1;
     }
 
-    pub fn has_changed_since(&self, snapshot: &LedgerState) -> bool {
-        self.state().changes != snapshot.changes
+    /// Whether something reserved, or has to write again, more than the snapshot says.
+    pub fn needs_more_than(&self, snapshot: &LedgerState) -> bool {
+        self.state().increases != snapshot.increases
+    }
+
+    /// Whether something needs less than the snapshot says, or gives back more at its end.
+    pub fn needs_less_than(&self, snapshot: &LedgerState) -> bool {
+        self.state().decreases != snapshot.decreases
     }
 
     pub fn snapshot(&self) -> LedgerState {
@@ -199,8 +209,8 @@ impl SpaceLedger {
         if let Some(build) = &entry.build {
             state.waiting.remove(&build.game_id);
         }
+        state.note_change(None, Some(EntryNeeds::of(&entry)));
         state.next_id += 1;
-        state.changes += 1;
         let id = state.next_id;
         state.entries.insert(id, entry);
         id
@@ -209,8 +219,11 @@ impl SpaceLedger {
     pub fn remove(&self, id: u64) {
         let removed = {
             let mut state = self.state();
-            state.changes += 1;
-            state.entries.remove(&id)
+            let removed = state.entries.remove(&id);
+            if let Some(entry) = &removed {
+                state.note_change(Some(EntryNeeds::of(entry)), None);
+            }
+            removed
         };
         if removed.is_some() {
             self.notify_freed();
@@ -225,8 +238,10 @@ impl SpaceLedger {
     pub fn update(&self, id: u64, change: impl FnOnce(&mut LedgerEntry)) {
         let mut state = self.state();
         if let Some(entry) = state.entries.get_mut(&id) {
+            let before = EntryNeeds::of(entry);
             change(entry);
-            state.changes += 1;
+            let after = EntryNeeds::of(entry);
+            state.note_change(Some(before), Some(after));
         }
     }
 
@@ -241,18 +256,63 @@ impl SpaceLedger {
         let build = WaitingBuild { title: title.to_string(), plan, reason };
         let mut state = self.state();
         let reason = build.reason.clone();
+        let needs = |plan: &SpacePlan| DiskPlace::ALL.map(|place| plan.need_on(&[place]));
+        let after = needs(&build.plan);
         let previous = state.waiting.insert(game_id.to_string(), build);
+        // The same build asks again all the time: that is not a change
+        let before = previous.as_ref().map_or(Default::default(), |build| needs(&build.plan));
+        state.increases += u64::from(is_any_larger(&after, &before));
+        state.decreases += u64::from(is_any_larger(&before, &after));
         previous.is_none_or(|previous| previous.reason != reason)
     }
 
     /// Returns the games that it forgets.
     pub fn retain_waiting(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
         let mut state = self.state();
-        state.waiting.extract_if(|game_id, _| !keep(game_id)).map(|(game_id, _)| game_id).collect()
+        let removed: Vec<String> =
+            state.waiting.extract_if(|game_id, _| !keep(game_id)).map(|(id, _)| id).collect();
+        state.decreases += u64::from(!removed.is_empty());
+        removed
     }
 }
 
+/// What an entry means for the others, in each place.
+#[derive(Default)]
+struct EntryNeeds {
+    planned: [u64; DiskPlace::ALL.len()],
+    unwritten: [u64; DiskPlace::ALL.len()],
+    returned: [u64; DiskPlace::ALL.len()],
+}
+
+impl EntryNeeds {
+    fn of(entry: &LedgerEntry) -> Self {
+        Self {
+            planned: DiskPlace::ALL.map(|place| entry.plan.need_on(&[place])),
+            unwritten: DiskPlace::ALL.map(|place| entry.unwritten_on(&[place])),
+            returned: DiskPlace::ALL.map(|place| entry.returned_on(&[place])),
+        }
+    }
+}
+
+fn is_any_larger(left: &[u64], right: &[u64]) -> bool {
+    left.iter().zip(right).any(|(left, right)| left > right)
+}
+
 impl LedgerState {
+    fn note_change(&mut self, before: Option<EntryNeeds>, after: Option<EntryNeeds>) {
+        let is_removed = after.is_none();
+        let (before, after) = (before.unwrap_or_default(), after.unwrap_or_default());
+        if is_any_larger(&after.unwritten, &before.unwritten) {
+            self.increases += 1;
+        }
+        if is_removed
+            || is_any_larger(&before.planned, &after.planned)
+            || is_any_larger(&after.returned, &before.returned)
+        {
+            self.decreases += 1;
+        }
+    }
+
     pub fn get(&self, id: u64) -> Option<&LedgerEntry> {
         self.entries.get(&id)
     }

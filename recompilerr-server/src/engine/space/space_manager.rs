@@ -297,7 +297,7 @@ impl SpaceManager {
     }
 
     pub fn forget_game(&self, game_id: &str) {
-        self.ledger.mark_changed();
+        self.ledger.mark_cache_deleted();
         self.caches.forget(game_id);
         self.ledger.notify_freed();
     }
@@ -443,7 +443,7 @@ impl SpaceManager {
             deleted
         });
         let deleted = deletion.await.unwrap_or_else(|e| Err(e.to_string()));
-        self.ledger.mark_changed();
+        self.ledger.mark_cache_deleted();
         if let Err(err) = deleted {
             app_logger::warn("SpaceManager::delete_cache", &err);
             self.caches.forget(&cache.game_id);
@@ -455,6 +455,7 @@ impl SpaceManager {
             &format!("deleted the build cache of {} ({})", cache.game_id, gigabytes(cache.bytes.total())),
         );
         self.wait_for_freed_space(&before, cache.bytes.total()).await;
+        self.ledger.mark_cache_deleted(); // again, because the disk can tell it only now
         self.ledger.notify_freed();
         Some(true)
     }
@@ -464,7 +465,7 @@ impl SpaceManager {
         let bytes = self.caches.get(game_id).unwrap_or_default().total();
         let (config, runner) = (Arc::clone(&self.config), Arc::clone(&self.build_runner));
         delete_folders(config, runner, game_id).await?;
-        self.ledger.mark_changed();
+        self.ledger.mark_cache_deleted();
         self.caches.set(game_id, PlaceBytes::default());
         self.wait_for_freed_space(&before, bytes).await;
         Ok(())
@@ -504,8 +505,20 @@ impl SpaceManager {
                 Some(build) if deleted => (&build.plan_without_cache, &build.known_without_cache),
                 _ => (&request.plan, &request.known),
             };
+            // Something changed meanwhile, so what was read does not match. After a few times the
+            // answer is to wait, never to accept.
+            let mut can_compare_again = || {
+                comparisons_again += 1;
+                comparisons_again <= MAX_COMPARISONS_AGAIN
+            };
             if self.shortages(&ledger, &disks, plan, own_entry, first).is_empty() {
-                return Ok(room);
+                if !self.ledger.needs_more_than(&ledger) {
+                    return Ok(room);
+                }
+                if can_compare_again() {
+                    continue;
+                }
+                return Err(wait_for_changes(&disks, plan));
             }
 
             let caches = self.idle_caches(asking, &failed, true).await;
@@ -529,10 +542,8 @@ impl SpaceManager {
             };
             let mut step = self.next_step(&disks, &options, &caches);
             if let NextStep::Impossible(shortage) = &step {
-                // Space that was freed meanwhile may not be in what was read
-                let has_changed = self.ledger.has_changed_since(&ledger);
-                if has_changed && comparisons_again < MAX_COMPARISONS_AGAIN {
-                    comparisons_again += 1;
+                let has_changed = self.ledger.needs_less_than(&ledger);
+                if has_changed && can_compare_again() {
                     continue;
                 }
                 let mut refusal =
@@ -569,7 +580,9 @@ impl SpaceManager {
                 }
             }
             match step {
-                NextStep::Fits => return Ok(room),
+                NextStep::Fits if !self.ledger.needs_more_than(&ledger) => return Ok(room),
+                NextStep::Fits if can_compare_again() => room.warning = None,
+                NextStep::Fits => return Err(wait_for_changes(&disks, plan)),
                 NextStep::Impossible(_) => {}
                 NextStep::Delete(idx) => {
                     let cache = &caches[idx];
@@ -721,6 +734,20 @@ impl SpaceManager {
             missing_bytes: shortage.missing_bytes,
             holders,
         }
+    }
+}
+
+/// For a request that seems to fit while other work changes what it needs all the time.
+fn wait_for_changes(disks: &[DiskState], plan: &SpacePlan) -> SpaceRefusal {
+    let needed = |disk: &DiskState| plan.need_on(&disk.places);
+    let disk = disks.iter().max_by_key(|disk| needed(disk));
+    let place = disk.and_then(|disk| disk.places.iter().find(|place| plan.uses(**place)));
+    SpaceRefusal {
+        reason: RefusalReason::InUse,
+        place: place.copied().unwrap_or(DiskPlace::Work),
+        needed_bytes: disk.map_or(0, needed),
+        missing_bytes: 1, // not known: it is shown as the smallest size
+        holders: Vec::new(),
     }
 }
 

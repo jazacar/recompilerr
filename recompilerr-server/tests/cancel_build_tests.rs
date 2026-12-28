@@ -246,8 +246,6 @@ fn sleeping_processes(seconds: &str) -> usize {
         .count()
 }
 
-/// Silent processes in the ways a build agent can start them: a child of make, one in another
-/// session, one whose parent ended, one without the environment, and one that ignores TERM.
 /// A time to sleep that no other run of these tests has, because `sleeping_processes` counts those of
 /// the whole machine. `number` is a digit.
 #[cfg(target_os = "linux")]
@@ -255,6 +253,8 @@ fn own_seconds(number: u8) -> String {
     format!("{}{number}", 1_000_000 + std::process::id())
 }
 
+/// Silent processes in the ways a build agent can start them: a child of make, one in another
+/// session, one whose parent ended, one without the environment, and one that ignores TERM.
 #[cfg(target_os = "linux")]
 fn write_silent_project(server: &Server, id: &str, seconds: &str) {
     let dir = server.tmp.path().join("work").join(id);

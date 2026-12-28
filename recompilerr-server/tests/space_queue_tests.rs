@@ -22,7 +22,11 @@ use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::engine::space::disk_place::DiskPlace;
+use recompilerr_server::engine::space::disk_reservation::DiskReservation;
+use recompilerr_server::engine::space::place_bytes::PlaceBytes;
 use recompilerr_server::engine::space::space_holder::SpaceHolder;
+use recompilerr_server::engine::space::space_plan::SpacePlan;
+use recompilerr_server::engine::space::space_refusal::{RefusalReason, SpaceRefusal};
 use recompilerr_server::engine::space::space_request::SpaceRequest;
 use recompilerr_server::util::zip_crypto::encrypt_zip_aes256_streaming;
 use tokio::sync::MutexGuard;
@@ -425,11 +429,12 @@ async fn a_build_only_fails_for_its_space_when_nothing_else_is_working() {
     let lab = SpaceLab::new(20 * GB).await;
     lab.meter.set_other_bytes(lab.tmp.path(), 15 * GB); // it never fits
     lab.add_game("a").await;
-    let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
-    let upload = lab.state.space.hold_existing(holder, DiskPlace::Work, 0);
-    // Something changes in every comparison
-    let change = move || upload.set_written(DiskPlace::Work, 0);
-    *lab.meter.after_disk_read.lock().unwrap() = Some(Box::new(change));
+    // Other work starts and ends in every comparison
+    let space = Arc::clone(&lab.state.space);
+    lab.before_disk_reads(move || {
+        let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
+        drop(space.hold_existing(holder, DiskPlace::Work, 0));
+    });
     lab.state.scheduler.start_background_loops();
     lab.enqueue("a").await;
     lab.wait_until("a", |game| {
@@ -439,9 +444,109 @@ async fn a_build_only_fails_for_its_space_when_nothing_else_is_working() {
     .await;
     assert_eq!(lab.game("a").await.status, GameStatus::Queued, "it did not wait");
 
-    // The upload ends, and nothing else could free space
-    *lab.meter.after_disk_read.lock().unwrap() = None;
+    // Now nothing else could free space
+    *lab.meter.before_disk_read.lock().unwrap() = None;
     lab.wait_for_status("a", GameStatus::Failed).await;
+}
+
+/// An upload of 10 GB that has written 6 GB.
+async fn half_written_upload(lab: &SpaceLab) -> (DiskReservation, PathBuf) {
+    let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
+    let request = SpaceRequest::temporary(holder, DiskPlace::Work, 10 * GB);
+    let upload = lab.state.space.reserve(request).await.unwrap();
+    let file = lab.state.config.work_dir.join("upload.zip");
+    lab.meter.put(file.clone(), 6 * GB);
+    upload.set_written(DiskPlace::Work, 6 * GB);
+    (upload, file)
+}
+
+#[tokio::test]
+async fn bytes_that_are_deleted_while_they_are_compared_have_to_be_written_again() {
+    let lab = SpaceLab::new(20 * GB).await;
+    let (upload, file) = half_written_upload(&lab).await;
+    lab.add_game("a").await;
+    let upload = Arc::new(upload);
+    let own_upload = Arc::clone(&upload);
+    lab.before_disk_reads(move || {
+        if std::fs::remove_file(&file).is_ok() {
+            own_upload.set_written(DiskPlace::Work, 0);
+        }
+    });
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+
+    // Before and after the deletion, 1 GB is missing
+    lab.wait_until_waiting("a").await;
+    assert!(lab.started().is_empty());
+}
+
+#[tokio::test]
+async fn a_build_waits_while_other_work_needs_more_in_every_comparison() {
+    let lab = SpaceLab::new(30 * GB).await;
+    let (upload, _file) = half_written_upload(&lab).await;
+    lab.add_game("a").await;
+    let mut written = 6 * GB;
+    lab.before_disk_reads(move || {
+        written -= 1;
+        upload.set_written(DiskPlace::Work, written);
+    });
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_waiting("a").await;
+    assert!(lab.started().is_empty());
+
+    *lab.meter.before_disk_read.lock().unwrap() = None;
+    lab.wait_until_started(1).await;
+}
+
+#[tokio::test]
+async fn a_build_does_not_wait_because_an_upload_writes_all_the_time() {
+    let lab = SpaceLab::new(30 * GB).await;
+    let (upload, _file) = half_written_upload(&lab).await;
+    lab.add_game("a").await;
+    let mut written = 6 * GB;
+    lab.before_disk_reads(move || {
+        written += 1;
+        upload.set_written(DiskPlace::Work, written);
+    });
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    assert!(!lab.log_of("a").await.contains("Waiting for disk space"));
+}
+
+#[tokio::test]
+async fn an_upload_sees_a_build_that_starts_or_stops_to_wait_while_it_is_compared() {
+    for is_waiting_before in [false, true] {
+        let lab = SpaceLab::new(20 * GB).await;
+        lab.add_game("a").await;
+        let game = lab.game("a").await;
+        let space = Arc::clone(&lab.state.space);
+        let wait = move || {
+            let refusal = SpaceRefusal {
+                reason: RefusalReason::InUse,
+                place: DiskPlace::Work,
+                needed_bytes: 10 * GB,
+                missing_bytes: GB,
+                holders: Vec::new(),
+            };
+            let plan = SpacePlan::single(PlaceBytes::of(DiskPlace::Work, 10 * GB));
+            space.set_waiting(&game, plan, &refusal);
+        };
+        if is_waiting_before {
+            wait();
+            let space = Arc::clone(&lab.state.space);
+            lab.before_disk_reads(move || {
+                space.retain_waiting(|_| false);
+            });
+        } else {
+            lab.before_disk_reads(wait);
+        }
+        let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
+        let request = SpaceRequest::temporary(holder, DiskPlace::Work, 10 * GB);
+        let upload = lab.state.space.reserve(request).await;
+        assert_eq!(upload.is_ok(), is_waiting_before, "{upload:?}");
+    }
 }
 
 #[tokio::test]
