@@ -2645,7 +2645,7 @@ fn deterministic_matching_candidates_for_target<'a>(
                 {
                     Some("it does not mention Nintendo Switch 2".to_string())
                 }
-                ConsoleEvidence::Conflicting | ConsoleEvidence::Unknown => {
+                ConsoleEvidence::Unsure | ConsoleEvidence::Unknown => {
                     unsure_console = !is_in_catalog;
                     None
                 }

@@ -23,6 +23,7 @@ use recompilerr_server::engine::builder::work_cleaner::{clean_game, prepare_job}
 use recompilerr_server::engine::console::console_adapter::ConsoleAdapter;
 use recompilerr_server::engine::console::console_evidence::{console_evidence, ConsoleEvidence};
 use recompilerr_server::engine::console::console_registry::other_console_warning;
+use recompilerr_server::engine::console::dump_match::DumpMatch;
 use recompilerr_server::engine::console::switch2_adapter::Switch2Adapter;
 use recompilerr_server::engine::console::switch_adapter::SwitchAdapter;
 use serde_json::{json, Value};
@@ -426,32 +427,53 @@ fn console_evidence_goes_from_strong_to_weak_signals() {
     }
     assert_eq!(
         check(first, "sample quest for PC and Switch", "Needs baserom.z64"),
-        ConsoleEvidence::Conflicting
+        ConsoleEvidence::Unsure
     );
+
+    // Both consoles have `.nup` files, so they neither reject a project nor accept it
+    let nup = "Put your .nup and .nsp files here";
+    assert_eq!(check(first, "sample kart recomp", nup), ConsoleEvidence::Right);
+    assert_eq!(check(first, "sample kart recomp", "Put your .nup here"), ConsoleEvidence::Unknown);
+    for readme in [nup, "Put your .nup here"] {
+        assert_eq!(check(second, "sample kart recomp", readme), ConsoleEvidence::Unsure);
+    }
 }
 
 #[test]
 fn a_switch2_dump_added_as_switch_gets_a_warning() {
-    let adapter = Switch2Adapter;
-    assert!(adapter.recognizes_dump("0400111122220000", &[]));
-    assert!(adapter.recognizes_dump("0100111122220000", &["update/Sample.NUP"]));
-    assert!(adapter.recognizes_dump("", &["Sample [0401111122220000].nsp"]));
-    // Games for both consoles use these
-    assert!(!adapter.recognizes_dump("0100111122220000", &["Sample.nsp", "readme.txt"]));
+    let (switch_id, switch2_id) = ("0100111122220000", "0400111122220000");
+    for (title_id, files, expected) in [
+        (switch2_id, vec![], DumpMatch::Strong),
+        ("", vec!["Sample [0400111122220000].nsp"], DumpMatch::Strong),
+        // A Switch 2 Edition can have both, and the first Switch also has `.nup` files
+        (switch2_id, vec!["Sample [0100111122220000].nsp"], DumpMatch::Hint),
+        (switch_id, vec!["update/Sample.NUP"], DumpMatch::Hint),
+        ("0401111122220000", vec![], DumpMatch::Hint),
+        ("", vec!["Sample.nsp2"], DumpMatch::Hint),
+        ("", vec!["Sample.xci2"], DumpMatch::Hint),
+        (switch_id, vec!["Sample.nsp", "readme.txt"], DumpMatch::None),
+    ] {
+        assert_eq!(Switch2Adapter.match_dump(title_id, &files), expected, "{title_id} {files:?}");
+    }
 
     let warn = |console, id| other_console_warning(console, id, &["sample.zip"]);
-    let warning = warn(ConsoleId::Switch, "0400111122220000").unwrap();
+    let warning = warn(ConsoleId::Switch, switch2_id).unwrap();
     assert!(warning.contains("looks like a Nintendo Switch 2 dump"), "{warning}");
-    assert!(warn(ConsoleId::Switch, "0100111122220000").is_none());
-    assert!(warn(ConsoleId::Switch2, "0400111122220000").is_none());
-    assert!(warn(ConsoleId::Switch2, "0100111122220000").is_none());
+    assert!(warn(ConsoleId::Switch, switch_id).is_none());
+    assert!(warn(ConsoleId::Switch2, switch2_id).is_none());
+    assert!(warn(ConsoleId::Switch2, switch_id).is_none());
 
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("sample.zip");
-    for (entry, is_warned) in [("Sample.nup", true), ("Sample [0100111122220000].nsp", false)] {
+    for (entry, warning) in [
+        ("Sample [0400111122220000].nsp", Some("WARNING: this looks like")),
+        ("Sample [0100111122220000].nup", Some("WARNING: this could be")),
+        ("Sample [0100111122220000].nsp", None),
+    ] {
         std::fs::write(&archive, build_synthetic_zip(entry, b"synthetic")).unwrap();
         let summary = SwitchAdapter.inspect_rom_archive(&archive, "sample.zip").unwrap().summary;
-        assert_eq!(summary.contains("WARNING: this looks like"), is_warned, "{entry}");
+        assert_eq!(summary.contains("WARNING"), warning.is_some(), "{entry}");
+        assert!(warning.is_none_or(|text| summary.contains(text)), "{entry}");
     }
 }
 

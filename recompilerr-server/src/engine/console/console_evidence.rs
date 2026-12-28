@@ -9,8 +9,8 @@ pub enum ConsoleEvidence {
     Right,
     /// It is for another console. Says which one, and the text that tells it.
     Other(String),
-    /// It names the console of the game, but also needs the files of another one.
-    Conflicting,
+    /// It names the console of the game but also needs the files of another one, or only has a hint.
+    Unsure,
     /// The texts do not name any console.
     Unknown,
 }
@@ -52,7 +52,7 @@ const SIGNS: &[ConsoleSigns] = &[
             "sw2",
             "nx2",
         ],
-        files: &[".nup", ".nsp2", ".xci2", "switch2.keys"],
+        files: &["switch2.keys"],
     },
     ConsoleSigns {
         console: None,
@@ -130,6 +130,10 @@ const SWITCH_IN_PROSE: &[&str] = &[
     "yuzu",
 ];
 
+/// Names of files that Switch 2 games can have. The first Switch also has `.nup` files, and the
+/// others are not confirmed, so they never decide or reject a console.
+const SWITCH2_HINTS: &[&str] = &[".nup", ".nsp2", ".xci2"];
+
 /// `identity` is what presents the project: its name, description, topics and the first lines of
 /// its README. The title ID of the game decides first, then its console in `identity`, then the dump
 /// files of another console or its name in `identity`, and then what the rest of the README names.
@@ -152,6 +156,8 @@ pub fn console_evidence(
     let is_presented = find_term(&identity, own.names).is_some()
         || find_term(&everything, own.clear_names).is_some();
     let has_own_files = find_term(&everything, own.files).is_some();
+    let has_own_hint =
+        console_id == ConsoleId::Switch2 && find_term(&everything, SWITCH2_HINTS).is_some();
     let others = || SIGNS.iter().filter(|s| s.console != Some(console_id));
     let describe = |signs: &ConsoleSigns, term: &str| format!("{} (\"{}\")", signs.label, term);
 
@@ -160,7 +166,11 @@ pub fn console_evidence(
         // A Switch 2 port can explain how it differs from the decompilation of an older version
         return match is_presented {
             true if console_id == ConsoleId::Switch2 => ConsoleEvidence::Right,
-            true => ConsoleEvidence::Conflicting,
+            true => ConsoleEvidence::Unsure,
+            // Both consoles have files such as `.nsp`
+            false if has_own_hint && signs.console == Some(ConsoleId::Switch) => {
+                ConsoleEvidence::Unsure
+            }
             false => ConsoleEvidence::Other(describe(signs, term)),
         };
     }
@@ -183,6 +193,9 @@ pub fn console_evidence(
     }
     if has_own_files {
         return ConsoleEvidence::Right;
+    }
+    if has_own_hint {
+        return ConsoleEvidence::Unsure;
     }
     ConsoleEvidence::Unknown
 }
