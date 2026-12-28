@@ -9,6 +9,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
 use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
@@ -26,6 +27,7 @@ use crate::di::app_state::AppState;
 use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
 use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave};
+use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 
 const MAX_COVER_MIB: usize = 15;
@@ -447,6 +449,8 @@ pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, Api
     let game = state.active_games.require(id).await?;
 
     let settings = state.settings_repo.get_settings().await?;
+    // Without its game, nothing would ever delete the ROM
+    refuse_games_in_webdav(StorageScope::active(&settings.cloud))?;
     let cloud_creds = state.cloud_registry.credentials_for(&settings.cloud).ok();
 
     let artifacts = state.artifact_repo.delete_by_game(id).await?;
@@ -494,7 +498,10 @@ pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, Api
     path = "/api/v1/games/{id}",
     tag = "Games",
     params(("id" = String, Path, description = "Game ID")),
-    responses((status = 200, description = "Game deleted", body = GameDeletedResponse))
+    responses(
+        (status = 200, description = "Game deleted", body = GameDeletedResponse),
+        (status = 400, description = "Its files are in WebDAV, where the server cannot delete them yet (`cloud_provider_not_enabled`)")
+    )
 )]
 pub async fn delete_game(
     State(state): State<AppState>,

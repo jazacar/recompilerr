@@ -43,6 +43,17 @@ pub enum MissingStorageId {
     StartNew,
 }
 
+impl MissingStorageId {
+    /// The only ID that `connect` can give to a storage without one, if it is not a new one.
+    pub fn known(self) -> Option<Uuid> {
+        match self {
+            Self::CreateIfUnused { known } => known,
+            Self::Restore(id) => Some(id),
+            Self::StartNew => None,
+        }
+    }
+}
+
 /// A file that is complete on the server and has its final name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
@@ -369,7 +380,8 @@ impl WebdavStorage {
         }
     }
 
-    async fn has_content(&self) -> Result<bool, CodedError> {
+    /// Whether something was ever stored in it.
+    pub(super) async fn has_content(&self) -> Result<bool, CodedError> {
         let entries = self.client.list(self.root.account_path()).await?.unwrap_or_default();
         Ok(entries.iter().any(|entry| {
             entry.is_folder && entry.path.name().is_some_and(|name| CONTENT_FOLDERS.contains(&name))

@@ -45,6 +45,7 @@ pub struct WebdavTarget {
 #[derive(Debug, Clone)]
 pub struct WebdavReport {
     pub storage_id: Uuid,
+    /// Nothing was ever stored in it, or `MissingStorageId::StartNew` created it
     pub is_new_storage: bool,
     pub steps: Vec<WebdavTestStep>,
     pub used_bytes: Option<u64>,
@@ -83,12 +84,14 @@ async fn connect(client: WebdavClient, target: WebdavTarget) -> Result<WebdavRep
     })?;
     let storage = WebdavStorage::connect(client.clone(), root, if_missing);
     let storage = steps.run(WebdavTestStep::StorageId, storage).await?;
+    // Also one that was found: a connection that could not be saved leaves an empty storage
+    let is_new_storage = storage.is_new() || !storage.has_content().await.unwrap_or(true);
     // Only information: many servers do not have it. Of the account, because Nextcloud says the size
     // of each folder as its used space
     let quota = client.quota(&AccountPath::default()).await.unwrap_or_default();
     Ok(WebdavReport {
         storage_id: storage.id(),
-        is_new_storage: storage.is_new(),
+        is_new_storage,
         steps: steps.0,
         used_bytes: quota.used_bytes,
         limit_bytes: quota.limit_bytes(),
@@ -252,7 +255,7 @@ fn webdav_connection(creds: &CloudCredentials) -> Result<&WebdavConnection, Code
 pub fn cannot_store_yet() -> CodedError {
     CodedError::new(
         ErrorCode::CloudProviderNotEnabled,
-        "This version of the server cannot store or read games in WebDAV yet. Change the storage mode to use the others.",
+        "This version of the server cannot store, read or delete games in WebDAV yet. Change the storage mode to use the others.",
     )
     .with("provider", NAME)
 }

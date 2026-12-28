@@ -127,7 +127,8 @@ async fn test_the_connection_test() {
     println!("  used: {:?}, limit: {:?}", report.used_bytes, report.limit_bytes);
     assert!(report.is_new_storage);
     let again = provider.connect(target(&url, "New/Storage of the test")).await.unwrap();
-    assert_eq!((again.storage_id, again.is_new_storage), (report.storage_id, false));
+    // Nothing was stored in it yet
+    assert_eq!((again.storage_id, again.is_new_storage), (report.storage_id, true));
 
     println!("- browse");
     let WebdavTarget { credentials, root, .. } = target(&url, "New/Storage of the test");

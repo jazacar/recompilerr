@@ -813,7 +813,7 @@ async fn test_agents_browse_the_account_too() {
 }
 
 #[tokio::test]
-async fn test_games_cannot_be_stored_in_webdav_yet() {
+async fn test_games_cannot_be_stored_or_deleted_in_webdav_yet() {
     let lab = Lab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     server.write("Zelda.zip", b"12345");
@@ -826,12 +826,13 @@ async fn test_games_cannot_be_stored_in_webdav_yet() {
         "game_name": "Sample", "auto_recompile": false });
     let import = json!({ "file_id": "/Zelda.zip", "file_name": "Zelda.zip", "console_id": "switch",
         "game_name": "Zelda" });
-    for (uri, body) in [
-        ("/api/v1/uploads", upload),
-        ("/api/v1/cloud/import-rom", import),
-        ("/api/v1/games/webdav-game/export-cloud", Value::Null),
+    for (method, uri, body) in [
+        (Method::POST, "/api/v1/uploads", upload),
+        (Method::POST, "/api/v1/cloud/import-rom", import),
+        (Method::POST, "/api/v1/games/webdav-game/export-cloud", Value::Null),
+        (Method::DELETE, "/api/v1/games/webdav-game", Value::Null),
     ] {
-        let (status, error) = lab.send(Method::POST, uri, body).await;
+        let (status, error) = lab.send(method, uri, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {error}");
         assert_eq!(error["code"], "cloud_provider_not_enabled", "{uri}");
         assert_eq!(error["params"]["provider"], "WebDAV");
@@ -839,6 +840,12 @@ async fn test_games_cannot_be_stored_in_webdav_yet() {
     assert_eq!(server.paths(), paths);
     let uploads = std::fs::read_dir(lab.state.config.uploads_dir());
     assert_eq!(uploads.map_or(0, |files| files.count()), 0);
+
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "delete_game", "arguments": { "id": "webdav-game" } } });
+    let answer = lab.post("/api/v1/mcp", call).await;
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    assert_eq!(lab.games().await, ["webdav-game"], "its ROM would stay without a game");
 }
 
 #[tokio::test]
@@ -851,14 +858,67 @@ async fn test_the_storage_does_not_change_during_work() {
     let before = lab.status().await["storage_id"].clone();
 
     let work = lab.state.storage_gate.enter().await.start_work();
-    let (status, error) = lab.refused(first_connection(&second)).await;
-    assert_eq!((status, &error["code"]), (StatusCode::CONFLICT, &json!("storage_busy_work")));
+    first.take_requests();
+    let start_new = json!({ "missing_id_action": "start_new" });
+    for request in [first_connection(&second), with(first_connection(&first), start_new)] {
+        let (status, error) = lab.refused(request).await;
+        assert_eq!((status, &error["code"]), (StatusCode::CONFLICT, &json!("storage_busy_work")));
+    }
+    assert_eq!((first.take_requests(), second.take_requests()), (vec![], vec![]));
+    assert!(second.paths().is_empty());
     assert_eq!(lab.status().await["storage_id"], before);
     // The same storage is not a change
     lab.connect(first_connection(&first)).await;
-    drop(work);
+    // In local mode, no game is shown or hidden
+    let local = Lab::new().await;
+    let local_work = local.state.storage_gate.enter().await.start_work();
+    local.connect(first_connection(&second)).await;
+    drop((work, local_work));
     lab.connect(first_connection(&second)).await;
     assert_ne!(lab.status().await["storage_id"], before);
+}
+
+#[tokio::test]
+async fn test_a_connection_that_is_not_saved_works_the_next_time() {
+    let lab = Lab::new().await;
+    let first = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let second = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let id_of = |server: &FakeWebdavServer| String::from_utf8(server.read(ID_FILE).unwrap()).unwrap();
+
+    // The settings cannot be saved
+    let full_disk = "CREATE TRIGGER full_disk BEFORE INSERT ON settings \
+        BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END";
+    sqlx::query(full_disk).execute(&lab.pool).await.unwrap();
+    let (status, _) = lab.try_connect(first_connection(&first)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(lab.get("/api/v1/cloud/providers").await["webdav"], Value::Null);
+    let left_id = id_of(&first);
+    sqlx::query("DROP TRIGGER full_disk").execute(&lab.pool).await.unwrap();
+    let answer = lab.connect(first_connection(&first)).await;
+    assert_eq!(answer["settings"]["cloud"]["webdav"]["storage_id"], left_id);
+    assert_eq!(answer["is_new_storage"], true, "the administrator never saw it connected");
+    lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
+
+    // Work starts during the connection test
+    second.fail_next("MOVE", Fault::AnswerLate(Duration::from_millis(500)));
+    let work_later = async {
+        wait_until(|| async { !second.paths().is_empty() }).await;
+        lab.state.storage_gate.enter().await.start_work()
+    };
+    let ((status, error), work) = tokio::join!(lab.refused(first_connection(&second)), work_later);
+    assert_eq!((status, &error["code"]), (StatusCode::CONFLICT, &json!("storage_busy_work")));
+    assert_eq!(lab.status().await["storage_id"], left_id);
+    assert_eq!(second.files(), [ID_FILE], "only an empty storage stays");
+    drop(work);
+    let left_id = id_of(&second);
+    let answer = lab.connect(first_connection(&second)).await;
+    assert_eq!(answer["is_new_storage"], true);
+    assert_eq!(lab.status().await["storage_id"], left_id);
+
+    // Another server of Recompilerr finds a storage in use
+    second.write("Recompilerr/roms/rom.zip", b"rom");
+    let answer = Lab::new().await.connect(first_connection(&second)).await;
+    assert_eq!(answer["is_new_storage"], false);
 }
 
 #[tokio::test]

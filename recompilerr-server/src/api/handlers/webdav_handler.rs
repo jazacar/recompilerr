@@ -57,7 +57,7 @@ pub enum WebdavMissingIdAction {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct WebdavConnectResponse {
     pub settings: AppSettings,
-    /// False if the folder already was a storage of Recompilerr
+    /// False if this server already knew the storage, or if it has files of Recompilerr
     pub is_new_storage: bool,
     /// The address has no encryption: show a warning, because the password can be read in the network
     pub insecure_http: bool,
@@ -76,7 +76,7 @@ pub struct WebdavConnectResponse {
     responses(
         (status = 200, description = "Tested, saved and active. The storage mode does not change, and the connection with another provider stays saved", body = WebdavConnectResponse),
         (status = 400, description = "The connection test failed and nothing was saved. `step` says where"),
-        (status = 409, description = "It needs an answer (`cloud_root_folder_missing`, `cloud_storage_id_missing`), or the storage would change while there is work in progress")
+        (status = 409, description = "It needs an answer (`cloud_root_folder_missing`, `cloud_storage_id_missing`), or the storage would change while there is work in progress (`storage_busy_builds`, `storage_busy_upload`, `storage_busy_work`). If the work starts during the connection test, an empty storage can stay on the WebDAV server: the next try uses it")
     )
 )]
 pub async fn connect_webdav(
@@ -88,9 +88,17 @@ pub async fn connect_webdav(
     let provider = provider
         .webdav()
         .ok_or_else(|| ApiError::internal("the WebDAV provider is not the expected one"))?;
-    let saved = state.settings_repo.get_settings().await?.cloud.webdav;
-    let known_id = saved.as_ref().map(|saved| saved.storage_id);
-    let (target, config) = target_of(req, saved)?;
+    let cloud = state.settings_repo.get_settings().await?.cloud;
+    let scope = StorageScope::active(&cloud);
+    let known_id = cloud.webdav.as_ref().map(|saved| saved.storage_id);
+    let (target, config) = target_of(req, cloud.webdav)?;
+    // Before the server has anything new. If work starts during the test, or the settings cannot be
+    // saved, an empty storage stays there: deleting it is not safe, because another server can already
+    // use it. The next try finds it
+    let is_active = target.if_missing.known().is_some_and(|id| scope == StorageScope::Webdav(id));
+    if scope != StorageScope::Local && !is_active {
+        state.storage_switch.require_no_work().await?;
+    }
 
     let password = config.password.clone();
     let report = provider.connect(target).await.map_err(|error| match known_id {
@@ -100,6 +108,7 @@ pub async fn connect_webdav(
         _ => error,
     })?;
 
+    let is_new_storage = report.is_new_storage && known_id != Some(report.storage_id);
     let config = WebdavConfig { storage_id: report.storage_id, password, ..config };
     let insecure_http = config.is_insecure_http();
     let settings = state
@@ -114,7 +123,7 @@ pub async fn connect_webdav(
         "webdav_handler::connect_webdav",
         &format!(
             "connected provider=webdav storage={} new={}",
-            report.storage_id, report.is_new_storage
+            report.storage_id, is_new_storage
         ),
     );
     if insecure_http {
@@ -125,7 +134,7 @@ pub async fn connect_webdav(
     }
     Ok(Json(WebdavConnectResponse {
         settings,
-        is_new_storage: report.is_new_storage,
+        is_new_storage,
         insecure_http,
         steps: report.steps,
         storage_used_bytes: report.used_bytes,
