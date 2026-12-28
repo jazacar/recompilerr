@@ -743,10 +743,10 @@ fn wait_for_changes(disks: &[DiskState], plan: &SpacePlan) -> SpaceRefusal {
     let disk = disks.iter().max_by_key(|disk| needed(disk));
     let place = disk.and_then(|disk| disk.places.iter().find(|place| plan.uses(**place)));
     SpaceRefusal {
-        reason: RefusalReason::InUse,
+        reason: RefusalReason::DiskBusy,
         place: place.copied().unwrap_or(DiskPlace::Work),
         needed_bytes: disk.map_or(0, needed),
-        missing_bytes: 1, // not known: it is shown as the smallest size
+        missing_bytes: 0,
         holders: Vec::new(),
     }
 }

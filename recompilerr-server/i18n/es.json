@@ -138,6 +138,7 @@
   "common_error_storage_busy_work": "El modo de almacenamiento no puede cambiar durante una búsqueda de proyectos, una importación, una exportación o un cambio en un juego. Vuelve a intentarlo cuando termine.",
   "common_error_disk_space_insufficient": "No hay suficiente espacio en el disco del servidor (faltan {{missing}}). Libera espacio y vuelve a intentarlo.",
   "common_error_disk_space_reserved": "Otras compilaciones o transferencias necesitan ahora el espacio en disco del servidor (faltan {{missing}}). Vuelve a intentarlo cuando terminen.",
+  "common_error_disk_busy": "Otras compilaciones o transferencias están usando ahora el disco del servidor. Vuelve a intentarlo en un momento.",
   "common_copied": "Copiado al portapapeles",
   "common_toggle_password_visibility": "Mostrar u ocultar contraseña",
   "common_status_uncompiled": "Sin recompilar",
