@@ -18,6 +18,7 @@ use crate::engine::ai::opencode_provider::{
     curated_fallback_models as opencode_curated_models, OpenCodeProvider,
 };
 use crate::util::app_logger;
+use crate::util::terminal_text::command_text;
 
 const OPENCODE_ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
 const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/inference/go";
@@ -1228,7 +1229,7 @@ impl AiProviderRegistry {
 
         match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
             Ok(Ok(out)) if out.status.success() => {
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stdout = command_text(&out.stdout);
                 if stdout.is_empty() {
                     Err(format!("`{}` returned empty output", bin))
                 } else {
@@ -1236,8 +1237,8 @@ impl AiProviderRegistry {
                 }
             }
             Ok(Ok(out)) => {
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = command_text(&out.stderr);
+                let stdout = command_text(&out.stdout);
                 let detail = if !stderr.is_empty() { stderr } else { stdout };
                 app_logger::warn("AiProviderRegistry::run_cli_text", &format!("{} failed: {}", bin, detail));
                 Err(detail)

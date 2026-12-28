@@ -38,6 +38,7 @@ use crate::engine::ai::opencode_fallback::{
 use crate::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
 use crate::engine::console::console_evidence::{console_evidence, ConsoleEvidence};
 use crate::util::app_logger;
+use crate::util::terminal_text::command_text;
 
 const DEFAULT_AWESOME_SWITCH_RECOMP_URL: &str =
     "https://raw.githubusercontent.com/AIshihzong/awesome-switch-recomp/main/README.md";
@@ -219,15 +220,15 @@ impl OpenCodeProvider {
             let err_detail =
                 match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
                     Ok(Ok(out)) if out.status.success() => {
-                        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        let stdout = command_text(&out.stdout);
                         if !stdout.is_empty() {
                             return Ok(stdout);
                         }
                         format!("OpenCode model {} returned empty output", model)
                     }
                     Ok(Ok(out)) => {
-                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        let stderr = command_text(&out.stderr);
+                        let stdout = command_text(&out.stdout);
                         let detail = if !stderr.is_empty() { stderr } else { stdout };
                         app_logger::warn(
                             "OpenCodeProvider::run_opencode_text",

@@ -166,7 +166,8 @@ recompilerr-server/
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 │       ├── gigabytes.rs              # Sizes in messages
-│       └── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
+│       ├── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
+│       └── terminal_text.rs          # Output of a command without terminal codes, for logs and errors
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
@@ -206,6 +207,7 @@ recompilerr-server/
 
 ### 4.2 AI Engine and OpenCode (`src/engine/ai/`)
 - Always invoke OpenCode CLI v2 with **`--standalone`** (avoids collisions with the managed service port `49374`) and with isolated `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` directories under `<WORK_DIR>/.opencode/`.
+- Read the output of every AI CLI with `command_text` (`terminal_text.rs`): it has terminal codes, and its errors end in the log of the game.
 - Pass both `OPENCODE_API_KEY` and `OPENCODE_GO_API_KEY` to transparently support OpenCode Zen and OpenCode Go accounts.
 - **Strict discovery:** combine `awesome-switch-recomp` + smart GitHub searches + OpenCode evaluation. The deterministic filter (`text_matches_game`) must never produce false positives from generic franchise words (e.g. do not confuse *Mario Kart World* with *Mario Kart 8 Deluxe* or *Super Mario Party Jamboree*).
 - **Console of a project (`console_evidence.rs`):** the deterministic filter rejects projects of another console, and decompilations that only rebuild the console binary, with a `Skipped` line in the log of the game. A port that does not name its console is not rejected: it ranks below the ones that do (`CandidateMeta::unsure_console`) and gets a `compatibility_note`. Add the signs of a new console to `SIGNS`.

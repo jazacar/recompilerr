@@ -1738,6 +1738,16 @@ async fn the_list_of_refused_projects_has_a_limit() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn the_log_of_a_game_has_no_terminal_codes_of_the_ai_cli() {
+    let error = "printf '\\033[0m\\n> build\\n\\n\\033[91m\\033[1mError: \\033[0mno credits\\n' >&2; exit 1";
+    let answer = format!("[ \"$1\" = --version ] && exit 0\n{error}");
+    let game = search_among(&unbuilt_game(), vec![switch_port("samplegame", 5)], Some(&answer)).await;
+    assert!(has_log(&game, "Error: no credits"), "{:?}", game.logs);
+    assert!(!has_log(&game, "\u{1b}") && !has_log(&game, "[91m"), "{:?}", game.logs);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_refused_project_is_remembered_if_only_infeasible_ones_are_found() {
     let refused = game_that_refused(&[TargetOs::Windows]).await;
     let answer = format!(
