@@ -8,7 +8,7 @@ use super::blackout_window::BlackoutWindow;
 use super::build_cache_mode::BuildCacheMode;
 use super::cloud_config::CloudConfig;
 use super::target_os_flags::TargetOsFlags;
-use crate::util::crypto::mask_secret;
+use crate::util::crypto::mask_key;
 use crate::util::system_cpu_count::detect_available_cpus;
 
 pub const DEFAULT_OPENCODE_MODEL: &str = "opencode/big-pickle";
@@ -29,8 +29,10 @@ pub struct AppSettings {
     /// Fallback model setting: `"auto"` (automatic default), `"none"` (disabled), or a specific `provider/model` identifier.
     #[serde(default = "default_opencode_fallback_model")]
     pub opencode_fallback_model: String,
+    /// Text to show for the saved key: dots, and the end of a long one
     pub opencode_token_masked: Option<String>,
     pub opencode_token_set: bool,
+    /// Text to show for the saved key: dots, and the end of a long one
     pub github_token_masked: Option<String>,
     pub github_token_set: bool,
     pub cpu_assigned: u32,
@@ -143,14 +145,14 @@ impl AppSettings {
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
-        self.opencode_token_masked = mask_secret(self.opencode_token_raw.as_deref());
+        self.opencode_token_masked = mask_key(self.opencode_token_raw.as_deref());
 
         self.github_token_set = self
             .github_token_raw
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
-        self.github_token_masked = mask_secret(self.github_token_raw.as_deref());
+        self.github_token_masked = mask_key(self.github_token_raw.as_deref());
 
         self.cloud.refresh_masked_secrets();
     }
