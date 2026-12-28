@@ -130,6 +130,11 @@ impl RecompScheduler {
         // Before the processes stop, so that a restart meanwhile does not resume the job
         self.settle_cancelled(game_id, Some(job), Some(note)).await;
         job.wait_for_work().await;
+        if let Some(package) = job.take_package() {
+            if let Err(err) = self.cloud_packages.discard(&package).await {
+                app_logger::warn("RecompScheduler::finish_cancelled_job", &format!("{package}: {err}"));
+            }
+        }
         // Again, for a package that was just finished, and to correct a late progress event
         self.settle_cancelled(game_id, Some(job), None).await;
     }

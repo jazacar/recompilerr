@@ -184,6 +184,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::BuildNotFound
         | ErrorCode::BuildFileMissing
         | ErrorCode::BuildLogNotFound
+        | ErrorCode::PendingUploadNotFound
         | ErrorCode::UploadNotFound
         | ErrorCode::ApiTokenNotFound => StatusCode::NOT_FOUND,
 

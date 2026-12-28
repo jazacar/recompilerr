@@ -128,6 +128,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         games_handler::refresh_game_projects,
         games_handler::recompile_game,
         games_handler::cancel_game_build,
+        games_handler::retry_pending_uploads,
+        games_handler::discard_pending_upload,
         build_logs_handler::list_build_logs,
         build_logs_handler::download_build_log,
         build_logs_handler::create_build_log_link,
@@ -400,6 +402,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/games/{id}/cancel",
             post(games_handler::cancel_game_build),
+        )
+        .route(
+            "/api/v1/games/{id}/pending-uploads/retry",
+            post(games_handler::retry_pending_uploads),
+        )
+        .route(
+            "/api/v1/games/{id}/pending-uploads/{upload_id}",
+            delete(games_handler::discard_pending_upload),
         )
         .route(
             "/api/v1/games/{id}/build-logs",

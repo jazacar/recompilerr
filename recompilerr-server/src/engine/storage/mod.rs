@@ -3,6 +3,7 @@ pub mod cloud_builds;
 pub mod cloud_deletions;
 pub mod cloud_folder;
 pub mod cloud_imports;
+pub mod cloud_packages;
 pub mod storage_gate;
 pub mod storage_scope;
 pub mod storage_switch;

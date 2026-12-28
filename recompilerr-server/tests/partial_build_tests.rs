@@ -209,6 +209,7 @@ fn new_game() -> Game {
         strategy: None,
         candidates: vec![],
         builds: vec![],
+        pending_uploads: vec![],
         logs: vec![],
         created_at: now.clone(),
         updated_at: now,

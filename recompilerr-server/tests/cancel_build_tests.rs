@@ -98,6 +98,7 @@ fn sample_game(id: &str) -> Game {
         }),
         candidates: vec![],
         builds: vec![],
+        pending_uploads: vec![],
         logs: vec![],
         platform_repos: vec![],
         last_search_at: None,
