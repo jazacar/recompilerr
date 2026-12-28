@@ -61,7 +61,7 @@ def main():
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{proxy.server_address[1]}"
         env = dict(os.environ)
-        for name in ("HTTPS_PROXY", "ALL_PROXY"):
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env[name] = env[name.lower()] = url
         env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.0/8,127.0.0.1,::1"
         code = subprocess.run(sys.argv[1:], env=env).returncode
