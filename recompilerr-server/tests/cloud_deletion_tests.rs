@@ -373,7 +373,7 @@ async fn test_a_restart_before_the_game_is_deleted_keeps_its_rom() {
     let lab = Lab::new().await;
     lab.add_google_game().await;
     let files = ["build-1", "build-2", "rom"].map(google).to_vec();
-    drop(lab.state.cloud_deletions.start_game(files).await.unwrap());
+    drop(lab.state.cloud_deletions.start_files(files).await.unwrap());
     lab.state.artifact_repo.delete_by_game(GAME).await.unwrap();
 
     let (state, drive) = lab.other_server();

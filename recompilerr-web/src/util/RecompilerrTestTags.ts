@@ -78,6 +78,7 @@ export const RecompilerrTestTags = {
   MAIN_GAME_DETAIL_BTN_COMPILE_TARGET: 'main_game_detail_btn_compile_target',
   MAIN_GAME_DETAIL_BTN_COMPILE_MISSING: 'main_game_detail_btn_compile_missing',
   MAIN_GAME_DETAIL_PARTIAL_FAILURE: 'main_game_detail_partial_failure',
+  MAIN_GAME_DETAIL_DELETE_BUILD_PREFIX: 'main_game_detail_delete_build_',
   MAIN_GAME_DETAIL_PENDING_UPLOADS: 'main_game_detail_pending_uploads',
   MAIN_GAME_DETAIL_PENDING_UPLOAD_PREFIX: 'main_game_detail_pending_upload_',
   MAIN_GAME_DETAIL_PENDING_RETRY: 'main_game_detail_pending_retry',

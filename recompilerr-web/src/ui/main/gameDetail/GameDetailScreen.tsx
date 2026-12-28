@@ -1,11 +1,13 @@
 import { useCallback, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { Game } from '../../../data/model/Game';
+import type { GameBuildArtifact } from '../../../data/model/GameBuildArtifact';
 import type { PendingUpload } from '../../../data/model/PendingUpload';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { ClientOsHelper } from '../../../util/ClientOsHelper';
+import { osLabelKey } from '../../../util/osLabelKey';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
@@ -69,6 +71,7 @@ export function GameDetailScreen() {
 
   const vm = useGameDetailViewModel(id, handleBackToLibrary);
   const [uploadToDelete, setUploadToDelete] = useState<PendingUpload | null>(null);
+  const [buildToDelete, setBuildToDelete] = useState<GameBuildArtifact | null>(null);
   const [manualOsSelection, setManualOsSelection] = useState<{
     gameId: string;
     hadBuild: boolean;
@@ -217,9 +220,13 @@ export function GameDetailScreen() {
         <BuildHistoryCard
           builds={game.builds ?? []}
           canExportCloud={isCloud}
+          canDelete={isAdmin}
+          isWorking={['searching', 'preparing', 'queued', 'recompiling'].includes(game.status)}
           isExportingArtifact={vm.isExportingArtifact}
+          isDeletingArtifact={vm.isDeletingBuild}
           onDownloadArtifact={(artifactId) => void vm.downloadBuild(artifactId)}
           onExportArtifactToCloud={(artifactId) => void vm.exportToCloud(artifactId)}
+          onDeleteArtifact={setBuildToDelete}
         />
       </div>
 
@@ -243,6 +250,24 @@ export function GameDetailScreen() {
             loading={vm.state.isDeleting}
             onCancel={vm.closeDeleteConfirm}
             onConfirm={() => void vm.confirmDelete()}
+          />
+          <ConfirmDialog
+            open={buildToDelete !== null}
+            title={t('main_game_detail_delete_build_title')}
+            message={t('main_game_detail_delete_build_desc', {
+              os: t(osLabelKey(buildToDelete?.target_os ?? 'windows')),
+              version: buildToDelete?.version ?? '',
+            })}
+            confirmLabel={t('common_delete')}
+            loading={buildToDelete !== null && vm.isDeletingBuild(buildToDelete.id)}
+            onCancel={() => setBuildToDelete(null)}
+            onConfirm={() => {
+              if (!buildToDelete) return;
+              // The dialog of another build can be open when it ends
+              void vm
+                .deleteBuild(buildToDelete)
+                .then(() => setBuildToDelete((open) => (open?.id === buildToDelete.id ? null : open)));
+            }}
           />
           <ConfirmDialog
             open={uploadToDelete !== null}

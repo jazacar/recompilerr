@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::Utc;
-use sqlx::{Row, SqliteConnection, SqliteExecutor, SqlitePool};
+use sqlx::{Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, Transaction};
 
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
@@ -58,6 +58,7 @@ impl GameRepositoryImpl {
             .try_get("candidates_json")
             .unwrap_or_else(|_| "[]".to_string());
         let logs_json: String = row.get("logs_json");
+        let deleted_builds_json: String = row.get("deleted_builds_json");
 
         let os_ready =
             serde_json::from_str::<TargetOsFlags>(&os_ready_json).unwrap_or_else(|_| TargetOsFlags::empty());
@@ -116,6 +117,7 @@ impl GameRepositoryImpl {
             candidates,
             builds,
             pending_uploads,
+            deleted_builds: serde_json::from_str(&deleted_builds_json).unwrap_or_default(),
             logs,
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
@@ -160,6 +162,9 @@ impl GameRepositoryImpl {
         let logs_json = serde_json::to_string(&game.logs)
             .map_err(|e| RepoError::Database(e.to_string()))?;
 
+        let deleted_builds_json = serde_json::to_string(&game.deleted_builds)
+            .map_err(|e| RepoError::Database(e.to_string()))?;
+
         sqlx::query(
             "INSERT INTO games (
                 id, console_id, title, initials, title_id, cover_path, rom_path, rom_file_name,
@@ -167,8 +172,8 @@ impl GameRepositoryImpl {
                 has_build, latest_build_size_bytes, latest_build_at, os_ready_json, repo_json,
                 platform_repos_json, update_summary, error_diagnosis, improvements_json, strategy_json,
                 candidates_json, logs_json, last_search_at, created_at, updated_at, stalled_since,
-                build_activity_json, rom_encrypted
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                build_activity_json, rom_encrypted, deleted_builds_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 console_id = excluded.console_id,
                 title = excluded.title,
@@ -199,7 +204,8 @@ impl GameRepositoryImpl {
                 updated_at = excluded.updated_at,
                 stalled_since = excluded.stalled_since,
                 build_activity_json = excluded.build_activity_json,
-                rom_encrypted = excluded.rom_encrypted",
+                rom_encrypted = excluded.rom_encrypted,
+                deleted_builds_json = excluded.deleted_builds_json",
         )
         .bind(&game.id)
         .bind(game.console_id.as_str())
@@ -233,6 +239,7 @@ impl GameRepositoryImpl {
         .bind(&game.stalled_since)
         .bind(Self::activity_json(game)?)
         .bind(game.rom_encrypted)
+        .bind(&deleted_builds_json)
         .execute(conn)
         .await?;
         Ok(())
@@ -255,6 +262,31 @@ impl GameRepositoryImpl {
             .iter()
             .map(ArtifactRepositoryImpl::row_to_artifact)
             .collect())
+    }
+
+    /// `GameRepository::update` in a transaction that has the write lock.
+    async fn change_game(
+        mut tx: Transaction<'_, Sqlite>,
+        id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError> {
+        let Some(row) = sqlx::query("SELECT * FROM games WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let builds = Self::fetch_builds_for_game(&mut *tx, id).await?;
+        let pending = CloudPackageRepositoryImpl::pending_of_game(&mut *tx, id).await?;
+        let mut game = Self::row_to_game(&row, builds, pending);
+        if change(&mut game) {
+            game.updated_at = Utc::now().to_rfc3339();
+            game.cover_url = Self::cover_url(id, game.cover_path.as_deref());
+            Self::write_game(&mut tx, &game).await?;
+            tx.commit().await?;
+        }
+        Ok(Some(game))
     }
 }
 
@@ -378,24 +410,38 @@ impl GameRepository for GameRepositoryImpl {
         change: &mut GameChange<'_>,
     ) -> Result<Option<Game>, RepoError> {
         // Take the write lock before reading, so that nothing changes the game in between
+        let tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::change_game(tx, id, change).await
+    }
+
+    async fn delete_build(
+        &self,
+        id: &str,
+        build_id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let Some(row) = sqlx::query("SELECT * FROM games WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-        else {
+        let target_os: Option<String> =
+            sqlx::query_scalar("DELETE FROM build_artifacts WHERE id = ? AND game_id = ? RETURNING target_os")
+                .bind(build_id)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(target_os) = target_os else {
             return Ok(None);
         };
-        let builds = Self::fetch_builds_for_game(&mut *tx, id).await?;
-        let pending = CloudPackageRepositoryImpl::pending_of_game(&mut *tx, id).await?;
-        let mut game = Self::row_to_game(&row, builds, pending);
-        if change(&mut game) {
-            game.updated_at = Utc::now().to_rfc3339();
-            game.cover_url = Self::cover_url(id, game.cover_path.as_deref());
-            Self::write_game(&mut tx, &game).await?;
-            tx.commit().await?;
-        }
-        Ok(Some(game))
+        sqlx::query(
+            "UPDATE build_artifacts SET is_current = 1
+             WHERE id = (
+                 SELECT id FROM build_artifacts WHERE game_id = ?1 AND target_os = ?2
+                 ORDER BY is_current DESC, created_at DESC LIMIT 1
+             )",
+        )
+        .bind(id)
+        .bind(&target_os)
+        .execute(&mut *tx)
+        .await?;
+        Self::change_game(tx, id, change).await
     }
 
     async fn append_build_progress(

@@ -178,6 +178,14 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
+  async deleteBuild(id: string, buildId: string): Promise<Game> {
+    AppLogger.debug(TAG, `deleteBuild - id=${id} buildId=${buildId}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/builds/${encodeURIComponent(buildId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
   async getBuildLogs(id: string): Promise<BuildLogInfo[]> {
     AppLogger.debug(TAG, `getBuildLogs - id=${id}`);
     return this.apiClient.requestJson<BuildLogInfo[]>(

@@ -70,6 +70,11 @@ impl HeldLibrary<'_> {
         }
         Ok(())
     }
+
+    /// For a build of the library that is being deleted, whose package could not be forgotten.
+    pub async fn discard_build(&self, id: &str) -> Result<(), RepoError> {
+        self.packages.discard_held(id).await.map(|_| ())
+    }
 }
 
 impl Drop for Uploading<'_> {

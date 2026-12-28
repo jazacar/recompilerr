@@ -99,6 +99,8 @@ pub enum ErrorCode {
     NoActiveBuild,
     BuildNotFound,
     BuildFileMissing,
+    /// It is being exported
+    BuildInUse,
     BuildLogNotFound,
     PendingUploadNotFound,
     /// The link has expired, is for another file, or its user can no longer download it

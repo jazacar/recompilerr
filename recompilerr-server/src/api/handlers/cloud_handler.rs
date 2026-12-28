@@ -977,6 +977,14 @@ pub async fn export_build_to_cloud(
             })?
     };
 
+    // An administrator cannot delete it until the export ends, and can have done it just now
+    let using = state.scheduler.build_uses.read(&artifact.id);
+    let using = match state.artifact_repo.find_by_id(&artifact.id).await? {
+        Some(_) => using,
+        None => None,
+    };
+    let using = using.ok_or_else(|| ApiError::new(ErrorCode::BuildNotFound, "the build was deleted"))?;
+
     if !settings.cloud.connected {
         return Err(ApiError::new(
             ErrorCode::CloudNotConnected,
@@ -985,7 +993,7 @@ pub async fn export_build_to_cloud(
     }
     if provider_id == CloudProviderId::Webdav {
         let is_background = req.background.unwrap_or(false);
-        return export_to_webdav(state, artifact, is_background, settings.cloud, work, user).await;
+        return export_to_webdav(state, artifact, using, is_background, settings.cloud, work, user).await;
     }
     let zip_pw = settings
         .cloud

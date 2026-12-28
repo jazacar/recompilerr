@@ -37,6 +37,7 @@ pub mod console_id;
 pub mod console_info;
 pub mod create_api_token_request;
 pub mod create_api_token_response;
+pub mod deleted_build;
 pub mod detection_confidence;
 pub mod detection_signal;
 pub mod detection_signal_kind;

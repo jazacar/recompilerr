@@ -1,4 +1,5 @@
 pub mod active_games;
+pub mod build_uses;
 pub mod cloud_builds;
 pub mod cloud_deletions;
 pub mod cloud_exports;
