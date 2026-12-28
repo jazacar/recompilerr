@@ -161,9 +161,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     let knownStorage: string | null = null;
     return gameRepository.subscribeEvents((event) => {
       if (event.type === 'server_status') {
-        const { storage_backend, active_cloud_provider, cloud_connected } = event.payload;
+        const { storage_backend, active_cloud_provider, storage_id, cloud_connected } = event.payload;
         setState((prev) => ({ ...prev, serverStatus: event.payload }));
-        const storage = `${storage_backend}:${active_cloud_provider}:${cloud_connected}`;
+        const storage = `${storage_backend}:${active_cloud_provider}:${storage_id}:${cloud_connected}`;
         if (knownStorage !== null && knownStorage !== storage) {
           settingsRepository
             .getCloudStatus({ background: true })

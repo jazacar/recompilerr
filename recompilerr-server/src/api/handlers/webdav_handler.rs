@@ -1,0 +1,228 @@
+use axum::extract::State;
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::api::auth_middleware::AdminUser;
+use crate::api::error::ApiError;
+use crate::api::handlers::cloud_handler::enabled_provider;
+use crate::data::model::app_settings::AppSettings;
+use crate::data::model::cloud_provider_id::CloudProviderId;
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
+use crate::data::model::webdav_config::WebdavConfig;
+use crate::data::model::webdav_test_step::WebdavTestStep;
+use crate::di::app_state::AppState;
+use crate::engine::cloud::webdav::account_path::AccountPath;
+use crate::engine::cloud::webdav::storage_path::StorageRoot;
+use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
+use crate::engine::cloud::webdav::webdav_provider::{cannot_store_yet, WebdavTarget};
+use crate::engine::cloud::webdav::webdav_storage::MissingStorageId;
+use crate::engine::storage::storage_scope::StorageScope;
+use crate::util::app_logger;
+use crate::util::secret::Secret;
+
+const DEFAULT_ROOT_FOLDER: &str = "Recompilerr";
+
+/// The optional fields keep the saved value if the address has the same server as the saved one and
+/// the user is also the same.
+#[derive(Deserialize, ToSchema)]
+pub struct WebdavConnectRequest {
+    /// Address of the files of the user. `http://` is allowed, but it has no encryption
+    pub url: String,
+    pub username: String,
+    /// It must be typed again if the server or the user change (`cloud_password_required`)
+    pub password: Option<String>,
+    /// Path of the folder of Recompilerr in the account. `Recompilerr` if there is no saved one
+    pub root_folder: Option<String>,
+    /// PEM text of the authority that signed the certificate of the server. Empty to remove it
+    pub ca_certificate: Option<String>,
+    /// Without it, a root folder that does not exist is an error (`cloud_root_folder_missing`)
+    #[serde(default)]
+    pub create_root_folder: bool,
+    /// Answer to `cloud_storage_id_missing`
+    pub missing_id_action: Option<WebdavMissingIdAction>,
+}
+
+/// What to do with a storage in use that has lost its `storage-id` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebdavMissingIdAction {
+    /// It is the storage of the `storage_id` parameter of the error: its games are shown again
+    Restore,
+    /// Use it as a new storage. The files in it stay, but their games are not shown
+    StartNew,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WebdavConnectResponse {
+    pub settings: AppSettings,
+    /// False if this server already knew the storage, or if it has files of Recompilerr
+    pub is_new_storage: bool,
+    /// The address has no encryption: show a warning, because the password can be read in the network
+    pub insecure_http: bool,
+    /// The steps of the connection test, in order. All of them worked
+    pub steps: Vec<WebdavTestStep>,
+    pub storage_used_bytes: Option<u64>,
+    /// Null if there is no limit, or if the server does not say it
+    pub storage_limit_bytes: Option<u64>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/cloud/webdav/connect",
+    tag = "Cloud",
+    request_body = WebdavConnectRequest,
+    responses(
+        (status = 200, description = "Tested, saved and active. The storage mode does not change, and the connection with another provider stays saved", body = WebdavConnectResponse),
+        (status = 400, description = "The connection test failed and nothing was saved. `step` says where"),
+        (status = 409, description = "It needs an answer (`cloud_root_folder_missing`, `cloud_storage_id_missing`), or the storage would change while there is work in progress (`storage_busy_builds`, `storage_busy_upload`, `storage_busy_work`). If the work starts during the connection test, an empty storage can stay on the WebDAV server: the next try uses it")
+    )
+)]
+pub async fn connect_webdav(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(req): Json<WebdavConnectRequest>,
+) -> Result<Json<WebdavConnectResponse>, ApiError> {
+    let provider = enabled_provider(&state, CloudProviderId::Webdav)?;
+    let provider = provider
+        .webdav()
+        .ok_or_else(|| ApiError::internal("the WebDAV provider is not the expected one"))?;
+    let cloud = state.settings_repo.get_settings().await?.cloud;
+    let scope = StorageScope::active(&cloud);
+    let known_id = cloud.webdav.as_ref().map(|saved| saved.storage_id);
+    let (target, config) = target_of(req, cloud.webdav)?;
+    // Before the server has anything new. If work starts during the test, or the settings cannot be
+    // saved, an empty storage stays there: deleting it is not safe, because another server can already
+    // use it. The next try finds it
+    let is_active = target.if_missing.known().is_some_and(|id| scope == StorageScope::Webdav(id));
+    if scope != StorageScope::Local && !is_active {
+        state.storage_switch.require_no_work().await?;
+    }
+
+    let password = config.password.clone();
+    let report = provider.connect(target).await.map_err(|error| match known_id {
+        Some(id) if error.code == ErrorCode::CloudStorageIdMissing => {
+            error.with("storage_id", id.to_string().as_str())
+        }
+        _ => error,
+    })?;
+
+    let is_new_storage = report.is_new_storage && known_id != Some(report.storage_id);
+    let config = WebdavConfig { storage_id: report.storage_id, password, ..config };
+    let insecure_http = config.is_insecure_http();
+    let settings = state
+        .storage_switch
+        .update_settings(|settings| {
+            settings.cloud.webdav = Some(config);
+            settings.cloud.activate(CloudProviderId::Webdav);
+            Ok::<_, ApiError>(())
+        })
+        .await?;
+    app_logger::info(
+        "webdav_handler::connect_webdav",
+        &format!(
+            "connected provider=webdav storage={} new={}",
+            report.storage_id, is_new_storage
+        ),
+    );
+    if insecure_http {
+        app_logger::warn(
+            "webdav_handler::connect_webdav",
+            "the address of the WebDAV server is http://, so its password is sent without encryption",
+        );
+    }
+    Ok(Json(WebdavConnectResponse {
+        settings,
+        is_new_storage,
+        insecure_http,
+        steps: report.steps,
+        storage_used_bytes: report.used_bytes,
+        storage_limit_bytes: report.limit_bytes,
+    }))
+}
+
+/// For the operations with files, until the server can store and read games in WebDAV (#163).
+pub(super) fn refuse_games_in_webdav(scope: StorageScope) -> Result<(), CodedError> {
+    match scope.webdav_storage() {
+        Some(_) => Err(cannot_store_yet()),
+        None => Ok(()),
+    }
+}
+
+/// What to connect, and what to save if it works. The ID in the second one is still the old one.
+fn target_of(
+    req: WebdavConnectRequest,
+    saved: Option<WebdavConfig>,
+) -> Result<(WebdavTarget, WebdavConfig), CodedError> {
+    let username = req.username.trim();
+    if username.is_empty() {
+        return Err(CodedError::new(ErrorCode::InvalidRequest, "Enter the user of the WebDAV server."));
+    }
+    let credentials = |password: Secret, certificate: Option<String>| {
+        WebdavCredentials::new(&req.url, username, password, certificate)
+    };
+    let url = credentials(Secret::new(""), None)?.url().clone();
+    // The password that the server keeps is only for where it was typed: with another address, whoever
+    // can change the settings could send it to a server of their own
+    let known_id = saved.as_ref().map(|saved| saved.storage_id);
+    let same = saved.filter(|saved| {
+        let saved_url = reqwest::Url::parse(&saved.url);
+        saved.username == username && saved_url.is_ok_and(|saved| saved.origin() == url.origin())
+    });
+
+    let typed = req.password.filter(|password| !password.is_empty()).map(Secret::new);
+    let saved_password = || same.as_ref().and_then(|saved| saved.password.clone());
+    let password = typed.or_else(saved_password).ok_or_else(|| {
+        CodedError::new(
+            ErrorCode::CloudPasswordRequired,
+            "Enter the password. The saved one is only used with the server and the user that it was typed for.",
+        )
+    })?;
+    let certificate = match req.ca_certificate.as_deref().map(str::trim) {
+        Some("") => None,
+        Some(pem) => Some(pem.to_string()),
+        None => same.as_ref().and_then(|saved| saved.ca_certificate.clone()),
+    };
+    let root = match req.root_folder.as_deref().map(str::trim).filter(|folder| !folder.is_empty()) {
+        Some(folder) => AccountPath::parse(folder)?,
+        None => {
+            let saved_root = same.as_ref().map(|saved| saved.root_folder.as_str());
+            AccountPath::parse(saved_root.unwrap_or(DEFAULT_ROOT_FOLDER))?
+        }
+    };
+
+    let if_missing = match (req.missing_id_action, known_id) {
+        (Some(WebdavMissingIdAction::StartNew), _) => MissingStorageId::StartNew,
+        (Some(WebdavMissingIdAction::Restore), Some(id)) => MissingStorageId::Restore(id),
+        (Some(WebdavMissingIdAction::Restore), None) => {
+            return Err(CodedError::new(
+                ErrorCode::InvalidRequest,
+                "The server does not know the ID of this storage, so it cannot restore it.",
+            ))
+        }
+        (None, _) => {
+            // An empty folder in the place of a storage means that its disk is not mounted
+            let known = same.filter(|saved| {
+                saved.url == url.as_str() && saved.root_folder == root.to_string()
+            });
+            MissingStorageId::CreateIfUnused { known: known.map(|saved| saved.storage_id) }
+        }
+    };
+    let credentials = credentials(password.clone(), certificate.clone())?;
+    let config = WebdavConfig {
+        url: url.to_string(),
+        username: username.to_string(),
+        root_folder: root.to_string(),
+        storage_id: known_id.unwrap_or_default(),
+        ca_certificate: certificate,
+        password: Some(password),
+    };
+    let target = WebdavTarget {
+        credentials,
+        root: StorageRoot::new(root),
+        can_create_root: req.create_root_folder,
+        if_missing,
+    };
+    Ok((target, config))
+}

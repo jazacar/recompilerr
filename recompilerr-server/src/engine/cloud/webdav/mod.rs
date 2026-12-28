@@ -1,11 +1,14 @@
 pub mod account_path;
+mod connection_test;
 mod multistatus;
 pub mod remote_entry;
 pub mod remote_zip;
 pub mod storage_path;
 pub mod webdav_client;
+pub mod webdav_connection;
 pub mod webdav_credentials;
 pub mod webdav_download;
 mod webdav_errors;
+pub mod webdav_provider;
 pub mod webdav_storage;
 pub mod webdav_timeouts;

@@ -395,6 +395,7 @@ impl RecompScheduler {
             },
             storage_backend: settings.cloud.storage_backend,
             active_cloud_provider: scope.cloud_provider(),
+            storage_id: scope.webdav_storage(),
             cloud_connected: settings.cloud.connected,
             ai_config_mode: settings.ai_config_mode,
         }
@@ -1282,7 +1283,12 @@ impl RecompScheduler {
                     );
                     self.save_build_state(&mut game).await;
                     let file = space.start_file(DiskPlace::Work);
-                    let download = provider.download_file_to_path(&creds, &file_id, &tmp_cloud_rom);
+                    let download = async {
+                        provider
+                            .download_file_to_path(&creds, &file_id, &tmp_cloud_rom)
+                            .await
+                            .map_err(|err| err.message)
+                    };
                     if let Err(err) = file.follow(&tmp_cloud_rom, download).await {
                         self.fail_rom_copy(&mut game, job, &file, err).await;
                         return;
@@ -1734,7 +1740,7 @@ impl RecompScheduler {
                                 for f in &temp_rom_cleanup {
                                     let _ = std::fs::remove_file(f);
                                 }
-                                self.mark_job_failed(&mut game, err).await;
+                                self.mark_job_failed(&mut game, err.message).await;
                                 return;
                             }
                         };
@@ -1754,7 +1760,7 @@ impl RecompScheduler {
                                 for f in &temp_rom_cleanup {
                                     let _ = std::fs::remove_file(f);
                                 }
-                                self.mark_job_failed(&mut game, err).await;
+                                self.mark_job_failed(&mut game, err.message).await;
                                 return;
                             }
                         };

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,15 +13,19 @@ use uuid::Uuid;
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
 use crate::api::handlers::upload_handler::unsupported_console;
+use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
 use crate::data::model::app_settings::AppSettings;
+use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
@@ -29,6 +34,7 @@ use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::user_role::UserRole;
+use crate::data::model::webdav_info::WebdavInfo;
 use crate::di::app_state::{AppState, PendingCloudOAuthState};
 use crate::engine::cloud::cloud_oauth_provider::CloudOAuthProvider;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
@@ -58,6 +64,10 @@ pub struct CloudStatusResponse {
     pub builds_folder_name: String,
     pub exports_folder_name: String,
     pub providers: Vec<CloudProviderInfo>,
+    /// The saved WebDAV storage, also while another provider is active. Only for administrators
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub webdav: Option<WebdavInfo>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -98,12 +108,37 @@ pub struct CloudTestResponse {
     pub display_name: Option<String>,
     pub storage_used_bytes: Option<u64>,
     pub storage_limit_bytes: Option<u64>,
+    /// Text in English
     pub message: String,
+    /// Why it failed, with the values of its translated message. As in the body of an error
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub code: Option<ErrorCode>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(required = false)]
+    pub params: BTreeMap<String, ErrorParam>,
+}
+
+impl CloudTestResponse {
+    fn failed(error: CodedError) -> Self {
+        Self {
+            ok: false,
+            email: None,
+            display_name: None,
+            storage_used_bytes: None,
+            storage_limit_bytes: None,
+            message: error.message,
+            code: Some(error.code),
+            params: error.params,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct CloudFilesQuery {
+    /// `id` of a folder of a previous answer, or the whole account without it. In WebDAV it is a path
     pub folder_id: Option<String>,
+    /// Part of a name. Google Drive looks for it in the whole account, and WebDAV only in the folder
     pub q: Option<String>,
 }
 
@@ -135,6 +170,7 @@ pub async fn list_cloud_providers(
     let mut settings = state.settings_repo.get_settings().await?;
     if user.role != UserRole::Admin {
         settings.cloud.account_email = None; // of the administrator who connected it
+        settings.cloud.webdav = None;
     }
     let providers = state.cloud_registry.list_info(&settings.cloud);
     let oauth_broker_available = state.cloud_registry.oauth_broker_url().is_some();
@@ -156,6 +192,7 @@ pub async fn list_cloud_providers(
         builds_folder_name: settings.cloud.builds_folder_name,
         exports_folder_name: settings.cloud.exports_folder_name,
         providers,
+        webdav: settings.cloud.webdav.as_ref().map(WebdavInfo::from),
     }))
 }
 
@@ -172,7 +209,7 @@ pub async fn start_cloud_oauth(
     Json(req): Json<CloudOAuthStartRequest>,
 ) -> Result<Json<CloudOAuthStartResponse>, ApiError> {
     let settings = state.settings_repo.get_settings().await?;
-    let provider_id = req.provider_id.unwrap_or(settings.cloud.active_provider);
+    let provider_id = sign_in_provider(req.provider_id, &settings.cloud);
     let provider = enabled_provider(&state, provider_id)?;
     let oauth = oauth_of(provider.as_ref())?;
 
@@ -274,7 +311,7 @@ pub async fn start_cloud_oauth(
             {
                 settings.cloud.client_secret_raw = Some(sec.to_string());
             }
-            settings.cloud.active_provider = provider_id;
+            // The active provider only changes at the end of the sign-in, which can be abandoned
             Ok::<_, ApiError>(())
         })
         .await?;
@@ -321,7 +358,7 @@ pub async fn exchange_cloud_oauth(
     Json(req): Json<CloudOAuthExchangeRequest>,
 ) -> Result<Json<AppSettings>, ApiError> {
     let settings = state.settings_repo.get_settings().await?;
-    let provider_id = req.provider_id.unwrap_or(settings.cloud.active_provider);
+    let provider_id = sign_in_provider(req.provider_id, &settings.cloud);
     let provider = enabled_provider(&state, provider_id)?;
     let oauth = oauth_of(provider.as_ref())?;
 
@@ -337,7 +374,7 @@ pub async fn exchange_cloud_oauth(
     };
 
     let mut cloud = settings.cloud;
-    cloud.active_provider = provider_id;
+    cloud.activate(provider_id);
     let refresh_token = match mode {
         CloudOAuthMode::Broker => {
             let broker_url = state
@@ -429,10 +466,7 @@ pub async fn exchange_cloud_oauth(
     cloud.refresh_token_raw = Some(refresh_token);
 
     let creds = state.cloud_registry.credentials_for(&cloud)?;
-    let account = provider
-        .test_connection(&creds)
-        .await
-        .map_err(ApiError::cloud_provider)?;
+    let account = provider.test_connection(&creds).await?;
 
     // Ensure default Recompilerr folders exist in the provider
     let roms = provider.ensure_folder_path(&creds, &cloud.roms_folder_name).await;
@@ -443,14 +477,18 @@ pub async fn exchange_cloud_oauth(
         .storage_switch
         .update_settings(|settings| {
             // The IDs are of the folders with these names, unless they were renamed meanwhile
-            let id_if = |is_same: bool, id: Result<String, String>| id.ok().filter(|_| is_same);
+            let id_if = |is_same: bool, id: Result<String, CodedError>| id.ok().filter(|_| is_same);
             let stored = &mut settings.cloud;
             stored.roms_folder_id = id_if(stored.roms_folder_name == cloud.roms_folder_name, roms);
             stored.builds_folder_id =
                 id_if(stored.builds_folder_name == cloud.builds_folder_name, builds);
             stored.exports_folder_id =
                 id_if(stored.exports_folder_name == cloud.exports_folder_name, exports);
-            stored.active_provider = provider_id;
+            if stored.active_provider != provider_id && stored.zip_password_raw.is_none() {
+                // WebDAV did not need the password, and without it Google Drive stores nothing
+                stored.storage_backend = StorageBackendMode::Local;
+            }
+            stored.activate(provider_id);
             stored.oauth_mode = mode;
             stored.refresh_token_raw = cloud.refresh_token_raw;
             stored.connected = true;
@@ -568,16 +606,7 @@ pub async fn test_cloud_connection(
 
     let creds = match state.cloud_registry.credentials_for(&settings.cloud) {
         Ok(c) => c,
-        Err(err) => {
-            return Ok(Json(CloudTestResponse {
-                ok: false,
-                email: None,
-                display_name: None,
-                storage_used_bytes: None,
-                storage_limit_bytes: None,
-                message: err.message,
-            }));
-        }
+        Err(err) => return Ok(Json(CloudTestResponse::failed(err))),
     };
 
     match provider.test_connection(&creds).await {
@@ -600,16 +629,11 @@ pub async fn test_cloud_connection(
                 storage_used_bytes: info.storage_used_bytes,
                 storage_limit_bytes: info.storage_limit_bytes,
                 message: format!("{} connected as {}", provider.name(), info.email),
+                code: None,
+                params: BTreeMap::new(),
             }))
         }
-        Err(err) => Ok(Json(CloudTestResponse {
-            ok: false,
-            email: None,
-            display_name: None,
-            storage_used_bytes: None,
-            storage_limit_bytes: None,
-            message: err,
-        })),
+        Err(err) => Ok(Json(CloudTestResponse::failed(err))),
     }
 }
 
@@ -618,7 +642,7 @@ pub async fn test_cloud_connection(
     path = "/api/v1/cloud/disconnect",
     tag = "Cloud",
     responses(
-        (status = 200, description = "Disconnected active cloud provider. The storage mode is now local; the games in the cloud stay there", body = AppSettings),
+        (status = 200, description = "Disconnected active cloud provider. The storage mode is now local; the games in the cloud stay there. After WebDAV, the active provider is Google Drive again, with the connection that it had", body = AppSettings),
         (status = 409, description = "Cloud storage is active and has work in progress")
     )
 )]
@@ -629,14 +653,23 @@ pub async fn disconnect_cloud(
     let saved = state
         .storage_switch
         .update_settings(|settings| {
-            settings.cloud.connected = false;
-            settings.cloud.oauth_mode = CloudOAuthMode::Custom;
-            settings.cloud.account_email = None;
-            settings.cloud.refresh_token_raw = None;
-            settings.cloud.roms_folder_id = None;
-            settings.cloud.builds_folder_id = None;
-            settings.cloud.exports_folder_id = None;
-            settings.cloud.storage_backend = StorageBackendMode::Local;
+            let cloud = &mut settings.cloud;
+            if cloud.active_provider == CloudProviderId::Webdav {
+                if let Some(webdav) = &mut cloud.webdav {
+                    webdav.password = None;
+                }
+                // Its connection, if there was one, is still there
+                cloud.activate(CloudProviderId::GoogleDrive);
+            } else {
+                cloud.connected = false;
+                cloud.oauth_mode = CloudOAuthMode::Custom;
+                cloud.account_email = None;
+                cloud.refresh_token_raw = None;
+                cloud.roms_folder_id = None;
+                cloud.builds_folder_id = None;
+                cloud.exports_folder_id = None;
+            }
+            cloud.storage_backend = StorageBackendMode::Local;
             Ok::<_, ApiError>(())
         })
         .await?;
@@ -671,8 +704,7 @@ pub async fn list_cloud_files(
 
     let files = provider
         .list_files(&creds, query.folder_id.as_deref(), query.q.as_deref())
-        .await
-        .map_err(ApiError::cloud_provider)?;
+        .await?;
 
     Ok(Json(files))
 }
@@ -715,6 +747,7 @@ pub async fn import_rom_from_cloud(
 
     let (settings, _work) = start_cloud_work(&state).await?;
     let provider_id = require_cloud_mode(&settings)?;
+    refuse_games_in_webdav(StorageScope::active(&settings.cloud))?;
     let provider = state
         .cloud_registry
         .get(provider_id)
@@ -744,8 +777,7 @@ pub async fn import_rom_from_cloud(
     // Only for its size. If the provider does not tell it, it is reserved after the download
     let download = provider
         .open_download_stream(&creds, &req.file_id)
-        .await
-        .map_err(ApiError::cloud_provider)?;
+        .await?;
     let expected_bytes = download.content_length.unwrap_or(0);
     drop(download);
     let holder = SpaceHolder::Import { file_name: file_name.clone() };
@@ -760,7 +792,7 @@ pub async fn import_rom_from_cloud(
         Ok(n) => n,
         Err(e) => {
             let _ = std::fs::remove_file(&temp_path);
-            return Err(ApiError::cloud_provider(e));
+            return Err(e.into());
         }
     };
 
@@ -832,7 +864,7 @@ pub async fn import_rom_from_cloud(
         .await;
     let _ = std::fs::remove_file(&enc_tmp);
     drop(space);
-    let uploaded = uploaded.map_err(ApiError::cloud_provider)?;
+    let uploaded = uploaded?;
 
     let stored_rom_path = format_cloud_uri(provider_id, &uploaded.file_id);
     let storage_log = format!(
@@ -942,6 +974,7 @@ pub async fn export_build_to_cloud(
     let (settings, _work) = start_cloud_work(&state).await?;
     let provider_id = require_cloud_mode(&settings)?;
     state.active_games.require(&id).await?;
+    refuse_games_in_webdav(StorageScope::active(&settings.cloud))?;
     let artifact = if let Some(art_id) = req
         .artifact_id
         .as_deref()
@@ -1014,12 +1047,10 @@ pub async fn export_build_to_cloud(
                     &settings.cloud,
                     state.settings_repo.as_ref(),
                 )
-                .await
-                .map_err(ApiError::cloud_provider)?;
+                .await?;
             provider
                 .copy_file(&creds, &art_file_id, &artifact.file_name, &exports_folder_id)
-                .await
-                .map_err(ApiError::cloud_provider)?
+                .await?
         } else {
             return Err(ApiError::new(
                 ErrorCode::BuildInOtherCloud,
@@ -1064,7 +1095,7 @@ pub async fn export_build_to_cloud(
             )
             .await;
         let _ = std::fs::remove_file(&enc_tmp);
-        res.map_err(ApiError::cloud_provider)?
+        res?
     };
 
     app_logger::info(
@@ -1085,7 +1116,7 @@ pub async fn export_build_to_cloud(
     }))
 }
 
-fn enabled_provider(
+pub(super) fn enabled_provider(
     state: &AppState,
     id: CloudProviderId,
 ) -> Result<Arc<dyn CloudStorageProvider>, ApiError> {
@@ -1103,6 +1134,15 @@ fn enabled_provider(
         .with("provider", provider.name()));
     }
     Ok(provider)
+}
+
+/// The provider of a sign-in. A client that does not say it means the active one, or Google Drive if
+/// WebDAV is active, because it has no sign-in.
+fn sign_in_provider(requested: Option<CloudProviderId>, cloud: &CloudConfig) -> CloudProviderId {
+    requested.unwrap_or(match cloud.active_provider {
+        CloudProviderId::Webdav => CloudProviderId::GoogleDrive,
+        active => active,
+    })
 }
 
 fn oauth_of(provider: &dyn CloudStorageProvider) -> Result<&dyn CloudOAuthProvider, ApiError> {

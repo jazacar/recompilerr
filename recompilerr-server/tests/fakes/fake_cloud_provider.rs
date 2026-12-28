@@ -8,6 +8,8 @@ use bytes::Bytes;
 use futures::stream;
 use recompilerr_server::data::model::cloud_file_entry::CloudFileEntry;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
+use recompilerr_server::data::model::coded_error::CodedError;
+use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::engine::cloud::cloud_oauth_provider::{
     BrokerOAuthTokens, BrokerPickerConfig, CloudOAuthProvider, OAuthTokens,
 };
@@ -169,6 +171,10 @@ impl CloudOAuthProvider for FakeCloudStorageProvider {
     }
 }
 
+fn fake_error(message: impl Into<String>) -> CodedError {
+    CodedError::new(ErrorCode::CloudProviderError, message)
+}
+
 #[async_trait]
 impl CloudStorageProvider for FakeCloudStorageProvider {
     fn id(&self) -> CloudProviderId {
@@ -195,7 +201,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         (!self.without_oauth).then_some(self as &dyn CloudOAuthProvider)
     }
 
-    async fn test_connection(&self, _creds: &CloudCredentials) -> Result<CloudAccountInfo, String> {
+    async fn test_connection(&self, _creds: &CloudCredentials) -> Result<CloudAccountInfo, CodedError> {
         Ok(CloudAccountInfo {
             email: "gamer@example.com".to_string(),
             display_name: Some("Gamer Drive".to_string()),
@@ -209,7 +215,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         _creds: &CloudCredentials,
         _folder_id: Option<&str>,
         query: Option<&str>,
-    ) -> Result<Vec<CloudFileEntry>, String> {
+    ) -> Result<Vec<CloudFileEntry>, CodedError> {
         let q = query.unwrap_or("").to_ascii_lowercase();
         let files = self.files.lock().unwrap();
         Ok(files
@@ -230,7 +236,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         &self,
         _creds: &CloudCredentials,
         folder_path: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, CodedError> {
         Ok(format!("folder:{}", folder_path))
     }
 
@@ -240,11 +246,11 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         local_path: &Path,
         file_name: &str,
         folder_id: &str,
-    ) -> Result<CloudUploadedFile, String> {
+    ) -> Result<CloudUploadedFile, CodedError> {
         if self.uploads_fail.load(Ordering::SeqCst) {
-            return Err("the fake cloud is not available".to_string());
+            return Err(fake_error("the fake cloud is not available"));
         }
-        let bytes = std::fs::read(local_path).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(local_path).map_err(|e| fake_error(e.to_string()))?;
         let mut next = self.next_id.lock().unwrap();
         let id = format!("gd-file-{}", *next);
         *next += 1;
@@ -271,18 +277,18 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         _creds: &CloudCredentials,
         file_id: &str,
         dest_path: &Path,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, CodedError> {
         let bytes = self
             .files
             .lock()
             .unwrap()
             .get(file_id)
             .map(|f| f.bytes.clone())
-            .ok_or_else(|| format!("fake cloud file '{}' not found", file_id))?;
+            .ok_or_else(|| fake_error(format!("fake cloud file '{}' not found", file_id)))?;
         if let Some(parent) = dest_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(|e| fake_error(e.to_string()))?;
         }
-        std::fs::write(dest_path, &bytes).map_err(|e| e.to_string())?;
+        std::fs::write(dest_path, &bytes).map_err(|e| fake_error(e.to_string()))?;
         let _turn = self.downloading.lock().await;
         Ok(bytes.len() as u64)
     }
@@ -291,14 +297,14 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         &self,
         _creds: &CloudCredentials,
         file_id: &str,
-    ) -> Result<CloudDownloadStream, String> {
+    ) -> Result<CloudDownloadStream, CodedError> {
         let bytes = self
             .files
             .lock()
             .unwrap()
             .get(file_id)
             .map(|f| f.bytes.clone())
-            .ok_or_else(|| format!("fake cloud file '{}' not found", file_id))?;
+            .ok_or_else(|| fake_error(format!("fake cloud file '{}' not found", file_id)))?;
         let len = bytes.len() as u64;
         let s = stream::once(async move { Ok::<Bytes, std::io::Error>(Bytes::from(bytes)) });
         Ok(CloudDownloadStream {
@@ -313,14 +319,14 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         source_file_id: &str,
         new_name: &str,
         dest_folder_id: &str,
-    ) -> Result<CloudUploadedFile, String> {
+    ) -> Result<CloudUploadedFile, CodedError> {
         let src_bytes = self
             .files
             .lock()
             .unwrap()
             .get(source_file_id)
             .map(|f| f.bytes.clone())
-            .ok_or_else(|| format!("source cloud file '{}' not found", source_file_id))?;
+            .ok_or_else(|| fake_error(format!("source cloud file '{}' not found", source_file_id)))?;
         let mut next = self.next_id.lock().unwrap();
         let id = format!("gd-copy-{}", *next);
         *next += 1;
@@ -342,7 +348,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         })
     }
 
-    async fn delete_file(&self, _creds: &CloudCredentials, file_id: &str) -> Result<(), String> {
+    async fn delete_file(&self, _creds: &CloudCredentials, file_id: &str) -> Result<(), CodedError> {
         self.deletes.acquire().await.unwrap().forget();
         self.files.lock().unwrap().remove(file_id);
         Ok(())

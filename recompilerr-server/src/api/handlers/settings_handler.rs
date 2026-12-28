@@ -56,6 +56,8 @@ pub struct UpdateSettingsRequest {
     pub quiet_rules: Option<Vec<BlackoutWindow>>,
     pub target_os: Option<TargetOsFlags>,
     pub cloud_storage_backend: Option<StorageBackendMode>,
+    /// The connection of the previous provider stays saved. In cloud mode, the new one must be
+    /// connected, and the games that are shown are the ones that it stores.
     pub cloud_active_provider: Option<CloudProviderId>,
     pub cloud_client_id: Option<String>,
     pub cloud_client_secret: Option<String>,
@@ -196,7 +198,7 @@ pub async fn get_settings(
     request_body = UpdateSettingsRequest,
     responses(
         (status = 200, description = "Updated server settings", body = AppSettings),
-        (status = 400, description = "Invalid value, or cloud storage without a connected provider and a ZIP password"),
+        (status = 400, description = "Invalid value, or cloud storage without a connected provider and, except for WebDAV, a ZIP password"),
         (status = 409, description = "The storage mode cannot change while builds, uploads, searches, imports or exports are in progress, or API auth is locked by RECOMPILERR_FORCE_AUTH")
     )
 )]
@@ -432,6 +434,7 @@ fn apply_update(
         settings.target_os = os;
     }
 
+    let previous_provider = settings.cloud.active_provider;
     if let Some(provider_id) = req.cloud_active_provider {
         if let Some(prov) = cloud_registry.get(provider_id) {
             if !prov.enabled() {
@@ -441,7 +444,7 @@ fn apply_update(
                 )
                 .with("provider", prov.name()));
             }
-            settings.cloud.active_provider = provider_id;
+            settings.cloud.activate(provider_id);
         }
     }
     if let Some(cid) = req.cloud_client_id {
@@ -514,7 +517,9 @@ fn apply_update(
         }
     }
     settings.refresh_masked_tokens();
-    if let Some(mode) = req.cloud_storage_backend {
+    let is_provider_changed = settings.cloud.active_provider != previous_provider;
+    if req.cloud_storage_backend.is_some() || is_provider_changed {
+        let mode = req.cloud_storage_backend.unwrap_or(settings.cloud.storage_backend);
         if mode == StorageBackendMode::Cloud {
             if !settings.cloud.connected {
                 return Err(ApiError::new(
@@ -522,7 +527,7 @@ fn apply_update(
                     "Connect a cloud provider before enabling cloud storage.",
                 ));
             }
-            if !settings.cloud.zip_password_set {
+            if settings.cloud.needs_zip_password() && !settings.cloud.zip_password_set {
                 return Err(ApiError::new(
                     ErrorCode::CloudZipPasswordMissing,
                     "Set the ZIP password (AES-256) before enabling cloud storage.",

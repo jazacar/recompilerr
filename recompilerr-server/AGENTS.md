@@ -117,7 +117,9 @@ recompilerr-server/
 │   │   │   ├── cloud_storage_registry.rs # The providers, and the credentials of the active one
 │   │   │   ├── cloud_path.rs         # `cloud://<provider>/<file>` references
 │   │   │   ├── google_drive_*.rs     # Google Drive and its credentials
-│   │   │   └── webdav/               # WebDAV: not a provider of the registry yet, the API cannot reach it
+│   │   │   └── webdav/               # WebDAV: connects, tests and lists an account. It stores no games yet, and only `RECOMPILERR_WEBDAV_PREVIEW` enables it
+│   │   │       ├── webdav_provider.rs    # WebdavProvider: what the API can ask for
+│   │   │       ├── connection_test.rs    # Tries all that a storage needs, in a folder that it always deletes
 │   │   │       ├── webdav_storage.rs     # WebdavStorage: files of Recompilerr in an account, with their safety rules
 │   │   │       ├── storage_path.rs       # StoragePath: a file that Recompilerr can write or delete
 │   │   │       ├── account_path.rs       # AccountPath: anything in the account, only to read it
@@ -170,7 +172,8 @@ recompilerr-server/
     ├── space_*_tests.rs              # Disk space of the manager, the queue and the uploads, on disks in memory
     ├── storage_mode_tests.rs         # Isolation and change of the storage mode, over HTTP with a fake cloud
     ├── webdav/                       # The WebDAV client against Nextcloud, Apache and rclone (run.py, needs Docker)
-    ├── webdav_servers_tests.rs       # The test that run.py runs, ignored without it
+    ├── webdav_servers_tests.rs       # The tests that run.py runs, ignored without it
+    ├── webdav_connection_tests.rs    # WebDAV as a provider over HTTP: connection test, saved connections, storages and browsing
     ├── webdav_tests.rs               # WebDAV client and storage, against a local server that also fails on purpose
     ├── webdav_memory_tests.rs        # A large upload and download never are in memory (Linux)
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
@@ -253,6 +256,7 @@ recompilerr-server/
 - An operation that depends on the mode enters `StorageGate`, and only then reads the settings or calls `ActiveGames::require`. This includes every write to a game. Keep the entry until the last write, or a `StorageWork` if it takes long. Read the body of the request before. Take the gate before any other lock and never enter it twice in the same task.
 - Change settings with `SettingsRepository::update_settings`, which reads and writes them in one step. Saving a copy read before can undo the change of another request.
 - **Cloud providers (`src/engine/cloud/`):** each one has its own variant of `CloudCredentials`, which `CloudStorageRegistry::credentials_for` creates from `CloudConfig`. Keep passwords and tokens in `Secret`, and never in the text of an error. `CloudConfig` is both the REST contract and what the database stores: a new secret there needs its own key in `SettingsRepositoryImpl`, and must be added to `CloudConfig::secrets()`, which the build logs redact. A provider with OAuth also implements `CloudOAuthProvider` and returns itself in `oauth()`; handlers must accept `None`. Upload with `CloudFolder::publish`.
+- **Connections:** Google Drive and WebDAV keep theirs while the other one is active. Change the provider only with `CloudConfig::activate`. The database stores Google Drive as the active one and `is_webdav_active` apart: an earlier version cannot read an unknown provider, and would replace all the settings with the default ones.
 - **WebDAV (`src/engine/cloud/webdav/`):** the account also has files of the user, and a disk that is not mounted looks like an empty folder.
   - Only a `StoragePath`, which is always inside the folder of Recompilerr, can be written or deleted. An `AccountPath` is only read, also as the source of a `COPY`. Never add a way to make a `StoragePath` from an address or a path of the account.
   - `.recompilerr/storage-id` identifies the storage. `WebdavStorage` checks it before it writes, and before it takes a missing file for a deleted one. Never create it again by itself in a storage that was used.
@@ -261,6 +265,8 @@ recompilerr-server/
   - Join two parts of a file only if `FileVersion` says that they are of the same content: by the ETag, or else by the date. The same size is not enough.
   - Do not follow redirects, and keep the address, the user and the answer of the server out of the errors.
   - Each request can take half a second on Nextcloud: a test counts those of an upload.
+  - The connection test has a step for each thing that the server needs. Add one if the client starts to use something else of the protocol.
+  - The saved password is only for the scheme, host, port and user that it was typed for.
   - Run `tests/webdav/run.py` after changing this folder. If a real server does something that `FakeWebdavServer` does not, add it there with a test.
 - **Google Drive OAuth modes (`CloudOAuthMode`):** supports both `broker` (one-click sign-in via stateless `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` requesting the non-restricted `drive.file` scope, with sealed handoff redemption, one-time CSRF `state` consumption in `AppState::cloud_oauth_states`, broker token refresh, and admin-only `POST /api/v1/cloud/picker-session` returning short-lived access tokens for Google Picker without exposing `refresh_token`) and `custom` (BYOC Google Cloud credentials, default for backwards compatibility with existing databases). Setting `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL=""` disables broker mode completely.
 

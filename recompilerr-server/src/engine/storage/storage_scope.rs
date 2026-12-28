@@ -1,3 +1,5 @@
+use uuid::Uuid;
+
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::game::Game;
@@ -10,27 +12,40 @@ use crate::engine::cloud::cloud_path::parse_cloud_uri;
 pub enum StorageScope {
     #[default]
     Local,
+    /// A provider that can only have one account at a time
     Cloud(CloudProviderId),
+    /// A WebDAV storage, by its `storage-id`
+    Webdav(Uuid),
 }
 
 impl StorageScope {
     /// The scope of a game is the one of its ROM. Its builds are stored in the same place.
     pub fn of(game: &Game) -> Self {
         match game.rom_path.as_deref().and_then(parse_cloud_uri) {
-            Some((provider, _)) => Self::Cloud(provider),
+            Some((provider, file)) => {
+                let storage = file.split('/').next().and_then(|id| Uuid::parse_str(id).ok());
+                Self::of_provider(provider, storage)
+            }
             None => Self::Local,
         }
     }
 
     /// The scope that the settings select.
     pub fn active(cloud: &CloudConfig) -> Self {
-        Self::from_mode(cloud.storage_backend, cloud.active_provider)
+        match cloud.storage_backend {
+            StorageBackendMode::Local => Self::Local,
+            StorageBackendMode::Cloud => {
+                let storage = cloud.webdav.as_ref().map(|webdav| webdav.storage_id);
+                Self::of_provider(cloud.active_provider, storage)
+            }
+        }
     }
 
-    pub fn from_mode(mode: StorageBackendMode, provider: CloudProviderId) -> Self {
-        match mode {
-            StorageBackendMode::Local => Self::Local,
-            StorageBackendMode::Cloud => Self::Cloud(provider),
+    /// `webdav_storage` only matters for WebDAV. Without it, the scope has no games.
+    pub fn of_provider(provider: CloudProviderId, webdav_storage: Option<Uuid>) -> Self {
+        match (provider, webdav_storage) {
+            (CloudProviderId::Webdav, Some(storage_id)) => Self::Webdav(storage_id),
+            _ => Self::Cloud(provider),
         }
     }
 
@@ -42,6 +57,14 @@ impl StorageScope {
         match self {
             Self::Local => None,
             Self::Cloud(provider) => Some(provider),
+            Self::Webdav(_) => Some(CloudProviderId::Webdav),
+        }
+    }
+
+    pub fn webdav_storage(self) -> Option<Uuid> {
+        match self {
+            Self::Webdav(storage_id) => Some(storage_id),
+            Self::Local | Self::Cloud(_) => None,
         }
     }
 }

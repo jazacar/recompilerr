@@ -59,3 +59,6 @@ pub mod upstream_social_link;
 pub mod user;
 pub mod user_ai_settings_response;
 pub mod user_role;
+pub mod webdav_config;
+pub mod webdav_info;
+pub mod webdav_test_step;

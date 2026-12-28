@@ -18,7 +18,9 @@ use tokio_util::io::ReaderStream;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::cloud::webdav::account_path::AccountPath;
-use crate::engine::cloud::webdav::multistatus::{parse_http_date, parse_multistatus, ListedEntry};
+use crate::engine::cloud::webdav::multistatus::{
+    parse_http_date, parse_multistatus, parse_quota, ListedEntry, Quota,
+};
 use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
 use crate::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
 use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
@@ -32,6 +34,7 @@ const UPLOAD_BLOCK_BYTES: usize = 256 * 1024;
 const MAX_IGNORED_BYTES: usize = 64 * 1024;
 /// About 30,000 files
 const MAX_LISTING_BYTES: usize = 32 * 1024 * 1024;
+const QUOTA_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><quota-used-bytes/><quota-available-bytes/></prop></propfind>"#;
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/><getcontentlength/><getetag/><getlastmodified/></prop></propfind>"#;
 /// For a request that is harmless to repeat
 const MAX_TRIES: u32 = 3;
@@ -122,6 +125,10 @@ impl WebdavClient {
 
     pub fn timeouts(&self) -> &WebdavTimeouts {
         &self.timeouts
+    }
+
+    pub(super) fn url(&self) -> &Url {
+        self.credentials.url()
     }
 
     /// Repeats a read that got no answer. Never for a request that changes something.
@@ -230,11 +237,11 @@ impl WebdavClient {
     /// What is in a path, or `None` if nothing is.
     pub async fn stat(&self, path: &AccountPath) -> Result<Option<RemoteEntry>, CodedError> {
         let base_url = self.credentials.url();
-        let answer = match self.propfind(path.file_url(base_url), "0").await {
+        let answer = match self.list_entries(path.file_url(base_url), "0").await {
             // Apache does this for a folder without its final slash. The address is ours, not the
             // one of the redirect.
             Err(e) if e.code == ErrorCode::CloudRedirectRefused => {
-                self.propfind(path.folder_url(base_url), "0").await?
+                self.list_entries(path.folder_url(base_url), "0").await?
             }
             answer => answer?,
         };
@@ -254,7 +261,7 @@ impl WebdavClient {
         folder: &AccountPath,
     ) -> Result<Option<(Vec<RemoteEntry>, Option<DateTime<Utc>>)>, CodedError> {
         let base_url = self.credentials.url();
-        let Some((entries, date)) = self.propfind(folder.folder_url(base_url), "1").await? else {
+        let Some((entries, date)) = self.list_entries(folder.folder_url(base_url), "1").await? else {
             return Ok(None);
         };
         // Compared by their depth, because a server can write the same names in another way
@@ -271,17 +278,35 @@ impl WebdavClient {
         Ok(Some((children.collect(), date)))
     }
 
-    async fn propfind(
+    /// The space of the account, as far as the server says it.
+    pub(super) async fn quota(&self, folder: &AccountPath) -> Result<Quota, CodedError> {
+        let url = folder.folder_url(self.credentials.url());
+        let answer = self.propfind(url, "0", QUOTA_BODY, parse_quota).await?;
+        Ok(answer.map(|(quota, _)| quota).unwrap_or_default())
+    }
+
+    async fn list_entries(
         &self,
         url: Url,
         depth: &'static str,
     ) -> Result<Option<(Vec<ListedEntry>, Option<DateTime<Utc>>)>, CodedError> {
+        self.propfind(url, depth, PROPFIND_BODY, parse_multistatus).await
+    }
+
+    /// The answer as `parse` reads it, with the time of the server, or `None` if nothing is there.
+    async fn propfind<T>(
+        &self,
+        url: Url,
+        depth: &'static str,
+        properties: &'static str,
+        parse: fn(&[u8]) -> Result<T, CodedError>,
+    ) -> Result<Option<(T, Option<DateTime<Utc>>)>, CodedError> {
         self.read(|| async {
             let request = self
                 .request(webdav_method("PROPFIND"), url.clone())
                 .header("Depth", depth)
                 .header(CONTENT_TYPE, "application/xml; charset=utf-8")
-                .body(PROPFIND_BODY);
+                .body(properties);
             let response = self.head_of(request, "PROPFIND").await?;
             match response.status().as_u16() {
                 207 => {}
@@ -295,7 +320,7 @@ impl WebdavClient {
             if body.len() == MAX_LISTING_BYTES {
                 return Err(provider_error("The WebDAV folder has too many files to list them."));
             }
-            Ok(Some((parse_multistatus(&body)?, date)))
+            Ok(Some((parse(&body)?, date)))
         })
         .await
     }
@@ -417,16 +442,37 @@ impl WebdavClient {
         outcome_of(method, self.send(request, method).await)
     }
 
-    /// Deletes without looking at what it is: a folder goes with all that it contains.
+    /// Deletes without looking at what it is: many servers delete a folder with all that it contains.
     pub(super) async fn delete_unchecked(&self, file: &StoragePath) -> Result<Outcome, CodedError> {
-        let request = self
-            .request(Method::DELETE, file.account_path().file_url(self.credentials.url()))
-            .timeout(self.timeouts.metadata);
+        self.delete_at(file.account_path().file_url(self.credentials.url())).await
+    }
+
+    /// Deletes a folder with all that it contains. Apache needs its final slash.
+    pub(super) async fn delete_folder(&self, folder: &StoragePath) -> Result<Outcome, CodedError> {
+        self.delete_at(folder.account_path().folder_url(self.credentials.url())).await
+    }
+
+    async fn delete_at(&self, url: Url) -> Result<Outcome, CodedError> {
+        let request = self.request(Method::DELETE, url).timeout(self.timeouts.metadata);
         outcome_of("DELETE", self.send(request, "DELETE").await)
     }
 
     pub(super) async fn create_folder(&self, folder: &StoragePath) -> Result<(), CodedError> {
         self.create_folder_at(&folder.account_path()).await
+    }
+
+    /// Creates a folder whose name nobody has used, in one that exists.
+    pub(super) async fn create_new_folder(&self, folder: &StoragePath) -> Result<(), CodedError> {
+        let status = self.mkcol(&folder.account_path()).await?;
+        match status.as_u16() {
+            200..=206 => Ok(()),
+            // It does not exist, so the server does not create folders: `rclone --read-only`
+            405 => Err(CodedError::new(
+                ErrorCode::CloudPermissionDenied,
+                "The WebDAV account can only be read (MKCOL: HTTP 405).",
+            )),
+            _ => Err(status_error("MKCOL", status)),
+        }
     }
 
     pub(super) async fn create_root(&self, root: &StorageRoot) -> Result<(), CodedError> {
@@ -441,10 +487,7 @@ impl WebdavClient {
         let mut was_parent_created = false;
         let mut tries = 1;
         while let Some(folder) = pending.last() {
-            let request = self
-                .request(webdav_method("MKCOL"), folder.folder_url(self.credentials.url()))
-                .timeout(self.timeouts.metadata);
-            let error = match self.send(request, "MKCOL").await {
+            let error = match self.mkcol(folder).await {
                 Ok(status) => match status.as_u16() {
                     // 405 is for a folder that exists
                     200..=206 | 405 => {
@@ -479,6 +522,13 @@ impl WebdavClient {
             tries += 1;
         }
         Ok(())
+    }
+
+    async fn mkcol(&self, folder: &AccountPath) -> Result<StatusCode, CodedError> {
+        let request = self
+            .request(webdav_method("MKCOL"), folder.folder_url(self.credentials.url()))
+            .timeout(self.timeouts.metadata);
+        self.send(request, "MKCOL").await
     }
 
     fn request(&self, method: Method, url: Url) -> RequestBuilder {

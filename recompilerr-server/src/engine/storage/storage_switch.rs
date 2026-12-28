@@ -104,6 +104,13 @@ impl StorageSwitch {
         Ok(saved)
     }
 
+    /// Rejects a change of the storage mode if there is work in progress. Only to know it before a
+    /// preparation that takes long: work can start later, so `update_settings` looks again.
+    pub async fn require_no_work(&self) -> Result<(), CodedError> {
+        let _closed = self.gate.close().await;
+        self.work_in_progress().await.map_or(Ok(()), Err)
+    }
+
     /// Why the storage mode cannot change now. Needs the gate closed.
     async fn work_in_progress(&self) -> Option<CodedError> {
         let jobs = self.scheduler.pending_jobs().await;

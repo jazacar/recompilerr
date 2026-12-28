@@ -6,7 +6,9 @@ use utoipa::ToSchema;
 use super::cloud_oauth_mode::CloudOAuthMode;
 use super::cloud_provider_id::CloudProviderId;
 use super::storage_backend_mode::StorageBackendMode;
+use super::webdav_config::WebdavConfig;
 use crate::util::crypto::mask_secret;
+use crate::util::secret::Secret;
 
 fn default_roms_folder() -> String {
     "Recompilerr/roms".to_string()
@@ -28,8 +30,10 @@ pub struct CloudConfig {
     pub active_provider: CloudProviderId,
     #[serde(default)]
     pub oauth_mode: CloudOAuthMode,
+    /// Whether the active provider is connected
     #[serde(default)]
     pub connected: bool,
+    /// The account of the active provider
     #[serde(default)]
     pub account_email: Option<String>,
     #[serde(default)]
@@ -56,6 +60,14 @@ pub struct CloudConfig {
     pub exports_folder_id: Option<String>,
     #[serde(default = "default_exports_folder")]
     pub exports_folder_name: String,
+    /// Also while another provider is active
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub webdav: Option<WebdavConfig>,
+    /// `account_email` of Google Drive while another provider is active
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub google_account_email: Option<String>,
     #[serde(skip_serializing, skip_deserializing, default)]
     #[schema(ignore)]
     pub client_secret_raw: Option<String>,
@@ -87,6 +99,8 @@ impl Default for CloudConfig {
             builds_folder_name: default_builds_folder(),
             exports_folder_id: None,
             exports_folder_name: default_exports_folder(),
+            webdav: None,
+            google_account_email: None,
             client_secret_raw: None,
             refresh_token_raw: None,
             zip_password_raw: None,
@@ -115,6 +129,8 @@ impl fmt::Debug for CloudConfig {
             builds_folder_name,
             exports_folder_id,
             exports_folder_name,
+            webdav,
+            google_account_email,
             client_secret_raw: _,
             refresh_token_raw: _,
             zip_password_raw: _,
@@ -135,24 +151,69 @@ impl fmt::Debug for CloudConfig {
             .field("builds_folder_name", builds_folder_name)
             .field("exports_folder_id", exports_folder_id)
             .field("exports_folder_name", exports_folder_name)
+            .field("webdav", webdav)
+            .field("google_account_email", google_account_email)
             .finish_non_exhaustive()
     }
 }
 
 impl CloudConfig {
     /// Every secret of the cloud, of any provider, to remove them from the build logs.
-    pub fn secrets(&self) -> [Option<&str>; 3] {
+    pub fn secrets(&self) -> [Option<&str>; 4] {
         [
             self.client_secret_raw.as_deref(),
             self.refresh_token_raw.as_deref(),
             self.zip_password_raw.as_deref(),
+            self.webdav_password().map(Secret::expose),
         ]
+    }
+
+    fn webdav_password(&self) -> Option<&Secret> {
+        self.webdav.as_ref()?.password.as_ref()
+    }
+
+    /// Whether the server keeps what it needs to sign in to a provider, which can be active or not.
+    pub fn has_connection(&self, provider: CloudProviderId) -> bool {
+        match provider {
+            CloudProviderId::GoogleDrive => self.refresh_token_raw.is_some(),
+            CloudProviderId::Webdav => self.webdav_password().is_some(),
+            CloudProviderId::Dropbox | CloudProviderId::Onedrive => false,
+        }
+    }
+
+    /// Makes a provider the active one. The connection of the previous one stays saved, to go back to
+    /// it without another sign-in. Also needed after a change of `webdav`.
+    pub fn activate(&mut self, provider: CloudProviderId) {
+        if provider == self.active_provider && provider != CloudProviderId::Webdav {
+            return;
+        }
+        if self.active_provider == CloudProviderId::GoogleDrive {
+            self.google_account_email = self.account_email.take();
+        }
+        self.active_provider = provider;
+        self.connected = self.has_connection(provider);
+        self.account_email = match provider {
+            CloudProviderId::GoogleDrive => self.google_account_email.take(),
+            CloudProviderId::Webdav if self.connected => {
+                self.webdav.as_ref().map(WebdavConfig::account_name)
+            }
+            _ => None,
+        };
+    }
+
+    /// Whether files are stored only with the ZIP password. The server does not store anything in
+    /// WebDAV yet.
+    pub fn needs_zip_password(&self) -> bool {
+        self.active_provider != CloudProviderId::Webdav
     }
 
     /// Whether the provider and its account are still the ones of `other`.
     pub fn is_same_connection(&self, other: &Self) -> bool {
         self.active_provider == other.active_provider
-            && self.refresh_token_raw == other.refresh_token_raw
+            && match self.active_provider {
+                CloudProviderId::Webdav => self.webdav == other.webdav,
+                _ => self.refresh_token_raw == other.refresh_token_raw,
+            }
     }
 
     pub fn refresh_masked_secrets(&mut self) {

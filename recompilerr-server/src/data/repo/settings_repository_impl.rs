@@ -14,11 +14,13 @@ use crate::engine::ai::opencode_fallback::normalize_fallback_setting;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_cache_mode::BuildCacheMode;
 use crate::data::model::cloud_config::CloudConfig;
+use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::{SettingsChange, SettingsRepository};
 use crate::util::app_logger;
+use crate::util::secret::Secret;
 
 const KEY_APP_SETTINGS: &str = "app_settings";
 const KEY_OPENCODE_TOKEN: &str = "opencode_token";
@@ -26,6 +28,7 @@ const KEY_GITHUB_TOKEN: &str = "github_token";
 const KEY_CLOUD_CLIENT_SECRET: &str = "cloud_client_secret";
 const KEY_CLOUD_REFRESH_TOKEN: &str = "cloud_refresh_token";
 const KEY_CLOUD_ZIP_PASSWORD: &str = "cloud_zip_password";
+const KEY_CLOUD_WEBDAV_PASSWORD: &str = "cloud_webdav_password";
 
 pub struct SettingsRepositoryImpl {
     pool: SqlitePool,
@@ -98,6 +101,11 @@ impl SettingsRepositoryImpl {
         let mut updated = settings.clone();
         updated.refresh_masked_tokens();
 
+        let mut cloud = updated.cloud.clone();
+        let is_webdav_active = cloud.active_provider == CloudProviderId::Webdav;
+        if is_webdav_active {
+            cloud.activate(CloudProviderId::GoogleDrive);
+        }
         let persisted = PersistedSettings {
             opencode_connected: updated.opencode_connected,
             opencode_model: Some(if updated.opencode_model.trim().is_empty() {
@@ -120,7 +128,8 @@ impl SettingsRepositoryImpl {
             target_os: updated.target_os.clone(),
             ai: Some(updated.ai.clone()),
             ai_config_mode: updated.ai_config_mode,
-            cloud: updated.cloud.clone(),
+            cloud,
+            is_webdav_active,
             api_auth_required: updated.api_auth_required,
             api_unauthenticated_admin_user_id: updated.api_unauthenticated_admin_user_id.clone(),
         };
@@ -165,6 +174,10 @@ impl SettingsRepositoryImpl {
             }
             _ => self.delete_raw(KEY_CLOUD_ZIP_PASSWORD).await?,
         }
+        match updated.cloud.webdav.as_ref().and_then(|webdav| webdav.password.as_ref()) {
+            Some(password) => self.set_raw(KEY_CLOUD_WEBDAV_PASSWORD, password.expose()).await?,
+            None => self.delete_raw(KEY_CLOUD_WEBDAV_PASSWORD).await?,
+        }
 
         Ok(updated)
     }
@@ -197,6 +210,10 @@ struct PersistedSettings {
     ai_config_mode: AiConfigMode,
     #[serde(default)]
     cloud: CloudConfig,
+    /// Here and not in `cloud`: an earlier version cannot read that provider, and it would replace all
+    /// the settings with the default ones
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_webdav_active: bool,
     #[serde(default = "default_api_auth_required")]
     api_auth_required: bool,
     #[serde(default)]
@@ -220,9 +237,11 @@ impl SettingsRepository for SettingsRepositoryImpl {
             s
         };
 
+        let mut is_webdav_active = false;
         let mut settings = match self.get_raw(KEY_APP_SETTINGS).await? {
             Some(json) => match serde_json::from_str::<PersistedSettings>(&json) {
                 Ok(p) => {
+                    is_webdav_active = p.is_webdav_active;
                     let opencode_model = p
                         .opencode_model
                         .filter(|s| !s.trim().is_empty())
@@ -290,6 +309,12 @@ impl SettingsRepository for SettingsRepositoryImpl {
         settings.cloud.client_secret_raw = self.get_raw(KEY_CLOUD_CLIENT_SECRET).await?;
         settings.cloud.refresh_token_raw = self.get_raw(KEY_CLOUD_REFRESH_TOKEN).await?;
         settings.cloud.zip_password_raw = self.get_raw(KEY_CLOUD_ZIP_PASSWORD).await?;
+        if let Some(webdav) = &mut settings.cloud.webdav {
+            webdav.password = self.get_raw(KEY_CLOUD_WEBDAV_PASSWORD).await?.map(Secret::new);
+        }
+        if is_webdav_active {
+            settings.cloud.activate(CloudProviderId::Webdav);
+        }
         settings.refresh_masked_tokens();
         Ok(settings)
     }

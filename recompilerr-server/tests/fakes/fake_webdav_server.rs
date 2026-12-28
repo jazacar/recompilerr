@@ -97,6 +97,10 @@ struct State {
     has_no_etags: bool,
     has_no_dates: bool,
     is_rejecting_everyone: bool,
+    /// Methods that never work, with their answer
+    refusals: BTreeMap<&'static str, u16>,
+    /// Used and available bytes, as text
+    quota: Option<(&'static str, &'static str)>,
 }
 
 /// A WebDAV server in memory, which can also fail on purpose.
@@ -174,6 +178,16 @@ impl FakeWebdavServer {
         self.state().faults.push_back((method, fault));
     }
 
+    /// As a server without permission for this method, or a proxy that breaks it. A web page answers
+    /// 200 or 405 to `PROPFIND`.
+    pub fn always_refuse(&self, method: &'static str, status: u16) {
+        self.state().refusals.insert(method, status);
+    }
+
+    pub fn set_quota(&self, used_bytes: &'static str, available_bytes: &'static str) {
+        self.state().quota = Some((used_bytes, available_bytes));
+    }
+
     pub fn disable_ranges(&self) {
         self.state().has_no_ranges = true;
     }
@@ -237,6 +251,11 @@ impl FakeWebdavServer {
         matches!(self.disk().lock().unwrap().get(path), Some(Node::Folder))
     }
 
+    /// The paths of the files and the folders.
+    pub fn paths(&self) -> Vec<String> {
+        self.disk().lock().unwrap().keys().cloned().collect()
+    }
+
     /// The paths of the files, without the folders.
     pub fn files(&self) -> Vec<String> {
         let disk = self.disk();
@@ -277,7 +296,9 @@ impl FakeWebdavServer {
                 let mut state = self.state();
                 state.requests.push(format!("{} {}", request.method, request.path));
                 let next = state.faults.iter().position(|(method, _)| *method == request.method);
-                next.and_then(|i| state.faults.remove(i)).map(|(_, fault)| fault)
+                let next = next.and_then(|i| state.faults.remove(i)).map(|(_, fault)| fault);
+                let refusal = state.refusals.get(request.method.as_str());
+                next.or(refusal.map(|status| Fault::Refuse(*status)))
             };
             let refusal = match fault {
                 Some(Fault::Refuse(status)) => Some(status),
@@ -288,7 +309,7 @@ impl FakeWebdavServer {
                 // Without reading the content of the request, as the real ones do
                 let answer = Answer {
                     headers: vec![("Connection", "close".into()), ("Location", self.url.clone())],
-                    ..Answer::with_text(status, format!("refused for {USERNAME}:{PASSWORD}"))
+                    ..Answer::with_text(status, format!("<html>refused for {USERNAME}:{PASSWORD}</html>"))
                 };
                 self.send(&mut stream, &request, answer, None).await?;
                 let _ = timeout(Duration::from_millis(300), async {
@@ -560,6 +581,10 @@ impl FakeWebdavServer {
     fn delete(&self, request: &Request) -> Answer {
         let disk = self.disk();
         let mut disk = disk.lock().unwrap();
+        let is_folder = matches!(disk.get(&request.path), Some(Node::Folder));
+        if is_folder && !request.has_final_slash && self.flavor == Flavor::ModDav {
+            return Answer::new(301);
+        }
         let below = format!("{}/", request.path);
         let count = disk.len();
         disk.retain(|path, _| *path != request.path && !path.starts_with(&below));
@@ -610,10 +635,18 @@ impl FakeWebdavServer {
         }
         let href = names.join("/");
         let p = if self.flavor == Flavor::Nextcloud { "d" } else { "D" };
+        let quota = self.state().quota.map_or(String::new(), |(used, available)| {
+            // The one of a folder is its size, as in Nextcloud
+            let used = if path.is_empty() { used } else { "36" };
+            format!(
+                "<{p}:quota-used-bytes>{used}</{p}:quota-used-bytes>\
+                 <{p}:quota-available-bytes>{available}</{p}:quota-available-bytes>"
+            )
+        });
         match node {
             Node::Folder => format!(
                 "<{p}:response><{p}:href>{href}/</{p}:href>\
-                 <{p}:propstat><{p}:prop><{p}:resourcetype><{p}:collection/></{p}:resourcetype></{p}:prop>\
+                 <{p}:propstat><{p}:prop><{p}:resourcetype><{p}:collection/></{p}:resourcetype>{quota}</{p}:prop>\
                  <{p}:status>HTTP/1.1 200 OK</{p}:status></{p}:propstat>\
                  <{p}:propstat><{p}:prop><{p}:getcontentlength/></{p}:prop>\
                  <{p}:status>HTTP/1.1 404 Not Found</{p}:status></{p}:propstat></{p}:response>"

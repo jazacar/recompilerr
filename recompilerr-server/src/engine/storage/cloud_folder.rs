@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::data::model::cloud_config::CloudConfig;
+use crate::data::model::coded_error::CodedError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::cloud::cloud_storage_provider::{
     CloudCredentials, CloudStorageProvider, CloudUploadedFile,
@@ -38,7 +39,7 @@ impl CloudFolder {
         creds: &CloudCredentials,
         cloud: &CloudConfig,
         settings_repo: &dyn SettingsRepository,
-    ) -> Result<String, String> {
+    ) -> Result<String, CodedError> {
         let known = self.id_mut(&mut cloud.clone()).take();
         if let Some(id) = known.filter(|id| !id.is_empty()) {
             return Ok(id);
@@ -67,7 +68,7 @@ impl CloudFolder {
         settings_repo: &dyn SettingsRepository,
         local_path: &Path,
         file_name: &str,
-    ) -> Result<CloudUploadedFile, String> {
+    ) -> Result<CloudUploadedFile, CodedError> {
         let folder_id = self.ensure(provider, creds, cloud, settings_repo).await?;
         provider.upload_file_streaming(creds, local_path, file_name, &folder_id).await
     }

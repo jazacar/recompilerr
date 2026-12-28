@@ -10,6 +10,7 @@ pub enum CloudProviderId {
     GoogleDrive,
     Dropbox,
     Onedrive,
+    Webdav,
 }
 
 impl CloudProviderId {
@@ -18,6 +19,7 @@ impl CloudProviderId {
             Self::GoogleDrive => "google_drive",
             Self::Dropbox => "dropbox",
             Self::Onedrive => "onedrive",
+            Self::Webdav => "webdav",
         }
     }
 
@@ -26,6 +28,7 @@ impl CloudProviderId {
             "google_drive" | "gdrive" | "drive" => Some(Self::GoogleDrive),
             "dropbox" => Some(Self::Dropbox),
             "onedrive" => Some(Self::Onedrive),
+            "webdav" => Some(Self::Webdav),
             _ => None,
         }
     }

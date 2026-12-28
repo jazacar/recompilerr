@@ -26,6 +26,8 @@ export interface ServerStatus {
   storage_backend?: StorageBackendMode;
   /** Provider that stores the games, or null in local mode. */
   active_cloud_provider?: CloudProviderId | null;
+  /** WebDAV storage that has the games, or null with any other. Older servers do not send it. */
+  storage_id?: string | null;
   cloud_connected?: boolean;
   ai_config_mode?: AiConfigMode;
 }
