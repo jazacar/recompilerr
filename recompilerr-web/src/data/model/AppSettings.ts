@@ -1,5 +1,6 @@
 import type { AiConfig } from './AiConfig';
 import type { AiConfigMode } from './AiConfigMode';
+import type { BuildCacheMode } from './BuildCacheMode';
 import type { CloudConfig } from './CloudConfig';
 import type { QuietRule } from './QuietRule';
 import type { TargetOsConfig } from './TargetOsConfig';
@@ -17,6 +18,8 @@ export interface AppSettings {
   check_frequency: string;
   auto_recompile: boolean;
   retention: string;
+  /** Older servers do not send it. */
+  build_cache_mode?: BuildCacheMode;
   quiet_enabled: boolean;
   quiet_rules: QuietRule[];
   target_os: TargetOsConfig;

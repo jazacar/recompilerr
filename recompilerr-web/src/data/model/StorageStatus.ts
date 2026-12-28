@@ -14,6 +14,8 @@ export interface StorageStatus {
   worker_other_bytes?: number | null;
   worker_same_disk?: boolean | null;
   worker_min_free_bytes?: number | null;
+  /** Build caches of all games. Missing until they are measured, and always for regular users. */
+  build_cache_bytes?: number | null;
   data_dir: string;
   roms_dir: string;
   builds_dir: string;

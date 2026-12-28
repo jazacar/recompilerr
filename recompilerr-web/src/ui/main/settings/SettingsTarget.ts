@@ -12,6 +12,7 @@ export type SettingsTarget =
   | 'user-ai-model'
   | 'user-ai-clear'
   | 'github-token'
+  | 'build-cache-mode'
   | 'cloud-zip-password'
   | 'cloud-folders'
   | 'cloud-oauth-start'

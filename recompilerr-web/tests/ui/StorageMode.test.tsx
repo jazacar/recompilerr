@@ -94,7 +94,7 @@ describe('Settings → Storage', () => {
     const { settingsRepository, ui } = open('/settings/storage');
 
     const local = await screen.findByTestId(LOCAL_CARD);
-    expect(within(screen.getByRole('radiogroup')).getAllByRole('radio')).toHaveLength(2);
+    expect(within(screen.getByRole('radiogroup', { name: 'Storage mode' })).getAllByRole('radio')).toHaveLength(2);
     expect(local).toHaveAttribute('aria-checked', 'true');
     expect(local).toHaveTextContent('Active');
     expect(screen.getByTestId(CLOUD_CARD)).toHaveAttribute('aria-checked', 'false');
@@ -219,7 +219,7 @@ describe('Active storage mode in the rest of the app', () => {
     const link = await screen.findByTestId(T.MAIN_SHELL_STORAGE_LINK);
     await waitFor(() => expect(link).toHaveTextContent(label));
     await ui.click(link);
-    expect(await screen.findByRole('radiogroup')).toBeInTheDocument();
+    expect(await screen.findByTestId(`${T.MAIN_SETTINGS_STORAGE_MODE_PREFIX}local`)).toBeInTheDocument();
   });
 
   it('does not show the storage mode in the sidebar of regular users', async () => {

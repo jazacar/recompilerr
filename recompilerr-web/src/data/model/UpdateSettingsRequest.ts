@@ -1,6 +1,7 @@
 import type { AiConfigMode } from './AiConfigMode';
 import type { AiProviderId } from './AiProviderId';
 import type { AiTransportMode } from './AiTransportMode';
+import type { BuildCacheMode } from './BuildCacheMode';
 import type { CloudProviderId } from './CloudProviderId';
 import type { QuietRule } from './QuietRule';
 import type { StorageBackendMode } from './StorageBackendMode';
@@ -21,6 +22,7 @@ export interface UpdateSettingsRequest {
   check_frequency?: string;
   auto_recompile?: boolean;
   retention?: string;
+  build_cache_mode?: BuildCacheMode;
   quiet_enabled?: boolean;
   quiet_rules?: QuietRule[];
   target_os?: TargetOsConfig;

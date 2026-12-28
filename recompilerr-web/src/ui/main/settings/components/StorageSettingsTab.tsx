@@ -12,6 +12,7 @@ import type { StorageBackendMode } from '../../../../data/model/StorageBackendMo
 import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
 import type { SettingsDraft } from '../SettingsDraft';
 import type { SettingsTarget } from '../SettingsTarget';
+import { BuildCacheCard } from './BuildCacheCard';
 import { CloudProvidersPanel } from './CloudProvidersPanel';
 import { LocalStoragePanel } from './LocalStoragePanel';
 import { StorageActivationCard } from './StorageActivationCard';
@@ -134,6 +135,21 @@ export function StorageSettingsTab({
           onDisconnect={onDisconnect}
         />
       )}
+
+      {settings.build_cache_mode ? (
+        <BuildCacheCard
+          mode={settings.build_cache_mode}
+          cacheBytes={serverStatus?.storage.build_cache_bytes}
+          isSaving={isPending('build-cache-mode')}
+          onChangeMode={(mode) =>
+            onSave(
+              'build-cache-mode',
+              { build_cache_mode: mode },
+              `main_settings_build_cache_toast_${mode}`,
+            )
+          }
+        />
+      ) : null}
     </>
   );
 }
