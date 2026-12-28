@@ -330,4 +330,5 @@ cargo clippy --all-targets -- -D warnings && cargo test
 ```
 - **0 warnings** in Clippy and **100% passing tests** (unit tests with Fakes + API integration).
 - Every new pure helper (parsers, filters, normalizers, packaging) must have a unit test in `tests/unit_tests.rs`.
+- **Tests need no internet:** `ServerConfig::for_temp_dir` turns `online_lookups` off (covers and details of projects). To test code that makes requests, use a local server. The CI fails if a test makes a real web request; `python3 tests/network_guard.py cargo test` does the same here.
 - Every new endpoint must be covered in `tests/api_tests.rs` and exposed in `/api/v1/openapi.json`.
