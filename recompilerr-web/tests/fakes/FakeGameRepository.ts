@@ -22,7 +22,7 @@ export class FakeGameRepository implements GameRepository {
   consoles: ConsoleInfo[];
   games: Game[];
   buildLogs: BuildLogInfo[] = [];
-  exportedCloudCalls: { gameId: string; os: string; artifactId?: string }[] = [];
+  exportedCloudCalls: { gameId: string; os: string; artifactId?: string; background: boolean }[] = [];
   importedCloudRequests: CloudImportRomRequest[] = [];
   /** Error of the next imports from the cloud. */
   importError: Error | null = null;
@@ -353,7 +353,7 @@ export class FakeGameRepository implements GameRepository {
     artifactId?: string,
     background = false,
   ): Promise<CloudExportResult | CloudExport> {
-    this.exportedCloudCalls.push({ gameId, os, artifactId });
+    this.exportedCloudCalls.push({ gameId, os, artifactId, background });
     if (this.exportError) throw this.exportError;
     const file_name = `${gameId}-${os}-portable.zip`;
     if (this.exportsInBackground && background) {

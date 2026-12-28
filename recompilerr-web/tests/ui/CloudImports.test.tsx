@@ -184,6 +184,24 @@ describe('Imports from WebDAV', () => {
     expect(screen.queryByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET)).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['[Ingest] WARNING: the file looks like a game of another console', true],
+    ['[Ingest] Console: Nintendo Switch, chosen in the request.', false],
+  ])('tells if the file can be of another console: %s', async (msg, isWarned) => {
+    const { gameRepository } = await open({ imports: [cloudImport()] });
+    await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET);
+    gameRepository.games = [
+      sampleGame({ id: 'ended', title: 'Ended Game', logs: [{ ts: '12:00:00', level: 'warn', msg }] }),
+    ];
+    gameRepository.cloudImports = [cloudImport({ status: 'completed', game_id: 'ended' })];
+    await comeBack();
+    expect(
+      await screen.findByText(
+        isWarned ? /Ended Game was added, but/ : 'Imported from the cloud: Ended Game',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('says that an import ended although its game cannot be read', async () => {
     const { gameRepository, ui } = await open();
     gameRepository.importAnswer = { status: 'completed', game_id: 'deleted' };

@@ -160,7 +160,7 @@ describe('GameDetailScreen (ADMIN vs USER)', () => {
 
     await waitFor(() => {
       expect(gameRepository.exportedCloudCalls).toEqual([
-        { gameId: 'zelda-botw', os: 'windows', artifactId: undefined },
+        { gameId: 'zelda-botw', os: 'windows', artifactId: undefined, background: false },
       ]);
     });
   });
@@ -220,7 +220,7 @@ describe('GameDetailScreen (ADMIN vs USER)', () => {
 
     await waitFor(() => {
       expect(gameRepository.exportedCloudCalls).toEqual([
-        { gameId: 'zelda-botw', os: 'steamdeck', artifactId: undefined },
+        { gameId: 'zelda-botw', os: 'steamdeck', artifactId: undefined, background: false },
       ]);
     });
   });

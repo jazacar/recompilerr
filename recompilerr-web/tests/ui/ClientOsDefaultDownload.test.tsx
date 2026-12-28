@@ -174,7 +174,7 @@ describe('Client OS default download platform (Library & Game Detail)', () => {
     await ui.click(exportBtn);
     await waitFor(() => {
       expect(gameRepository.exportedCloudCalls).toEqual([
-        { gameId: 'zelda-botw', os: 'linux', artifactId: undefined },
+        { gameId: 'zelda-botw', os: 'linux', artifactId: undefined, background: false },
       ]);
     });
 
@@ -217,7 +217,7 @@ describe('Client OS default download platform (Library & Game Detail)', () => {
     await ui.click(screen.getByTestId(T.MAIN_GAME_DETAIL_BTN_EXPORT_CLOUD));
     await waitFor(() => {
       expect(gameRepository.exportedCloudCalls).toEqual([
-        { gameId: 'zelda-botw', os: 'linux', artifactId: undefined },
+        { gameId: 'zelda-botw', os: 'linux', artifactId: undefined, background: false },
       ]);
     });
 
@@ -325,7 +325,7 @@ describe('Client OS default download platform (Library & Game Detail)', () => {
     await ui.click(screen.getByTestId(`${T.MAIN_LIBRARY_GAME_EXPORT_PREFIX}zelda-botw`));
     await waitFor(() => {
       expect(gameRepository.exportedCloudCalls).toEqual([
-        { gameId: 'zelda-botw', os: 'steamdeck', artifactId: undefined },
+        { gameId: 'zelda-botw', os: 'steamdeck', artifactId: undefined, background: false },
       ]);
     });
   });
