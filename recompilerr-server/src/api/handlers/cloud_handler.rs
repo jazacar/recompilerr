@@ -720,7 +720,7 @@ pub async fn list_cloud_files(
         (status = 201, description = "Imported ROM from cloud storage and created game", body = Game),
         (status = 202, description = "The import goes on, for a request with `background` to WebDAV", body = CloudImport),
         (status = 409, description = "Cloud storage is not the active storage mode, or the import takes long and goes on without this request (`cloud_import_running`, only with WebDAV). The same request joins it, and gets the game if it has ended"),
-        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
+        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, `disk_space_reserved` if running work or a build that waits needs that space, or `disk_busy` if it is not known because running work changes what it needs")
     )
 )]
 pub async fn import_rom_from_cloud(
