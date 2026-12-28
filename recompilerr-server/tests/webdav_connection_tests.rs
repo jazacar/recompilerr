@@ -557,8 +557,10 @@ async fn test_an_id_is_not_restored_in_a_folder_without_the_files_of_its_storage
     let name = rom.rsplit('/').next().unwrap();
     server.write("Other/roms/another-game_Sample-0a1b2c3d.zip", b"rom of another storage");
     server.write(&format!("Size/roms/{name}"), b"another file");
-    server.create_folder(&format!("Folder/roms/{name}"));
-    server.create_folder("Builds/builds");
+    let folder_as_rom = format!("Folder/roms/{name}");
+    for folder in ["Folder", "Folder/roms", &folder_as_rom, "Builds", "Builds/builds"] {
+        server.create_folder(folder);
+    }
 
     let before = server.paths();
     for folder in ["Other", "Size", "Folder", "Builds"] {
