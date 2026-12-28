@@ -29,6 +29,7 @@ use recompilerr_server::data::repo::cloud_deletion_repository_impl::CloudDeletio
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use recompilerr_server::data::repo::in_memory_cloud_deletion_repository::InMemoryCloudDeletionRepository;
+use recompilerr_server::data::repo::in_memory_cloud_import_repository::InMemoryCloudImportRepository;
 use recompilerr_server::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
 use recompilerr_server::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
 use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
@@ -206,6 +207,7 @@ fn state_of(config: Arc<ServerConfig>, pool: &SqlitePool, drive: &Arc<FakeCloudS
         Arc::new(SystemCpuCount),
         Arc::new(InMemoryDiskUsageRepository::default()),
         Arc::new(CloudDeletionRepositoryImpl::new(pool.clone())),
+        Arc::new(InMemoryCloudImportRepository::default()),
         Arc::new(UnknownDisks),
     )
 }
@@ -288,6 +290,20 @@ async fn test_after_a_failure_the_other_files_wait() {
     lab.round(10).await;
     assert_eq!(lab.waiting().await, []);
     assert_eq!(lab.drive_files(), [""; 0]);
+}
+
+/// Only a WebDAV server can still be copying a file that it says that does not exist.
+#[tokio::test]
+async fn test_a_failed_upload_to_google_drive_is_deleted_once() {
+    let lab = Lab::new().await;
+    lab.drive.seed_file("rom", "rom", "folder", b"rom".to_vec());
+    let cloud = lab.state.settings_repo.get_settings().await.unwrap().cloud;
+    lab.drive.fail_deletes(true);
+    lab.state.cloud_deletions.delete(&google("rom"), TrashUse::Skip, &cloud).await;
+    lab.drive.fail_deletes(false);
+    lab.round(2).await;
+    assert_eq!(lab.waiting().await, []);
+    assert_eq!(lab.drive.take_delete_requests(), ["rom", "rom"]);
 }
 
 #[tokio::test]

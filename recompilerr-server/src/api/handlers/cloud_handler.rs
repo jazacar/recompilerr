@@ -4,20 +4,23 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::api::handlers::new_game;
 use crate::api::handlers::upload_handler::unsupported_console;
 use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
+use crate::api::handlers::webdav_import::import_from_webdav;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
+use crate::data::model::cloud_import::CloudImport;
 use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
@@ -27,12 +30,9 @@ use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
-use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
-use crate::data::model::sse_event::SseEvent;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
-use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::user_role::UserRole;
 use crate::data::model::webdav_info::WebdavInfo;
 use crate::di::app_state::{AppState, PendingCloudOAuthState};
@@ -149,6 +149,8 @@ pub struct CloudImportRomRequest {
     pub console_id: ConsoleId,
     pub game_name: Option<String>,
     pub auto_recompile: Option<bool>,
+    /// Only for WebDAV. Answers 202 at once, and `GET /api/v1/cloud/imports` tells the rest
+    pub background: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -716,7 +718,8 @@ pub async fn list_cloud_files(
     request_body = CloudImportRomRequest,
     responses(
         (status = 201, description = "Imported ROM from cloud storage and created game", body = Game),
-        (status = 409, description = "Cloud storage is not the active storage mode"),
+        (status = 202, description = "The import goes on, for a request with `background` to WebDAV", body = CloudImport),
+        (status = 409, description = "Cloud storage is not the active storage mode, or the import takes long and goes on without this request (`cloud_import_running`, only with WebDAV). The same request joins it, and gets the game if it has ended"),
         (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
     )
 )]
@@ -724,7 +727,7 @@ pub async fn import_rom_from_cloud(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
     Json(req): Json<CloudImportRomRequest>,
-) -> Result<(StatusCode, Json<Game>), ApiError> {
+) -> Result<Response, ApiError> {
     let adapter = state
         .console_registry
         .get(req.console_id)
@@ -745,9 +748,11 @@ pub async fn import_rom_from_cloud(
         ));
     }
 
-    let (settings, _work) = start_cloud_work(&state).await?;
+    let (settings, work) = start_cloud_work(&state).await?;
     let provider_id = require_cloud_mode(&settings)?;
-    refuse_games_in_webdav(StorageScope::active(&settings.cloud))?;
+    if provider_id == CloudProviderId::Webdav {
+        return import_from_webdav(state, adapter, file_name, req, settings.cloud, work).await;
+    }
     let provider = state
         .cloud_registry
         .get(provider_id)
@@ -823,13 +828,7 @@ pub async fn import_rom_from_cloud(
         .or(inspection.inferred_title)
         .unwrap_or_else(|| file_name.clone());
 
-    // IDs are unique among the games of every storage mode
-    let base_slug = Game::slugify(&title);
-    let game_id = if state.game_repo.find_by_id(&base_slug).await?.is_none() {
-        base_slug
-    } else {
-        format!("{}-{}", base_slug, &Uuid::new_v4().simple().to_string()[..6])
-    };
+    let game_id = new_game::free_id(state.game_repo.as_ref(), &title).await?;
 
     let safe_name: String = file_name
         .chars()
@@ -873,68 +872,22 @@ pub async fn import_rom_from_cloud(
         settings.cloud.roms_folder_name
     );
 
-    let now = Utc::now().to_rfc3339();
-    let game = Game {
-        id: game_id.clone(),
-        console_id: req.console_id,
-        title: title.clone(),
-        initials: Game::compute_initials(&title),
-        title_id: inspection.title_id.clone(),
-        cover_url: None,
-        cover_path: None,
+    let mut game = Game {
+        title_id: inspection.title_id,
         rom_path: Some(stored_rom_path),
-        rom_file_name: Some(file_name.clone()),
+        rom_file_name: Some(file_name),
         rom_size_bytes: downloaded_bytes,
         rom_encrypted: true,
-        status: GameStatus::Uncompiled,
-        progress: 0,
-        progress_label: None,
-        phase_index: 0,
-        queue_position: None,
-        stalled_since: None,
-        build_activity: None,
-        has_build: false,
-        latest_build_size_bytes: 0,
-        latest_build_at: None,
-        os_ready: TargetOsFlags::empty(),
-        repo: None,
-        platform_repos: Vec::new(),
-        last_search_at: None,
-        update_summary: None,
-        error_diagnosis: None,
-        improvements: vec![
-            "File verified from the cloud. Start an OpenCode scan to find a recompilation project."
-                .to_string(),
-        ],
-        strategy: None,
-        candidates: Vec::new(),
-        builds: Vec::new(),
+        improvements: vec![new_game::CLOUD_HINT.to_string()],
         logs: vec![
             JobLog::now("ok", format!("[Ingest] {}", inspection.summary)),
             JobLog::now("info", storage_log),
         ],
-        created_at: now.clone(),
-        updated_at: now,
+        ..Game::new(game_id, req.console_id, title)
     };
 
-    let mut created = state.game_repo.upsert(&game).await?;
-    let _ = state
-        .sse_tx
-        .send(SseEvent::GameUpdated(Box::new(created.clone())));
-    state.scheduler.broadcast_server_status().await;
-    state
-        .cover_fetcher
-        .spawn_fetch_if_missing(created.id.clone());
-
-    if req.auto_recompile.unwrap_or(false) {
-        if let Ok(searching_game) = state
-            .scheduler
-            .trigger_discovery(created.id.clone(), true)
-            .await
-        {
-            created = searching_game;
-        }
-    }
+    let created = new_game::save(state.game_repo.as_ref(), &mut game).await?;
+    let created = new_game::announce(&state, created, req.auto_recompile.unwrap_or(false)).await;
 
     app_logger::info(
         "cloud_handler::import_rom_from_cloud",
@@ -944,7 +897,7 @@ pub async fn import_rom_from_cloud(
         ),
     );
 
-    Ok((StatusCode::CREATED, Json(created)))
+    Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
 #[utoipa::path(

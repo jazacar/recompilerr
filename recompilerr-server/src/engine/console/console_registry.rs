@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::data::model::coded_error::CodedError;
@@ -12,6 +11,7 @@ use crate::engine::console::dump_match::DumpMatch;
 use crate::engine::console::switch2_adapter::Switch2Adapter;
 use crate::engine::console::switch_adapter::SwitchAdapter;
 use crate::engine::storage::active_games::ActiveGames;
+use crate::util::zip_crypto::ZipInspectSummary;
 
 struct FutureConsoleAdapter {
     id: ConsoleId,
@@ -56,11 +56,10 @@ impl ConsoleAdapter for FutureConsoleAdapter {
         self.aux_summary
     }
 
-    fn inspect_rom_archive_with_password(
+    fn describe_rom_archive(
         &self,
-        _zip_path: &Path,
+        _zip: &ZipInspectSummary,
         _name: &str,
-        _password: Option<&str>,
     ) -> Result<RomInspection, CodedError> {
         Err(self.not_enabled())
     }

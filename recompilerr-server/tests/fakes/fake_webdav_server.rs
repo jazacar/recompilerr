@@ -96,6 +96,10 @@ type Disk = Arc<Mutex<BTreeMap<String, Node>>>;
 struct State {
     faults: VecDeque<(&'static str, Fault)>,
     requests: Vec<String>,
+    /// Folder of the user, which can only be read
+    protected: Option<&'static str>,
+    /// The requests that could change it
+    violations: Vec<String>,
     /// Paths that were deleted without skipping the trash. Only Nextcloud has one
     trash: Vec<String>,
     has_no_ranges: bool,
@@ -277,6 +281,22 @@ impl FakeWebdavServer {
         files.map(|(path, _)| path.clone()).collect()
     }
 
+    /// The files that the server of Recompilerr stored, without the one with the ID of the storage.
+    pub fn stored_files(&self) -> Vec<String> {
+        let mut files = self.files();
+        files.retain(|file| file.starts_with("Recompilerr/") && !file.ends_with("/.recompilerr/storage-id"));
+        files
+    }
+
+    /// From now, `violations` has every request that could change something in this folder.
+    pub fn protect(&self, folder: &'static str) {
+        self.state().protected = Some(folder);
+    }
+
+    pub fn violations(&self) -> Vec<String> {
+        self.state().violations.clone()
+    }
+
     /// The requests since the last call, as `METHOD path`.
     pub fn take_requests(&self) -> Vec<String> {
         std::mem::take(&mut self.state().requests)
@@ -312,6 +332,9 @@ impl FakeWebdavServer {
             let fault = {
                 let mut state = self.state();
                 state.requests.push(format!("{} {}", request.method, request.path));
+                if let Some(folder) = state.protected.filter(|folder| self.can_change(&request, folder)) {
+                    state.violations.push(format!("{} {} ({folder})", request.method, request.path));
+                }
                 let next = state.faults.iter().position(|(method, _)| *method == request.method);
                 let next = next.and_then(|i| state.faults.remove(i)).map(|(_, fault)| fault);
                 let refusal = state.refusals.get(request.method.as_str());
@@ -382,6 +405,18 @@ impl FakeWebdavServer {
             }
         }
         Ok(())
+    }
+
+    fn can_change(&self, request: &Request, folder: &str) -> bool {
+        let is_about = |path: &str| {
+            let is_inside = |path: &str, folder: &str| {
+                path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            path.is_empty() || is_inside(path, folder) || is_inside(folder, path)
+        };
+        let only_reads = matches!(request.method.as_str(), "PROPFIND" | "GET" | "HEAD" | "COPY");
+        let destination = request.headers.contains_key("destination").then(|| self.destination_of(request));
+        (!only_reads && is_about(&request.path)) || destination.flatten().is_some_and(|path| is_about(&path))
     }
 
     async fn read_head(&self, stream: &mut TcpStream, buffer: &mut Vec<u8>) -> io::Result<Option<Request>> {

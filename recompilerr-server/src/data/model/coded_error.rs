@@ -1,17 +1,22 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use utoipa::ToSchema;
 
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::error_param::ErrorParam;
 
 /// An error that can reach a client: its code and its English text. Where only the text matters,
-/// `?` turns it into a `String`.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// `?` turns it into a `String`. In JSON it is as the body of an error of the API.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize, ToSchema)]
 #[error("{message}")]
 pub struct CodedError {
     pub code: ErrorCode,
+    #[serde(rename = "error")]
     pub message: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(required = false)]
     pub params: BTreeMap<String, ErrorParam>,
 }
 
