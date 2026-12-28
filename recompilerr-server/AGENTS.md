@@ -48,7 +48,9 @@ recompilerr-server/
 │   ├── 006_last_search.sql           # Date of the last project search of each game
 │   ├── 007_platform_repos_and_attribution.sql # Per-platform repo assignments and upstream metadata cache
 │   ├── 008_api_tokens.sql            # Admin-bound API tokens (SHA-256 hash, expiration, revocation)
-│   └── 009_user_ai_settings.sql      # Per-user AI credentials and job requester tracking
+│   ├── 009_user_ai_settings.sql      # Per-user AI credentials and job requester tracking
+│   ├── 010_game_candidates.sql       # Projects found for each game
+│   └── 011_game_disk_usage.sql       # Disk used by the builds of each game, to estimate the next one
 ├── src/
 │   ├── main.rs                       # Entrypoint: server, or the commands build-worker, build-job and egress-proxy
 │   ├── lib.rs                        # Re-exports for integration and unit tests
@@ -121,11 +123,22 @@ recompilerr-server/
 │   │   │   ├── storage_gate.rs       # Keeps the storage mode unchanged while something works in it
 │   │   │   ├── storage_switch.rs     # Saves the settings that can change the storage mode
 │   │   │   └── cloud_folder.rs       # Folders of the server in the cloud provider
+│   │   ├── space/                    # Disk space of builds, uploads and imports
+│   │   │   ├── space_manager.rs      # Reserves space, and deletes idle caches to make room
+│   │   │   ├── space_ledger.rs       # Who has or waits for space (only numbers)
+│   │   │   ├── space_watch.rs        # Free space during builds: deletes idle caches, then stops a build
+│   │   │   ├── disk_reservation.rs   # Space of a task, until it is dropped
+│   │   │   ├── upload_space.rs       # Space of a file that arrives little by little
+│   │   │   ├── build_needs.rs        # What a build writes in each step (build_estimate.rs: its size)
+│   │   │   ├── cache_sizes.rs        # Size of the cache of each game, read only when a build changes it
+│   │   │   ├── disk_meter.rs         # DiskMeter trait (system_disk_meter.rs: real implementation)
+│   │   │   └── ...                   # Places, plans, holders and refusals
 │   │   └── scheduler/
 │   │       ├── build_cancellation.rs # Cancellation of queued and running builds
 │   │       ├── running_job.rs        # A job taken from the queue, with its cancellation
 │   │       ├── build_progress_writer.rs # Sends every progress update over SSE, about one database write per second
 │   │       ├── candidate_fallback.rs # New project for each platform whose build ended in BUILD_BLOCKED
+│   │       ├── job_space.rs          # Disk space that a job needs, and what is shown while it waits
 │   │       ├── job_game.rs           # A job's copy of its game, saved without undoing the changes of others
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
 │   └── util/
@@ -135,9 +148,9 @@ recompilerr-server/
 │       ├── cpu_usage.rs              # CPU time of a cgroup or of processes, `docker stats` parser and core math
 │       ├── secret.rs                 # Secret: a token or password that Debug does not show
 │       ├── password_worker.rs        # Runs Argon2 outside the async threads, two at a time
-│       ├── disk_space.rs             # Free space check before a build
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
+│       ├── gigabytes.rs              # Sizes in messages
 │       └── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
@@ -146,6 +159,7 @@ recompilerr-server/
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
+    ├── space_*_tests.rs              # Disk space of the manager, the queue and the uploads, on disks in memory
     ├── storage_mode_tests.rs         # Isolation and change of the storage mode, over HTTP with a fake cloud
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
     └── api_tests.rs                  # End-to-end HTTP tests against the Axum Router + temporary SQLite
@@ -228,6 +242,16 @@ recompilerr-server/
 - Change settings with `SettingsRepository::update_settings`, which reads and writes them in one step. Saving a copy read before can undo the change of another request.
 - **Cloud providers (`src/engine/cloud/`):** each one has its own variant of `CloudCredentials`, which `CloudStorageRegistry::credentials_for` creates from `CloudConfig`. Keep passwords and tokens in `Secret`, and never in the text of an error. `CloudConfig` is both the REST contract and what the database stores: a new secret there needs its own key in `SettingsRepositoryImpl`, and must be added to `CloudConfig::secrets()`, which the build logs redact. A provider with OAuth also implements `CloudOAuthProvider` and returns itself in `oauth()`; handlers must accept `None`. Upload with `CloudFolder::publish`.
 - **Google Drive OAuth modes (`CloudOAuthMode`):** supports both `broker` (one-click sign-in via stateless `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` requesting the non-restricted `drive.file` scope, with sealed handoff redemption, one-time CSRF `state` consumption in `AppState::cloud_oauth_states`, broker token refresh, and admin-only `POST /api/v1/cloud/picker-session` returning short-lived access tokens for Google Picker without exposing `refresh_token`) and `custom` (BYOC Google Cloud credentials, default for backwards compatibility with existing databases). Setting `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL=""` disables broker mode completely.
+
+### 4.7 Disk Space (`src/engine/space/`)
+- **Reserve before writing.** Whatever writes something big to the disks of the server asks `SpaceManager::reserve` first, and keeps the `DiskReservation` until its files are deleted or in their final place. Tell it what is already written with `set_written`, or those bytes count twice. For a file that already exists and goes away later, such as a package that waits for its upload, use `hold_existing`. The holder (`SpaceHolder`) is what an administrator reads in the log of a build that waits.
+- **Only build caches are deleted**, from the least recently used game, always with its `WorkLock` and through `work_cleaner` and `BuildRunner::remove_game`. Never a folder in use, and never data of the user. Nothing is deleted if it would not be enough.
+- **Wait or fail:** a request is refused for good only if it does not fit once everything else has ended (`RefusalReason::NeverFits`). A size that is only a guess never fails a build: the job tries it with a warning in its log.
+- **Waiting jobs** stay in the queue, and keep their space from the jobs behind them and from new uploads. A job that needs nothing on the short disk goes ahead.
+- **A disk without a measure never stops anything.** `DiskMeter::volume` returns `None` and the disk is left out.
+- **Reading a folder is slow** (caches reach 12 GB, with many files). Use `CacheSizes`, never walk a cache in a loop or in an async thread. The watch uses only the free space, and reads the folder of a build every 5 minutes at most.
+- **Lock order:** the storage gate or the `WorkLock` of the game that asks, then `planning`, then other `WorkLock`s only with `try_lock`. Never reserve space with the queue locked.
+- Tests use `FakeDiskMeter`, never the free space of the machine. `ServerConfig::for_temp_dir` does not measure disks.
 
 ---
 
