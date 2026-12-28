@@ -3,6 +3,7 @@ use chrono::Utc;
 use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex;
 
+use crate::data::local::old_content::SecretChange;
 use crate::data::model::ai_config::AiConfig;
 use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::ai_provider_id::AiProviderId;
@@ -135,6 +136,7 @@ impl SettingsRepositoryImpl {
         };
         let json = serde_json::to_string(&persisted)
             .map_err(|e| RepoError::Database(format!("serialize settings: {}", e)))?;
+        let change = SecretChange::begin(&self.pool);
         self.set_raw(KEY_APP_SETTINGS, &json).await?;
 
         match &updated.opencode_token_raw {
@@ -178,6 +180,7 @@ impl SettingsRepositoryImpl {
             Some(password) => self.set_raw(KEY_CLOUD_WEBDAV_PASSWORD, password.expose()).await?,
             None => self.delete_raw(KEY_CLOUD_WEBDAV_PASSWORD).await?,
         }
+        change.finish().await;
 
         Ok(updated)
     }
