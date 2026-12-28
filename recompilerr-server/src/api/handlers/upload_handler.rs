@@ -18,16 +18,14 @@ use uuid::Uuid;
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
+use crate::api::handlers::new_game;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
-use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
-use crate::data::model::sse_event::SseEvent;
-use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::trash_use::TrashUse;
 use crate::data::model::upload_session::{
     IncrementalSha256, PendingUploadCommit, UploadFinalizationError, UploadFinalizationState,
@@ -672,27 +670,13 @@ pub async fn complete_upload(
 async fn publish_completed_upload(
     state: &AppState,
     mut reset_guard: FinalizationResetGuard,
-    mut game: Game,
+    game: Game,
     auto_recompile: bool,
 ) {
     reset_guard.committed = Some(game.clone());
     state.cloud_deletions.keep_rom(&game).await;
 
-    let _ = state
-        .sse_tx
-        .send(SseEvent::GameUpdated(Box::new(game.clone())));
-    state.scheduler.broadcast_server_status().await;
-    state.cover_fetcher.spawn_fetch_if_missing(game.id.clone());
-
-    if auto_recompile {
-        match state.scheduler.trigger_discovery(game.id.clone(), true).await {
-            Ok(searching_game) => game = searching_game,
-            Err(err) => app_logger::warn(
-                "upload_handler::publish_completed_upload",
-                &format!("could not start the discovery of game={}: {}", game.id, err.message),
-            ),
-        }
-    }
+    let game = new_game::announce(state, game, auto_recompile).await;
 
     app_logger::info(
         "upload_handler::publish_completed_upload",
@@ -905,47 +889,20 @@ async fn finalize_upload_task(
             )
         };
 
-    let now = Utc::now().to_rfc3339();
     let game = Game {
-        id: game_id,
-        console_id: snapshot.console_id,
-        title: title.clone(),
-        initials: Game::compute_initials(&title),
         title_id: inspection.title_id,
-        cover_url: None,
-        cover_path: None,
         rom_path: Some(stored_rom_path),
         rom_file_name: Some(snapshot.file_name),
         rom_size_bytes: snapshot.uploaded_bytes,
         rom_encrypted,
-        status: GameStatus::Uncompiled,
-        progress: 0,
-        progress_label: None,
-        phase_index: 0,
-        queue_position: None,
-        stalled_since: None,
-        build_activity: None,
-        has_build: false,
-        latest_build_size_bytes: 0,
-        latest_build_at: None,
-        os_ready: TargetOsFlags::empty(),
-        repo: None,
-        platform_repos: Vec::new(),
-        last_search_at: None,
-        update_summary: None,
-        error_diagnosis: None,
         improvements: vec![
             "Archive verified successfully. Start an OpenCode discovery scan to locate a static recompilation project.".to_string(),
         ],
-        strategy: None,
-        candidates: Vec::new(),
-        builds: Vec::new(),
         logs: vec![
             JobLog::now("ok", format!("[Ingest] {}", inspection.summary)),
             JobLog::now("info", storage_log),
         ],
-        created_at: now.clone(),
-        updated_at: now,
+        ..Game::new(game_id, snapshot.console_id, title)
     };
 
     let created = match state.game_repo.upsert(&game).await {
