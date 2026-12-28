@@ -22,9 +22,14 @@ pub(super) struct SpaceLedger {
     freed: Arc<Notify>,
 }
 
-#[derive(Default)]
-struct LedgerState {
+/// The numbers at one moment. To compare them with the disks, take a `SpaceLedger::snapshot` before
+/// reading the disks: what is written or deleted in between then counts twice, and whoever asks
+/// waits. The other way round it would not count at all.
+#[derive(Clone, Default)]
+pub(super) struct LedgerState {
     next_id: u64,
+    /// Grows with every change that can move bytes between the ledger, the caches and the disks
+    changes: u64,
     entries: HashMap<u64, LedgerEntry>,
     /// Queued builds without space, by game
     waiting: HashMap<String, WaitingBuild>,
@@ -162,7 +167,31 @@ impl SpaceLedger {
     }
 
     pub fn notify_freed(&self) {
+        self.mark_changed();
         self.freed.notify_one();
+    }
+
+    /// Call it after deleting a cache and before its size changes, so that a refusal that saw the
+    /// new size with the old free space is noticed.
+    pub fn mark_changed(&self) {
+        self.state().changes += 1;
+    }
+
+    pub fn has_changed_since(&self, snapshot: &LedgerState) -> bool {
+        self.state().changes != snapshot.changes
+    }
+
+    pub fn snapshot(&self) -> LedgerState {
+        let mut snapshot = self.state().clone();
+        for entry in snapshot.entries.values_mut() {
+            if let Some((_, file)) = &mut entry.unfinished {
+                // Not the one that still grows
+                let written = file.written();
+                *file = FileProgress::default();
+                file.set_written(written);
+            }
+        }
+        snapshot
     }
 
     pub fn add(&self, entry: LedgerEntry) -> u64 {
@@ -171,13 +200,18 @@ impl SpaceLedger {
             state.waiting.remove(&build.game_id);
         }
         state.next_id += 1;
+        state.changes += 1;
         let id = state.next_id;
         state.entries.insert(id, entry);
         id
     }
 
     pub fn remove(&self, id: u64) {
-        let removed = self.state().entries.remove(&id);
+        let removed = {
+            let mut state = self.state();
+            state.changes += 1;
+            state.entries.remove(&id)
+        };
         if removed.is_some() {
             self.notify_freed();
         }
@@ -189,8 +223,10 @@ impl SpaceLedger {
 
     /// Nothing happens if the entry was removed.
     pub fn update(&self, id: u64, change: impl FnOnce(&mut LedgerEntry)) {
-        if let Some(entry) = self.state().entries.get_mut(&id) {
+        let mut state = self.state();
+        if let Some(entry) = state.entries.get_mut(&id) {
             change(entry);
+            state.changes += 1;
         }
     }
 
@@ -214,6 +250,12 @@ impl SpaceLedger {
         let mut state = self.state();
         state.waiting.extract_if(|game_id, _| !keep(game_id)).map(|(game_id, _)| game_id).collect()
     }
+}
+
+impl LedgerState {
+    pub fn get(&self, id: u64) -> Option<&LedgerEntry> {
+        self.entries.get(&id)
+    }
 
     /// The disks where `plan` does not fit. Disks that it does not use never stop it.
     /// `own` is the entry that `plan` replaces.
@@ -225,20 +267,19 @@ impl SpaceLedger {
         own: Option<u64>,
         first: GoFirst<'_>,
     ) -> Vec<Shortage> {
-        let state = self.state();
         let mut shortages = Vec::new();
         for disk in disks {
             let places = disk.places.as_slice();
             let written = own
-                .and_then(|id| state.entries.get(&id))
+                .and_then(|id| self.entries.get(&id))
                 .map_or(0, |entry| entry.written_on(places));
             let needed = plan.need_on(places).saturating_sub(written);
             if needed == 0 {
                 continue;
             }
-            let others = state.entries.iter().filter(|(id, _)| Some(**id) != own);
+            let others = self.entries.iter().filter(|(id, _)| Some(**id) != own);
             let reserved = sum(others.map(|(_, entry)| entry.unwritten_on(places)));
-            let ahead = state.waiting.iter().filter(|(game_id, _)| first.includes(game_id));
+            let ahead = self.waiting.iter().filter(|(game_id, _)| first.includes(game_id));
             let claimed = sum(ahead.map(|(_, build)| build.plan.need_on(places)));
             let taken = sum([margin(places), reserved, claimed, needed].into_iter());
             if taken > disk.free_bytes {
@@ -254,15 +295,13 @@ impl SpaceLedger {
 
     /// Bytes that come back on a disk when all other work ends.
     pub fn returned(&self, places: &[DiskPlace], own: Option<u64>) -> u64 {
-        let state = self.state();
-        let others = state.entries.iter().filter(|(id, _)| Some(**id) != own);
+        let others = self.entries.iter().filter(|(id, _)| Some(**id) != own);
         sum(others.map(|(_, entry)| entry.returned_on(places)))
     }
 
     /// Who uses these places, with the bytes of each one. The largest goes first.
     pub fn holders(&self, places: &[DiskPlace], own: Option<u64>) -> Vec<(String, u64)> {
-        let state = self.state();
-        let mut holders: Vec<(String, u64)> = state
+        let mut holders: Vec<(String, u64)> = self
             .entries
             .iter()
             .filter(|(id, _)| Some(**id) != own)
@@ -275,8 +314,7 @@ impl SpaceLedger {
 
     /// Title of a build that waits for space in these places, if it goes first.
     pub fn waiting_title(&self, places: &[DiskPlace], first: GoFirst<'_>) -> Option<String> {
-        let state = self.state();
-        let mut waiting: Vec<&String> = state
+        let mut waiting: Vec<&String> = self
             .waiting
             .iter()
             .filter(|(game_id, build)| first.includes(game_id) && build.plan.need_on(places) > 0)

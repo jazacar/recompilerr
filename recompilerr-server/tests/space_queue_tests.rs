@@ -6,6 +6,7 @@ mod fakes;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use recompilerr_server::data::model::app_settings::AppSettings;
@@ -341,6 +342,106 @@ async fn the_log_says_which_package_a_build_waits_for() {
     std::fs::remove_file(package).unwrap();
     drop(held);
     lab.wait_until_started(1).await;
+}
+
+#[tokio::test]
+async fn space_that_is_freed_while_it_is_compared_does_not_fail_the_build() {
+    let lab = SpaceLab::new(15 * GB).await;
+    lab.add_game("a").await;
+    let package = lab.state.config.work_dir.join("package.zip");
+    lab.meter.put(package.clone(), 6 * GB);
+    let holder = SpaceHolder::Package { file_name: "game-v1.zip".to_string() };
+    let held = lab.state.space.hold_existing(holder, DiskPlace::Work, 6 * GB);
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_waiting("a").await;
+
+    // The next try stops after it reads the disk, to read the folder of a game that it does not know
+    lab.add_game("b").await;
+    let reading = lab.meter.reading.lock().await;
+    let reads = lab.meter.folder_reads();
+    lab.state.scheduler.notify_settings_changed();
+    wait_for("the read of the folder", || lab.meter.folder_reads() > reads).await;
+    std::fs::remove_file(package).unwrap();
+    drop(held);
+    drop(reading);
+
+    lab.wait_until("a", |game| game.status != GameStatus::Queued).await;
+    let game = lab.game("a").await;
+    assert_ne!(game.status, GameStatus::Failed, "{:?}", game.logs);
+    lab.wait_until_started(1).await;
+}
+
+#[tokio::test]
+async fn bytes_that_are_written_while_they_are_compared_are_not_free() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.state.scheduler.start_background_loops();
+    wait_for("the first read of the caches", || lab.state.space.cache_bytes().is_some()).await;
+    let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
+    let request = SpaceRequest::temporary(holder, DiskPlace::Work, 10 * GB);
+    let upload = lab.state.space.reserve(request).await.unwrap();
+    lab.add_game("a").await;
+    lab.state.space.cache_size("a").await;
+
+    // The build asks for 1 GB too much, and stops after it reads the disk
+    lab.add_game("b").await;
+    let reading = lab.meter.reading.lock().await;
+    let reads = lab.meter.folder_reads();
+    lab.enqueue("a").await;
+    wait_for("the read of the folder", || lab.meter.folder_reads() > reads).await;
+    lab.meter.put(lab.state.config.work_dir.join("upload.zip"), 10 * GB);
+    upload.set_written(DiskPlace::Work, 10 * GB);
+    drop(reading);
+
+    lab.wait_until_waiting("a").await;
+    assert!(lab.started().is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_is_not_refused_for_space_that_is_freed_while_it_is_compared() {
+    let lab = SpaceLab::new(15 * GB).await;
+    let package = lab.state.config.work_dir.join("package.zip");
+    lab.meter.put(package.clone(), 6 * GB);
+    let holder = SpaceHolder::Package { file_name: "game-v1.zip".to_string() };
+    let held = lab.state.space.hold_existing(holder, DiskPlace::Work, 6 * GB);
+    lab.add_game("b").await;
+
+    let reading = lab.meter.reading.lock().await;
+    let space = Arc::clone(&lab.state.space);
+    let upload = tokio::spawn(async move {
+        let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
+        space.reserve(SpaceRequest::temporary(holder, DiskPlace::Work, 10 * GB)).await.map(drop)
+    });
+    wait_for("the read of the folder", || lab.meter.folder_reads() > 0).await;
+    std::fs::remove_file(package).unwrap();
+    drop(held);
+    drop(reading);
+
+    upload.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_build_only_fails_for_its_space_when_nothing_else_is_working() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.meter.set_other_bytes(lab.tmp.path(), 15 * GB); // it never fits
+    lab.add_game("a").await;
+    let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
+    let upload = lab.state.space.hold_existing(holder, DiskPlace::Work, 0);
+    // Something changes in every comparison
+    let change = move || upload.set_written(DiskPlace::Work, 0);
+    *lab.meter.after_disk_read.lock().unwrap() = Some(Box::new(change));
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until("a", |game| {
+        let is_waiting = game.progress_label.as_deref() == Some("Waiting for disk space");
+        is_waiting || game.status == GameStatus::Failed
+    })
+    .await;
+    assert_eq!(lab.game("a").await.status, GameStatus::Queued, "it did not wait");
+
+    // The upload ends, and nothing else could free space
+    *lab.meter.after_disk_read.lock().unwrap() = None;
+    lab.wait_for_status("a", GameStatus::Failed).await;
 }
 
 #[tokio::test]

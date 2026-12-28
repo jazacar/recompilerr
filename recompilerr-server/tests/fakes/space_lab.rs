@@ -305,7 +305,9 @@ impl SpaceLab {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("only these builds have started: {:?}", self.started());
+        let games = self.games.list(None, None, None, None).await.unwrap();
+        let games: Vec<_> = games.iter().map(|g| (&g.id, g.status, &g.logs)).collect();
+        panic!("only these builds have started: {:?}. Games: {games:?}", self.started());
     }
 
     /// Waits until the last job has ended, after the final status of its game.
