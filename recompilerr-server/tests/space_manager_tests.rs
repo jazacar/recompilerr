@@ -116,6 +116,37 @@ async fn nothing_is_deleted_if_it_would_not_be_enough() {
 }
 
 #[tokio::test]
+async fn an_almost_empty_folder_is_not_a_cache() {
+    const MB: u64 = 1 << 20;
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("empty", 12 * MB, "2026-01-01T00:00:00Z").await;
+    lab.add_cache("full", 10 * GB, "2026-02-01T00:00:00Z").await;
+    lab.add_game("new").await;
+    let space = reserve_build(&lab, "new", Sizes::known(15 * GB)).await.unwrap();
+    assert_eq!(space.notes(), ["Deleted the build cache of Game full (10.7 GB) to make room."]);
+    assert!(lab.cache_file("empty").exists() && !lab.cache_file("full").exists());
+    drop(space);
+
+    // It is not counted either, so nothing waits for its space
+    let free = lab.meter.free_bytes(&lab.state.config.work_dir);
+    let refusal = reserve_file(&lab, free - GB + 5 * MB).await.unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::NeverFits);
+    assert!(lab.cache_file("empty").exists());
+}
+
+#[tokio::test]
+async fn a_cache_on_another_disk_is_not_deleted_for_its_small_files() {
+    let lab = worker_lab().await;
+    lab.add_cache("worker", 1 << 20, "2026-01-01T00:00:00Z").await;
+    let cache = lab.tmp.path().join("worker/games/worker/a.o");
+    lab.meter.put(cache.clone(), 20 * GB);
+    lab.runner.worker_games.lock().unwrap().insert("worker".to_string());
+    lab.add_cache("server", 10 * GB, "2026-02-01T00:00:00Z").await;
+    let _space = reserve_file(&lab, 15 * GB).await.unwrap();
+    assert!(cache.exists() && !lab.cache_file("server").exists());
+}
+
+#[tokio::test]
 async fn a_cache_in_use_is_waited_for_and_not_deleted() {
     let lab = SpaceLab::new(20 * GB).await;
     lab.add_cache("busy", 10 * GB, "2026-01-01T00:00:00Z").await;

@@ -12,7 +12,7 @@ use crate::config::GIB;
 use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::disk_state::DiskState;
 use crate::engine::space::space_ledger::{BuildEntry, LedgerEntry};
-use crate::engine::space::space_manager::{SpaceManager, NO_CACHE_BYTES};
+use crate::engine::space::space_manager::SpaceManager;
 use crate::util::app_logger;
 use crate::util::gigabytes::gigabytes;
 
@@ -132,7 +132,7 @@ impl SpaceManager {
             if free >= wanted {
                 break;
             }
-            if !cache.can_delete || cache.bytes.sum_on(&disk.places) < NO_CACHE_BYTES {
+            if !cache.can_delete || cache.bytes_on(&disk.places) == 0 {
                 continue;
             }
             if self.delete_cache(&cache).await == Some(true) {

@@ -43,7 +43,7 @@ use crate::util::gigabytes::{gigabytes, gigabytes_rounded_up};
 const FREED_SPACE_WAIT: Duration = Duration::from_secs(2);
 const FREED_SPACE_CHECK: Duration = Duration::from_millis(100);
 /// A folder with less than this has no cache, only empty folders.
-pub(super) const NO_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+const NO_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub struct SpaceManager {
     config: Arc<ServerConfig>,
@@ -75,6 +75,13 @@ pub(super) struct IdleCache {
     /// False while something uses it
     pub can_delete: bool,
     last_used: (String, String),
+}
+
+impl IdleCache {
+    /// Nothing for an almost empty folder, because deleting it makes no room.
+    pub fn bytes_on(&self, places: &[DiskPlace]) -> u64 {
+        Some(self.bytes.sum_on(places)).filter(|bytes| *bytes >= NO_CACHE_BYTES).unwrap_or(0)
+    }
 }
 
 /// How a plan can fit.
@@ -518,7 +525,7 @@ impl SpaceManager {
                 let is_alone = refusal.holders.is_empty()
                     && caches
                         .iter()
-                        .all(|cache| cache.can_delete || cache.bytes.sum_on(&shortage.disk.places) == 0);
+                        .all(|cache| cache.can_delete || cache.bytes_on(&shortage.disk.places) == 0);
                 if known == plan || !is_alone || !refusal.can_fit_later() {
                     return Err(refusal);
                 }
@@ -595,8 +602,7 @@ impl SpaceManager {
         };
         if is_enough(&short) {
             let helps = |cache: &IdleCache| {
-                cache.can_delete
-                    && short.iter().any(|s| cache.bytes.sum_on(&s.disk.places) > 0)
+                cache.can_delete && short.iter().any(|s| cache.bytes_on(&s.disk.places) > 0)
             };
             return caches.iter().position(helps).map_or(NextStep::Fits, NextStep::Delete);
         }
@@ -637,7 +643,7 @@ impl SpaceManager {
                 let needed = plan.need_on(places);
                 let to_write = needed.saturating_sub(written);
                 let all_caches = caches.iter().fold(own_cache.sum_on(places), |sum, cache| {
-                    sum.saturating_add(cache.bytes.sum_on(places))
+                    sum.saturating_add(cache.bytes_on(places))
                 });
                 let available = disk
                     .free_bytes
@@ -697,7 +703,7 @@ impl SpaceManager {
 /// Bytes of the caches that can be deleted in these places.
 fn sum_on(caches: &[IdleCache], places: &[DiskPlace]) -> u64 {
     let deletable = caches.iter().filter(|cache| cache.can_delete);
-    deletable.fold(0, |sum, cache| sum.saturating_add(cache.bytes.sum_on(places)))
+    deletable.fold(0, |sum, cache| sum.saturating_add(cache.bytes_on(places)))
 }
 
 async fn delete_folders(
