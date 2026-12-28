@@ -144,6 +144,40 @@ impl ProjectCandidate {
         self.summarize_verdicts();
     }
 
+    /// True if a build refused this project and no other platform was judged able to use it.
+    pub fn is_only_refused(&self) -> bool {
+        self.platform_verdicts.iter().any(|v| v.is_refused())
+            && self.platform_verdicts.iter().all(|v| v.is_refused() || v.is_not_matched())
+    }
+
+    /// What is left of this project once a search does not list it: the platforms that refused it.
+    /// `None` if there are none.
+    pub fn only_refusals(&self) -> Option<ProjectCandidate> {
+        if !self.platform_verdicts.iter().any(|v| v.is_refused()) {
+            return None;
+        }
+        let mut left = self.clone();
+        for verdict in left.platform_verdicts.iter_mut().filter(|v| !v.is_refused()) {
+            *verdict = PlatformVerdict::not_matched(verdict.target_os);
+        }
+        left.summarize_verdicts();
+        Some(left)
+    }
+
+    /// Keeps the refusals of the platforms that this search did not evaluate, for example because
+    /// they are disabled now.
+    pub fn keep_refusals_of_other_platforms(&mut self, earlier: &ProjectCandidate) {
+        if self.platform_verdicts.is_empty() {
+            return;
+        }
+        for refused in earlier.platform_verdicts.iter().filter(|v| v.is_refused()) {
+            if !self.platform_verdicts.iter().any(|v| v.target_os == refused.target_os) {
+                self.platform_verdicts.push(refused.clone());
+            }
+        }
+        self.summarize_verdicts();
+    }
+
     fn summarize_verdicts(&mut self) {
         let verdicts = &self.platform_verdicts;
         let Some(best) = verdicts

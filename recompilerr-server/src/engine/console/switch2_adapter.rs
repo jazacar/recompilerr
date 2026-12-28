@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::detection_confidence::DetectionConfidence;
+use crate::data::model::detection_signal::DetectionSignal;
+use crate::data::model::detection_signal_kind::DetectionSignalKind;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
 use crate::engine::console::console_detector::detect_console;
@@ -155,13 +157,17 @@ impl ConsoleAdapter for Switch2Adapter {
         false
     }
 
-    /// A dump that can be for either console is only a hint.
+    /// A dump with the IDs of both consoles is only a hint. The first Switch also has `.nup` files, so
+    /// they say nothing next to a `0100` ID.
     fn match_dump(&self, title_id: &str, file_names: &[&str]) -> DumpMatch {
         let detection = detect_console(title_id, file_names.iter().copied());
+        let is_switch2_id = |signal: &DetectionSignal| {
+            signal.kind == DetectionSignalKind::TitleId && signal.value.starts_with("0400")
+        };
         match (detection.console_id, detection.confidence) {
             (Some(ConsoleId::Switch2), DetectionConfidence::Strong) => DumpMatch::Strong,
             (Some(ConsoleId::Switch2), _) => DumpMatch::Hint,
-            (None, _) if detection.alternatives.contains(&ConsoleId::Switch2) => DumpMatch::Hint,
+            (None, _) if detection.signals.iter().any(is_switch2_id) => DumpMatch::Hint,
             _ => DumpMatch::None,
         }
     }

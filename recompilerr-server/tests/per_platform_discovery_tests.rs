@@ -137,6 +137,7 @@ impl AiProvider for DivergentAiProvider {
                     compatibility_note: None,
                     improvements: vec!["DX12/Vulkan Windows build".to_string()],
                     upstream: None,
+                    search_pending: false,
                 }),
                 TargetOs::Linux => assignments.push(PlatformRepoAssignment {
                     target_os: os,
@@ -151,6 +152,7 @@ impl AiProvider for DivergentAiProvider {
                     compatibility_note: None,
                     improvements: vec!["Native SDL3 + Vulkan".to_string()],
                     upstream: None,
+                    search_pending: false,
                 }),
                 TargetOs::Steamdeck => assignments.push(PlatformRepoAssignment {
                     target_os: os,
@@ -161,6 +163,7 @@ impl AiProvider for DivergentAiProvider {
                     compatibility_note: None,
                     improvements: vec![],
                     upstream: None,
+                    search_pending: false,
                 }),
                 TargetOs::Macos => {}
             }
@@ -398,6 +401,7 @@ fn test_redact_for_user_strips_per_platform_strategy_but_keeps_attribution() {
             readme_html: Some("<p>Hi</p>".to_string()),
             fetched_at: Utc::now().to_rfc3339(),
         }),
+        search_pending: false,
     }];
 
     let redacted = game.redact_for_user();
@@ -438,6 +442,7 @@ fn test_per_platform_update_detection_and_partial_targets() {
             compatibility_note: None,
             improvements: vec![],
             upstream: None,
+            search_pending: false,
         },
         PlatformRepoAssignment {
             target_os: TargetOs::Linux,
@@ -455,6 +460,7 @@ fn test_per_platform_update_detection_and_partial_targets() {
             compatibility_note: None,
             improvements: vec![],
             upstream: None,
+            search_pending: false,
         },
         PlatformRepoAssignment {
             target_os: TargetOs::Steamdeck,
@@ -465,6 +471,7 @@ fn test_per_platform_update_detection_and_partial_targets() {
             compatibility_note: None,
             improvements: vec![],
             upstream: None,
+            search_pending: false,
         },
     ];
     game.builds = vec![

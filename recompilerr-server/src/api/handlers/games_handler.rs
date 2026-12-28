@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use axum::body::Bytes;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::HeaderValue;
@@ -13,6 +12,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::api::optional_json::OptionalJson;
 use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
@@ -274,6 +274,7 @@ pub async fn perform_update_game(
                     assignment.strategy = verdict.strategy;
                     assignment.status = PlatformRepoStatus::Found;
                     assignment.upstream = None;
+                    assignment.search_pending = false;
                 }
                 game.error_diagnosis = None;
                 if game.status == GameStatus::Failed {
@@ -663,7 +664,7 @@ pub async fn recompile_game(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
-    body: Bytes,
+    body: Result<OptionalJson<RecompileRequest>, ApiError>,
 ) -> Result<Json<Game>, ApiError> {
     let settings = state.settings_repo.get_settings().await?;
     if settings.ai_config_mode == AiConfigMode::Global && user.role != UserRole::Admin {
@@ -673,12 +674,7 @@ pub async fn recompile_game(
         ));
     }
 
-    let req: RecompileRequest = if body.is_empty() {
-        RecompileRequest::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::invalid_request(format!("invalid JSON body: {}", e)))?
-    };
+    let OptionalJson(req) = body?;
 
     AiRuntimeConfig::resolve_for_job(
         &settings,

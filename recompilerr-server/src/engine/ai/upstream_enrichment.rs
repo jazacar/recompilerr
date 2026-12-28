@@ -22,16 +22,18 @@ const MAX_README_HTML_CHARS: usize = 40_000;
 pub struct UpstreamEnrichmentService {
     http: Client,
     repo: Arc<dyn UpstreamMetadataRepository>,
+    /// If false, it does the same as when GitHub does not answer
+    is_online: bool,
 }
 
 impl UpstreamEnrichmentService {
-    pub fn new(repo: Arc<dyn UpstreamMetadataRepository>) -> Self {
+    pub fn new(repo: Arc<dyn UpstreamMetadataRepository>, is_online: bool) -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(12))
             .user_agent("Recompilerr/1.0 (+https://github.com/jazacar/recompilerr)")
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self { http, repo }
+        Self { http, repo, is_online }
     }
 
     pub async fn enrich_repo(
@@ -58,10 +60,12 @@ impl UpstreamEnrichmentService {
             return cached;
         };
 
-        match self
-            .fetch_github_metadata(&owner, &repo_name, github_token)
-            .await
-        {
+        let fetched = if self.is_online {
+            self.fetch_github_metadata(&owner, &repo_name, github_token).await
+        } else {
+            None
+        };
+        match fetched {
             Some(meta) => {
                 if let Err(err) = self.repo.upsert(&normalized, &meta).await {
                     app_logger::warn(

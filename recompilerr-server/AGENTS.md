@@ -73,6 +73,10 @@ recompilerr-server/
 │   │   │   ├── trusted_proxies.rs    # Believes X-Real-IP only from the configured proxies
 │   │   │   ├── trusted_proxy.rs      # One address, network or host name of RECOMPILERR_TRUSTED_PROXIES
 │   │   │   └── host_resolver.rs      # HostResolver trait (system_host_resolver.rs: real implementation)
+│   │   ├── downloads/                # Short-lived links to download builds and logs, in memory
+│   │   │   ├── download_links.rs     # Tickets: creates them, and finds the ones that have not expired
+│   │   │   ├── download_target.rs    # The only file that a link opens
+│   │   │   └── download_access.rs    # DownloadAccess extractor: the session, or a link
 │   │   ├── login/                    # Limit of failed logins, in memory
 │   │   │   ├── login_throttle.rs     # Counters by address and by address + username
 │   │   │   ├── login_counter.rs      # Failures and current delay of one of them
@@ -80,6 +84,7 @@ recompilerr-server/
 │   │   │   ├── login_attempt.rs      # Admitted login, counted as a failure until it succeeds
 │   │   │   └── login_rejection.rs    # Refused login and its wait
 │   │   ├── error.rs                  # ApiError -> uniform JSON { error, code, params }, and the status of each code
+│   │   ├── optional_json.rs          # Extractor for a JSON body that can be left out
 │   │   ├── error_responses.rs        # Adds that answer to every operation of the OpenAPI schema
 │   │   └── handlers/                 # Thin handlers per resource (auth, users, api_tokens, consoles, games, upload, downloads, settings, events)
 │   ├── engine/
@@ -170,13 +175,15 @@ recompilerr-server/
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 │       ├── gigabytes.rs              # Sizes in messages
-│       └── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
+│       ├── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
+│       └── terminal_text.rs          # Output of a command without terminal codes, for logs and errors
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
     ├── cloud_credentials_tests.rs    # Connections stored by earlier versions, providers without OAuth, and secrets in errors and Debug
     ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
+    ├── download_link_tests.rs        # Links to download builds and logs: file, user, time and logs
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
     ├── space_*_tests.rs              # Disk space of the manager, the queue and the uploads, on disks in memory
@@ -207,12 +214,14 @@ recompilerr-server/
 - **Errors (`data/model/error_code.rs`):** clients translate errors by their `code`, so each case that a user can tell apart has its own `ErrorCode`. The category is the HTTP status, and `status_of` in `error.rs` gives each code a single one. Never rename or reuse a code. Keep `error` in English, for clients that do not know the code. Values of the message go in `params` with `with(...)`, and their names in the documentation of `ErrorCode`, which the OpenAPI schema shows: never a secret, a token, a path of the server or an internal error. Code outside `src/api/` returns a `CodedError` when its error has a specific code. An `internal_error` is written to the log, because clients can hide its text.
 - **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
 - **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
+- **Download links (`downloads/`):** a browser cannot send a header with a download, so the client asks for a link with a `POST` to the path of the file and opens it. Its ticket is only in memory, for one user and one file, and for 5 minutes, which count for the start of a download. It can be used again in that time, because download managers repeat and split the request. Handlers of files use `DownloadAccess`, which reads the user again, and must compare `link_target` with the requested file and check the role. Never write a ticket to a log: the span of the requests has only the path.
 - **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.
 - **Removed secrets (`data/local/old_content.rs`):** they must not stay in the database files. A write that removes or replaces a secret calls `SecretChange::begin` before it and `finish` after it, and a new table with such secrets is added to `REWRITE_SECRET_TABLES`.
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
 
 ### 4.2 AI Engine and OpenCode (`src/engine/ai/`)
 - Always invoke OpenCode CLI v2 with **`--standalone`** (avoids collisions with the managed service port `49374`) and with isolated `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` directories under `<WORK_DIR>/.opencode/`.
+- Read the output of every AI CLI with `command_text` (`terminal_text.rs`): it has terminal codes, and its errors end in the log of the game.
 - Pass both `OPENCODE_API_KEY` and `OPENCODE_GO_API_KEY` to transparently support OpenCode Zen and OpenCode Go accounts.
 - **Strict discovery:** combine `awesome-switch-recomp` + smart GitHub searches + OpenCode evaluation. The deterministic filter (`text_matches_game`) must never produce false positives from generic franchise words (e.g. do not confuse *Mario Kart World* with *Mario Kart 8 Deluxe* or *Super Mario Party Jamboree*).
 - **Console of a project (`console_evidence.rs`):** the deterministic filter rejects projects of another console, and decompilations that only rebuild the console binary, with a `Skipped` line in the log of the game. A port that does not name its console is not rejected: it ranks below the ones that do (`CandidateMeta::unsure_console`) and gets a `compatibility_note`. Add the signs of a new console to `SIGNS`.
@@ -220,7 +229,7 @@ recompilerr-server/
 - **Change of console:** `PATCH /api/v1/games/:id` with `console_id` moves a game that is not working (`game_busy`). `Game::forget_projects` clears everything that searches and builds found out about projects: add there any new field of that kind. The builds, the ROM and a title ID from the dump stay.
 - **Verdicts per platform:** a project can be feasible for one platform and not for another. Decide with `ProjectCandidate::verdict_for(target_os)`; `feasible` and `discarded_reason` only summarize `platform_verdicts`.
 - **Incomplete searches:** if a source or the AI failed, the result is `inconclusive`. What it finds is used, but a platform for which it finds no buildable project keeps its earlier viable one. Mark every new source that can fail.
-- **Nothing found:** a complete search that finds nothing removes the earlier candidates. A game without builds also loses its project; one with builds keeps it, for its downloads and the next build. A job searches again if none of its platforms has a project.
+- **Nothing found:** a complete search that finds nothing removes the earlier candidates, except the refused ones (see 4.3). A game without builds also loses its project; one with builds keeps it, for its downloads and the next build. A job searches again if none of its platforms has a project.
 - **`no_project_found`:** the periodic check looks for a project of the games in this status, and of the `failed` ones without builds or a project (see below). `Game::settle_status` gives it to every game without builds or a project whose last search ended (`last_search_at`), so a cancelled or interrupted job does not lose it. A game that was never searched is `uncompiled`.
 - **`failed` without a project:** a search that fails as a whole does not set `last_search_at`, which is only for searches that ended. The periodic check tries again (`Game::is_failed_without_project`) once per interval, counted from `updated_at`, which every attempt sets. Never save such a game periodically without a real change: it would delay the next attempt. Its `error_diagnosis` stays stored while a job or a search works on it (`Game::has_failure_to_keep`), so that `Game::settle_status` can show it as failed again after a cancellation or a restart. A game that failed with a known project, also one that cannot be built here, is not searched again.
 - **Models and quotas:**
@@ -248,7 +257,9 @@ recompilerr-server/
 - **Server status:** call `RecompScheduler::broadcast_server_status` after every change of the queue or of the running jobs, once per change: calls made while one is being sent share the next one. A job that leaves the queue is sent before it starts.
 - **Refused projects (`build_refusal.rs`, `candidate_fallback.rs`):** the build agent refuses a project with a prefix. A job whose failures are all refusals does not ask the AI for a diagnosis.
   - `BUILD_BLOCKED:` (this platform cannot build it here): the platform moves to its next viable candidate, at most `MAX_CANDIDATE_FALLBACKS` projects per platform in a job, and only that platform is built again. The others keep their project.
-  - `INCOMPATIBLE:` (another game or console): the same fallback, but the verdict gets the source `build`, which also holds for later commits and over a new verdict of the AI, until an admin selects the project. A platform without another candidate loses the project. It gets a search in the next job in which no platform has a project (for example, one only for that platform), by hand, or in the periodic check: a job for several platforms does not search for the ones without a project, because that would spend the quota of the AI on every build.
+  - `INCOMPATIBLE:` (another game or console): the same fallback, but the verdict gets the source `build`, which also holds for later commits and over a new verdict of the AI, until an admin selects the project. Searches that do not list the project keep it in `candidates`, only with its refusals (`keep_refused_candidates`, at most `MAX_REMEMBERED_REFUSALS`). A platform that reaches the limit gets its next candidate, which the next build tries before any search. One without another candidate loses the project and gets `search_pending` in its `platform_repos` entry.
+  - `search_pending`: the next job that a user asks for and that includes the platform searches once, only for the platforms with this mark (`run_discovery_for_platforms`), and the others keep their project. If no platform of the job has a project, that search is for all of them, also the ones without the mark. Any search that covers the platform removes the mark, also if it finds nothing. One that fails or is `inconclusive` keeps it, and only another job or search of a user tries again: never start it from an automatic job. A platform without a project and without the mark is only searched in a job in which no platform has one, by hand or in the periodic check, because each search spends the quota of the AI.
+  - The refusals (in `candidates`) and `search_pending` (in `platform_repos`) are about the console of the game: whatever changes it must empty both lists.
   - `WRONG_DUMP:` (right project, but it needs another version of the dump): no fallback, because another project can need the same version. The game keeps its project and shows the reason.
   - The last two hold for every platform, so a job does not run the agent again for the same project.
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
@@ -270,6 +281,7 @@ recompilerr-server/
 
 ### 4.5 Multi-Console Extensibility (`src/engine/console/`)
 - To add a new console (e.g. N64 or Xbox 360): create `<console>_adapter.rs` implementing `ConsoleAdapter` (with `match_dump` if its dumps can be told apart; `DumpMatch::Hint` is only enough for a warning), register it in `ConsoleRegistry::new_default()`, and extend the `CoverFetcher` sources if applicable. No HTTP handler needs console-specific changes.
+- **Dump of another console:** the warning (`other_console_warning`) works only for a Switch 2 dump added as Switch. Nothing tells a dump of the first Switch from a Switch 2 one, so the other way around there is none. A `.nup` next to a `0100` title ID is not a sign: both consoles have such files.
 
 ### 4.6 Storage Modes (`src/engine/storage/`)
 - The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.
@@ -339,4 +351,5 @@ cargo clippy --all-targets -- -D warnings && cargo test
 ```
 - **0 warnings** in Clippy and **100% passing tests** (unit tests with Fakes + API integration).
 - Every new pure helper (parsers, filters, normalizers, packaging) must have a unit test in `tests/unit_tests.rs`.
+- **Tests need no internet:** `ServerConfig::for_temp_dir` turns `online_lookups` off (covers and details of projects). To test code that makes requests, use a local server. The CI fails if a test makes a real web request; `python3 tests/network_guard.py cargo test` does the same here.
 - Every new endpoint must be covered in `tests/api_tests.rs` and exposed in `/api/v1/openapi.json`.

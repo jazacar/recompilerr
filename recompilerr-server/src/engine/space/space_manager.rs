@@ -30,7 +30,7 @@ use crate::engine::space::disk_state::DiskState;
 use crate::engine::space::place_bytes::PlaceBytes;
 use crate::engine::space::space_holder::SpaceHolder;
 use crate::engine::space::space_ledger::{
-    BuildEntry, GoFirst, LedgerEntry, Shortage, SpaceLedger,
+    BuildEntry, GoFirst, LedgerEntry, LedgerState, Shortage, SpaceLedger,
 };
 use crate::engine::space::space_plan::SpacePlan;
 use crate::engine::space::space_refusal::{RefusalReason, SpaceRefusal};
@@ -42,6 +42,8 @@ use crate::util::gigabytes::{gigabytes, gigabytes_rounded_up};
 /// Some file systems free the space of deleted files a moment later.
 const FREED_SPACE_WAIT: Duration = Duration::from_secs(2);
 const FREED_SPACE_CHECK: Duration = Duration::from_millis(100);
+/// Times that a request is compared again because something changed meanwhile.
+const MAX_COMPARISONS_AGAIN: u32 = 3;
 /// A folder with less than this has no cache, only empty folders.
 const NO_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -96,6 +98,7 @@ enum NextStep {
 
 /// Plans that are alternatives: with the cache of the game that asks, or deleting it.
 struct Options<'a> {
+    ledger: &'a LedgerState,
     plan: &'a SpacePlan,
     without_cache: Option<&'a SpacePlan>,
     own_cache: PlaceBytes,
@@ -294,6 +297,7 @@ impl SpaceManager {
     }
 
     pub fn forget_game(&self, game_id: &str) {
+        self.ledger.mark_cache_deleted();
         self.caches.forget(game_id);
         self.ledger.notify_freed();
     }
@@ -439,6 +443,7 @@ impl SpaceManager {
             deleted
         });
         let deleted = deletion.await.unwrap_or_else(|e| Err(e.to_string()));
+        self.ledger.mark_cache_deleted();
         if let Err(err) = deleted {
             app_logger::warn("SpaceManager::delete_cache", &err);
             self.caches.forget(&cache.game_id);
@@ -450,6 +455,7 @@ impl SpaceManager {
             &format!("deleted the build cache of {} ({})", cache.game_id, gigabytes(cache.bytes.total())),
         );
         self.wait_for_freed_space(&before, cache.bytes.total()).await;
+        self.ledger.mark_cache_deleted(); // again, because the disk can tell it only now
         self.ledger.notify_freed();
         Some(true)
     }
@@ -459,6 +465,7 @@ impl SpaceManager {
         let bytes = self.caches.get(game_id).unwrap_or_default().total();
         let (config, runner) = (Arc::clone(&self.config), Arc::clone(&self.build_runner));
         delete_folders(config, runner, game_id).await?;
+        self.ledger.mark_cache_deleted();
         self.caches.set(game_id, PlaceBytes::default());
         self.wait_for_freed_space(&before, bytes).await;
         Ok(())
@@ -486,18 +493,32 @@ impl SpaceManager {
     ) -> Result<Room, SpaceRefusal> {
         let mut room = Room::default();
         let mut failed: HashSet<String> = HashSet::new();
+        let mut comparisons_again = 0;
         let build = request.build.as_ref();
         let asking = build.map(|build| build.game_id);
         let first = build.map_or(GoFirst::All, |build| GoFirst::Only(build.ahead));
         loop {
+            let ledger = self.ledger.snapshot(); // before the disks, see `LedgerState`
             let disks = self.disks().await;
             let deleted = room.is_cache_deleted;
             let (plan, known) = match build {
                 Some(build) if deleted => (&build.plan_without_cache, &build.known_without_cache),
                 _ => (&request.plan, &request.known),
             };
-            if self.shortages(&disks, plan, own_entry, first).is_empty() {
-                return Ok(room);
+            // Something changed meanwhile, so what was read does not match. After a few times the
+            // answer is to wait, never to accept.
+            let mut can_compare_again = || {
+                comparisons_again += 1;
+                comparisons_again <= MAX_COMPARISONS_AGAIN
+            };
+            if self.shortages(&ledger, &disks, plan, own_entry, first).is_empty() {
+                if !self.ledger.needs_more_than(&ledger) {
+                    return Ok(room);
+                }
+                if can_compare_again() {
+                    continue;
+                }
+                return Err(wait_for_changes(&disks, plan));
             }
 
             let caches = self.idle_caches(asking, &failed, true).await;
@@ -507,6 +528,7 @@ impl SpaceManager {
             };
             let other_build = build.filter(|_| own_cache.total() >= NO_CACHE_BYTES);
             let options = Options {
+                ledger: &ledger,
                 plan,
                 without_cache: other_build.map(|build| &build.plan_without_cache),
                 own_cache,
@@ -520,8 +542,20 @@ impl SpaceManager {
             };
             let mut step = self.next_step(&disks, &options, &caches);
             if let NextStep::Impossible(shortage) = &step {
-                let refusal =
+                let has_changed = self.ledger.needs_less_than(&ledger);
+                if has_changed && can_compare_again() {
+                    continue;
+                }
+                let mut refusal =
                     self.refuse(&disks, &options, &known_options, &caches, shortage, build.is_none());
+                if has_changed {
+                    // Something still works, so it is too soon to say that it never fits
+                    refusal.reason = match refusal.reason {
+                        RefusalReason::NeverFits => RefusalReason::InUse,
+                        reason => reason,
+                    };
+                    return Err(refusal);
+                }
                 let is_alone = refusal.holders.is_empty()
                     && caches
                         .iter()
@@ -546,7 +580,9 @@ impl SpaceManager {
                 }
             }
             match step {
-                NextStep::Fits => return Ok(room),
+                NextStep::Fits if !self.ledger.needs_more_than(&ledger) => return Ok(room),
+                NextStep::Fits if can_compare_again() => room.warning = None,
+                NextStep::Fits => return Err(wait_for_changes(&disks, plan)),
                 NextStep::Impossible(_) => {}
                 NextStep::Delete(idx) => {
                     let cache = &caches[idx];
@@ -582,12 +618,13 @@ impl SpaceManager {
 
     fn shortages(
         &self,
+        ledger: &LedgerState,
         disks: &[DiskState],
         plan: &SpacePlan,
         own_entry: Option<u64>,
         first: GoFirst<'_>,
     ) -> Vec<Shortage> {
-        self.ledger.shortages(disks, |places| self.margin(places), plan, own_entry, first)
+        ledger.shortages(disks, |places| self.margin(places), plan, own_entry, first)
     }
 
     fn next_step(
@@ -596,7 +633,7 @@ impl SpaceManager {
         options: &Options<'_>,
         caches: &[IdleCache],
     ) -> NextStep {
-        let short = self.shortages(disks, options.plan, options.own_entry, options.first);
+        let short = self.shortages(options.ledger, disks, options.plan, options.own_entry, options.first);
         let is_enough = |short: &[Shortage]| {
             short.iter().all(|s| sum_on(caches, &s.disk.places) >= s.missing_bytes)
         };
@@ -612,7 +649,7 @@ impl SpaceManager {
                 let own = options.own_cache.sum_on(&disk.places);
                 disk.free_bytes = disk.free_bytes.saturating_add(own);
             }
-            if is_enough(&self.shortages(&disks, plan, options.own_entry, options.first)) {
+            if is_enough(&self.shortages(options.ledger, &disks, plan, options.own_entry, options.first)) {
                 return NextStep::DeleteOwn;
             }
         }
@@ -632,13 +669,13 @@ impl SpaceManager {
         shortage: &Shortage,
         is_file: bool,
     ) -> SpaceRefusal {
-        let own_entry = options.own_entry;
+        let (ledger, own_entry) = (options.ledger, options.own_entry);
         // Missing bytes once everything else has ended, with the disk where they are
         let missing_at_the_end = |plan: &SpacePlan, own_cache: PlaceBytes| {
             let missing = disks.iter().filter_map(|disk| {
                 let places = disk.places.as_slice();
                 let written = own_entry
-                    .and_then(|id| self.ledger.get(id))
+                    .and_then(|id| ledger.get(id))
                     .map_or(0, |entry| entry.written_on(places));
                 let needed = plan.need_on(places);
                 let to_write = needed.saturating_sub(written);
@@ -648,7 +685,7 @@ impl SpaceManager {
                 let available = disk
                     .free_bytes
                     .saturating_add(all_caches)
-                    .saturating_add(self.ledger.returned(places, own_entry));
+                    .saturating_add(ledger.returned(places, own_entry));
                 let taken = to_write.saturating_add(self.margin(places));
                 (to_write > 0 && taken > available)
                     .then(|| (taken - available, needed, disk.clone()))
@@ -677,8 +714,8 @@ impl SpaceManager {
         }
 
         let places = shortage.disk.places.as_slice();
-        let mut holders = self.ledger.holders(places, own_entry);
-        let waiting = self.ledger.waiting_title(places, options.first);
+        let mut holders = ledger.holders(places, own_entry);
+        let waiting = ledger.waiting_title(places, options.first);
         let without_queue = Options { first: GoFirst::Nobody, ..*options };
         let fits_without_queue = is_file
             && !matches!(
@@ -697,6 +734,20 @@ impl SpaceManager {
             missing_bytes: shortage.missing_bytes,
             holders,
         }
+    }
+}
+
+/// For a request that seems to fit while other work changes what it needs all the time.
+fn wait_for_changes(disks: &[DiskState], plan: &SpacePlan) -> SpaceRefusal {
+    let needed = |disk: &DiskState| plan.need_on(&disk.places);
+    let disk = disks.iter().max_by_key(|disk| needed(disk));
+    let place = disk.and_then(|disk| disk.places.iter().find(|place| plan.uses(**place)));
+    SpaceRefusal {
+        reason: RefusalReason::InUse,
+        place: place.copied().unwrap_or(DiskPlace::Work),
+        needed_bytes: disk.map_or(0, needed),
+        missing_bytes: 1, // not known: it is shown as the smallest size
+        holders: Vec::new(),
     }
 }
 

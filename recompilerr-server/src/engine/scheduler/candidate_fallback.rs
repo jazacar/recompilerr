@@ -61,12 +61,14 @@ pub fn discard_blocked_project(game: &mut Game, blocked: &BlockedTarget, platfor
     }
 }
 
-/// Leaves a platform without the wrong project that it had, so that no other build uses it. If that
+/// Leaves a platform without the wrong project that it had, so that no other build uses it. Only if
+/// there is no other candidate: the next build searches for one. If that
 /// was the last project of the game, searches look for one again.
 pub fn remove_wrong_project(game: &mut Game, blocked: &BlockedTarget, platforms: &[TargetOs]) {
     assign_main_project(game, platforms);
     let mut empty = PlatformRepoAssignment::without_project(blocked.target_os);
     empty.selection_reason = Some(blocked.reason.clone());
+    empty.search_pending = true;
     set_assignment(game, empty);
     update_main_project(game, platforms);
 }
@@ -165,5 +167,6 @@ fn assign(target_os: TargetOs, repo: GameRepoInfo) -> PlatformRepoAssignment {
         compatibility_note: None,
         improvements: Vec::new(),
         upstream: None,
+        search_pending: false,
     }
 }
