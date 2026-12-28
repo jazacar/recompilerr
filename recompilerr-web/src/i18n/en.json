@@ -250,7 +250,7 @@
   "main_library_error_load": "Could not load library.",
   "main_game_detail_back": "Library",
   "main_game_detail_recompile_now": "Recompile now",
-  "main_game_detail_check_updates": "Check updates",
+  "main_game_detail_search_projects_hint": "Checks the current repository for updates and searches for new or better upstream projects.",
   "main_game_detail_edit": "Edit game",
   "main_game_detail_download_win": "Download for Windows",
   "main_game_detail_download_linux": "Download for Linux",

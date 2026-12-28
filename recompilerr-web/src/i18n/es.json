@@ -250,7 +250,7 @@
   "main_library_error_load": "No se pudo cargar la biblioteca.",
   "main_game_detail_back": "Biblioteca",
   "main_game_detail_recompile_now": "Recompilar ahora",
-  "main_game_detail_check_updates": "Buscar actualizaciones",
+  "main_game_detail_search_projects_hint": "Comprueba actualizaciones en el repositorio actual y busca proyectos nuevos o mejores.",
   "main_game_detail_edit": "Editar juego",
   "main_game_detail_download_win": "Descargar para Windows",
   "main_game_detail_download_linux": "Descargar para Linux",
