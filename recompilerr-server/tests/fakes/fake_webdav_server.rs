@@ -120,8 +120,9 @@ struct State {
     quota: Option<(&'static str, &'static str)>,
     /// A larger upload gets a 413, without reading its content
     upload_limit: Option<usize>,
-    /// As ownCloud Infinite Scale, whose addresses look like the ones of Nextcloud
-    has_no_parts: bool,
+    /// What a server without parts answers to who asks for them. The addresses of some look like the ones
+    /// of Nextcloud, as in ownCloud Infinite Scale
+    refusal_of_parts: Option<u16>,
 }
 
 /// A WebDAV server in memory, which can also fail on purpose.
@@ -229,8 +230,8 @@ impl FakeWebdavServer {
         self.state().upload_limit = bytes;
     }
 
-    pub fn disable_parts(&self) {
-        self.state().has_no_parts = true;
+    pub fn disable_parts(&self, status: u16) {
+        self.state().refusal_of_parts = Some(status);
     }
 
     pub fn disable_ranges(&self) {
@@ -609,8 +610,8 @@ impl FakeWebdavServer {
     /// Measured on Nextcloud 35, without a distributed cache.
     fn work_with_parts(&self, request: &Request, content: Content) -> Answer {
         let method = request.method.as_str();
-        if self.state().has_no_parts {
-            return Answer::new(if method == "MKCOL" { 405 } else { 404 });
+        if let Some(status) = self.state().refusal_of_parts {
+            return Answer::new(if method == "MKCOL" { status } else { 404 });
         }
         let name = request.path.strip_prefix("@uploads/").expect("the folder of all the uploads");
         if matches!(method, "MKCOL" | "PUT" | "MOVE") {

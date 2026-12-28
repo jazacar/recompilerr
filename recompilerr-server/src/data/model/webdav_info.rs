@@ -23,7 +23,8 @@ pub struct WebdavInfo {
     pub encrypt_files: bool,
     /// Large files are uploaded in parts, as Nextcloud allows, so the size limit of its requests is not
     /// one for the files: do not warn about it. It is what the address says. A server with such an
-    /// address that takes no parts gets the file in one request
+    /// address that takes no parts gets the file in one request: then a file over its limit is refused
+    /// before it is sent, with `cloud_file_too_large`
     pub uploads_in_parts: bool,
 }
 

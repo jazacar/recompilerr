@@ -84,7 +84,8 @@ impl<'a> NextcloudUpload<'a> {
     }
 
     /// Creates the folder for the parts, empty. It is `false` if the server does not have this protocol,
-    /// which only its answer says: others use the same addresses.
+    /// which only its answer says: others use the same addresses. Nothing was sent yet, so the file can
+    /// still go in a single request. Later, a missing folder is an error.
     pub async fn start(&self) -> Result<bool, CodedError> {
         let mut is_emptied = false;
         let mut tries = 1;
@@ -101,7 +102,7 @@ impl<'a> NextcloudUpload<'a> {
                         is_emptied = true;
                         continue;
                     }
-                    403..=405 | 409 | 501 => {
+                    403..=405 | 409 | 410 | 501 => {
                         let what = format!("the server takes no files in parts (HTTP {status})");
                         app_logger::info("NextcloudUpload::start", &what);
                         return Ok(false);
@@ -160,7 +161,7 @@ impl<'a> NextcloudUpload<'a> {
                     }
                     Outcome::Unclear(e) | Outcome::Cut(e) => return Err(e),
                     Outcome::FolderMissing | Outcome::NameTaken => {
-                        return Err(provider_error("The WebDAV server lost the parts of the upload."))
+                        return Err(lost_parts())
                     }
                 },
                 Err(e) => e,
@@ -200,7 +201,10 @@ impl<'a> NextcloudUpload<'a> {
             .with_headers(self.client.request(webdav_method("MOVE"), self.folder.file(".file")))
             .header("Overwrite", "F")
             .timeout(self.client.timeouts().finish(self.size_bytes));
-        outcome_of("MOVE", self.client.send(request, "MOVE").await)
+        match self.client.send(request, "MOVE").await {
+            Ok(StatusCode::NOT_FOUND | StatusCode::GONE) => Err(lost_parts()),
+            answer => outcome_of("MOVE", answer),
+        }
     }
 
     /// Nextcloud deletes what stays, a day or two later.
@@ -254,6 +258,12 @@ fn uploads_url(files: &Url) -> Option<Url> {
     let mut url = files.clone();
     url.set_path(&format!("{server}/remote.php/dav/uploads/{user}/"));
     Some(url)
+}
+
+/// Something deleted their folder during the upload. The file does not start again in a single request:
+/// the server takes parts, so it probably refuses one of that size.
+fn lost_parts() -> CodedError {
+    provider_error("The WebDAV server lost the parts of the upload.")
 }
 
 fn is_missing(code: ErrorCode) -> bool {

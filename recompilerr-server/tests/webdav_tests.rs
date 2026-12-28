@@ -592,6 +592,10 @@ fn methods(requests: &[String]) -> Vec<&str> {
     requests.iter().map(|request| request.split(' ').next().unwrap()).collect()
 }
 
+fn single_uploads(requests: &[String]) -> usize {
+    requests.iter().filter(|request| request.starts_with("PUT ")).count()
+}
+
 fn has_parts_folder(server: &FakeWebdavServer) -> bool {
     server.paths().iter().any(|path| path.starts_with(&format!("{UPLOADS}/recompilerr-")))
 }
@@ -633,16 +637,18 @@ fn stored_rom(name: &str) -> StoragePath {
 async fn test_a_server_without_parts_gets_a_single_upload() {
     let content = sample_content();
     let file = local_file(&content);
-    for flavor in Flavor::ALL {
+    let others = Flavor::ALL.map(|flavor| (flavor, 405));
+    let refusals = [403, 404, 409, 410, 501].map(|status| (Flavor::Nextcloud, status));
+    for (flavor, status) in others.into_iter().chain(refusals) {
         let (server, _) = new_storage(flavor).await;
-        server.disable_parts();
+        server.disable_parts(status);
         let storage = open_with_parts(&server, timeouts()).await;
         server.take_requests();
         storage.publish(file.path(), &rom()).await.unwrap();
-        assert!(server.read(ROM).unwrap() == content, "{flavor:?}");
-        assert_eq!(stored_files(&server), [ROM], "{flavor:?}");
+        assert!(server.read(ROM).unwrap() == content, "{flavor:?} {status}");
+        assert_eq!(stored_files(&server), [ROM], "{flavor:?} {status}");
         let requests = server.take_requests();
-        assert_eq!(requests.iter().filter(|r| r.starts_with("PUT ")).count(), 1, "{flavor:?}");
+        assert_eq!(single_uploads(&requests), 1, "{flavor:?} {status}");
         let has_asked = requests.iter().any(|request| request.starts_with("parts:"));
         assert_eq!(has_asked, flavor == Flavor::Nextcloud);
     }
@@ -682,6 +688,8 @@ async fn test_a_part_that_the_server_refuses_is_not_sent_again() {
     for (status, code) in [
         (401, ErrorCode::CloudCredentialsRejected),
         (403, ErrorCode::CloudPermissionDenied),
+        // Their folder is gone, which does not mean that the server takes no parts
+        (404, ErrorCode::CloudProviderError),
         (413, ErrorCode::CloudFileTooLarge),
         (423, ErrorCode::CloudFileLocked),
         (429, ErrorCode::CloudUnreachable),
@@ -693,7 +701,8 @@ async fn test_a_part_that_the_server_refuses_is_not_sent_again() {
         server.fail_next("parts:PUT", NO_FAULT);
         server.fail_next("parts:PUT", Fault::Refuse(status));
         assert_eq!(error_of(storage.publish(file.path(), &rom()).await), code, "{status}");
-        assert_eq!(sent_parts(&server.take_requests()), [1, 1, 0], "{status}");
+        let requests = server.take_requests();
+        assert_eq!((sent_parts(&requests), single_uploads(&requests)), (vec![1, 1, 0], 0), "{status}");
         assert_eq!(own_files(&server), [""; 0], "{status}");
         assert!(!has_parts_folder(&server), "{status}");
     }
@@ -728,6 +737,7 @@ async fn test_an_unclear_answer_about_the_parts_is_checked() {
 async fn test_a_join_that_fails_leaves_nothing() {
     let file = local_file(&sample_content());
     for (method, fault, code) in [
+        ("parts:MOVE", Fault::Refuse(404), ErrorCode::CloudProviderError),
         ("parts:MOVE", Fault::Refuse(423), ErrorCode::CloudFileLocked),
         ("parts:MOVE", Fault::Refuse(500), ErrorCode::CloudProviderError),
         ("parts:MOVE", Fault::Refuse(507), ErrorCode::CloudStorageFull),
@@ -741,6 +751,7 @@ async fn test_a_join_that_fails_leaves_nothing() {
         let storage = open_with_parts(&server, WebdavTimeouts { finish_base, ..timeouts() }).await;
         server.fail_next(method, fault);
         assert_eq!(error_of(storage.publish(file.path(), &rom()).await), code, "{fault:?}");
+        assert_eq!(single_uploads(&server.take_requests()), 0, "{fault:?}");
         assert_eq!(own_files(&server), [""; 0], "{fault:?}");
         assert!(!has_parts_folder(&server), "{fault:?}");
     }
@@ -853,7 +864,7 @@ async fn test_the_parts_are_checked_without_sending_them() {
     assert!(!has_parts_folder(&server));
 
     // Then it is about the whole file
-    server.disable_parts();
+    server.disable_parts(404);
     server.set_upload_limit(Some(1 << 30));
     assert_eq!(error_of(storage.check_upload_size(LARGE).await), ErrorCode::CloudFileTooLarge);
 
