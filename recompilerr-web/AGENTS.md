@@ -72,7 +72,7 @@ recompilerr-web/
 │   │       ├── shell/                # AppShell + TopLoadingBar + Sidebar + MobileTopbar + MobileBottomNav + ServerStatusPill + UploadRomModal + UploadFloatingWidget
 │   │       ├── library/              # LibraryScreen + LibraryState + useLibraryViewModel + components/
 │   │       ├── gameDetail/           # GameDetailScreen + GameDetailState + useGameDetailViewModel + components/
-│   │       └── settings/             # SettingsScreen + SettingsState + useSettingsViewModel + components/ (Account, Ai, OpenCodeUsageCard, Storage and its mode, activation, local and cloud cards, Performance, BlackoutScheduleEditor, Consoles, Users, NewUserModal)
+│   │       └── settings/             # SettingsScreen + SettingsState + useSettingsViewModel + components/ (Account, Ai, OpenCodeUsageCard, Storage and its mode, activation, local, cloud and build cache cards, Performance, BlackoutScheduleEditor, Consoles, Users, NewUserModal)
 │   └── util/
 │       ├── AppLogger.ts              # Structured logger with levels and a TAG per module
 │       ├── ClientNavigatorInfo.ts    # Subset of Navigator fields inspected for client OS detection
@@ -121,6 +121,7 @@ recompilerr-web/
 - `SessionProvider` keeps the `/api/v1/events` (SSE) subscription and forwards `game_updated`, `game_deleted`, `server_status` and `build_metrics` to the active screens. `EventStreamClient` needs a listener for each event name.
 - `build_metrics` (`BuildMetrics`) is the live CPU use of a running build, sent only to `ADMIN` and never stored: it is not part of `Game`. The game page keeps the last sample of the open game, also while it reloads that game, and drops it when the game changes or stops being `recompiling`.
 - The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
+- `QueuedBanner` explains why a queued game does not start. It knows a wait for disk space and the quiet hours by the `progress_label` of the server. What a build waits for names other games and files, so it comes from the log, which only `ADMIN` gets.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.
 
