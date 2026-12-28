@@ -10,4 +10,6 @@ export interface WebdavInfo {
   /** The password and the files travel without encryption. */
   insecure_http: boolean;
   encrypt_files: boolean;
+  /** Large files are sent in parts, so the usual limit of a server does not reject them. */
+  uploads_in_parts?: boolean;
 }

@@ -10,6 +10,8 @@ export class FakeWebdavServer {
   folders = new Map<string, string | null>();
   /** Makes the connection test fail. */
   failure: ApiError | null = null;
+  /** Undefined like a Recompilerr server that does not say it. */
+  uploadsInParts: boolean | undefined = undefined;
   usedBytes: number | null = 3 * 1024 ** 3;
   limitBytes: number | null = null;
   /** The folders that have games of each storage, with or without its ID. */

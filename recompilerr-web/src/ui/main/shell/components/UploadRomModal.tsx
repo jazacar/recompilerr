@@ -32,7 +32,14 @@ function isZipFileName(name: string): boolean {
 
 export function UploadRomModal() {
   const { gameRepository } = useAppContainer();
-  const { isCloud, isWebdav, cloudConnected, providerName, encryptsFiles } = useStorageMode();
+  const {
+    isCloud,
+    isWebdav,
+    cloudConnected,
+    providerName,
+    encryptsFiles,
+    canRejectLargeFiles,
+  } = useStorageMode();
   const { followImport, refreshImports, announceImport, consoleQuestion, askConsole } =
     useCloudImports();
   const { showToast } = useToast();
@@ -536,7 +543,10 @@ export function UploadRomModal() {
         </div>
       )}
 
-      {sourceMode === 'local' && isWebdav && selectedFile && selectedFile.size > COMMON_WEBDAV_LIMIT ? (
+      {sourceMode === 'local' &&
+      canRejectLargeFiles &&
+      selectedFile &&
+      selectedFile.size > COMMON_WEBDAV_LIMIT ? (
         <div
           className="info-banner"
           role="status"

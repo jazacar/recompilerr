@@ -79,11 +79,13 @@ async function open(
     lang?: LanguageCode;
     path?: string;
     encrypts?: boolean;
+    uploadsInParts?: boolean;
     gameRepository?: FakeGameRepository;
   } = {},
 ) {
   const user = options.user ?? ADMIN;
   const server = new FakeWebdavServer();
+  server.uploadsInParts = options.uploadsInParts;
   server.folders.set('/Recompilerr', 'storage-known');
   const settingsRepository = new FakeSettingsRepository({
     cloudConnected: true,
@@ -419,8 +421,12 @@ describe('Imports of other storages and users', () => {
 });
 
 describe('Uploads to WebDAV', () => {
-  it('warns that a server can reject a large file', async () => {
-    const { ui } = await open();
+  it.each([
+    ['does not say how it uploads', undefined, true],
+    ['sends files at once', false, true],
+    ['sends files in parts', true, false],
+  ])('warns about a large file if Recompilerr %s: %s', async (_case, inParts, isWarned) => {
+    const { ui } = await open({ uploadsInParts: inParts });
     await ui.click(await screen.findByTestId(T.MAIN_LIBRARY_BTN_ADD_GAME));
     const input = await screen.findByTestId(T.MODAL_UPLOAD_FILE_INPUT);
     const large = new File(['a'], 'Large.zip');
@@ -428,7 +434,12 @@ describe('Uploads to WebDAV', () => {
     await ui.upload(input, new File(['a'], 'Small.zip'));
     expect(screen.queryByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).not.toBeInTheDocument();
     await ui.upload(input, large);
-    expect(screen.getByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).toHaveTextContent('more than 1 GB');
+    expect(screen.getByText('Large.zip')).toBeInTheDocument();
+    if (isWarned) {
+      expect(screen.getByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).toHaveTextContent('more than 1 GB');
+    } else {
+      expect(screen.queryByTestId(T.MODAL_UPLOAD_LIMIT_HINT)).not.toBeInTheDocument();
+    }
   });
 
   it('says that the file is being saved in the storage, not only verified', async () => {
