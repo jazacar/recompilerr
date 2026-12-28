@@ -2670,6 +2670,7 @@ fn test_upload_session_is_in_progress_states() {
         incremental_sha256: Some(IncrementalSha256::new()),
         finalization,
         pending_commit: None,
+        space: None,
     };
 
     const { assert!(UPLOAD_IDLE_LIMIT.as_secs() < UPLOAD_ABANDONED_TTL.as_secs()) };

@@ -29,12 +29,14 @@ use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::model::upload_session::{
     IncrementalSha256, PendingUploadCommit, UploadFinalizationError, UploadFinalizationState,
-    UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_COMPLETED_CACHE_TTL,
+    UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_COMPLETED_CACHE_TTL, UPLOAD_IDLE_LIMIT,
 };
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::format_cloud_uri;
+use crate::engine::space::space_holder::SpaceHolder;
+use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
@@ -72,6 +74,7 @@ struct FinalizationSnapshot {
     storage_scope: StorageScope,
     rom_sha256: Option<String>,
     pending_commit: Option<PendingUploadCommit>,
+    space: Option<Arc<UploadSpace>>,
 }
 
 struct FinalizeFailure {
@@ -225,6 +228,7 @@ fn settle_finalization(
     match outcome {
         Ok(game) => {
             session.pending_commit = None;
+            session.space = None;
             session.finalization = UploadFinalizationState::Completed {
                 game: Box::new(game.clone()),
                 completed_at: Instant::now(),
@@ -266,7 +270,11 @@ pub fn is_orphan_upload_file_name(name: &str) -> bool {
     path = "/api/v1/uploads",
     tag = "Uploads",
     request_body = CreateUploadRequest,
-    responses((status = 201, description = "Upload session created", body = UploadSession))
+    responses(
+        (status = 201, description = "Upload session created, with its disk space reserved", body = UploadSession),
+        (status = 409, description = "The storage mode has just changed: try again"),
+        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
+    )
 )]
 pub async fn create_upload(
     State(state): State<AppState>,
@@ -294,6 +302,29 @@ pub async fn create_upload(
         ));
     }
 
+    // Before the storage gate, because deleting caches to make room can take a while
+    let storage_scope = state.active_games.scope().await?;
+    let target = if storage_scope != StorageScope::Local {
+        UploadTarget::Cloud
+    } else if state.space.can_move_to(state.config.roms_dir.join(req.console_id.as_str())).await {
+        UploadTarget::MovedRom
+    } else {
+        UploadTarget::CopiedRom
+    };
+    let holder = SpaceHolder::Upload { file_name: file_name.clone() };
+    let space = UploadSpace::reserve(&state.space, holder, target, req.total_bytes)
+        .await
+        .map_err(|refusal| refusal.file_error())?;
+
+    // Lock order: storage_gate first, then upload_sessions.
+    let _entry = state.storage_gate.enter().await;
+    if state.active_games.scope().await? != storage_scope {
+        return Err(ApiError::new(
+            ErrorCode::UploadStorageChanged,
+            "The storage mode has just changed. Upload the file again.",
+        ));
+    }
+
     let id = format!("up-{}", Uuid::new_v4().simple());
     let uploads_dir = state.config.uploads_dir();
     std::fs::create_dir_all(&uploads_dir)
@@ -304,9 +335,6 @@ pub async fn create_upload(
         .await
         .map_err(|e| ApiError::internal(format!("failed to create temp upload file: {}", e)))?;
 
-    // Lock order: storage_gate first, then upload_sessions.
-    let _entry = state.storage_gate.enter().await;
-    let storage_scope = state.active_games.scope().await?;
     let session = UploadSession {
         id: id.clone(),
         file_name,
@@ -329,6 +357,7 @@ pub async fn create_upload(
         incremental_sha256: Some(IncrementalSha256::new()),
         finalization: UploadFinalizationState::Idle,
         pending_commit: None,
+        space: Some(Arc::new(space)),
     };
 
     state
@@ -356,7 +385,8 @@ pub async fn create_upload(
     request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "Raw binary chunk"),
     responses(
         (status = 200, description = "Updated upload progress", body = UploadSession),
-        (status = 409, description = "The upload is already finalizing or completed")
+        (status = 409, description = "The upload is already finalizing or completed"),
+        (status = 507, description = "Not enough disk space, only for an upload that is bigger than announced or that was idle for more than 10 minutes. The upload goes on if the chunk is sent again when there is space")
     )
 )]
 pub async fn upload_chunk(
@@ -400,7 +430,7 @@ pub async fn upload_chunk(
     let chunk_guard = chunk_lock.lock_owned().await;
     let sessions = Arc::clone(&state.upload_sessions);
     let task = tokio::spawn(async move {
-        let (temp_path, offset, hasher) = {
+        let (temp_path, offset, hasher, space, total_bytes) = {
             let mut guard = sessions.write().await;
             let session = guard.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
             ensure_upload_mutable(session)?;
@@ -427,10 +457,17 @@ pub async fn upload_chunk(
                 PathBuf::from(&session.temp_path),
                 offset,
                 session.incremental_sha256.clone(),
+                session.space.clone(),
+                session.total_bytes,
             )
         };
 
         let chunk_len = body.len() as u64;
+        let new_end = offset.saturating_add(chunk_len);
+        if let Some(space) = &space {
+            let refused = space.ensure(total_bytes.max(new_end)).await;
+            refused.map_err(|refusal| refusal.file_error())?;
+        }
         let next_hasher =
             tokio::task::spawn_blocking(move || -> Result<Option<IncrementalSha256>, String> {
                 let mut file = std::fs::OpenOptions::new()
@@ -449,8 +486,6 @@ pub async fn upload_chunk(
             .map_err(|e| ApiError::internal(format!("chunk write task failed: {}", e)))?
             .map_err(ApiError::internal)?;
 
-        let new_end = offset.saturating_add(chunk_len);
-
         let updated = {
             let mut guard = sessions.write().await;
             let session = guard.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
@@ -460,6 +495,9 @@ pub async fn upload_chunk(
             session.last_activity = Instant::now();
             session.clone()
         };
+        if let Some(space) = &space {
+            space.set_written(updated.uploaded_bytes);
+        }
 
         drop(chunk_guard);
         Ok(Json(updated))
@@ -476,7 +514,8 @@ pub async fn upload_chunk(
     params(("id" = String, Path, description = "Upload session ID")),
     responses(
         (status = 201, description = "Upload completed and game created", body = Game),
-        (status = 409, description = "The storage mode changed since the upload started, or the upload is already finalizing or completed")
+        (status = 409, description = "The storage mode changed since the upload started, or the upload is already finalizing or completed"),
+        (status = 507, description = "Not enough disk space to process an upload that was idle for more than 10 minutes. It can be completed later")
     )
 )]
 pub async fn complete_upload(
@@ -572,6 +611,7 @@ pub async fn complete_upload(
             storage_scope: session.storage_scope,
             rom_sha256,
             pending_commit: session.pending_commit.clone(),
+            space: session.space.clone(),
         };
         let work = entry.start_work();
         ((tx, rx), snapshot, work)
@@ -697,6 +737,11 @@ async fn finalize_upload_task(
         .console_registry
         .get(snapshot.console_id)
         .ok_or_else(|| ApiError::internal("console adapter missing"))?;
+
+    if let Some(space) = &snapshot.space {
+        let refused = space.ensure(snapshot.uploaded_bytes).await;
+        refused.map_err(|refusal| refusal.file_error())?;
+    }
 
     let zip_pw = settings
         .cloud
@@ -1231,7 +1276,8 @@ pub async fn cancel_upload(
     // Lock order: chunk_lock -> upload_sessions.
     let _chunk_guard = chunk_lock.lock().await;
 
-    let temp_to_remove = {
+    // Its disk space is released when this is dropped, after deleting the file
+    let removed = {
         let mut sessions = state.upload_sessions.write().await;
         let Some(session) = sessions.get(&id) else {
             return Err(upload_not_found(&id));
@@ -1252,15 +1298,12 @@ pub async fn cancel_upload(
             UploadFinalizationState::Idle if session.pending_commit.is_some() => {
                 return Err(upload_already_completing());
             }
-            UploadFinalizationState::Idle => {
-                sessions
-                    .remove(&id)
-                    .map(|removed| PathBuf::from(removed.temp_path))
-            }
+            UploadFinalizationState::Idle => sessions.remove(&id),
         }
     };
 
-    if let Some(temp_path) = temp_to_remove {
+    if let Some(session) = &removed {
+        let temp_path = PathBuf::from(&session.temp_path);
         let _ = tokio::task::spawn_blocking(move || {
             remove_file_if_present(&temp_path, "canceled upload file");
         })
@@ -1299,6 +1342,8 @@ pub async fn reap_uploads(state: &AppState, now: Instant) {
         }
     }
 
+    release_idle_space(state, now).await;
+
     sweep_expired_uploads(
         &state.upload_sessions,
         &state.config.uploads_dir(),
@@ -1307,6 +1352,36 @@ pub async fn reap_uploads(state: &AppState, now: Instant) {
         UPLOAD_COMPLETED_CACHE_TTL,
     )
     .await;
+}
+
+/// Lets others use the space that idle uploads have reserved and not written: their clients may be
+/// gone. They ask for it again if they go on.
+async fn release_idle_space(state: &AppState, now: Instant) {
+    let is_idle = |session: &UploadSession| {
+        matches!(session.finalization, UploadFinalizationState::Idle)
+            && session.pending_commit.is_none()
+            && now.saturating_duration_since(session.last_activity) >= UPLOAD_IDLE_LIMIT
+    };
+    let idle: Vec<_> = state
+        .upload_sessions
+        .read()
+        .await
+        .values()
+        .filter(|session| is_idle(session))
+        .map(|session| (session.id.clone(), Arc::clone(&session.chunk_lock)))
+        .collect();
+    for (id, chunk_lock) in idle {
+        let Ok(_chunk_guard) = chunk_lock.try_lock_owned() else {
+            continue; // it goes on
+        };
+        let session = state.upload_sessions.read().await.get(&id).cloned();
+        let Some(session) = session.filter(|session| is_idle(session)) else {
+            continue;
+        };
+        if let Some(space) = &session.space {
+            space.release_unwritten(session.uploaded_bytes).await;
+        }
+    }
 }
 
 /// Evicts stale `Completed` cache entries, removes abandoned `Idle` sessions and their `.part`
@@ -1320,6 +1395,8 @@ pub async fn sweep_expired_uploads(
     completed_ttl: Duration,
 ) {
     let mut expired_part_paths = Vec::new();
+    // Released after deleting the files
+    let mut expired_space = Vec::new();
     let mut active_paths: HashSet<PathBuf> = HashSet::new();
     let mut active_names: HashSet<OsString> = HashSet::new();
     let mut evicted_completed = 0usize;
@@ -1347,6 +1424,7 @@ pub async fn sweep_expired_uploads(
                     && session.chunk_lock.try_lock().is_ok()
                 {
                     expired_part_paths.push(PathBuf::from(&session.temp_path));
+                    expired_space.extend(session.space.take());
                     evicted_idle += 1;
                     false
                 } else {
@@ -1401,6 +1479,7 @@ pub async fn sweep_expired_uploads(
     })
     .await
     .unwrap_or(0);
+    drop(expired_space);
 
     if evicted_completed > 0 || evicted_idle > 0 || swept_orphans > 0 {
         app_logger::info(

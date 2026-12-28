@@ -474,6 +474,7 @@ fn make_session(
         incremental_sha256: Some(IncrementalSha256::new()),
         finalization,
         pending_commit: None,
+        space: None,
     }
 }
 

@@ -24,3 +24,4 @@ pub mod space_refusal;
 pub mod space_request;
 pub mod system_disk_meter;
 pub mod unknown_disks;
+pub mod upload_space;
