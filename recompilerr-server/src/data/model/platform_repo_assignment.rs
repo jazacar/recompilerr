@@ -19,6 +19,10 @@ pub struct PlatformRepoAssignment {
     pub improvements: Vec<String>,
     #[serde(default)]
     pub upstream: Option<UpstreamProjectMetadata>,
+    /// A build refused the project of this platform and there was no other one. The next build that a
+    /// user asks for searches for one first, once.
+    #[serde(default)]
+    pub search_pending: bool,
 }
 
 impl PlatformRepoAssignment {
@@ -32,6 +36,7 @@ impl PlatformRepoAssignment {
             compatibility_note: None,
             improvements: Vec::new(),
             upstream: None,
+            search_pending: false,
         }
     }
 }

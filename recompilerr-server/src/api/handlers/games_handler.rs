@@ -223,6 +223,7 @@ pub async fn perform_update_game(
                     assignment.strategy = verdict.strategy;
                     assignment.status = PlatformRepoStatus::Found;
                     assignment.upstream = None;
+                    assignment.search_pending = false;
                 }
                 game.error_diagnosis = None;
                 if game.status == GameStatus::Failed {

@@ -1124,6 +1124,7 @@ impl OpenCodeProvider {
                                     compatibility_note: compat_note,
                                     improvements,
                                     upstream: None,
+                                    search_pending: false,
                                 });
                             } else {
                                 assignment = Some(PlatformRepoAssignment {
@@ -1138,6 +1139,7 @@ impl OpenCodeProvider {
                                     compatibility_note: compat_note,
                                     improvements,
                                     upstream: None,
+                                    search_pending: false,
                                 });
                             }
                         } else {
@@ -1169,6 +1171,7 @@ impl OpenCodeProvider {
                                 compatibility_note: None,
                                 improvements: decision.improvements,
                                 upstream: None,
+                                search_pending: false,
                             });
                         }
                     }
@@ -1330,6 +1333,7 @@ impl OpenCodeProvider {
                                 compatibility_note,
                                 improvements: vec![imp],
                                 upstream: None,
+                                search_pending: false,
                             });
                         } else {
                             assignment = Some(PlatformRepoAssignment {
@@ -1341,6 +1345,7 @@ impl OpenCodeProvider {
                                 compatibility_note: None,
                                 improvements: Vec::new(),
                                 upstream: None,
+                                search_pending: false,
                             });
                         }
                     }
@@ -1357,6 +1362,7 @@ impl OpenCodeProvider {
                         compatibility_note: None,
                         improvements: Vec::new(),
                         upstream: None,
+                        search_pending: false,
                     });
                 }
             }
@@ -3226,6 +3232,7 @@ impl AiProvider for OpenCodeProvider {
                         ),
                     ],
                     upstream: Some(shared_upstream.clone()),
+                    search_pending: false,
                 });
             }
 

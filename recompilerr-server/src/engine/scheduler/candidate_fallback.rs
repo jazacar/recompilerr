@@ -67,6 +67,7 @@ pub fn remove_wrong_project(game: &mut Game, blocked: &BlockedTarget, platforms:
     assign_main_project(game, platforms);
     let mut empty = PlatformRepoAssignment::without_project(blocked.target_os);
     empty.selection_reason = Some(blocked.reason.clone());
+    empty.search_pending = true;
     set_assignment(game, empty);
     update_main_project(game, platforms);
 }
@@ -165,5 +166,6 @@ fn assign(target_os: TargetOs, repo: GameRepoInfo) -> PlatformRepoAssignment {
         compatibility_note: None,
         improvements: Vec::new(),
         upstream: None,
+        search_pending: false,
     }
 }

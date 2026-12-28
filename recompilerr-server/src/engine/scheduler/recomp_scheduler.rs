@@ -100,6 +100,11 @@ impl QueuedJob {
         Self { game_id, force, targets, requested_by_user_id, revision: 0 }
     }
 
+    /// False for the ones that the periodic check queues.
+    fn is_requested_by_user(&self) -> bool {
+        self.force || self.requested_by_user_id.is_some()
+    }
+
     fn merge(&mut self, other: &QueuedJob) {
         self.revision = other.revision;
         self.force |= other.force;
@@ -1249,11 +1254,16 @@ impl RecompScheduler {
         let targets = job_targets(&settings.target_os, requested.as_deref());
         let has_no_project =
             !targets.is_empty() && targets.iter().all(|os| game.repo_for_target(*os).is_none());
-        if !game.has_any_project()
-            || has_no_project
+        let needs_full_search = !game.has_any_project()
             || (game.platform_repos.is_empty() && game.strategy.is_none())
-            || (game.strategy.is_none() && has_no_viable_candidates)
-        {
+            || (game.strategy.is_none() && has_no_viable_candidates);
+        let mut pending_search = game.platforms_pending_search();
+        pending_search.retain(|os| targets.contains(os));
+        if !needs_full_search && !pending_search.is_empty() && job.request.is_requested_by_user() {
+            if !self.search_for_platforms(&mut game, pending_search, &targets, requested_by).await {
+                return;
+            }
+        } else if needs_full_search || has_no_project {
             match self
                 .discovery_service
                 .run_discovery_for_user(
@@ -2161,6 +2171,47 @@ impl RecompScheduler {
             "RecompScheduler::execute_build_job",
             &format!("build completed cleanly for game={}", game.id),
         );
+    }
+
+    /// Searches for the platforms whose project a build refused. Returns false if the job ends here,
+    /// because none of its platforms (`targets`) has a project.
+    async fn search_for_platforms(
+        &self,
+        game: &mut JobGame,
+        platforms: Vec<TargetOs>,
+        targets: &[TargetOs],
+        requested_by: Option<String>,
+    ) -> bool {
+        let names = platform_names(&platforms);
+        let result = self
+            .discovery_service
+            .run_discovery_for_platforms(&game.id, platforms, requested_by)
+            .await;
+        let error = match result {
+            Ok(outcome) => {
+                game.reload(outcome.game);
+                None
+            }
+            Err(err) => Some(err),
+        };
+        if targets.iter().any(|os| game.repo_for_target(*os).is_some()) {
+            if error.is_some() {
+                let note = format!(
+                    "[Scheduler] The search for {} failed. The next build tries again, and this one goes on with the other platforms.",
+                    names
+                );
+                game.log("warn", note);
+            }
+            return true;
+        }
+        match error {
+            Some(err) => self.mark_job_failed(game, err).await,
+            None => {
+                game.settle_status(&self.enabled_platforms().await);
+                self.save_build_state(game).await;
+            }
+        }
+        false
     }
 
     fn mark_target_built(&self, game_id: &str, target_os: TargetOs) {

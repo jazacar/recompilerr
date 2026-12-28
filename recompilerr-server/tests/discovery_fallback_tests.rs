@@ -262,6 +262,7 @@ fn make_ready_game(id: &str, repo_name: &str, repo_commit: &str, build_commit: &
         compatibility_note: None,
         improvements: vec![],
         upstream: None,
+        search_pending: false,
     }];
     game.candidates = vec![ProjectCandidate {
         platform_verdicts: Vec::new(),
@@ -1299,6 +1300,7 @@ impl AiProvider for EmptyCommitUpdateAi {
                 compatibility_note: None,
                 improvements: vec![],
                 upstream: Some(upstream),
+                search_pending: false,
             }],
             candidates: vec![ProjectCandidate {
                 platform_verdicts: Vec::new(),

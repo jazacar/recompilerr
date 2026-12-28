@@ -24,6 +24,10 @@ use tokio::sync::{mpsc, Semaphore};
 pub struct FakeAiProvider {
     pub should_find: bool,
     pub should_fail: bool,
+    /// The searches could not look everywhere.
+    pub is_inconclusive: bool,
+    /// The platforms of each search.
+    pub searches: Mutex<Vec<Vec<TargetOs>>>,
     /// When set, each discovery waits for one permit.
     pub gate: Option<Arc<Semaphore>>,
     /// Records `(opencode_model, opencode_fallback_model)` passed to `discover_project`.
@@ -153,6 +157,7 @@ impl AiProvider for FakeAiProvider {
             opencode_model.map(String::from),
             opencode_fallback_model.map(String::from),
         ));
+        self.searches.lock().unwrap().push(enabled_targets.to_vec());
         if let Some(gate) = &self.gate {
             gate.acquire().await.map_err(|e| e.to_string())?.forget();
         }
@@ -163,7 +168,7 @@ impl AiProvider for FakeAiProvider {
         if !self.should_find {
             logs.push(JobLog::now("info", "[FakeAI] 0 repos found"));
             return Ok(DiscoveryResult {
-                inconclusive: false,
+                inconclusive: self.is_inconclusive,
                 found: false,
                 repo: None,
                 strategy: None,
@@ -205,6 +210,7 @@ impl AiProvider for FakeAiProvider {
                 compatibility_note: None,
                 improvements: vec!["60 FPS unlocked".to_string()],
                 upstream: None,
+                search_pending: false,
             })
             .collect();
         let candidate = ProjectCandidate {
@@ -219,7 +225,7 @@ impl AiProvider for FakeAiProvider {
         };
         logs.push(JobLog::now("ok", "[FakeAI] Project matched"));
         Ok(DiscoveryResult {
-            inconclusive: false,
+            inconclusive: self.is_inconclusive,
             found: true,
             repo: Some(repo),
             strategy: Some(strategy),
