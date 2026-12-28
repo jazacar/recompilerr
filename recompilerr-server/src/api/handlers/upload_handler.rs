@@ -288,7 +288,7 @@ pub fn is_orphan_upload_file_name(name: &str) -> bool {
         (status = 201, description = "Upload session created, with its disk space reserved", body = UploadSession),
         (status = 409, description = "The storage mode has just changed: try again"),
         (status = 400, description = "Invalid value, or the WebDAV server does not accept a file of this size (`cloud_file_too_large`)"),
-        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
+        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, `disk_space_reserved` if running work or a build that waits needs that space, or `disk_busy` if it is not known because running work changes what it needs")
     )
 )]
 pub async fn create_upload(

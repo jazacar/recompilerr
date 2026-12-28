@@ -117,6 +117,8 @@ pub enum ErrorCode {
     DiskSpaceInsufficient,
     /// The file does not fit now, because running work or a build that waits needs that space
     DiskSpaceReserved,
+    /// Running work changes the space that it needs all the time. It can work at the next try
+    DiskBusy,
 
     // Settings
     OpencodeModelInvalid,

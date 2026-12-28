@@ -214,7 +214,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         }
         ErrorCode::TooManyLoginAttempts => StatusCode::TOO_MANY_REQUESTS,
         ErrorCode::DatabaseBusy => StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::DiskSpaceInsufficient | ErrorCode::DiskSpaceReserved => {
+        ErrorCode::DiskSpaceInsufficient | ErrorCode::DiskSpaceReserved | ErrorCode::DiskBusy => {
             StatusCode::INSUFFICIENT_STORAGE
         }
         ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
