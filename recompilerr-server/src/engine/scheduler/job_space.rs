@@ -74,16 +74,14 @@ impl RecompScheduler {
         let rom_path = game.rom_path.as_deref().map(str::trim).filter(|path| !path.is_empty());
         let is_cloud_rom = rom_path.is_some_and(|path| parse_cloud_uri(path).is_some());
         let local_rom = rom_path.filter(|_| !is_cloud_rom).map(PathBuf::from);
-        // Every ROM in the cloud is encrypted
-        let is_encrypted = is_cloud_rom
-            || match local_rom.clone() {
-                Some(path) => {
-                    tokio::task::spawn_blocking(move || is_zip_encrypted(&path).unwrap_or(false))
-                        .await
-                        .unwrap_or(false)
-                }
-                None => false,
-            };
+        let is_encrypted = match local_rom.clone() {
+            Some(path) => {
+                tokio::task::spawn_blocking(move || is_zip_encrypted(&path).unwrap_or(false))
+                    .await
+                    .unwrap_or(false)
+            }
+            None => is_cloud_rom && game.rom_encrypted,
+        };
         let rom_bytes = if rom_path.is_some() { game.rom_size_bytes } else { 0 };
         let copy_if = |is_copied: bool| if is_copied { rom_bytes } else { 0 };
 

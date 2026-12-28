@@ -103,6 +103,8 @@ struct State {
     refusals: BTreeMap<&'static str, u16>,
     /// Used and available bytes, as text
     quota: Option<(&'static str, &'static str)>,
+    /// A larger upload gets a 413, without reading its content
+    upload_limit: Option<usize>,
 }
 
 /// A WebDAV server in memory, which can also fail on purpose.
@@ -188,6 +190,10 @@ impl FakeWebdavServer {
 
     pub fn set_quota(&self, used_bytes: &'static str, available_bytes: &'static str) {
         self.state().quota = Some((used_bytes, available_bytes));
+    }
+
+    pub fn set_upload_limit(&self, bytes: Option<usize>) {
+        self.state().upload_limit = bytes;
     }
 
     pub fn disable_ranges(&self) {
@@ -309,7 +315,7 @@ impl FakeWebdavServer {
             let refusal = match fault {
                 Some(Fault::Refuse(status)) => Some(status),
                 _ if !self.is_authorized(&request) => Some(401),
-                _ => None,
+                _ => self.is_too_large(&request).then_some(413),
             };
             if let Some(status) = refusal {
                 // Without reading the content of the request, as the real ones do
@@ -323,6 +329,10 @@ impl FakeWebdavServer {
                 })
                 .await;
                 return Ok(());
+            }
+            if self.flavor == Flavor::Rclone && request.method == "PUT" {
+                // It stays if the content never comes
+                self.put(&request, Content::Bytes(Arc::default()));
             }
             let Some(content) = self.read_content(&mut stream, &mut buffer, &request, fault).await? else {
                 return Ok(());
@@ -396,6 +406,12 @@ impl FakeWebdavServer {
         let expected = "Basic c2FtcGxlLXVzZXI6c2FtcGxlLXdlYmRhdi1wYXNzd29yZA==";
         let is_known = request.headers.get("authorization").is_some_and(|value| value == expected);
         is_known && !self.state().is_rejecting_everyone
+    }
+
+    fn is_too_large(&self, request: &Request) -> bool {
+        let size = request.headers.get("content-length").and_then(|size| size.parse::<usize>().ok());
+        let limit = self.state().upload_limit;
+        request.method == "PUT" && limit.is_some_and(|limit| size.is_some_and(|size| size > limit))
     }
 
     /// `None` if the connection has to end.

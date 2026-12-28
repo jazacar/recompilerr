@@ -191,6 +191,11 @@ def start_apache_behind_proxy(folder):
     return {**start_apache(folder, 444), "WEBDAV_ERROR": "cloud_rename_failed:rename"}
 
 
+def start_apache_behind_fixed_proxy(folder):
+    # The proxy waits for the content before it asks Apache
+    return {**start_apache(folder, 445), "WEBDAV_HIDES_UPLOAD_LIMIT": "1"}
+
+
 def start_rclone(_folder, *options):
     server = Container(
         "rclone/rclone:latest", "-p", "127.0.0.1::8080", "-v", "/data",
@@ -211,7 +216,7 @@ SERVERS = {
     "apache": start_apache,
     "apache-tls": lambda folder: start_apache(folder, 443),
     "apache-behind-proxy": start_apache_behind_proxy,
-    "apache-behind-fixed-proxy": lambda folder: start_apache(folder, 445),
+    "apache-behind-fixed-proxy": start_apache_behind_fixed_proxy,
     "rclone": start_rclone,
     "rclone-read-only": start_read_only_rclone,
 }

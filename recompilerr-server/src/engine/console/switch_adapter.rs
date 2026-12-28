@@ -181,6 +181,7 @@ impl ConsoleAdapter for SwitchAdapter {
             entry_count: zip_summary.entry_count,
             total_uncompressed_bytes: zip_summary.total_uncompressed_bytes,
             detected_files,
+            encrypted: zip_summary.encrypted,
             summary,
         })
     }

@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::data::model::cloud_config::CloudConfig;
 use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::disk_reservation::DiskReservation;
 use crate::engine::space::place_bytes::PlaceBytes;
@@ -19,13 +20,19 @@ pub enum UploadTarget {
     CopiedRom,
     /// The cloud, after encrypting it into a second file
     Cloud,
+    /// The cloud, as it is
+    PlainCloud,
 }
 
 impl UploadTarget {
+    pub fn in_cloud(cloud: &CloudConfig) -> Self {
+        if cloud.encrypts_files() { Self::Cloud } else { Self::PlainCloud }
+    }
+
     pub fn plan(self, total_bytes: u64) -> SpacePlan {
         let work = PlaceBytes::of(DiskPlace::Work, total_bytes);
         SpacePlan::single(match self {
-            Self::MovedRom => work,
+            Self::MovedRom | Self::PlainCloud => work,
             Self::CopiedRom => work.plus(DiskPlace::Roms, total_bytes),
             Self::Cloud => work.times(2),
         })
@@ -37,7 +44,7 @@ impl UploadTarget {
 pub struct UploadSpace {
     manager: Arc<SpaceManager>,
     reservation: DiskReservation,
-    target: UploadTarget,
+    target: Mutex<UploadTarget>,
     /// Size of the file that fits in the reservation
     reserved_bytes: AtomicU64,
 }
@@ -54,7 +61,7 @@ impl UploadSpace {
         Ok(Self {
             reservation: manager.reserve(request).await?,
             manager: Arc::clone(manager),
-            target,
+            target: Mutex::new(target),
             reserved_bytes: AtomicU64::new(total_bytes),
         })
     }
@@ -62,12 +69,24 @@ impl UploadSpace {
     /// Makes sure that a file of this size fits. It does nothing if its space is already reserved,
     /// so only a file that is bigger than announced, or that was released, can be refused.
     pub async fn ensure(&self, total_bytes: u64) -> Result<(), SpaceRefusal> {
-        if total_bytes <= self.reserved_bytes.load(Ordering::SeqCst) {
+        let target = *self.target();
+        self.ensure_for(target, total_bytes).await
+    }
+
+    /// `ensure`, for a file that can go to another place than when its space was reserved.
+    pub async fn ensure_for(&self, target: UploadTarget, total_bytes: u64) -> Result<(), SpaceRefusal> {
+        let is_reserved = total_bytes <= self.reserved_bytes.load(Ordering::SeqCst);
+        if is_reserved && target == *self.target() {
             return Ok(());
         }
-        self.manager.resize(&self.reservation, self.target.plan(total_bytes)).await?;
+        self.manager.resize(&self.reservation, target.plan(total_bytes)).await?;
         self.reserved_bytes.store(total_bytes, Ordering::SeqCst);
+        *self.target() = target;
         Ok(())
+    }
+
+    fn target(&self) -> MutexGuard<'_, UploadTarget> {
+        self.target.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_written(&self, bytes: u64) {

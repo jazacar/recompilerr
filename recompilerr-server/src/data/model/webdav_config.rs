@@ -18,6 +18,9 @@ pub struct WebdavConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(required = false)]
     pub ca_certificate: Option<String>,
+    /// Whether new files are stored with the ZIP password. The ones that are there do not change
+    #[serde(default)]
+    pub encrypt_files: bool,
     /// Stored apart, and never in an answer of the API. `None` if it is disconnected.
     #[serde(skip)]
     #[schema(ignore)]

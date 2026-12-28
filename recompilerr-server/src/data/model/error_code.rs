@@ -22,7 +22,7 @@ use utoipa::ToSchema;
 /// - `cloud_root_folder_missing`: `folder` (path in the account)
 /// - `cloud_storage_id_missing`: `storage_id` (the one of the last connected storage, if there was one)
 /// - All the errors of a WebDAV connection test: `step` (see `WebdavTestStep`)
-/// - `storage_busy_builds`: `count`
+/// - `storage_busy_builds`, `zip_password_in_use`: `count`
 /// - `disk_space_insufficient`, `disk_space_reserved`: `missing_bytes`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +114,8 @@ pub enum ErrorCode {
     RetentionInvalid,
     TargetOsRequired,
     ZipPasswordTooShort,
+    /// Games in WebDAV need the current ZIP password
+    ZipPasswordInUse,
     ApiTokenNameEmpty,
     ApiTokenNameTooLong,
     ApiTokenExpirationInvalid,

@@ -21,6 +21,8 @@ const MAX_STORAGE_ID_BYTES: usize = 256;
 /// A move without an answer that changed nothing
 const MAX_MOVES: u32 = 3;
 const LEFTOVER_AGE: TimeDelta = TimeDelta::hours(24);
+/// A smaller upload is not announced first: no server is known to refuse one, and it ends soon
+const MIN_ANNOUNCED_BYTES: u64 = 256 << 20;
 
 /// The folder of Recompilerr in a WebDAV account, identified by the `storage-id` file in it. The ID
 /// stays the same if the address, the password or the server change, so the files are still known.
@@ -129,7 +131,22 @@ impl WebdavStorage {
         }
     }
 
-    /// Uploads a local file, which gets its final name only when it is complete.
+    /// Looks whether the server refuses an upload of this size, before anybody sends its content. One
+    /// that accepts it says nothing, so a large file takes a few seconds. Neither does one behind a
+    /// proxy that waits for the content: then only the upload finds the limit.
+    pub async fn check_upload_size(&self, size_bytes: u64) -> Result<(), CodedError> {
+        if size_bytes < MIN_ANNOUNCED_BYTES {
+            return Ok(());
+        }
+        let temporary = self.root.new_temporary_file();
+        let (is_there, answer) =
+            tokio::join!(self.verify(), self.client.announce(size_bytes, &temporary));
+        self.discard(&temporary).await;
+        is_there.and(answer)
+    }
+
+    /// Uploads a local file, which gets its final name only when it is complete. It is an error if
+    /// another file has that name.
     pub async fn publish(&self, local: &Path, target: &StoragePath) -> Result<StoredFile, CodedError> {
         let metadata = tokio::fs::metadata(local).await.map_err(|e| unreadable(local, &e))?;
         self.publish_from(Source::Local(local), metadata.len(), target).await
@@ -163,11 +180,31 @@ impl WebdavStorage {
         }
     }
 
-    /// Deletes a file. It is not an error if it does not exist, but it is if it is a folder.
+    /// Deletes a file. It is not an error if it does not exist, but it is if it is a folder. One that
+    /// skips the trash never was in the library, so its upload can have ended at any point: what it
+    /// left with its temporary name is deleted too.
     pub async fn delete_file(&self, file: &StoragePath, trash: TrashUse) -> Result<(), CodedError> {
+        let temporary = (trash == TrashUse::Skip).then(|| self.root.temporary_of(file));
+        // Before the file, because a move that is still running can only go from here to there
+        let first = temporary.as_ref().unwrap_or(file);
         // Another storage in this folder can have a file with the same path
-        let path = file.account_path();
+        let path = first.account_path();
         let ((), entry) = tokio::try_join!(self.verify(), self.client.stat(&path))?;
+        self.delete_entry(first, entry, trash).await?;
+        if temporary.is_some() {
+            let entry = self.client.stat(&file.account_path()).await?;
+            self.delete_entry(file, entry, trash).await?;
+        }
+        Ok(())
+    }
+
+    /// `entry` is what the server has in the path of `file`.
+    async fn delete_entry(
+        &self,
+        file: &StoragePath,
+        entry: Option<RemoteEntry>,
+        trash: TrashUse,
+    ) -> Result<(), CodedError> {
         match entry {
             Some(entry) if entry.is_folder => {
                 return Err(provider_error("A folder cannot be deleted as if it were a file."))
@@ -203,17 +240,17 @@ impl WebdavStorage {
         if let Some(folder) = self.root.parent_of(target) {
             self.client.create_folder(&folder).await?;
         }
-        let temporary = self.root.new_temporary_file();
+        let temporary = self.root.temporary_of(target);
         if let Err(e) = self.fill(&temporary, source, size).await {
             self.discard(&temporary).await;
             return Err(e);
         }
-        let path = self.place(&temporary, size, target).await?;
+        self.place(&temporary, size, target).await?;
         app_logger::info(
             "WebdavStorage::publish_from",
-            &format!("stored {} ({size} bytes)", path.relative()),
+            &format!("stored {} ({size} bytes)", target.relative()),
         );
-        Ok(StoredFile { path, size_bytes: size })
+        Ok(StoredFile { path: target.clone(), size_bytes: size })
     }
 
     /// Writes the content of `source` in a new file and checks its size.
@@ -259,76 +296,76 @@ impl WebdavStorage {
         }
     }
 
-    /// Gives a complete file its final name, or another one if it is taken. When it is not clear
-    /// what the server did, the temporary file stays: deleting it could cut a move in progress.
+    /// Gives a complete file its final name. When it is not clear what the server did, the temporary
+    /// file stays: deleting it could cut a move in progress.
     async fn place(
         &self,
         temporary: &StoragePath,
         size: u64,
         target: &StoragePath,
-    ) -> Result<StoragePath, CodedError> {
+    ) -> Result<(), CodedError> {
         let timeouts = self.client.timeouts();
         // It starts with the first move, which sends no content and has this same limit
         let deadline = Instant::now() + timeouts.finish(size);
-        let mut target = target.clone();
-        let mut has_new_name = false;
         let mut unclear_moves = 0;
         loop {
-            let error = match self.client.rename(temporary, &target, size).await {
+            let (error, is_held) = match self.client.rename(temporary, target, size).await {
                 Ok(Outcome::Done) => break,
-                Ok(Outcome::NameTaken) => None,
                 Ok(Outcome::Unclear(e)) => {
                     unclear_moves += 1;
-                    Some(e)
+                    (e, false)
                 }
-                // It can be about an earlier move, which holds the file or has already moved it
-                Err(e) if unclear_moves > 0 => Some(e),
-                Err(e) => {
-                    self.discard(temporary).await;
-                    return Err(e);
-                }
-                Ok(Outcome::FolderMissing) => {
-                    self.discard(temporary).await;
-                    return Err(provider_error("The WebDAV server could not find the folder of the file."));
+                other => {
+                    let error = match other {
+                        Err(e) => e,
+                        Ok(Outcome::NameTaken) => {
+                            provider_error("Another file on the WebDAV server has the same name.")
+                        }
+                        Ok(_) => provider_error("The WebDAV server could not find the folder of the file."),
+                    };
+                    if unclear_moves == 0 {
+                        self.discard(temporary).await;
+                        return Err(error);
+                    }
+                    // About an earlier move, which holds the file or has already moved it
+                    (error, true)
                 }
             };
             let is_waiting = self.size_of(temporary).await?.is_some();
-            if !is_waiting && self.size_of(&target).await? == Some(size) {
-                return Ok(target);
+            if !is_waiting && self.size_of(target).await? == Some(size) {
+                return Ok(());
             }
-            let Some(error) = error else {
-                if !is_waiting || has_new_name {
-                    return Err(provider_error("Another file on the WebDAV server has the same name."));
-                }
-                target = target.with_new_name();
-                has_new_name = true;
-                continue;
-            };
-            let is_locked = error.code == ErrorCode::CloudFileLocked;
-            if (unclear_moves >= MAX_MOVES && !is_locked) || Instant::now() >= deadline {
+            if (unclear_moves >= MAX_MOVES && !is_held) || Instant::now() >= deadline {
                 return Err(error);
             }
             sleep(timeouts.poll).await;
         }
-        if self.size_of(&target).await? != Some(size) {
+        if self.size_of(target).await? != Some(size) {
             return Err(provider_error("The WebDAV server did not keep the whole file."));
         }
-        Ok(target)
+        Ok(())
     }
 
-    /// Deletes the temporary files of uploads that ended a day ago or more without deleting theirs.
-    pub async fn remove_leftovers(&self) -> Result<(), CodedError> {
+    /// The temporary files with a date of a day ago or more. They can be in use, because in Nextcloud
+    /// and rclone a copy has the date of its source.
+    pub async fn old_temporary_files(&self) -> Result<Vec<StoragePath>, CodedError> {
         let folder = self.root.temporary_folder();
         let listing = self.client.list_with_date(&folder.account_path()).await?;
         // The clock of the server, which is the one that dated the files
-        let Some((entries, Some(now))) = listing else { return Ok(()) };
-        for entry in entries.iter().filter(|entry| !entry.is_folder) {
-            let is_old = entry.modified_at.is_some_and(|date| now - date > LEFTOVER_AGE);
-            if let (true, Some(name)) = (is_old, entry.path.name()) {
-                self.discard(&folder.child(name)).await;
-            }
+        let Some((entries, Some(now))) = listing else { return Ok(vec![]) };
+        let is_old = |entry: &&RemoteEntry| {
+            !entry.is_folder && entry.modified_at.is_some_and(|date| now - date > LEFTOVER_AGE)
+        };
+        let names = entries.iter().filter(is_old).filter_map(|entry| entry.path.name());
+        Ok(names.map(|name| folder.child(name)).collect())
+    }
+
+    /// Deletes the files of `old_temporary_files` that are not of any of `in_use`.
+    pub async fn remove_leftovers(&self, old: Vec<StoragePath>, in_use: &[StoragePath]) {
+        let in_use: Vec<_> = in_use.iter().map(|file| self.root.temporary_of(file)).collect();
+        for file in old.iter().filter(|file| !in_use.contains(file)) {
+            self.discard(file).await;
         }
-        Ok(())
     }
 
     /// Leftovers are not an error: they never have the name of a file in use.

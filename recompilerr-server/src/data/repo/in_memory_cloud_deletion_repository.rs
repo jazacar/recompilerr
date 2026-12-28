@@ -14,6 +14,11 @@ pub struct InMemoryCloudDeletionRepository {
     entries: Mutex<BTreeMap<String, CloudDeletion>>,
 }
 
+/// As in the database, which stores the dates with milliseconds.
+fn order_of(entry: &CloudDeletion) -> (i64, String) {
+    (entry.next_attempt_at.timestamp_millis(), entry.uri.clone())
+}
+
 #[async_trait]
 impl CloudDeletionRepository for InMemoryCloudDeletionRepository {
     async fn save(&self, deletion: &CloudDeletion) -> Result<(), RepoError> {
@@ -31,7 +36,7 @@ impl CloudDeletionRepository for InMemoryCloudDeletionRepository {
         let due = entries
             .values_mut()
             .filter(|entry| entry.next_attempt_at <= now && entry.uri.starts_with(uri_prefix))
-            .min_by_key(|entry| entry.next_attempt_at);
+            .min_by_key(|entry| order_of(entry));
         Ok(due.map(|entry| {
             entry.next_attempt_at = busy_until;
             entry.clone()
@@ -52,7 +57,7 @@ impl CloudDeletionRepository for InMemoryCloudDeletionRepository {
 
     async fn list(&self) -> Result<Vec<CloudDeletion>, RepoError> {
         let mut list: Vec<_> = self.entries.lock().unwrap().values().cloned().collect();
-        list.sort_by_key(|entry| entry.next_attempt_at);
+        list.sort_by_key(order_of);
         Ok(list)
     }
 }

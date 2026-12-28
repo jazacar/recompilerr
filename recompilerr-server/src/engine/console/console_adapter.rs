@@ -10,6 +10,8 @@ pub struct RomInspection {
     pub entry_count: usize,
     pub total_uncompressed_bytes: u64,
     pub detected_files: Vec<String>,
+    /// With the password that it was inspected with
+    pub encrypted: bool,
     pub summary: String,
 }
 

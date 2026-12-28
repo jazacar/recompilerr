@@ -8,6 +8,7 @@ use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_deletion::CloudDeletion;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::game::Game;
 use crate::data::model::trash_use::TrashUse;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::cloud_deletion_repository::CloudDeletionRepository;
@@ -20,11 +21,14 @@ use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 
 const ROUND_INTERVAL: Duration = Duration::from_secs(60);
+const LEFTOVERS_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After each failure. The last one repeats.
 const WAITS_MINUTES: [i64; 5] = [1, 5, 15, 30, 60];
 /// How long nobody else touches a file that something is deleting. If the server stops meanwhile, the
 /// next start does not wait for it.
 const BUSY: TimeDelta = TimeDelta::hours(1);
+/// For a file that is being created, which can take hours. Only the next start makes it due.
+const UNTIL_RESTART: TimeDelta = TimeDelta::days(36_500);
 
 /// Deletes the files of the cloud that the server no longer uses. This is the only place that does it.
 /// What cannot be deleted now is written down and tried again later, and never without looking first
@@ -67,14 +71,7 @@ impl CloudDeletions {
         let now = Utc::now();
         let mut files = Vec::with_capacity(uris.len());
         for uri in uris {
-            let file = CloudDeletion {
-                uri,
-                trash: TrashUse::Keep,
-                attempts: 0,
-                next_attempt_at: now + BUSY,
-                last_error: None,
-                created_at: now,
-            };
+            let file = new_deletion(uri, TrashUse::Keep, now, now + BUSY);
             self.deletion_repo.save(&file).await?;
             files.push(file);
         }
@@ -82,19 +79,33 @@ impl CloudDeletions {
         Ok(GameFilesDeletion { owner, game_id, files, failure: None })
     }
 
+    /// Writes down a file before it exists. If the server stops before `keep_rom` or `delete`, it
+    /// deletes the file, or what there is of it, when it starts again.
+    pub async fn expect(&self, uri: &str) -> Result<(), RepoError> {
+        let now = Utc::now();
+        self.deletion_repo
+            .save(&new_deletion(uri.to_string(), TrashUse::Skip, now, now + UNTIL_RESTART))
+            .await
+    }
+
+    /// The ROM of a game that is now in the database is no longer one to delete. Only for the ones of
+    /// `expect`, which are all in WebDAV.
+    pub async fn keep_rom(&self, game: &Game) {
+        let rom = game.rom_path.as_deref().unwrap_or_default();
+        if StorageScope::of_file(rom).webdav_storage().is_some() {
+            self.forget(rom).await;
+        }
+    }
+
     /// Deletes a file that no game or build uses, now or later.
     pub async fn delete(&self, uri: &str, trash: TrashUse, cloud: &CloudConfig) {
-        if let Err(error) = self.try_delete(uri, trash, cloud, None).await {
-            let now = Utc::now();
-            let file = CloudDeletion {
-                uri: uri.to_string(),
-                trash,
-                attempts: 0,
-                next_attempt_at: now,
-                last_error: None,
-                created_at: now,
-            };
-            self.retry_later(file, Some(error), now).await;
+        match self.try_delete(uri, trash, cloud, None).await {
+            Ok(()) => self.forget(uri).await,
+            Err(error) => {
+                let now = Utc::now();
+                let file = new_deletion(uri.to_string(), trash, now, now);
+                self.retry_later(file, Some(error), now).await;
+            }
         }
     }
 
@@ -122,7 +133,28 @@ impl CloudDeletions {
         }
     }
 
-    /// What could not be deleted yet, of every storage.
+    /// Deletes the temporary files that nobody else will delete in the connected WebDAV storage, such
+    /// as the one of a copy that the server ended after its import had failed.
+    pub async fn remove_leftovers(&self) -> Result<(), CodedError> {
+        let cloud = self.settings_repo.get_settings().await?.cloud;
+        if StorageScope::connected(&cloud).webdav_storage().is_none() {
+            return Ok(());
+        }
+        let Ok(storage) = self.cloud_registry.webdav_storage(&cloud) else {
+            return Ok(());
+        };
+        let old = storage.old_temporary_files().await?;
+        // After that list, so that it has every file that could be in it
+        let waiting = self.pending().await?;
+        let in_use: Vec<_> = waiting
+            .iter()
+            .filter_map(|file| storage.resolve(&parse_cloud_uri(&file.uri)?.1).ok())
+            .collect();
+        storage.remove_leftovers(old, &in_use).await;
+        Ok(())
+    }
+
+    /// What could not be deleted yet, of every storage, and what is being created or deleted now.
     pub async fn pending(&self) -> Result<Vec<CloudDeletion>, RepoError> {
         self.deletion_repo.list().await
     }
@@ -142,15 +174,17 @@ impl CloudDeletions {
         let stop = CancellationToken::new();
         let guard = stop.clone().drop_guard();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(ROUND_INTERVAL);
+            let mut rounds = tokio::time::interval(ROUND_INTERVAL);
+            let mut cleanups = tokio::time::interval(LEFTOVERS_INTERVAL);
             loop {
-                tokio::select! {
+                let (name, result) = tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
-                    _ = interval.tick() => {}
-                }
-                if let Err(err) = deletions.retry_due(Utc::now()).await {
-                    app_logger::warn("CloudDeletions::retry_due", &err.message);
+                    _ = rounds.tick() => ("retry_due", deletions.retry_due(Utc::now()).await),
+                    _ = cleanups.tick() => ("remove_leftovers", deletions.remove_leftovers().await),
+                };
+                if let Err(err) = result {
+                    app_logger::warn(&format!("CloudDeletions::{name}"), &err.message);
                 }
             }
         });
@@ -183,18 +217,24 @@ impl CloudDeletions {
         provider.delete_file(&credentials, &file, trash).await
     }
 
+    async fn forget(&self, uri: &str) {
+        // Later, it finds that the file is in use or does not exist
+        if let Err(err) = self.deletion_repo.remove(uri).await {
+            app_logger::warn("CloudDeletions::forget", &format!("{uri} stays written down: {err}"));
+        }
+    }
+
     /// `error` is `None` if the file was not tried.
     async fn retry_later(&self, file: CloudDeletion, error: Option<CodedError>, now: DateTime<Utc>) {
         let attempts = file.attempts + u32::from(error.is_some());
         let wait = WAITS_MINUTES[(attempts.max(1) as usize - 1).min(WAITS_MINUTES.len() - 1)];
         let uri = file.uri.clone();
         let reason = error.map(|e| e.message);
-        if let Some(reason) = &reason {
-            app_logger::warn(
-                "CloudDeletions::retry_later",
-                &format!("could not delete {uri}, next attempt in {wait} min: {reason}"),
-            );
-        }
+        let what_happened = match &reason {
+            Some(reason) => format!("could not delete {uri}, next attempt in {wait} min: {reason}"),
+            None => format!("{uri} waits to be deleted, first attempt in {wait} min"),
+        };
+        app_logger::warn("CloudDeletions::retry_later", &what_happened);
         let file = CloudDeletion {
             attempts,
             next_attempt_at: now + TimeDelta::minutes(wait),
@@ -221,10 +261,7 @@ impl GameFilesDeletion {
                 self.failure = Some(error);
                 break;
             }
-            // If this fails, a later round finds that the file does not exist
-            if let Err(err) = self.owner.deletion_repo.remove(&file.uri).await {
-                app_logger::warn("GameFilesDeletion::run", &err.to_string());
-            }
+            self.owner.forget(&file.uri).await;
             deleted += 1;
         }
         self.files.drain(..deleted);
@@ -239,4 +276,13 @@ impl GameFilesDeletion {
             self.owner.retry_later(file, failure.take(), now).await;
         }
     }
+}
+
+fn new_deletion(
+    uri: String,
+    trash: TrashUse,
+    created_at: DateTime<Utc>,
+    next_attempt_at: DateTime<Utc>,
+) -> CloudDeletion {
+    CloudDeletion { uri, trash, attempts: 0, next_attempt_at, last_error: None, created_at }
 }

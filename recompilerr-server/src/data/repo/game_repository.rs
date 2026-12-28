@@ -43,6 +43,8 @@ pub trait GameRepository: Send + Sync {
     async fn delete(&self, id: &str) -> Result<Option<Game>, RepoError>;
     /// Whether a game has this ROM, without counting `except_id`.
     async fn uses_rom(&self, rom_path: &str, except_id: Option<&str>) -> Result<bool, RepoError>;
+    /// The games with a ROM below this URI that has the ZIP password.
+    async fn count_encrypted_roms(&self, uri_prefix: &str) -> Result<u64, RepoError>;
 
     /// Pending build jobs, in queue order.
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError>;

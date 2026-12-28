@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::data::model::coded_error::CodedError;
@@ -61,8 +62,17 @@ impl StorageRoot {
         self.temporary_folder().child(&Uuid::new_v4().to_string())
     }
 
-    pub fn rom(&self, game_id: &str, file_name: &str) -> StoragePath {
-        self.path(&["roms", &format!("{}_{}", safe_name(game_id), zip_name(file_name))])
+    /// Where `file` is until it is complete. A file that is new each time has a new one too.
+    pub(super) fn temporary_of(&self, file: &StoragePath) -> StoragePath {
+        self.temporary_folder().child(&hex::encode(Sha256::digest(file.relative())))
+    }
+
+    /// The file of a new ROM, with a name that nobody has used: a deletion that waits for the server
+    /// can never be about it, and it never replaces another file.
+    pub fn new_rom(&self, game_id: &str, file_name: &str) -> StoragePath {
+        let suffix = &Uuid::new_v4().simple().to_string()[..8];
+        let name = format!("{}_{}-{suffix}.zip", safe_name(game_id), zip_stem(file_name));
+        self.path(&["roms", &name])
     }
 
     pub fn build(&self, game_id: &str, build_id: &str, file_name: &str) -> StoragePath {
@@ -108,29 +118,19 @@ impl StoragePath {
         path.names.push(name.to_string());
         path
     }
-
-    /// Another name in the same folder, for a file whose name is taken.
-    pub(super) fn with_new_name(&self) -> Self {
-        let mut path = self.clone();
-        if let Some(name) = path.names.last_mut() {
-            let suffix = &Uuid::new_v4().simple().to_string()[..8];
-            *name = match name.rsplit_once('.') {
-                Some((stem, extension)) => format!("{stem}-{suffix}.{extension}"),
-                None => format!("{name}-{suffix}"),
-            };
-        }
-        path
-    }
 }
 
 /// A name that every server accepts: without the characters that some file systems reject, and
 /// always `.zip`, because some servers reserve other extensions.
 fn zip_name(file_name: &str) -> String {
-    let stem = match file_name.rsplit_once('.') {
+    format!("{}.zip", zip_stem(file_name))
+}
+
+fn zip_stem(file_name: &str) -> String {
+    safe_name(match file_name.rsplit_once('.') {
         Some((stem, extension)) if extension.eq_ignore_ascii_case("zip") => stem,
         _ => file_name,
-    };
-    format!("{}.zip", safe_name(stem))
+    })
 }
 
 fn safe_name(raw: &str) -> String {

@@ -32,7 +32,7 @@ async fn test_a_large_file_is_never_in_memory() {
     let credentials = WebdavCredentials::new(&server.url, USERNAME, Secret::new(PASSWORD), None);
     let client = WebdavClient::new(credentials.unwrap(), WebdavTimeouts::default()).unwrap();
     let root = StorageRoot::new(AccountPath::parse("Recompilerr").unwrap());
-    let target = root.rom("game-1", "Large.zip");
+    let target = root.new_rom("game-1", "Large.zip");
     let unused = MissingStorageId::CreateIfUnused { known: None };
     let storage = WebdavStorage::connect(client, root, unused).await.unwrap();
     // It has the size, but it takes no space in the disk
