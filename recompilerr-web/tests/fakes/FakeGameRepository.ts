@@ -9,6 +9,7 @@ import type { BuildLogInfo } from '../../src/data/model/BuildLogInfo';
 import type { Game } from '../../src/data/model/Game';
 import type { GameQueryParams } from '../../src/data/model/GameQueryParams';
 import type { NewGame } from '../../src/data/model/NewGame';
+import type { PendingUpload } from '../../src/data/model/PendingUpload';
 import type { RecompileRequest } from '../../src/data/model/RecompileRequest';
 import type { ServerEvent } from '../../src/data/model/ServerEvent';
 import type { UpdateGameRequest } from '../../src/data/model/UpdateGameRequest';
@@ -213,6 +214,31 @@ export class FakeGameRepository implements GameRepository {
       phase_index: 3,
     };
     return { ...this.games[idx] };
+  }
+
+  private withPendingUploads(id: string, uploads: PendingUpload[]): Game {
+    const game = this.games.find((g) => g.id === id);
+    if (!game?.pending_uploads?.length) {
+      throw new ApiError(404, 'No upload waits', 'pending_upload_not_found');
+    }
+    const updated: Game = {
+      ...game,
+      pending_uploads: uploads,
+      status: uploads.length > 0 || game.has_build ? game.status : 'uncompiled',
+    };
+    this.games = this.games.map((g) => (g.id === id ? updated : g));
+    return updated;
+  }
+
+  async retryPendingUploads(id: string): Promise<Game> {
+    const uploads = this.games.find((g) => g.id === id)?.pending_uploads ?? [];
+    const next_attempt_at = new Date().toISOString();
+    return this.withPendingUploads(id, uploads.map((one) => ({ ...one, next_attempt_at })));
+  }
+
+  async deletePendingUpload(id: string, uploadId: string): Promise<Game> {
+    const uploads = this.games.find((g) => g.id === id)?.pending_uploads ?? [];
+    return this.withPendingUploads(id, uploads.filter((one) => one.id !== uploadId));
   }
 
   async cancelBuild(id: string): Promise<Game> {

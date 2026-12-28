@@ -55,6 +55,9 @@ export function PipelineCard({
 }) {
   const { t } = useI18n();
   const isIndeterminate = game.build_activity?.indeterminate ?? false;
+  // The build is ready: building it again would only repeat the work
+  const isWaitingForUpload = game.status === 'failed' && Boolean(game.pending_uploads?.length);
+  const isFailed = game.status === 'failed' && !isWaitingForUpload;
   const canCancelBuild =
     isAdmin && ['queued', 'preparing', 'recompiling'].includes(game.status);
 
@@ -72,7 +75,7 @@ export function PipelineCard({
       <div className="pipeline-stepper" role="list">
         {PHASE_KEYS.map((key, idx) => {
           let stepState: 'pending' | 'done' | 'active' | 'error' = 'pending';
-          if (game.status === 'failed' && idx === game.phase_index) {
+          if (isFailed && idx === game.phase_index) {
             stepState = 'error';
           } else if (
             game.status === 'ready' ||
@@ -82,7 +85,8 @@ export function PipelineCard({
             stepState = 'done';
           } else if (
             idx === game.phase_index &&
-            ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status)
+            (isWaitingForUpload ||
+              ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status))
           ) {
             stepState = 'active';
           }
@@ -154,7 +158,15 @@ export function PipelineCard({
         />
       ) : null}
 
-      {game.status === 'failed' ? (
+      {isWaitingForUpload && game.error_diagnosis ? (
+        <div className="info-banner" role="status">
+          <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
+            {game.error_diagnosis}
+          </span>
+        </div>
+      ) : null}
+
+      {isFailed ? (
         <div className="info-banner info-banner--error" role="alert">
           <div className="od-field od-fill" style={{ '--od-gap': '4px' } as React.CSSProperties}>
             <span className="t-title" style={{ color: 'var(--status-error-text)' }}>

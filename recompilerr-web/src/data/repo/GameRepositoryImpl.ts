@@ -139,6 +139,22 @@ export class GameRepositoryImpl implements GameRepository {
     });
   }
 
+  async retryPendingUploads(id: string): Promise<Game> {
+    AppLogger.debug(TAG, `retryPendingUploads - id=${id}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/pending-uploads/retry`,
+      { method: 'POST' },
+    );
+  }
+
+  async deletePendingUpload(id: string, uploadId: string): Promise<Game> {
+    AppLogger.debug(TAG, `deletePendingUpload - id=${id} uploadId=${uploadId}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}/pending-uploads/${encodeURIComponent(uploadId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
   async getBuildLogs(id: string): Promise<BuildLogInfo[]> {
     AppLogger.debug(TAG, `getBuildLogs - id=${id}`);
     return this.apiClient.requestJson<BuildLogInfo[]>(

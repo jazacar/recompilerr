@@ -373,6 +373,36 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     }
   }, [errorMessage, gameRepository, showToast, state.game, t]);
 
+  const retryUploads = useCallback(async () => {
+    if (!state.game) return;
+    try {
+      const updated = await gameRepository.retryPendingUploads(state.game.id);
+      setState((prev) => ({ ...prev, game: updated }));
+      showToast(t('main_pending_upload_toast_retry'), 'info');
+    } catch (err) {
+      AppLogger.error(TAG, 'retryUploads - failed', err);
+      showToast(errorMessage(err), 'error');
+      // It can have been uploaded meanwhile
+      void loadGame({ background: true });
+    }
+  }, [errorMessage, gameRepository, loadGame, showToast, state.game, t]);
+
+  const deleteUpload = useCallback(
+    async (uploadId: string) => {
+      if (!state.game) return;
+      try {
+        const updated = await gameRepository.deletePendingUpload(state.game.id, uploadId);
+        setState((prev) => ({ ...prev, game: updated }));
+        showToast(t('main_pending_upload_toast_deleted'), 'warning');
+      } catch (err) {
+        AppLogger.error(TAG, 'deleteUpload - failed', err);
+        showToast(errorMessage(err), 'error');
+        void loadGame({ background: true });
+      }
+    },
+    [errorMessage, gameRepository, loadGame, showToast, state.game, t],
+  );
+
   const openDeleteConfirm = useCallback(() => {
     setState((prev) => ({ ...prev, deleteConfirmOpen: true }));
   }, []);
@@ -403,6 +433,10 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     isExportingLatest: pendingAction('export:latest') !== undefined,
     isExportingArtifact: (artifactId: string) =>
       pendingAction(`export:${artifactId}`) !== undefined,
+    isRetryingUploads: pendingAction('uploads') === 'retry',
+    isDeletingUpload: pendingAction('uploads') === 'delete',
+    retryUploads: () => run('uploads', 'retry', retryUploads),
+    deleteUpload: (uploadId: string) => run('uploads', 'delete', () => deleteUpload(uploadId)),
     isOpeningFullLog: pendingAction('full-log') !== undefined,
     isRefreshingProjects: pendingAction('upstream-refresh') !== undefined,
     reload: loadGame,

@@ -31,6 +31,10 @@ export interface GameRepository {
   refreshGameProjects(id: string): Promise<Game>;
   recompileGame(id: string, request?: RecompileRequest): Promise<Game>;
   cancelBuild(id: string): Promise<Game>;
+  /** Uploads now the finished builds that wait for it. */
+  retryPendingUploads(id: string): Promise<Game>;
+  /** The finished build is lost. */
+  deletePendingUpload(id: string, uploadId: string): Promise<Game>;
   /** Complete build logs, newest first (administrators only) */
   getBuildLogs(id: string): Promise<BuildLogInfo[]>;
   /** These two return an address that expires soon: open it at once. */

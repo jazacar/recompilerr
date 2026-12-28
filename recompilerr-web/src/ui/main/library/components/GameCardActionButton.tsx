@@ -115,7 +115,8 @@ export function GameCardActionButton({
     );
   }
 
-  if (game.status === 'failed' && isAdmin) {
+  // A finished build that waits for its upload must not be built again
+  if (game.status === 'failed' && isAdmin && !game.pending_uploads?.length) {
     return (
       <AppButton
         variant="secondary"

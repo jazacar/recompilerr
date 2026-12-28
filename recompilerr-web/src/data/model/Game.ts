@@ -5,6 +5,7 @@ import type { GameOsReady } from './GameOsReady';
 import type { GameRepo } from './GameRepo';
 import type { GameStatus } from './GameStatus';
 import type { GameStrategy } from './GameStrategy';
+import type { PendingUpload } from './PendingUpload';
 import type { PlatformRepoAssignment } from './PlatformRepoAssignment';
 
 export interface Game {
@@ -37,5 +38,7 @@ export interface Game {
   improvements?: string[];
   strategy?: GameStrategy | null;
   builds?: GameBuildArtifact[];
+  /** Finished builds that are not in the cloud yet. Older servers do not send it. */
+  pending_uploads?: PendingUpload[];
   logs?: GameLogEntry[];
 }

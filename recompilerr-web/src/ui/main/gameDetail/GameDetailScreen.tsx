@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { Game } from '../../../data/model/Game';
+import type { PendingUpload } from '../../../data/model/PendingUpload';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
@@ -17,6 +18,7 @@ import { EditGameModal } from './components/EditGameModal';
 import { GameDetailHero } from './components/GameDetailHero';
 import { GameDetailSkeleton } from './components/GameDetailSkeleton';
 import { OpenCodeIntelligenceCard } from './components/OpenCodeIntelligenceCard';
+import { PendingUploadsCard } from './components/PendingUploadsCard';
 import { PipelineCard } from './components/PipelineCard';
 import { UpstreamProjectShowcase } from './components/UpstreamProjectShowcase';
 import { useGameDetailViewModel } from './useGameDetailViewModel';
@@ -66,6 +68,7 @@ export function GameDetailScreen() {
   }, [navigate]);
 
   const vm = useGameDetailViewModel(id, handleBackToLibrary);
+  const [uploadToDelete, setUploadToDelete] = useState<PendingUpload | null>(null);
   const [manualOsSelection, setManualOsSelection] = useState<{
     gameId: string;
     hadBuild: boolean;
@@ -164,6 +167,16 @@ export function GameDetailScreen() {
         onDelete={vm.openDeleteConfirm}
       />
 
+      {game.pending_uploads?.length ? (
+        <PendingUploadsCard
+          uploads={game.pending_uploads}
+          isAdmin={isAdmin}
+          isRetrying={vm.isRetryingUploads}
+          onRetry={() => void vm.retryUploads()}
+          onDelete={setUploadToDelete}
+        />
+      ) : null}
+
       <UpstreamProjectShowcase
         game={game}
         isAdmin={isAdmin}
@@ -230,6 +243,18 @@ export function GameDetailScreen() {
             loading={vm.state.isDeleting}
             onCancel={vm.closeDeleteConfirm}
             onConfirm={() => void vm.confirmDelete()}
+          />
+          <ConfirmDialog
+            open={uploadToDelete !== null}
+            title={t('main_pending_upload_delete_title')}
+            message={t('main_pending_upload_delete_desc')}
+            confirmLabel={t('common_delete')}
+            loading={vm.isDeletingUpload}
+            onCancel={() => setUploadToDelete(null)}
+            onConfirm={() => {
+              if (!uploadToDelete) return;
+              void vm.deleteUpload(uploadToDelete.id).then(() => setUploadToDelete(null));
+            }}
           />
           <ConfirmDialog
             open={vm.state.cancelBuildConfirmOpen}
