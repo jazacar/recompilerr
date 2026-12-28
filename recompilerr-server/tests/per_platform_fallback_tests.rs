@@ -52,6 +52,8 @@ struct PlatformRunner {
     built: Mutex<Vec<(TargetOs, String)>>,
     /// Packaging of the strategy that each build got
     packaging: Mutex<Vec<String>>,
+    /// The build of this platform only ends if it is cancelled
+    endless: Mutex<Option<TargetOs>>,
 }
 
 impl PlatformRunner {
@@ -83,6 +85,10 @@ impl BuildRunner for PlatformRunner {
         self.built.lock().unwrap().push((req.target_os, name.clone()));
         self.packaging.lock().unwrap().push(packaging.unwrap_or_default());
 
+        if *self.endless.lock().unwrap() == Some(req.target_os) {
+            req.cancel.cancelled().await;
+            return Err("stopped".to_string());
+        }
         let job_dir = req.work_dir.join(&req.game_id);
         std::fs::create_dir_all(job_dir.join("repos").join(&name)).map_err(|e| e.to_string())?;
         if let Some(error) = self.failures.get(&(req.target_os, repo_url)) {
@@ -655,6 +661,41 @@ async fn a_wrong_project_of_one_platform_does_not_change_the_one_that_works() {
     assert_eq!(game.repo.as_ref().unwrap().name, "owner/a");
     let linux = game.assignment_for_target(Linux).unwrap();
     assert_eq!(linux.selection_reason.as_deref(), Some("it is a Nintendo 3DS project"));
+}
+
+#[tokio::test]
+async fn a_refusal_is_kept_if_the_job_is_cancelled_during_another_platform() {
+    for (error, has_other) in [(OTHER_CONSOLE, false), (OTHER_CONSOLE, true), ("BUILD_BLOCKED: needs an SDK", true)] {
+        let mut candidates = vec![candidate("a", &[Windows]), candidate("b", &[Linux])];
+        candidates.extend(has_other.then(|| candidate("c", &[Windows])));
+        let runner = PlatformRunner::failing(&[(Windows, "a", error)]);
+        *runner.endless.lock().unwrap() = Some(Linux);
+        let lab = Lab::with_ai(game_with("a", "b", candidates), runner, FakeAiProvider::not_found()).await;
+        let cancelling = async {
+            while lab.built().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            lab.state.scheduler.cancel_build(GAME_ID).await.unwrap().unwrap();
+        };
+        let (game, ()) = tokio::join!(lab.build(), cancelling);
+        assert!(!game.status.is_working());
+        assert!(!verdict_of(&game, "a", Windows).is_viable(), "{error}");
+        assert_eq!(project_of(&game, Linux), "owner/b");
+        if has_other {
+            assert_eq!(project_of(&game, Windows), "owner/c");
+        } else {
+            assert_eq!(game.platforms_pending_search(), [Windows]);
+        }
+
+        *lab.runner.endless.lock().unwrap() = None;
+        lab.build().await;
+        let expected = if has_other {
+            builds(&[(Windows, "a"), (Linux, "b"), (Windows, "c"), (Linux, "b")])
+        } else {
+            builds(&[(Windows, "a"), (Linux, "b"), (Linux, "b")])
+        };
+        assert_eq!(lab.built(), expected, "the refused project is not built again");
+    }
 }
 
 #[tokio::test]
