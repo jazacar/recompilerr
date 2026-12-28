@@ -4,6 +4,7 @@
 mod fakes;
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::error_code::ErrorCode;
@@ -24,6 +25,7 @@ use recompilerr_server::engine::space::space_refusal::{RefusalReason, SpaceRefus
 use recompilerr_server::engine::space::space_request::{BuildDetails, SpaceRequest};
 use recompilerr_server::engine::space::system_disk_meter::SystemDiskMeter;
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 
 use fakes::sample_game::sample_game;
 use fakes::space_lab::{SpaceLab, GB};
@@ -240,6 +242,104 @@ async fn deleting_every_cache_leaves_the_ones_in_use() {
     assert!(!lab.cache_file("idle").exists());
     assert!(lab.cache_file("busy").exists());
     assert_eq!(lab.state.space.cache_bytes(), Some(5 * GB));
+}
+
+/// A running build that has written `bytes`. Returns what stops it.
+async fn run_build(lab: &SpaceLab, id: &str, bytes: u64) -> (DiskReservation, CancellationToken) {
+    lab.add_game(id).await;
+    let space = reserve_build(lab, id, Sizes::known(2 * GB)).await.unwrap();
+    let stop = CancellationToken::new();
+    space.stop_with(stop.clone());
+    if bytes > 0 {
+        lab.meter.put(lab.cache_file(id), bytes);
+    }
+    (space, stop)
+}
+
+fn leave_free(lab: &SpaceLab, bytes: u64) {
+    let root = lab.tmp.path();
+    lab.meter.set_other_bytes(root, 0);
+    lab.meter.set_other_bytes(root, lab.meter.free_bytes(root) - bytes);
+}
+
+#[tokio::test]
+async fn a_build_is_stopped_only_after_several_low_readings() {
+    let lab = SpaceLab::new(20 * GB).await;
+    let (space, stop) = run_build(&lab, "a", 3 * GB).await;
+    let low = GB / 2;
+    for free in [low, low, 5 * GB, low, low] {
+        leave_free(&lab, free);
+        lab.state.space.watch_builds().await;
+    }
+    assert!(!stop.is_cancelled(), "it was never low three times in a row");
+    lab.state.space.watch_builds().await;
+    assert!(stop.is_cancelled());
+    assert!(space.stop_reason().unwrap().contains("almost full"));
+}
+
+#[tokio::test]
+async fn a_build_is_stopped_at_once_if_the_disk_is_about_to_run_out() {
+    let lab = SpaceLab::new(20 * GB).await;
+    let (_space, stop) = run_build(&lab, "a", 3 * GB).await;
+    leave_free(&lab, GB / 8);
+    lab.state.space.watch_builds().await;
+    assert!(stop.is_cancelled());
+}
+
+#[tokio::test]
+async fn idle_caches_go_before_a_build_is_stopped() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("idle", 5 * GB, "2026-01-01T00:00:00Z").await;
+    lab.state.space.read_caches().await;
+    let (_space, stop) = run_build(&lab, "a", 3 * GB).await;
+    leave_free(&lab, GB / 8);
+    for _ in 0..5 {
+        lab.state.space.watch_builds().await;
+    }
+    assert!(!lab.cache_file("idle").exists());
+    assert!(!stop.is_cancelled());
+}
+
+#[tokio::test]
+async fn a_build_that_would_free_nothing_is_not_stopped() {
+    let lab = SpaceLab::new(20 * GB).await;
+    let (_space, stop) = run_build(&lab, "a", 0).await;
+    leave_free(&lab, GB / 8);
+    for _ in 0..5 {
+        lab.state.space.watch_builds().await;
+    }
+    assert!(!stop.is_cancelled());
+}
+
+#[tokio::test]
+async fn only_the_build_that_grew_the_most_is_stopped() {
+    let lab = SpaceLab::new(30 * GB).await;
+    let (_small, stop_small) = run_build(&lab, "small", GB).await;
+    let (_big, stop_big) = run_build(&lab, "big", 6 * GB).await;
+    leave_free(&lab, GB / 8);
+    for _ in 0..5 {
+        lab.state.space.watch_builds().await;
+    }
+    assert!(stop_big.is_cancelled());
+    assert!(!stop_small.is_cancelled(), "the first one needs time to free its space");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_watch_seldom_reads_the_folder_of_a_build() {
+    let lab = SpaceLab::new(50 * GB).await;
+    let (_space, _stop) = run_build(&lab, "a", 3 * GB).await;
+    let before = lab.meter.folder_reads();
+    for _ in 0..25 {
+        let wait = lab.state.space.watch_builds().await;
+        assert_eq!(wait, Duration::from_secs(10));
+        tokio::time::sleep(wait).await;
+    }
+    assert_eq!(lab.meter.folder_reads(), before, "read before 5 minutes");
+    for _ in 0..10 {
+        let wait = lab.state.space.watch_builds().await;
+        tokio::time::sleep(wait).await;
+    }
+    assert_eq!(lab.meter.folder_reads(), before + 1);
 }
 
 #[test]

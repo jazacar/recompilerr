@@ -4,7 +4,6 @@ pub mod cpu_count;
 pub mod cpu_usage;
 pub mod crypto;
 pub mod file_storage;
-pub mod disk_space;
 pub mod gigabytes;
 pub mod password_worker;
 pub mod secret;

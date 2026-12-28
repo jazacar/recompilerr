@@ -64,15 +64,6 @@ pub fn parse_gdrive_oauth_broker_url(
     Ok(Some(parsed.as_str().trim_end_matches('/').to_string()))
 }
 
-/// Minimum free space kept on the worker disk before builds stop (`RECOMPILERR_WORKER_MIN_FREE_GB`).
-pub fn worker_min_free_bytes_from_env() -> u64 {
-    std::env::var("RECOMPILERR_WORKER_MIN_FREE_GB")
-        .ok()
-        .and_then(|gb| gb.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_WORKER_MIN_FREE_GB)
-        .saturating_mul(GIB)
-}
-
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub host: String,

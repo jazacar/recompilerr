@@ -222,6 +222,14 @@ impl RecompScheduler {
             cpu_sched.periodic_cpu_refresh_loop().await;
         });
 
+        let space = Arc::clone(&self.space);
+        tokio::spawn(async move {
+            loop {
+                let wait = space.watch_builds().await;
+                tokio::time::sleep(wait).await;
+            }
+        });
+
         let cache_sched = Arc::clone(self);
         tokio::spawn(async move {
             cache_sched.space.read_caches().await;

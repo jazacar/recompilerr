@@ -198,8 +198,12 @@ impl WorkerLayout {
 
     pub fn unclean_games(&self) -> Vec<String> {
         let mut games = self.games().unwrap_or_default();
-        games.retain(|id| self.game_root(id).join(UNCLEAN_MARK).exists());
+        games.retain(|id| self.is_unclean(id));
         games
+    }
+
+    pub fn is_unclean(&self, game_id: &str) -> bool {
+        self.game_root(game_id).join(UNCLEAN_MARK).exists()
     }
 
     pub fn mark_clean(&self, game_id: &str) -> Result<(), String> {

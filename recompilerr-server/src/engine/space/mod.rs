@@ -22,6 +22,7 @@ pub mod space_manager;
 pub mod space_plan;
 pub mod space_refusal;
 pub mod space_request;
+mod space_watch;
 pub mod system_disk_meter;
 pub mod unknown_disks;
 pub mod upload_space;

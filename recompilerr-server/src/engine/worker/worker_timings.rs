@@ -14,7 +14,6 @@ pub struct WorkerTimings {
     pub ping: Duration,
     /// Without any message, not even an answer to a ping
     pub silence: Duration,
-    pub disk_check: Duration,
     /// Minimum spacing between forwarded CPU metric samples from an untrusted worker
     pub min_metrics_interval: Duration,
 }
@@ -28,7 +27,6 @@ impl Default for WorkerTimings {
             clean: Duration::from_secs(15 * 60),
             ping: Duration::from_secs(15),
             silence: Duration::from_secs(2 * 60),
-            disk_check: Duration::from_secs(10),
             min_metrics_interval: Duration::from_millis(1500),
         }
     }

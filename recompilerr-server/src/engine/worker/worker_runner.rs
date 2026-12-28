@@ -13,7 +13,6 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::worker_min_free_bytes_from_env;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_metrics::BuildMetrics;
@@ -34,7 +33,6 @@ use crate::engine::worker::worker_message::{WorkerMessage, PROTOCOL_VERSION};
 use crate::engine::worker::worker_session::WorkerSession;
 use crate::engine::worker::worker_timings::WorkerTimings;
 use crate::util::app_logger;
-use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Far more than any game. A build could create a huge file that takes no space on its disk.
@@ -55,7 +53,6 @@ pub struct WorkerRunner {
 struct Inner {
     layout: WorkerLayout,
     timings: WorkerTimings,
-    min_free_bytes: u64,
     /// A worker without a job
     idle: Mutex<Option<WorkerSession>>,
     idle_changed: Notify,
@@ -83,7 +80,6 @@ impl WorkerRunner {
         let inner = Inner {
             layout,
             timings,
-            min_free_bytes: worker_min_free_bytes_from_env(),
             idle: Mutex::new(None),
             idle_changed: Notify::new(),
             last_seen: Mutex::new(None),
@@ -110,17 +106,6 @@ impl WorkerRunner {
         };
         let start = "[Worker] Copying the files of the game for the isolated build worker.";
         let _ = progress_tx.send(step("info", start.to_string())).await;
-
-        let rom_bytes = req.rom_path.as_ref().and_then(|p| std::fs::metadata(p).ok());
-        let rom_bytes = rom_bytes.map_or(0, |meta| meta.len());
-        let free = free_disk_bytes(&inner.layout.game_root("")).await;
-        match check_space(free, rom_bytes + inner.min_free_bytes, rom_bytes) {
-            SpaceCheck::Enough => {}
-            SpaceCheck::Tight(msg) => {
-                let _ = progress_tx.send(step("warn", format!("[Worker] {}", msg))).await;
-            }
-            SpaceCheck::NotEnough(msg) => return Err(msg),
-        }
 
         let (layout, cancel) = (inner.layout.clone(), req.cancel.clone());
         let (rom, keys) = (req.rom_path.clone(), req.keys_dir.clone());
@@ -237,7 +222,6 @@ impl WorkerRunner {
             }
         };
         tokio::pin!(timeout);
-        let mut disk_check = tokio::time::interval(self.inner.timings.disk_check);
         let mut last_metrics_at: Option<Instant> = None;
 
         let stop_reason = loop {
@@ -246,12 +230,6 @@ impl WorkerRunner {
                 _ = req.cancel.cancelled() => break BUILD_CANCELLED.to_string(),
                 _ = &mut timeout => {
                     break format!("build process timed out after {}s", timeout_secs.unwrap_or_default());
-                }
-                _ = disk_check.tick() => {
-                    let free = free_disk_bytes(&self.inner.layout.game_root("")).await;
-                    if free.is_some_and(|free| free < self.inner.min_free_bytes) {
-                        break "The build was stopped because the disk of the build worker is almost full.".to_string();
-                    }
                 }
                 message = session.recv() => match message {
                     Some(WorkerMessage::Event(WorkerEvent::Output(line))) => {
@@ -567,6 +545,16 @@ impl BuildRunner for WorkerRunner {
 
     async fn wait_until_ready(&self) -> Result<(), String> {
         self.inner.wait_until_ready().await
+    }
+
+    fn own_build_dir(&self, game_id: &str) -> Option<PathBuf> {
+        Some(self.inner.layout.game_root(game_id))
+    }
+
+    fn is_cleaning(&self, game_id: &str) -> bool {
+        // Deleting the folder is a good end for a game that no worker could clean
+        self.inner.layout.is_unclean(game_id)
+            && !self.inner.not_cleaned.lock().unwrap().iter().any(|id| id == game_id)
     }
 
     /// Removes the files of a previous run and starts to wait for workers.

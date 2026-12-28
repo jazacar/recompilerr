@@ -299,6 +299,39 @@ async fn the_next_estimate_comes_from_what_the_last_build_used() {
 }
 
 #[tokio::test]
+async fn a_disk_that_cannot_be_measured_stops_nothing() {
+    let lab = SpaceLab::new(GB).await;
+    lab.meter.set_readable(lab.tmp.path(), false);
+    lab.add_game("a").await;
+    lab.add_game("b").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.enqueue("b").await;
+    lab.wait_until_started(2).await;
+    for _ in 0..5 {
+        lab.state.space.watch_builds().await;
+    }
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+    lab.wait_for_status("b", GameStatus::Ready).await;
+}
+
+#[tokio::test]
+async fn a_build_that_fills_the_disk_is_stopped_and_says_why() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_game("a").await;
+    lab.runner.writes.lock().unwrap().insert("a".to_string(), 12 * GB);
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    lab.meter.set_other_bytes(lab.tmp.path(), 8 * GB); // nothing is free
+    lab.state.space.watch_builds().await;
+    lab.wait_for_status("a", GameStatus::Failed).await;
+    let error = lab.game("a").await.error_diagnosis.unwrap();
+    assert!(error.contains("stopped because the disk"), "{error}");
+}
+
+#[tokio::test]
 async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
     const PASSWORD: &str = "SampleZip99!";
     let lab = SpaceLab::new(50 * GB).await;

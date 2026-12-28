@@ -35,6 +35,7 @@ use crate::engine::space::space_ledger::{
 use crate::engine::space::space_plan::SpacePlan;
 use crate::engine::space::space_refusal::{RefusalReason, SpaceRefusal};
 use crate::engine::space::space_request::SpaceRequest;
+use crate::engine::space::space_watch::WatchState;
 use crate::util::app_logger;
 use crate::util::gigabytes::{gigabytes, gigabytes_rounded_up};
 
@@ -57,6 +58,7 @@ pub struct SpaceManager {
     has_read_caches: AtomicBool,
     /// Held while a request is compared with the disks, so that two never count on the same bytes.
     planning: Mutex<()>,
+    pub(super) watch: Mutex<WatchState>,
 }
 
 impl std::fmt::Debug for SpaceManager {
@@ -124,6 +126,7 @@ impl SpaceManager {
             caches: Arc::new(caches),
             has_read_caches: AtomicBool::new(false),
             planning: Mutex::default(),
+            watch: Mutex::default(),
         }
     }
 
