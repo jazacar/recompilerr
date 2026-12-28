@@ -119,7 +119,8 @@ recompilerr-web/
 - HTML5 `pattern` attributes: in JSX, escape the hyphen inside character classes (`[a-zA-Z0-9._\\-]{3,24}`) to avoid Unicode `/v` regex errors in modern browsers.
 
 ### 4.5 Real Time (SSE) and Large Uploads
-- `SessionProvider` keeps the `/api/v1/events` (SSE) subscription and forwards `game_updated`, `game_deleted`, `server_status` and `build_metrics` to the active screens. `EventStreamClient` needs a listener for each event name.
+- `SessionProvider` keeps the `/api/v1/events` (SSE) subscription and forwards `game_updated`, `game_deleted`, `server_status` and `build_metrics` to the active screens. `EventStreamClient` ignores the event names that are not in its `EVENT_NAMES`.
+- `EventStreamClient` reads the stream with `fetch` and the `Authorization` header, and `SseParser` reads its format. It connects again for as long as the session is valid: after an error, a silence of 45 s (the server writes every 15 s), and at once when the browser is online or the tab is visible again. Then it sends `reconnected`, which does not come from the server: a screen that shows live data must load it again in the background, because events may have been lost.
 - `build_metrics` (`BuildMetrics`) is the live CPU use of a running build, sent only to `ADMIN` and never stored: it is not part of `Game`. The game page keeps the last sample of the open game, also while it reloads that game, and drops it when the game changes or stops being `recompiling`.
 - The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
 - `QueuedBanner` explains why a queued game does not start. It knows a wait for disk space and the quiet hours by the `progress_label` of the server. What a build waits for names other games and files, so it comes from the log, which only `ADMIN` gets.
