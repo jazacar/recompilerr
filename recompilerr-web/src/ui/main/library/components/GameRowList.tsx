@@ -3,6 +3,7 @@ import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { statusLabelKey } from '../../../../util/statusLabelKey';
 import { CoverVisual } from '../../../components/CoverVisual';
 import { OsBadge } from '../../../components/OsBadge';
 import { ProgressBar } from '../../../components/ProgressBar';
@@ -42,7 +43,7 @@ export function GameRowList({
   const isWorking = ['recompiling', 'searching', 'preparing'].includes(game.status);
   const metaLabel = game.latest_build_at
     ? `${game.repo?.version ? `${game.repo.version} · ` : ''}${FormatHelper.formatDateTime(game.latest_build_at, lang)}`
-    : t(`common_status_${game.status}`);
+    : t(statusLabelKey(game));
 
   return (
     <article
@@ -89,7 +90,7 @@ export function GameRowList({
       </div>
 
       <div className="game-row__hide-sm">
-        <OsBadge osReady={game.os_ready} />
+        <OsBadge osReady={game.os_ready} pendingUploads={game.pending_uploads} />
       </div>
 
       <div>

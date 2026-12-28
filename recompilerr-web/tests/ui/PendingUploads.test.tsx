@@ -13,7 +13,8 @@ import { FakeUserRepository } from '../fakes/FakeUserRepository';
 import { renderWithProviders } from '../fakes/renderWithProviders';
 
 const T = RecompilerrTestTags;
-const DIAGNOSIS = 'The build is ready and waits for its upload.';
+const DIAGNOSIS =
+  'The build is ready, but it could not be uploaded yet. The package (0.1 GB) stays on the disk of the server.';
 const upload = (patch: Partial<PendingUpload> = {}): PendingUpload => ({
   id: 'art-1',
   target_os: 'linux',
@@ -28,7 +29,15 @@ const upload = (patch: Partial<PendingUpload> = {}): PendingUpload => ({
 });
 
 async function open(
-  options: { patch?: Partial<Game>; uploads?: PendingUpload[]; lang?: LanguageCode; role?: User['role']; path?: string } = {},
+  options: {
+    patch?: Partial<Game>;
+    /** Another game before it, with these differences. */
+    other?: Partial<Game>;
+    uploads?: PendingUpload[];
+    lang?: LanguageCode;
+    role?: User['role'];
+    path?: string;
+  } = {},
 ) {
   const currentUser: User = {
     id: 'u1',
@@ -55,7 +64,9 @@ async function open(
     pending_uploads: options.uploads,
     ...options.patch,
   };
-  const gameRepository = new FakeGameRepository({ games: [game] });
+  const gameRepository = new FakeGameRepository({
+    games: options.other ? [{ ...game, ...options.other }, game] : [game],
+  });
   renderWithProviders({
     container: {
       authRepository: new FakeAuthRepository({ initialUser: currentUser }),
@@ -85,7 +96,7 @@ describe('Builds that wait for their upload', () => {
 
   it('does not look like a failure that has to be built again', async () => {
     await open({ uploads: [upload({ target_os: 'windows' })] });
-    expect(await screen.findByText(DIAGNOSIS)).toBeInTheDocument();
+    expect(await screen.findByTestId(T.MAIN_GAME_DETAIL_PENDING_UPLOADS)).toBeInTheDocument();
     expect(screen.getAllByText('Waiting for its upload')[0]).toBeInTheDocument();
     expect(screen.queryByText('Error')).not.toBeInTheDocument();
     expect(screen.queryByTestId(T.MAIN_GAME_DETAIL_BTN_COMPILE_TARGET)).not.toBeInTheDocument();
@@ -93,14 +104,68 @@ describe('Builds that wait for their upload', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 
-  it.each([
-    ['does not say', [upload()], false],
-    ['says', [], true],
-  ])('%s that a build failed in a game that already has one', async (_case, uploads, isSaid) => {
-    await open({ uploads, patch: { status: 'ready', has_build: true, progress: 100 } });
-    const banner = await screen.findByTestId(T.MAIN_GAME_DETAIL_PARTIAL_FAILURE);
-    expect(banner).toHaveTextContent(DIAGNOSIS);
-    expect(banner.textContent?.includes('did not finish')).toBe(isSaid);
+  it.each<[string, Partial<Game>, LanguageCode]>([
+    ['without other builds', {}, 'en'],
+    ['without other builds', {}, 'es'],
+    ['with another build', { status: 'ready', has_build: true, progress: 100 }, 'en'],
+    ['with another build', { status: 'ready', has_build: true, progress: 100 }, 'es'],
+  ])('says it only once, translated, in a game %s: %s %s', async (_case, patch, lang) => {
+    await open({ uploads: [upload()], patch, lang });
+    expect(await screen.findByTestId(T.MAIN_GAME_DETAIL_PENDING_UPLOADS)).toHaveTextContent(
+      lang === 'en' ? 'Finished, but not in the cloud yet' : 'Terminado, pero todavía no está en la nube',
+    );
+    expect(screen.queryByText(/could not be uploaded yet/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_GAME_DETAIL_PARTIAL_FAILURE)).not.toBeInTheDocument();
+  });
+
+  it.each<[string, Partial<Game>]>([
+    ['without other builds', {}],
+    ['with another build', { status: 'ready', has_build: true, progress: 100 }],
+  ])('still tells why another platform failed in a game %s', async (_case, patch) => {
+    const error_diagnosis = 'Could not build for Windows.';
+    await open({ uploads: [upload()], patch: { ...patch, error_diagnosis } });
+    expect(await screen.findByText(error_diagnosis)).toBeInTheDocument();
+  });
+
+  it.each<[LanguageCode, 'grid' | 'list', string]>([
+    ['en', 'grid', 'Waiting for its upload'],
+    ['en', 'list', 'Waiting for its upload'],
+    ['es', 'grid', 'Pendiente de subir'],
+    ['es', 'list', 'Pendiente de subir'],
+  ])('has its state and platform in the library (%s, %s)', async (lang, view, label) => {
+    const { ui } = await open({ uploads: [upload()], path: '/library', lang });
+    await screen.findByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}sample`);
+    if (view === 'list') await ui.click(screen.getByTestId(T.MAIN_LIBRARY_VIEW_LIST_BTN));
+    const card = screen.getByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}sample`);
+    expect(card.className).toContain(view === 'list' ? 'game-row' : 'game-card');
+    expect(within(card).getAllByText(label, { exact: false })).toHaveLength(2);
+    expect(card).not.toHaveTextContent('Error');
+    expect(within(card).getByText('Linux')).toBeInTheDocument();
+    expect(card).not.toHaveTextContent('Windows');
+  });
+
+  it('is in progress, not an error, for the filters', async () => {
+    const { ui } = await open({ uploads: [upload()], path: '/library' });
+    const card = () => screen.queryByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}sample`);
+    await screen.findByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}sample`);
+    await ui.click(screen.getByTestId(`${T.MAIN_LIBRARY_FILTER_CHIP_PREFIX}error`));
+    expect(card()).not.toBeInTheDocument();
+    await ui.click(screen.getByTestId(`${T.MAIN_LIBRARY_FILTER_CHIP_PREFIX}working`));
+    expect(card()).toBeInTheDocument();
+  });
+
+  it('is before the errors in the order by status', async () => {
+    const { ui } = await open({
+      uploads: [upload()],
+      path: '/library',
+      // Newer, so it is the first one until the order changes
+      other: { id: 'failed', title: 'Failed Game', pending_uploads: [], updated_at: '2026-12-29T12:00:00Z' },
+    });
+    await screen.findByRole('heading', { name: 'Failed Game' });
+    const titles = () => screen.getAllByRole('heading', { level: 3 }).map((one) => one.textContent);
+    expect(titles()).toEqual(['Failed Game', 'Sample Game']);
+    await ui.selectOptions(screen.getByTestId(T.MAIN_LIBRARY_SORT_SELECT), 'status');
+    expect(titles()).toEqual(['Sample Game', 'Failed Game']);
   });
 
   it('is not built again from the library', async () => {

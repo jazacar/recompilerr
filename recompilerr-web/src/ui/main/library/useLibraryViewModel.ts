@@ -10,6 +10,7 @@ import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { ClientOsHelper } from '../../../util/ClientOsHelper';
+import { isWaitingForUpload } from '../../../util/isWaitingForUpload';
 import { openDownload } from '../../../util/openDownload';
 import { useCloudExports } from '../../app/useCloudExports';
 import { usePendingActions } from '../../app/usePendingActions';
@@ -32,6 +33,9 @@ const STATUS_ORDER: Record<GameStatus, number> = {
   uncompiled: 7,
   no_project_found: 8,
 };
+
+/** A finished build that waits for its upload is work in progress, not an error. */
+const shownStatus = (game: Game): GameStatus => (isWaitingForUpload(game) ? 'queued' : game.status);
 
 export function useLibraryViewModel() {
   const { gameRepository } = useAppContainer();
@@ -280,23 +284,23 @@ export function useLibraryViewModel() {
     }
 
     if (state.filter === 'ready') {
-      list = list.filter((g) => g.status === 'ready');
+      list = list.filter((g) => shownStatus(g) === 'ready');
     } else if (state.filter === 'working') {
       list = list.filter((g) =>
-        ['searching', 'preparing', 'queued', 'recompiling'].includes(g.status),
+        ['searching', 'preparing', 'queued', 'recompiling'].includes(shownStatus(g)),
       );
     } else if (state.filter === 'update') {
-      list = list.filter((g) => g.status === 'update_available');
+      list = list.filter((g) => shownStatus(g) === 'update_available');
     } else if (state.filter === 'uncompiled') {
-      list = list.filter((g) => ['uncompiled', 'no_project_found'].includes(g.status));
+      list = list.filter((g) => ['uncompiled', 'no_project_found'].includes(shownStatus(g)));
     } else if (state.filter === 'error') {
-      list = list.filter((g) => g.status === 'failed');
+      list = list.filter((g) => shownStatus(g) === 'failed');
     }
 
     return [...list].sort((a, b) => {
       if (state.sort === 'alpha') return a.title.localeCompare(b.title);
       if (state.sort === 'status') {
-        return (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99);
+        return (STATUS_ORDER[shownStatus(a)] ?? 99) - (STATUS_ORDER[shownStatus(b)] ?? 99);
       }
       return (b.updated_at || '').localeCompare(a.updated_at || '');
     });
