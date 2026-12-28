@@ -14,6 +14,7 @@ use crate::data::model::job_log::JobLog;
 use crate::data::model::sse_event::SseEvent;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::repo_error::RepoError;
+use crate::engine::scheduler::build_cancellation::include_current_builds;
 use crate::engine::scheduler::recomp_scheduler::RecompScheduler;
 use crate::util::app_logger;
 use crate::util::gigabytes::gigabytes;
@@ -78,7 +79,7 @@ impl RecompScheduler {
 
     /// Sends the game again, after a change of its waiting packages.
     async fn show_pending_uploads(&self, game_id: &str, enabled: &TargetOsFlags) {
-        self.change_game(game_id, |game| settle(game, enabled)).await;
+        self.change_game(game_id, |game| show_ended_uploads(game, enabled)).await;
     }
 
     /// A busy database is tried again, or the game would stay as before until the next build.
@@ -112,42 +113,72 @@ impl RecompScheduler {
     /// For a job that a restart interrupted when it only had to upload.
     pub(super) async fn settle_after_builds(&self, game_id: &str) {
         let enabled = self.enabled_platforms().await;
-        self.change_game(game_id, |game| match game.pending_uploads.first() {
-            Some(waiting) => {
-                let size_bytes = waiting.size_bytes;
-                show_waiting(game, "The server restarted during the upload.", size_bytes, &enabled);
+        self.change_game(game_id, |game| {
+            include_current_builds(game);
+            match game.pending_uploads.first() {
+                Some(waiting) => {
+                    let size_bytes = waiting.size_bytes;
+                    show_waiting(game, size_bytes, &enabled);
+                }
+                None => game.settle_status(&enabled),
             }
-            None => game.settle_status(&enabled),
         })
         .await;
     }
 
-    /// Tries the uploads of a game now. False if none waits.
-    pub async fn retry_uploads(&self, game_id: &str) -> Result<bool, CodedError> {
-        let waiting = self.cloud_packages.retry_now(game_id).await?;
-        self.uploads_wake.notify_one();
-        Ok(waiting > 0)
+    /// For a server that stopped after it stored a build and before its game showed it.
+    pub(super) async fn show_uploads_of_an_earlier_run(&self, games: &[Game]) {
+        let enabled = self.enabled_platforms().await;
+        for game in games.iter().filter(|game| is_about_uploads(game) && game.pending_uploads.is_empty()) {
+            self.show_pending_uploads(&game.id, &enabled).await;
+        }
     }
 
-    /// Deletes a package that waits for its upload, and its build with it. False if it does not wait.
-    pub async fn discard_upload(&self, game_id: &str, id: &str) -> Result<bool, CodedError> {
+    /// Tries the uploads of a game now. `None` if none waits.
+    pub async fn retry_uploads(&self, game_id: &str) -> Result<Option<Game>, CodedError> {
+        let _work = self.storage_gate.enter().await.start_work();
+        self.active_games.require(game_id).await?;
+        if self.cloud_packages.retry_now(game_id).await? == 0 {
+            return Ok(None);
+        }
+        self.uploads_wake.notify_one();
+        self.stored_game(game_id).await.map(Some)
+    }
+
+    /// Deletes a package that waits for its upload, and its build with it. `None` if it does not wait,
+    /// also when its upload ended just before.
+    pub async fn discard_upload(self: &Arc<Self>, game_id: &str, id: &str) -> Result<Option<Game>, CodedError> {
+        let sched = Arc::clone(self);
+        let (game_id, id) = (game_id.to_string(), id.to_string());
+        // In its own task, so that the game shows it even if the client goes away
+        tokio::spawn(async move { sched.discard_and_show(&game_id, &id).await })
+            .await
+            .map_err(|err| CodedError::internal(err.to_string()))?
+    }
+
+    async fn discard_and_show(&self, game_id: &str, id: &str) -> Result<Option<Game>, CodedError> {
+        let _work = self.storage_gate.enter().await.start_work();
+        self.active_games.require(game_id).await?;
         let waiting = self.cloud_packages.of_game(game_id).await?;
         if !waiting.iter().any(|package| package.build.id == id) {
-            return Ok(false);
+            return Ok(None);
         }
-        self.cloud_packages.discard(id).await?;
+        let is_discarded = self.cloud_packages.discard(id).await?;
         self.show_pending_uploads(game_id, &self.enabled_platforms().await).await;
         self.notify_settings_changed(); // builds can have been waiting for its disk space
-        Ok(true)
+        if !is_discarded {
+            return Ok(None);
+        }
+        self.stored_game(game_id).await.map(Some)
     }
 }
 
-/// The status of a game after its job, when what is left are packages that wait for their upload.
-pub(super) fn show_waiting(game: &mut Game, error: &str, size_bytes: u64, enabled: &TargetOsFlags) {
+/// The status of a game after its job, when what is left are packages that wait for their upload. Users
+/// see it too, so the error is only in `pending_uploads`, for administrators.
+pub(super) fn show_waiting(game: &mut Game, size_bytes: u64, enabled: &TargetOsFlags) {
     game.error_diagnosis = Some(format!(
-        "{BUILD_WAITS}: {} The package ({}) stays on the disk of the server, where other builds can have \
+        "{BUILD_WAITS}. The package ({}) stays on the disk of the server, where other builds can have \
          to wait for its space. The upload is tried again automatically, without building the game again.",
-        as_sentence(error),
         gigabytes(size_bytes)
     ));
     if game.has_build {
@@ -162,15 +193,21 @@ pub(super) fn show_waiting(game: &mut Game, error: &str, size_bytes: u64, enable
     game.build_activity = None;
 }
 
-fn as_sentence(text: &str) -> String {
-    let text = text.trim();
-    if text.ends_with(['.', '!', '?']) { text.to_string() } else { format!("{text}.") }
+fn is_about_uploads(game: &Game) -> bool {
+    game.error_diagnosis.as_deref().is_some_and(|text| text.starts_with(BUILD_WAITS))
+}
+
+/// Corrects a game that was changed without knowing that some of its uploads ended meanwhile.
+pub(super) fn show_ended_uploads(game: &mut Game, enabled: &TargetOsFlags) {
+    if include_current_builds(game) || is_about_uploads(game) {
+        settle(game, enabled);
+    }
 }
 
 /// Takes a game out of `show_waiting` when nothing of it waits any more. A job or a search that works on
 /// it decides its status later.
 fn settle(game: &mut Game, enabled: &TargetOsFlags) {
-    let is_about_uploads = game.error_diagnosis.as_deref().is_some_and(|text| text.starts_with(BUILD_WAITS));
+    let is_about_uploads = is_about_uploads(game);
     let is_waiting = !game.pending_uploads.is_empty();
     if is_about_uploads && !is_waiting {
         game.error_diagnosis = None;

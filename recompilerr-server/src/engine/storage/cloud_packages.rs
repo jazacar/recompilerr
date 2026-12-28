@@ -56,6 +56,22 @@ struct Uploading<'a> {
     id: String,
 }
 
+/// While it exists, no upload adds its build to the library.
+pub struct HeldLibrary<'a> {
+    packages: &'a CloudPackages,
+    _changing: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl HeldLibrary<'_> {
+    /// For a game that is being deleted. An upload that is running deletes what it stored when it ends.
+    pub async fn discard_game(&self, game_id: &str) -> Result<(), RepoError> {
+        for package in self.packages.of_game(game_id).await? {
+            self.packages.discard_held(&package.build.id).await?;
+        }
+        Ok(())
+    }
+}
+
 impl Drop for Uploading<'_> {
     fn drop(&mut self) {
         self.owner.uploading.lock().unwrap().remove(&self.id);
@@ -257,20 +273,25 @@ impl CloudPackages {
         }
     }
 
-    /// Deletes a package that is not stored yet. Its upload, if there is one, leaves nothing.
-    pub async fn discard(&self, id: &str) -> Result<(), RepoError> {
+    /// Deletes a package that is not stored yet. Its upload, if there is one, leaves nothing. False if
+    /// there was none, or if its build is already in the library, where it stays.
+    pub async fn discard(&self, id: &str) -> Result<bool, RepoError> {
         let _changing = self.changing.lock().await;
-        self.package_repo.remove(id).await?;
-        self.delete_file(id);
-        Ok(())
+        self.discard_held(id).await
     }
 
-    /// For a game that is being deleted.
-    pub async fn discard_game(&self, game_id: &str) -> Result<(), RepoError> {
-        for package in self.of_game(game_id).await? {
-            self.discard(&package.build.id).await?;
-        }
-        Ok(())
+    /// Needs `changing`.
+    async fn discard_held(&self, id: &str) -> Result<bool, RepoError> {
+        let is_waiting = self.find(id).await?.is_some() && self.artifact_repo.find_by_id(id).await?.is_none();
+        self.package_repo.remove(id).await?;
+        self.delete_file(id);
+        Ok(is_waiting)
+    }
+
+    /// Hold it to read the builds of a game and delete them: one that is added in between would leave
+    /// its file in the cloud.
+    pub async fn hold_library(&self) -> HeldLibrary<'_> {
+        HeldLibrary { packages: self, _changing: self.changing.lock().await }
     }
 
     /// Makes the packages of a game due.

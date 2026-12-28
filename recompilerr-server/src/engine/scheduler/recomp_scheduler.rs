@@ -49,7 +49,7 @@ use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::engine::scheduler::candidate_fallback::{replace_refused_project, BlockedTarget};
 use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::running_job::RunningJob;
-use crate::engine::scheduler::waiting_uploads::show_waiting;
+use crate::engine::scheduler::waiting_uploads::{show_ended_uploads, show_waiting};
 use crate::engine::scheduler::work_locks::{WorkLock, WorkLocks};
 use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_manager::SpaceManager;
@@ -1174,6 +1174,7 @@ impl RecompScheduler {
         if let Err(err) = self.cloud_packages.recover().await {
             app_logger::warn("RecompScheduler::clean_leftovers", &format!("waiting packages: {err}"));
         }
+        self.show_uploads_of_an_earlier_run(&games).await;
         let ids: Vec<String> = games.into_iter().map(|g| g.id).collect();
         let config = Arc::clone(&self.config);
         let _ = tokio::task::spawn_blocking(move || work_cleaner::clean_on_startup(&config, &ids))
@@ -1472,7 +1473,7 @@ impl RecompScheduler {
         let mut discarded_attempts: Vec<DiscardedAttempt> = Vec::new();
         let mut succeeded_targets = 0usize;
         // Why the last upload failed, and the size of its package
-        let mut waiting_upload: Option<(String, u64)> = None;
+        let mut waiting_upload: Option<u64> = None;
         let mut skipped_targets = 0usize;
         let mut target_failures: Vec<String> = Vec::new();
         let mut blocked_targets: Vec<TargetOs> = Vec::new();
@@ -1887,7 +1888,7 @@ impl RecompScheduler {
                         );
                         full_log.write("warn", &note).await;
                         game.log("warn", note);
-                        waiting_upload = Some((error, build.size_bytes));
+                        waiting_upload = Some(build.size_bytes);
                         continue;
                     } else {
                         let builds_dir = self.config.builds_dir.clone();
@@ -2065,10 +2066,10 @@ impl RecompScheduler {
         }
 
         let has_failed = stop_reason.is_some() || !target_failures.is_empty();
-        if let Some((error, size_bytes)) = waiting_upload.filter(|_| succeeded_targets == 0 && !has_failed) {
+        if let Some(size_bytes) = waiting_upload.filter(|_| succeeded_targets == 0 && !has_failed) {
             let is_full_job = total_targets >= settings.target_os.enabled_targets().len();
             job.finished_all.store(is_full_job, Ordering::SeqCst);
-            show_waiting(&mut game, &error, size_bytes, &settings.target_os);
+            show_waiting(&mut game, size_bytes, &settings.target_os);
             self.save_build_state(&mut game).await;
             return;
         }
@@ -2354,8 +2355,10 @@ impl RecompScheduler {
     /// leave the game "recompiling" and drop its last logs.
     pub(super) async fn save_build_state(&self, game: &mut JobGame) {
         const MAX_ATTEMPTS: u32 = 30;
+        let enabled = self.enabled_platforms().await;
         let mut attempt = 1;
         loop {
+            let enabled = enabled.clone();
             // In its own task, so that it ends even if the job is cancelled, which waits for it
             let job = self.running_job(&game.id);
             let work = job.as_ref().map(|job| job.hold());
@@ -2372,6 +2375,7 @@ impl RecompScheduler {
                 game_repo
                     .update(&to_save.id, &mut |stored| {
                         to_save.apply_to(stored);
+                        show_ended_uploads(stored, &enabled);
                         true
                     })
                     .await

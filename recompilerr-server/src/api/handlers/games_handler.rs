@@ -530,13 +530,13 @@ async fn delete_game_and_start_files(
     let game = state.active_games.require(id).await?;
 
     let settings = state.settings_repo.get_settings().await?;
+    let library = state.cloud_packages.hold_library().await;
     let builds = state.artifact_repo.list_by_game(id).await?;
     let files = builds.into_iter().map(|build| build.file_path).chain(game.rom_path.clone());
     let (cloud_files, local_files): (Vec<_>, Vec<_>) = files.partition(|path| is_cloud_uri(path));
     let deletion = state.cloud_deletions.start_game(cloud_files).await?;
 
-    // An upload that is running deletes what it stored when it ends
-    state.cloud_packages.discard_game(id).await?;
+    library.discard_game(id).await?;
     state.artifact_repo.delete_by_game(id).await?;
     for path in local_files {
         let _ = std::fs::remove_file(path);
@@ -548,6 +548,7 @@ async fn delete_game_and_start_files(
 
     // The cover may have changed since the game was read
     let deleted = state.game_repo.delete(id).await?;
+    drop(library);
     let cloud_files = tokio::spawn(async move {
         deletion.run(&settings.cloud).await;
         // Until here, the provider stays connected
@@ -793,11 +794,7 @@ pub async fn retry_pending_uploads(
     AdminUser(_admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<Game>, ApiError> {
-    state.active_games.require(&id).await?;
-    if !state.scheduler.retry_uploads(&id).await? {
-        return Err(no_pending_upload());
-    }
-    Ok(Json(state.active_games.require(&id).await?))
+    state.scheduler.retry_uploads(&id).await?.map(Json).ok_or_else(no_pending_upload)
 }
 
 #[utoipa::path(
@@ -810,7 +807,7 @@ pub async fn retry_pending_uploads(
     ),
     responses(
         (status = 200, description = "The finished build was deleted, and its disk space is free", body = Game),
-        (status = 404, description = "Game not found, or that build does not wait for its upload")
+        (status = 404, description = "Game not found, or that build does not wait for its upload, also if it ended just before")
     )
 )]
 pub async fn discard_pending_upload(
@@ -818,11 +815,7 @@ pub async fn discard_pending_upload(
     AdminUser(_admin): AdminUser,
     Path((id, upload_id)): Path<(String, String)>,
 ) -> Result<Json<Game>, ApiError> {
-    state.active_games.require(&id).await?;
-    if !state.scheduler.discard_upload(&id, &upload_id).await? {
-        return Err(no_pending_upload());
-    }
-    Ok(Json(state.active_games.require(&id).await?))
+    state.scheduler.discard_upload(&id, &upload_id).await?.map(Json).ok_or_else(no_pending_upload)
 }
 
 fn no_pending_upload() -> ApiError {

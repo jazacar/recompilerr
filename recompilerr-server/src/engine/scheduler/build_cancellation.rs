@@ -112,7 +112,7 @@ impl RecompScheduler {
         Ok(true)
     }
 
-    async fn stored_game(&self, game_id: &str) -> Result<Game, CodedError> {
+    pub(super) async fn stored_game(&self, game_id: &str) -> Result<Game, CodedError> {
         self.game_repo
             .find_by_id(game_id)
             .await?
@@ -215,18 +215,19 @@ impl RecompScheduler {
     }
 }
 
-/// A job saves these fields at its end, which a cancelled one does not reach.
-fn include_current_builds(game: &mut Game) -> bool {
+/// A job saves these fields at its end, which a cancelled one does not reach. It does not know the
+/// builds whose upload ended meanwhile either. True if one was missing.
+pub(super) fn include_current_builds(game: &mut Game) -> bool {
     let current = || game.builds.iter().filter(|b| b.is_current);
     let Some(latest) = current().max_by(|a, b| a.created_at.cmp(&b.created_at)).cloned() else {
         return false;
     };
-    if game.has_build && game.latest_build_at.as_deref() >= Some(latest.created_at.as_str()) {
-        return false;
+    let missing: Vec<TargetOs> = current().map(|b| b.target_os).filter(|os| !game.os_ready.get_os(*os)).collect();
+    for target_os in &missing {
+        game.os_ready.set_os(*target_os, true);
     }
-    let platforms: Vec<TargetOs> = current().map(|b| b.target_os).collect();
-    for target_os in platforms {
-        game.os_ready.set_os(target_os, true);
+    if game.has_build && game.latest_build_at.as_deref() >= Some(latest.created_at.as_str()) {
+        return !missing.is_empty();
     }
     game.has_build = true;
     game.latest_build_size_bytes = latest.size_bytes;
