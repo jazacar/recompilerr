@@ -1161,6 +1161,7 @@ impl RecompScheduler {
             game.log("warn", format!("[Scheduler] {}", warning));
         }
         let requested_by = job.request.requested_by_user_id.clone();
+        self.clear_waiting_for_space(&mut game).await;
 
         // First of all, because the game is still shown as queued
         if let Err(err) = self.build_runner.wait_until_ready().await {
@@ -1280,6 +1281,7 @@ impl RecompScheduler {
                             provider.name()
                         ),
                     );
+                    show_as_preparing(&mut game, "Downloading the ROM...");
                     self.save_build_state(&mut game).await;
                     let file = space.start_file(DiskPlace::Work);
                     let download = provider.download_file_to_path(&creds, &file_id, &tmp_cloud_rom);
@@ -1319,6 +1321,8 @@ impl RecompScheduler {
                     .await;
                     return;
                 };
+                show_as_preparing(&mut game, "Decrypting the ROM...");
+                self.save_build_state(&mut game).await;
                 let plain_tmp = job_rom_dir.join("rom_build_plain.zip");
                 let src_clone = p.clone();
                 let dst_clone = plain_tmp.clone();
@@ -2173,7 +2177,7 @@ impl RecompScheduler {
 
     /// Saves a status change right away. A busy database is retried, because a lost change would
     /// leave the game "recompiling" and drop its last logs.
-    async fn save_build_state(&self, game: &mut JobGame) {
+    pub(super) async fn save_build_state(&self, game: &mut JobGame) {
         const MAX_ATTEMPTS: u32 = 30;
         let mut attempt = 1;
         loop {
@@ -2590,6 +2594,15 @@ fn show_as_queued(game: &mut Game, pos: u32, paused: bool, resume_time: Option<&
     } else {
         format!("Queued (#{})", pos)
     });
+}
+
+/// For the steps of a running job before it compiles, which can take minutes with a large ROM.
+fn show_as_preparing(game: &mut Game, label: &str) {
+    game.status = GameStatus::Preparing;
+    game.progress = 0;
+    game.progress_label = Some(label.to_string());
+    game.queue_position = None;
+    game.phase_index = 2;
 }
 
 /// A game with builds stays usable if the job was only for some platforms (`targets`).

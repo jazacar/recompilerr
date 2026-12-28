@@ -13,6 +13,7 @@ use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::model::build_cache_mode::BuildCacheMode;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::sse_event::SseEvent;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
@@ -511,6 +512,49 @@ async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     assert_eq!(copies, ["rom_build_plain.zip"]);
+    lab.runner.permits.add_permits(1);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+}
+
+/// Everything that the web is told about "a" once its job starts.
+async fn shown_since_the_start(lab: &SpaceLab) -> Vec<(GameStatus, Option<String>)> {
+    let space = lab.state.space.reserve(SpaceRequest::temporary(
+        SpaceHolder::Upload { file_name: "other.zip".to_string() },
+        DiskPlace::Work,
+        45 * GB,
+    ));
+    let space = space.await.unwrap();
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_waiting("a").await;
+    let mut events = lab.state.sse_tx.subscribe();
+    drop(space);
+    lab.wait_until_started(1).await;
+    let mut shown = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let SseEvent::GameUpdated(game) = event {
+            shown.push((game.status, game.progress_label));
+        }
+    }
+    shown
+}
+
+#[tokio::test]
+async fn a_job_that_waited_for_space_says_what_it_does_when_it_starts() {
+    let lab = SpaceLab::new(50 * GB).await;
+    add_cloud_game(&lab).await;
+    let shown = shown_since_the_start(&lab).await;
+    assert_eq!(shown[0], (GameStatus::Queued, None), "it can still wait for the runner");
+    let is_waiting = |label: &Option<String>| label.as_deref() == Some("Waiting for disk space");
+    assert!(!shown.iter().any(|(_, label)| is_waiting(label)), "{shown:?}");
+
+    let copying = ["Downloading the ROM...", "Decrypting the ROM..."];
+    let first = shown.iter().position(|(_, label)| label.as_deref() == Some(copying[0]));
+    let steps = &shown[first.expect("the download is shown")..];
+    for (step, label) in steps.iter().zip(copying) {
+        assert_eq!(*step, (GameStatus::Preparing, Some(label.to_string())));
+    }
+    assert_eq!(steps[2].0, GameStatus::Recompiling);
     lab.runner.permits.add_permits(1);
     lab.wait_for_status("a", GameStatus::Ready).await;
 }

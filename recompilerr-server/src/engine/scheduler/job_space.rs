@@ -9,6 +9,7 @@ use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::sse_event::SseEvent;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
+use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::recomp_scheduler::{job_targets, QueuedJob, RecompScheduler};
 use crate::engine::scheduler::work_locks::WorkLock;
 use crate::engine::space::build_estimate::BuildEstimate;
@@ -168,5 +169,13 @@ impl RecompScheduler {
             let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game)));
         }
         true
+    }
+
+    /// Call it when the job starts: it has its space, but it can still wait for the runner.
+    pub(super) async fn clear_waiting_for_space(&self, game: &mut JobGame) {
+        if game.progress_label.as_deref() == Some(WAITING_FOR_SPACE) {
+            game.progress_label = None;
+            self.save_build_state(game).await;
+        }
     }
 }
