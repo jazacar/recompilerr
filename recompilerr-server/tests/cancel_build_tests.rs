@@ -248,6 +248,13 @@ fn sleeping_processes(seconds: &str) -> usize {
 
 /// Silent processes in the ways a build agent can start them: a child of make, one in another
 /// session, one whose parent ended, one without the environment, and one that ignores TERM.
+/// A time to sleep that no other run of these tests has, because `sleeping_processes` counts those of
+/// the whole machine. `number` is a digit.
+#[cfg(target_os = "linux")]
+fn own_seconds(number: u8) -> String {
+    format!("{}{number}", 1_000_000 + std::process::id())
+}
+
 #[cfg(target_os = "linux")]
 fn write_silent_project(server: &Server, id: &str, seconds: &str) {
     let dir = server.tmp.path().join("work").join(id);
@@ -264,17 +271,18 @@ fn write_silent_project(server: &Server, id: &str, seconds: &str) {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_cancelling_stops_every_process_and_frees_the_queue() {
-    const SECONDS: &str = "86401";
+    let first_seconds = &own_seconds(1);
+    let second_seconds = &own_seconds(2);
     let server = start_server(Arc::new(LocalSubprocessRunner)).await;
-    write_silent_project(&server, "first", SECONDS);
-    write_silent_project(&server, "second", "86402");
+    write_silent_project(&server, "first", first_seconds);
+    write_silent_project(&server, "second", second_seconds);
     server.game_repo.upsert(&sample_game("first")).await.unwrap();
     server.game_repo.upsert(&sample_game("second")).await.unwrap();
     let artifacts = &server.state.artifact_repo;
     artifacts.insert_and_mark_current(&linux_artifact("first")).await.unwrap();
 
     server.enqueue("first").await;
-    wait_for("the processes of the build", || async { sleeping_processes(SECONDS) >= 5 }).await;
+    wait_for("the processes of the build", || async { sleeping_processes(first_seconds) >= 5 }).await;
     server.enqueue("second").await;
 
     let user = json!({ "username": "reader", "display_name": "Reader", "password": PASSWORD, "role": "USER" });
@@ -292,8 +300,8 @@ async fn test_cancelling_stops_every_process_and_frees_the_queue() {
     assert_eq!(body["os_ready"]["linux"], true);
     assert_eq!(artifacts.list_by_game("first").await.unwrap().len(), 1);
 
-    wait_for("the processes to stop", || async { sleeping_processes(SECONDS) == 0 }).await;
-    wait_for("the next job", || async { sleeping_processes("86402") >= 5 }).await;
+    wait_for("the processes to stop", || async { sleeping_processes(first_seconds) == 0 }).await;
+    wait_for("the next job", || async { sleeping_processes(second_seconds) >= 5 }).await;
     let first = server.game("first").await;
     assert_eq!(first.status, GameStatus::Ready);
     assert!(has_line(&first, "Build cancelled by an administrator"));
@@ -303,7 +311,7 @@ async fn test_cancelling_stops_every_process_and_frees_the_queue() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "uncompiled");
     wait_for("an idle scheduler", || async {
-        server.state.scheduler.active_jobs_count() == 0 && sleeping_processes("86402") == 0
+        server.state.scheduler.active_jobs_count() == 0 && sleeping_processes(second_seconds) == 0
     })
     .await;
 
@@ -315,13 +323,13 @@ async fn test_cancelling_stops_every_process_and_frees_the_queue() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_a_cancelled_build_does_not_come_back_after_a_restart() {
-    const SECONDS: &str = "86403";
+    let seconds = &own_seconds(3);
     let server = start_server(Arc::new(LocalSubprocessRunner)).await;
-    write_silent_project(&server, "game", SECONDS);
+    write_silent_project(&server, "game", seconds);
     server.game_repo.upsert(&sample_game("game")).await.unwrap();
     server.game_repo.upsert(&sample_game("waiting")).await.unwrap();
     server.enqueue("game").await;
-    wait_for("the processes of the build", || async { sleeping_processes(SECONDS) >= 5 }).await;
+    wait_for("the processes of the build", || async { sleeping_processes(seconds) >= 5 }).await;
     server.enqueue("waiting").await;
     assert_eq!(server.game_repo.list_jobs().await.unwrap().len(), 2);
 
@@ -329,7 +337,7 @@ async fn test_a_cancelled_build_does_not_come_back_after_a_restart() {
         assert_eq!(server.cancel(id, &server.admin).await.0, StatusCode::OK);
     }
     // The processes are still stopping: the server could restart now
-    assert!(sleeping_processes(SECONDS) > 0);
+    assert!(sleeping_processes(seconds) > 0);
     assert!(server.game_repo.list_jobs().await.unwrap().is_empty());
     let restarted = AppState::from_parts(
         Arc::clone(&server.state.config),
@@ -356,7 +364,7 @@ async fn test_a_cancelled_build_does_not_come_back_after_a_restart() {
         server.state.scheduler.active_jobs_count() == 0
     })
     .await;
-    assert_eq!(sleeping_processes(SECONDS), 0);
+    assert_eq!(sleeping_processes(seconds), 0);
     assert!(server.game_repo.list_jobs().await.unwrap().is_empty());
     for id in ["game", "waiting"] {
         let game = server.game(id).await;
