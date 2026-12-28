@@ -5,6 +5,7 @@ import { useUpload } from '../../app/useUpload';
 import { AuthRoute } from '../../auth/route/AuthRoute';
 import { MainRoute } from '../route/MainRoute';
 import { AppSidebar } from './components/AppSidebar';
+import { CloudImportsWidget } from './components/CloudImportsWidget';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileTopbar } from './components/MobileTopbar';
 import { TopLoadingBar } from './components/TopLoadingBar';
@@ -75,7 +76,10 @@ export function AppShell() {
       {isAdmin ? (
         <>
           <UploadRomModal />
-          <UploadFloatingWidget />
+          <div className="floating-widgets">
+            <CloudImportsWidget />
+            <UploadFloatingWidget />
+          </div>
         </>
       ) : null}
     </>

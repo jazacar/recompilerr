@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent } from 'react';
 import type { CloudFileEntry } from '../../../../data/model/CloudFileEntry';
+import type { CloudImport } from '../../../../data/model/CloudImport';
 import type { ConsoleInfo } from '../../../../data/model/ConsoleInfo';
 import { useAppContainer } from '../../../../di/useAppContainer';
 import { ApiError } from '../../../../data/remote/ApiError';
@@ -8,6 +9,7 @@ import { useErrorMessage } from '../../../../i18n/useErrorMessage';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { useCloudImports } from '../../../app/useCloudImports';
 import { usePendingActions } from '../../../app/usePendingActions';
 import { useStorageMode } from '../../../app/useStorageMode';
 import { useUpload } from '../../../app/useUpload';
@@ -18,7 +20,11 @@ import { ProgressBar } from '../../../components/ProgressBar';
 import { useToast } from '../../../components/useToast';
 import { useConsoleCheck } from '../useConsoleCheck';
 import { CloudRomPicker } from './CloudRomPicker';
+import { RecentCloudImports } from './RecentCloudImports';
 import { UploadConsoleField } from './UploadConsoleField';
+
+/** Default limit of a file in common WebDAV servers, such as Nextcloud with Apache. */
+const COMMON_WEBDAV_LIMIT = 1024 ** 3;
 
 function isZipFileName(name: string): boolean {
   return name.trim().toLowerCase().endsWith('.zip');
@@ -26,11 +32,13 @@ function isZipFileName(name: string): boolean {
 
 export function UploadRomModal() {
   const { gameRepository } = useAppContainer();
-  const { isCloud, cloudConnected, providerName, encryptsFiles } = useStorageMode();
+  const { isCloud, isWebdav, cloudConnected, providerName, encryptsFiles } = useStorageMode();
+  const { followImport, refreshImports, consoleQuestion, askConsole } = useCloudImports();
   const { showToast } = useToast();
   const {
     modalOpen,
     activeUpload,
+    openModal,
     closeModal,
     minimizeUpload,
     startUpload,
@@ -60,6 +68,33 @@ export function UploadRomModal() {
   const { pendingAction, run } = usePendingActions();
   const starting = pendingAction('start') !== undefined;
   const [startError, setStartError] = useState<string | null>(null);
+  /** The name and the search of each import, for when it needs its console. */
+  const importOptionsRef = useRef(new Map<string, { gameName: string; autoRecompile: boolean }>());
+  const { check: checkCloudFile } = cloudCheck;
+
+  // An import ended without knowing the console, when this dialog was already closed
+  useEffect(() => {
+    if (!consoleQuestion) return;
+    const { file_id, file_name, size_bytes } = consoleQuestion;
+    const options = importOptionsRef.current.get(file_id);
+    askConsole(null);
+    setChosenSource('cloud');
+    setSelectedCloudFile({
+      id: file_id,
+      name: file_name,
+      is_folder: false,
+      size_bytes: size_bytes ?? 0,
+      mime_type: 'application/zip',
+    });
+    setGameName(options?.gameName ?? '');
+    if (options) setAutoRecompile(options.autoRecompile);
+    setChosenConsole(null);
+    setChoiceKept(false);
+    setAutoFailed(true);
+    setStartError(t('common_error_console_undetermined'));
+    void checkCloudFile(file_name);
+    openModal();
+  }, [askConsole, checkCloudFile, consoleQuestion, openModal, t]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -92,7 +127,7 @@ export function UploadRomModal() {
   let selectedConsole = chosenConsole;
   if (selectedConsole === null) {
     if (canDetectLater) selectedConsole = 'auto';
-    else if (detection) selectedConsole = suggestion ?? '';
+    else if (detection || autoFailed) selectedConsole = suggestion ?? '';
     else selectedConsole = consoles.find((c) => c.enabled)?.id ?? 'switch';
   }
   const hasNoGame = detection?.has_game === false;
@@ -158,6 +193,14 @@ export function UploadRomModal() {
     handleFilePicked(ev.dataTransfer.files?.[0] ?? null);
   };
 
+  const showEndedImport = async ({ game_id, file_name }: CloudImport) => {
+    // Without its game, the import still ended well
+    const game = game_id ? await gameRepository.getGame(game_id).catch(() => null) : null;
+    showToast(t('main_upload_cloud_toast_imported', { title: game?.title ?? file_name }), 'success');
+    if (game) notifyGameImported(game);
+    else closeModal();
+  };
+
   const handleStart = async () => {
     if (sourceMode === 'cloud') {
       if (!selectedCloudFile) return;
@@ -169,11 +212,28 @@ export function UploadRomModal() {
           console_id: selectedConsole,
           game_name: gameName.trim() || undefined,
           auto_recompile: autoRecompile,
+          background: true,
         });
+        importOptionsRef.current.set(selectedCloudFile.id, { gameName, autoRecompile });
         setSelectedCloudFile(null);
         cloudCheck.clear();
+        setAutoFailed(false);
         setChosenConsole(null);
         setGameName('');
+        if ('file_id' in created) {
+          followImport(created);
+          // It can have ended already: the server keeps the result that nobody received
+          if (created.status === 'completed') {
+            await showEndedImport(created);
+            return;
+          }
+          closeModal();
+          // The panel says why it failed
+          if (created.status === 'running') {
+            showToast(t('main_upload_import_toast_started'), 'info');
+          }
+          return;
+        }
         if (created.console_warning) {
           showToast(t('main_upload_toast_console_warning', { title: created.title }), 'warning');
         } else {
@@ -181,6 +241,13 @@ export function UploadRomModal() {
         }
         notifyGameImported(created);
       } catch (err) {
+        if (err instanceof ApiError && err.code === 'cloud_import_running') {
+          // It goes on in the server, so it is not a failure
+          refreshImports();
+          closeModal();
+          showToast(errorMessage(err), 'info');
+          return;
+        }
         if (err instanceof ApiError && err.code === 'console_undetermined') setAutoFailed(true);
         setStartError(errorMessage(err, 'main_upload_error_failed'));
       }
@@ -269,7 +336,7 @@ export function UploadRomModal() {
               data-tone={activeUpload.paused ? 'update' : 'working'}
             >
               {activeUpload.completing
-                ? t('main_upload_completing')
+                ? t(isCloud ? 'main_upload_completing_cloud_badge' : 'main_upload_completing')
                 : activeUpload.paused
                   ? t('main_upload_paused')
                   : FormatHelper.formatSpeed(activeUpload.speed_bytes_per_sec)}
@@ -283,6 +350,10 @@ export function UploadRomModal() {
             ariaLabel={activeUpload.file_name}
           />
 
+          {activeUpload.completing && isCloud ? (
+            <span className="t-caption">{t('main_upload_completing_cloud_hint', { provider: providerName })}</span>
+          ) : null}
+
           <div className="upload-widget__stats">
             <span>
               {t('main_upload_chunk_label', {
@@ -291,7 +362,7 @@ export function UploadRomModal() {
             </span>
             <span className="od-nowrap">
               {t('main_upload_remaining', {
-                eta: activeUpload.paused ? '—' : FormatHelper.formatEta(activeUpload.eta_seconds),
+                eta: activeUpload.paused || activeUpload.completing ? '—' : FormatHelper.formatEta(activeUpload.eta_seconds),
               })}
             </span>
           </div>
@@ -448,10 +519,15 @@ export function UploadRomModal() {
           />
         </label>
       ) : cloudConnected ? (
-        <CloudRomPicker
-          selectedFile={selectedCloudFile}
-          onSelectFile={handleCloudFilePicked}
-        />
+        <>
+          <RecentCloudImports />
+          <CloudRomPicker selectedFile={selectedCloudFile} onSelectFile={handleCloudFilePicked} />
+          {isWebdav ? (
+            <span className="t-caption">
+              {t(encryptsFiles ? 'main_upload_import_hint_encrypted' : 'main_upload_import_hint_plain')}
+            </span>
+          ) : null}
+        </>
       ) : (
         <div className="info-banner" role="status">
           <div className="od-row" style={{ '--od-gap': '10px' } as React.CSSProperties}>
@@ -460,6 +536,18 @@ export function UploadRomModal() {
           </div>
         </div>
       )}
+
+      {sourceMode === 'local' && isWebdav && selectedFile && selectedFile.size > COMMON_WEBDAV_LIMIT ? (
+        <div
+          className="info-banner"
+          role="status"
+          data-testid={RecompilerrTestTags.MODAL_UPLOAD_LIMIT_HINT}
+        >
+          <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
+            {t(encryptsFiles ? 'main_upload_limit_hint_encrypted' : 'main_upload_limit_hint')}
+          </span>
+        </div>
+      ) : null}
 
       <div className="form-field">
         <label className="form-label" htmlFor="upload-name-input">

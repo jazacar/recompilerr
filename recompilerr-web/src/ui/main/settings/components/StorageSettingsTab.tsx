@@ -12,6 +12,9 @@ import type { ServerStatus } from '../../../../data/model/ServerStatus';
 import type { StorageBackendMode } from '../../../../data/model/StorageBackendMode';
 import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSettingsRequest';
 import type { WebdavConnectRequest } from '../../../../data/model/WebdavConnectRequest';
+import { useI18n } from '../../../../i18n/useI18n';
+import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { useCloudImports } from '../../../app/useCloudImports';
 import type { SettingsDraft } from '../SettingsDraft';
 import type { SettingsTarget } from '../SettingsTarget';
 import type { WebdavTestOutcome } from '../WebdavTestOutcome';
@@ -81,6 +84,8 @@ export function StorageSettingsTab({
   onCancelWebdavTest: () => void;
   onDismissWebdavOutcome: () => void;
 }) {
+  const { t } = useI18n();
+  const { isRunning: isImportRunning } = useCloudImports();
   const { search, hash } = useLocation();
   const cloud = settings.cloud ?? DEFAULT_CLOUD;
   const activeMode = cloud.storage_backend;
@@ -128,6 +133,17 @@ export function StorageSettingsTab({
 
   return (
     <>
+      {isImportRunning ? (
+        <div
+          className="info-banner info-banner--info"
+          role="status"
+          data-testid={RecompilerrTestTags.MAIN_SETTINGS_STORAGE_IMPORT_BANNER}
+        >
+          <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
+            {t('main_upload_import_blocked')}
+          </span>
+        </div>
+      ) : null}
       <StorageModeSelectorCard
         activeMode={activeMode}
         shownMode={shownMode}
