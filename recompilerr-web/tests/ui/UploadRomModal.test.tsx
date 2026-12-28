@@ -147,11 +147,32 @@ describe('UploadRomModal', () => {
   });
 
   const RAW = 'English text of the server';
+  const noSpace = (code: 'disk_space_insufficient' | 'disk_space_reserved') =>
+    new ApiError(507, RAW, code, undefined, { missing_bytes: 2 * 1024 ** 3 });
+
+  it.each(['disk_space_insufficient', 'disk_space_reserved'] as const)(
+    'resumes an upload that did not fit in the disk of the server (%s)',
+    async (code) => {
+      const { user, gameRepository, dialog, fileInput, startButton } = await openUploadDialog();
+      gameRepository.completeError = noSpace(code);
+      await user.upload(fileInput, ZIP_B);
+      await user.click(startButton);
+      expect(await dialog.findByRole('alert')).toHaveTextContent('2.00 GB missing');
+
+      gameRepository.completeError = null;
+      await user.click(dialog.getByRole('button', { name: 'Resume' }));
+      await waitFor(() => expect(gameRepository.games).toHaveLength(1));
+      expect(gameRepository.uploadRequests).toHaveLength(1);
+    },
+  );
+
   it.each([
     ['en', new ApiError(400, RAW, 'cloud_zip_password_missing'), /the ZIP password \(AES-256\) is missing/i],
     ['es', new ApiError(400, RAW, 'cloud_zip_password_missing'), /falta la contraseña ZIP/i],
     ['es', new ApiError(400, RAW, 'code_of_a_newer_server'), RAW],
     ['es', new NetworkError(new TypeError('Failed to fetch')), /no se ha podido conectar/i],
+    ['en', noSpace('disk_space_reserved'), /disk space of the server now \(2\.00 GB missing\)/i],
+    ['es', noSpace('disk_space_insufficient'), /faltan 2\.00 GB\)\. libera espacio/i],
   ] as const)('explains in %s why an import failed (%s)', async (lang, error, message) => {
     const { user, gameRepository, dialog } = await openUploadDialog(lang);
     gameRepository.importError = error;

@@ -129,6 +129,8 @@
   "common_error_storage_busy_builds": "El modo de almacenamiento no puede cambiar mientras hay compilaciones en cola o en curso ({{count}}). Espera a que terminen o cancélalas.",
   "common_error_storage_busy_upload": "El modo de almacenamiento no puede cambiar mientras se sube una ROM. Espera a que termine la subida o cancélala.",
   "common_error_storage_busy_work": "El modo de almacenamiento no puede cambiar durante una búsqueda de proyectos, una importación, una exportación o un cambio en un juego. Vuelve a intentarlo cuando termine.",
+  "common_error_disk_space_insufficient": "No hay suficiente espacio en el disco del servidor (faltan {{missing}}). Libera espacio y vuelve a intentarlo.",
+  "common_error_disk_space_reserved": "Otras compilaciones o transferencias necesitan ahora el espacio en disco del servidor (faltan {{missing}}). Vuelve a intentarlo cuando terminen.",
   "common_copied": "Copiado al portapapeles",
   "common_toggle_password_visibility": "Mostrar u ocultar contraseña",
   "common_status_uncompiled": "Sin recompilar",

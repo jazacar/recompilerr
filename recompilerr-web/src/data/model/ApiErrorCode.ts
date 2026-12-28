@@ -83,6 +83,8 @@ export const API_ERROR_CODES = [
   'storage_busy_builds',
   'storage_busy_upload',
   'storage_busy_work',
+  'disk_space_insufficient',
+  'disk_space_reserved',
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
