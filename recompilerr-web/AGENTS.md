@@ -77,6 +77,7 @@ recompilerr-web/
 │       ├── AppLogger.ts              # Structured logger with levels and a TAG per module
 │       ├── ClientNavigatorInfo.ts    # Subset of Navigator fields inspected for client OS detection
 │       ├── ClientOsHelper.ts         # Client OS detection and preferred ready-build platform resolution
+│       ├── openDownload.ts           # Lets the browser download a file by its address
 │       ├── ConsoleVisualMap.ts       # Visual metadata per console (extensible to N64, Xbox 360...)
 │       ├── DetectedClientOs.ts       # Detected client OS union type
 │       ├── GameStatusMetaMap.ts      # Tones, icons and labels per game status
@@ -120,10 +121,11 @@ recompilerr-web/
 
 ### 4.5 Real Time (SSE) and Large Uploads
 - `SessionProvider` keeps the `/api/v1/events` (SSE) subscription and forwards `game_updated`, `game_deleted`, `server_status` and `build_metrics` to the active screens. `EventStreamClient` ignores the event names that are not in its `EVENT_NAMES`.
-- `EventStreamClient` reads the stream with `fetch` and the `Authorization` header, and `SseParser` reads its format. It connects again for as long as the session is valid: after an error, a silence of 45 s (the server writes every 15 s), and at once when the browser is online or the tab is visible again. Then it sends `reconnected`, which does not come from the server: a screen that shows live data must load it again in the background, because events may have been lost.
+- `EventStreamClient` reads the stream with `fetch` and the `Authorization` header, and `SseParser` reads its format. It connects again for as long as the session is valid: after an error, a silence of 45 s (the server writes every 15 s), and at once when the browser is online again, or when the tab is visible again and there is no connection or it has been silent for that long. Then it sends `reconnected`, which does not come from the server: a screen that shows live data must load it again in the background, because events may have been lost.
 - `build_metrics` (`BuildMetrics`) is the live CPU use of a running build, sent only to `ADMIN` and never stored: it is not part of `Game`. The game page keeps the last sample of the open game, also while it reloads that game, and drops it when the game changes or stops being `recompiling`.
 - The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
 - `QueuedBanner` explains why a queued game does not start. It knows a wait for disk space and the quiet hours by the `progress_label` of the server. What a build waits for names other games and files, so it comes from the log, which only `ADMIN` gets.
+- **Downloads:** ask the repository for a link (`createDownloadUrl`, `createBuildLogUrl`) and pass it at once to `openDownload`: it expires in minutes. The browser downloads the file by itself, never the page with `fetch`. A `405` means that the server is older than the web, and has its own message.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.
 - The access log of `nginx.conf` has no query strings. The error log cannot be formatted, so the routes that the browser opens with a query string (events, build downloads and build logs) have a nested location without it: add any new one there. `node --test tests/nginx/logs.mjs` checks it with the nginx image (it needs Docker, and Web CI runs it).

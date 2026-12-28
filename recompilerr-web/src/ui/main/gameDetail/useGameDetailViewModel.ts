@@ -9,6 +9,7 @@ import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { ClientOsHelper } from '../../../util/ClientOsHelper';
+import { openDownload } from '../../../util/openDownload';
 import { usePendingActions } from '../../app/usePendingActions';
 import { useRequestOrder } from '../../app/useRequestOrder';
 import { useSession } from '../../app/useSession';
@@ -18,15 +19,6 @@ import type { GameBuildAction } from './GameBuildAction';
 import type { GameDetailState } from './GameDetailState';
 
 const TAG = 'useGameDetailViewModel';
-
-function openDownload(url: string) {
-  const link = document.createElement('a');
-  link.href = url;
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
 
 export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   const { gameRepository } = useAppContainer();
@@ -144,18 +136,22 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   }, [gameId, isAdmin, loadGame, onDeleted, subscribeEvents]);
 
   const downloadBuild = useCallback(
-    (artifactId?: string, targetOs?: TargetOsId) => {
+    async (artifactId?: string, targetOs?: TargetOsId) => {
       if (!state.game) return;
       const resolvedOs = targetOs ?? ClientOsHelper.resolvePreferredOs(state.game);
-      const url = gameRepository.getDownloadUrl(state.game.id, resolvedOs, artifactId);
       AppLogger.debug(
         TAG,
         `downloadBuild - gameId=${state.game.id} os=${resolvedOs} artifactId=${artifactId ?? 'latest'}`,
       );
-      openDownload(url);
-      showToast(t('main_library_toast_download_started', { title: state.game.title }), 'success');
+      try {
+        openDownload(await gameRepository.createDownloadUrl(state.game.id, resolvedOs, artifactId));
+        showToast(t('main_library_toast_download_started', { title: state.game.title }), 'success');
+      } catch (err) {
+        AppLogger.error(TAG, 'downloadBuild - failed', err);
+        showToast(errorMessage(err), 'error');
+      }
     },
-    [gameRepository, showToast, state.game, t],
+    [errorMessage, gameRepository, showToast, state.game, t],
   );
 
   const exportToCloud = useCallback(
@@ -286,7 +282,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     try {
       const [latest] = await gameRepository.getBuildLogs(state.game.id);
       if (latest) {
-        openDownload(gameRepository.getBuildLogUrl(state.game.id, latest.id));
+        openDownload(await gameRepository.createBuildLogUrl(state.game.id, latest.id));
       } else {
         showToast(t('main_game_detail_full_log_empty'), 'info');
       }
@@ -414,7 +410,10 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     isOpeningFullLog: pendingAction('full-log') !== undefined,
     isRefreshingProjects: pendingAction('upstream-refresh') !== undefined,
     reload: loadGame,
-    downloadBuild,
+    downloadBuild: (artifactId?: string, targetOs?: TargetOsId) =>
+      run(`download:${artifactId ?? 'latest'}`, 'download', () =>
+        downloadBuild(artifactId, targetOs),
+      ),
     exportToCloud: (artifactId?: string, targetOs?: TargetOsId) =>
       run(`export:${artifactId ?? 'latest'}`, 'export', () => exportToCloud(artifactId, targetOs)),
     triggerSearch: () => run('build', 'search' satisfies GameBuildAction, triggerSearch),

@@ -156,7 +156,9 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::InvalidCredentials
         | ErrorCode::CurrentPasswordIncorrect => StatusCode::UNAUTHORIZED,
 
-        ErrorCode::AdminRequired | ErrorCode::AiPerUserDisabled => StatusCode::FORBIDDEN,
+        ErrorCode::AdminRequired
+        | ErrorCode::AiPerUserDisabled
+        | ErrorCode::DownloadLinkInvalid => StatusCode::FORBIDDEN,
 
         ErrorCode::NotFound
         | ErrorCode::LanguageNotFound
