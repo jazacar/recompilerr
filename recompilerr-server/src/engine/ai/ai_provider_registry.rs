@@ -18,6 +18,7 @@ use crate::engine::ai::opencode_provider::{
     curated_fallback_models as opencode_curated_models, OpenCodeProvider,
 };
 use crate::util::app_logger;
+use crate::util::prompt_input::output_with_prompt;
 use crate::util::terminal_text::command_text;
 
 const OPENCODE_ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
@@ -1211,23 +1212,25 @@ impl AiProviderRegistry {
 
         match cfg.provider {
             AiProviderId::Opencode | AiProviderId::Openrouter => {
-                cmd.args(["run", "--standalone", "--auto", "--model", &cfg.model, prompt]);
+                cmd.args(["run", "--standalone", "--auto", "--model", &cfg.model]);
             }
             AiProviderId::Claude => {
-                cmd.args(["-p", prompt, "--model", &cfg.model]);
+                cmd.args(["-p", "--model", &cfg.model]);
                 if cfg.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
                     cmd.arg("--bare");
                 }
             }
             AiProviderId::Openai => {
-                cmd.args(["exec", "--model", &cfg.model, prompt]);
+                cmd.args(["exec", "--model", &cfg.model, "-"]);
             }
             AiProviderId::Antigravity => {
-                cmd.args(["-p", prompt, "--model", &cfg.model]);
+                // `-p` needs the prompt as its value. Without it, `agy` reads its standard input
+                cmd.args(["--model", &cfg.model]);
             }
         }
 
-        match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
+        let output = output_with_prompt(&mut cmd, prompt);
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), output).await {
             Ok(Ok(out)) if out.status.success() => {
                 let stdout = command_text(&out.stdout);
                 if stdout.is_empty() {

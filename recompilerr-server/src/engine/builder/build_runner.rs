@@ -40,6 +40,7 @@ use crate::engine::builder::work_cleaner::{self, CACHE_DIR, REPO_DIR, REPOS_DIR,
 use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
 use crate::util::cpu_usage::{compute_cpu_cores_used, read_pids_cpu_usage_usec};
+use crate::util::prompt_input::write_while;
 use crate::util::system_cpu_count::detect_available_cpus;
 
 #[derive(Debug, Clone)]
@@ -551,9 +552,11 @@ fn spawn_process_tree_cpu_sampler(
     })
 }
 
+/// `prompt` goes to the standard input of the command.
 #[allow(clippy::too_many_arguments)]
 async fn execute_logged_command(
     mut cmd: Command,
+    prompt: Option<&str>,
     req: &BuildRequest,
     progress_tx: &mpsc::Sender<BuildProgress>,
     metrics_tx: Option<&mpsc::Sender<BuildMetrics>>,
@@ -565,6 +568,9 @@ async fn execute_logged_command(
 ) -> Result<(), String> {
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    if prompt.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    }
 
     if req.cancel.is_cancelled() {
         return Err(BUILD_CANCELLED.to_string());
@@ -585,6 +591,7 @@ async fn execute_logged_command(
         )
     });
 
+    let stdin_pipe = child.stdin.take();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -610,7 +617,7 @@ async fn execute_logged_command(
         }
     };
     let result = tokio::select! {
-        result = child.wait() => {
+        result = write_while(stdin_pipe, prompt.unwrap_or_default(), child.wait()) => {
             Ok(result.map_err(|e| format!("failed waiting for build process: {}", e))?)
         }
         _ = req.cancel.cancelled() => Err(BUILD_CANCELLED.to_string()),
@@ -1186,6 +1193,7 @@ impl LocalSubprocessRunner {
                 ]);
                 let fetched = execute_logged_command(
                     fetch_cmd,
+                    None,
                     &req,
                     &progress_tx,
                     req.metrics_tx.as_ref(),
@@ -1209,6 +1217,7 @@ impl LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         reset_cmd,
+                        None,
                         &req,
                         &progress_tx,
                         req.metrics_tx.as_ref(),
@@ -1264,6 +1273,7 @@ impl LocalSubprocessRunner {
                 ]);
                 if execute_logged_command(
                     git_cmd,
+                    None,
                     &req,
                     &progress_tx,
                     req.metrics_tx.as_ref(),
@@ -1288,6 +1298,7 @@ impl LocalSubprocessRunner {
                     ]);
                     execute_logged_command(
                         plain_clone,
+                        None,
                         &req,
                         &progress_tx,
                         req.metrics_tx.as_ref(),
@@ -1369,7 +1380,6 @@ impl LocalSubprocessRunner {
                     AiProviderId::Claude => {
                         let mut a = vec![
                             "-p".to_string(),
-                            full_prompt,
                             "--model".to_string(),
                             req.opencode_model.clone(),
                         ];
@@ -1383,11 +1393,10 @@ impl LocalSubprocessRunner {
                         "--model".to_string(),
                         req.opencode_model.clone(),
                         "--full-auto".to_string(),
-                        full_prompt,
+                        "-".to_string(),
                     ],
+                    // `-p` needs the prompt as its value. Without it, `agy` reads its standard input
                     AiProviderId::Antigravity => vec![
-                        "-p".to_string(),
-                        full_prompt,
                         "--model".to_string(),
                         req.opencode_model.clone(),
                     ],
@@ -1399,6 +1408,7 @@ impl LocalSubprocessRunner {
 
                 if let Err(err) = execute_logged_command(
                     cmd,
+                    Some(&full_prompt),
                     &req,
                     &progress_tx,
                     req.metrics_tx.as_ref(),
@@ -1440,6 +1450,7 @@ impl LocalSubprocessRunner {
 
                 execute_logged_command(
                     cmd,
+                    None,
                     &req,
                     &progress_tx,
                     req.metrics_tx.as_ref(),
@@ -1478,6 +1489,7 @@ impl LocalSubprocessRunner {
                     models_to_try.push(fallback);
                 }
 
+                let full_prompt = format!("{}{}", agent_prompt, PHASE_MARKERS_PROMPT);
                 let mut opencode_err = None;
                 for (idx, model_name) in models_to_try.iter().enumerate() {
                     let args = vec![
@@ -1486,7 +1498,6 @@ impl LocalSubprocessRunner {
                         "--auto".to_string(),
                         "--model".to_string(),
                         model_name.clone(),
-                        format!("{}{}", agent_prompt, PHASE_MARKERS_PROMPT),
                     ];
                     let mut cmd = wrap_cpu_limited_command(req.cpu_cores, opencode_bin, &args);
                     cmd.current_dir(work_cwd);
@@ -1505,6 +1516,7 @@ impl LocalSubprocessRunner {
 
                     match execute_logged_command(
                         cmd,
+                        Some(&full_prompt),
                         &req,
                         &progress_tx,
                         req.metrics_tx.as_ref(),
@@ -1584,6 +1596,7 @@ impl LocalSubprocessRunner {
 
                 execute_logged_command(
                     cmd,
+                    None,
                     &req,
                     &progress_tx,
                     req.metrics_tx.as_ref(),
@@ -1682,6 +1695,7 @@ impl BuildRunner for DockerRunner {
             pull.args(["pull", &self.image]);
             execute_logged_command(
                 pull,
+                None,
                 &req,
                 &progress_tx,
                 None,
@@ -1754,6 +1768,7 @@ impl BuildRunner for DockerRunner {
         });
         let result = execute_logged_command(
             cmd,
+            None,
             &req,
             &progress_tx,
             // The process tree here is only the docker client: the container is sampled above

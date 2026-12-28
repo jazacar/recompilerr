@@ -1065,6 +1065,12 @@ async fn an_inconclusive_search_keeps_what_an_earlier_one_found() {
     assert_eq!(game.status, GameStatus::NoProjectFound);
 }
 
+/// Script of a CLI that runs `answer`, which can read the prompt from its standard input.
+#[cfg(unix)]
+fn fake_cli(answer: &str) -> String {
+    format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{answer}\n")
+}
+
 /// Searches with the real provider and a fake CLI that runs `answer`. The catalog lists a project,
 /// but with an invalid token GitHub rejects everything else.
 #[cfg(unix)]
@@ -1086,7 +1092,7 @@ async fn search_with_cli(
     let base_url = start_mock_github(github).await;
     let tmp = TempDir::new().unwrap();
     let script = tmp.path().join("fake-opencode.sh");
-    write_fake_script(&script, &format!("#!/bin/sh\n{answer}\n"));
+    write_fake_script(&script, &fake_cli(answer));
     let provider = OpenCodeProvider::with_config(
         tmp.path().join("opencode"),
         "opencode/big-pickle".to_string(),
@@ -1099,6 +1105,44 @@ async fn search_with_cli(
         format!("{base_url}/catalog/README.md"),
     );
     discover_again(Arc::new(provider), game, Some("tok_test_123456"), target_os).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_ai_gets_the_whole_prompt_of_a_search_when_it_is_very_long() {
+    let row = |i: usize| format!("| row {i} {}", "🎮日本".repeat(700));
+    // With the title of the table, 80 lines
+    let rows: Vec<String> = (0..79).map(row).collect();
+    let github = MockGithubState {
+        catalog_body: format!("## Find your game\n{}\n", rows.join("\n")),
+        repos: vec![switch_port("samplegame", 5)],
+        ..Default::default()
+    };
+    let tmp = TempDir::new().unwrap();
+    let (prompt, args) = (tmp.path().join("prompt"), tmp.path().join("args"));
+    let answer = format!(
+        "echo \"$*\" > '{}'\ncat > '{}'\n{}",
+        args.display(),
+        prompt.display(),
+        propose("owner/samplegame", true)
+    );
+
+    let game = search_in(github, TargetOsFlags::default(), &sample_game("g"), Some(&answer)).await;
+
+    assert!(!has_log(&game, "AI evaluation unavailable"), "{:?}", game.logs);
+    let verdict = game.candidates[0].verdict_for(TargetOs::Windows);
+    assert_eq!(verdict.feasibility_source.as_deref(), Some("ai"));
+    let prompt = std::fs::read_to_string(prompt).unwrap();
+    assert!(prompt.len() > 250_000, "{} bytes", prompt.len());
+    assert!(prompt.starts_with("You are Recompilerr's discovery analyst."));
+    assert!(prompt.ends_with("\"improvements\":[string]}"));
+    for row in rows {
+        // Each row is cut, but none is missing
+        let sent: String = row.chars().take(1000).collect();
+        assert!(prompt.contains(&format!("{sent}\n")) && !prompt.contains(&row));
+    }
+    let args = std::fs::read_to_string(args).unwrap();
+    assert_eq!(args, "run --standalone --auto --model opencode/big-pickle\n");
 }
 
 /// Shell command with which the AI proposes one project.
@@ -1190,7 +1234,7 @@ async fn an_incomplete_search_keeps_the_viable_project_of_the_platforms_it_finds
     ] {
         // The prompt of each platform names it
         let answer = format!(
-            "case \"$*\" in\n*'Target OS: Native Linux'*) {} ;;\n*) {} ;;\nesac",
+            "case \"$(cat)\" in\n*'Target OS: Native Linux'*) {} ;;\n*) {} ;;\nesac",
             propose("owner/listed", true),
             windows_answer
         );
@@ -1482,12 +1526,21 @@ async fn search_among_for(
     repos: Vec<MockRepo>,
     answer: Option<&str>,
 ) -> Game {
-    let base_url = start_mock_github(MockGithubState { repos, ..Default::default() }).await;
+    search_in(MockGithubState { repos, ..Default::default() }, targets, game, answer).await
+}
+
+async fn search_in(
+    github: MockGithubState,
+    targets: TargetOsFlags,
+    game: &Game,
+    answer: Option<&str>,
+) -> Game {
+    let base_url = start_mock_github(github).await;
     let tmp = TempDir::new().unwrap();
     let cli = tmp.path().join("missing-opencode");
     #[cfg(unix)]
     if let Some(answer) = answer {
-        write_fake_script(&cli, &format!("#!/bin/sh\n{answer}\n"));
+        write_fake_script(&cli, &fake_cli(answer));
     }
     let provider = OpenCodeProvider::with_config(
         tmp.path().join("opencode"),
@@ -1584,7 +1637,7 @@ async fn neither_a_decompilation_nor_a_cmake_file_is_a_linux_port() {
 #[cfg(unix)]
 fn only_for_windows(answer: serde_json::Value) -> String {
     format!(
-        "case \"$*\" in *\"Target OS: Native Linux\"*) echo timeout >&2; exit 1;; esac\necho '{answer}'"
+        "case \"$(cat)\" in *\"Target OS: Native Linux\"*) echo timeout >&2; exit 1;; esac\necho '{answer}'"
     )
 }
 
