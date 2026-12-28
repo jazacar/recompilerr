@@ -200,7 +200,10 @@ export function PipelineCard({
           data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_PARTIAL_FAILURE}
         >
           <div className="od-field od-fill" style={{ '--od-gap': '4px' } as React.CSSProperties}>
-            <span className="t-title">{t('main_game_detail_partial_failure_title')}</span>
+            {/* The diagnosis can be about a finished build that waits for its upload */}
+            {game.pending_uploads?.length ? null : (
+              <span className="t-title">{t('main_game_detail_partial_failure_title')}</span>
+            )}
             <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
               {game.error_diagnosis}
             </span>

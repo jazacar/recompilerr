@@ -27,7 +27,7 @@ const upload = (patch: Partial<PendingUpload> = {}): PendingUpload => ({
 });
 
 async function open(
-  options: { uploads?: PendingUpload[]; role?: User['role']; path?: string } = {},
+  options: { patch?: Partial<Game>; uploads?: PendingUpload[]; role?: User['role']; path?: string } = {},
 ) {
   const currentUser: User = {
     id: 'u1',
@@ -52,6 +52,7 @@ async function open(
     os_ready: { windows: false, linux: false, macos: false },
     builds: [],
     pending_uploads: options.uploads,
+    ...options.patch,
   };
   const gameRepository = new FakeGameRepository({ games: [game] });
   renderWithProviders({
@@ -88,6 +89,16 @@ describe('Builds that wait for their upload', () => {
     expect(screen.queryByTestId(T.MAIN_GAME_DETAIL_BTN_COMPILE_TARGET)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['does not say', [upload()], false],
+    ['says', [], true],
+  ])('%s that a build failed in a game that already has one', async (_case, uploads, isSaid) => {
+    await open({ uploads, patch: { status: 'ready', has_build: true, progress: 100 } });
+    const banner = await screen.findByTestId(T.MAIN_GAME_DETAIL_PARTIAL_FAILURE);
+    expect(banner).toHaveTextContent(DIAGNOSIS);
+    expect(banner.textContent?.includes('did not finish')).toBe(isSaid);
   });
 
   it('is not built again from the library', async () => {

@@ -26,7 +26,7 @@ export function CloudExportItem({
       completedLabel={t(
         item.result?.encrypted_aes256 ? 'main_export_completed_encrypted' : 'main_export_completed',
       )}
-      failedLabel={t('main_export_failed')}
+      failedLabel={t(item.status === 'interrupted' ? 'main_export_unknown' : 'main_export_failed')}
       interruptedReason={t('main_export_interrupted')}
       testId={`${RecompilerrTestTags.MAIN_SHELL_EXPORT_PREFIX}${item.id}`}
       hideTestId={`${RecompilerrTestTags.MAIN_SHELL_EXPORT_HIDE_PREFIX}${item.id}`}

@@ -79,7 +79,7 @@ export function CloudExportsProvider({ children }: { children: ReactNode }) {
           if (one.owner !== asked || one.item.status !== 'running') return one;
           const found = list.find(({ id }) => id === one.item.id);
           if (found?.status === 'running') return { ...one, item: found };
-          // The server only forgets one that was running when it restarts
+          // The server restarted. It can have ended before, while this page was closed
           const item: CloudExport = found ?? {
             ...one.item,
             status: 'interrupted',

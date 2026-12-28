@@ -204,15 +204,17 @@ describe('Exports to WebDAV', () => {
   });
 
   it.each<[LanguageCode, string]>([
-    ['en', 'no file was saved. Save it again'],
-    ['es', 'no se guardó ningún archivo. Guárdalo otra vez'],
-  ])('has to be repeated if the server restarted (%s)', async (lang, text) => {
+    ['en', 'Look for the file in the downloads folder'],
+    ['es', 'Busca el archivo en la carpeta downloads'],
+  ])('does not say how it ended if the server restarted, and can repeat it (%s)', async (lang, text) => {
     const { gameRepository, ui } = await open({ lang });
     await exportNow(ui);
     const widget = await screen.findByTestId(T.MAIN_SHELL_CLOUD_TASKS_WIDGET);
     gameRepository.cloudExports = [];
     await comeBack();
     await waitFor(() => expect(widget).toHaveTextContent(text));
+    // It can have ended before, while the page was closed
+    expect(widget).not.toHaveTextContent(lang === 'en' ? 'Not saved' : 'No guardado');
 
     await ui.click(screen.getByTestId(`${T.MAIN_SHELL_EXPORT_RETRY_PREFIX}export-1`));
     expect(await screen.findByTestId(`${T.MAIN_SHELL_EXPORT_PREFIX}export-2`)).toBeInTheDocument();
