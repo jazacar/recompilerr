@@ -633,6 +633,33 @@ async fn a_wrong_project_of_one_platform_does_not_change_the_one_that_works() {
     assert_eq!(linux.selection_reason.as_deref(), Some("it is a Nintendo 3DS project"));
 }
 
+/// A full build does not search for a single platform, which would use the AI for every build.
+#[tokio::test]
+async fn a_platform_that_lost_its_project_gets_a_search_when_only_it_is_built() {
+    let game = game_with("a", "b", vec![candidate("a", &[Windows]), candidate("b", &[Linux])]);
+    let runner = PlatformRunner::failing(&[(Linux, "b", OTHER_CONSOLE)]);
+    let lab = Lab::with_ai(game, runner, FakeAiProvider::found()).await;
+    lab.build().await;
+    let game = lab.build().await;
+    assert_eq!(lab.built(), builds(&[(Windows, "a"), (Linux, "b"), (Windows, "a")]));
+    assert!(game.repo_for_target(Linux).is_none());
+
+    let scheduler = &lab.state.scheduler;
+    scheduler.start_background_loops();
+    scheduler.enqueue_targets(GAME_ID.to_string(), true, vec![Linux]).await.unwrap();
+    for _ in 0..500 {
+        if lab.built().len() > 3 && lab.games.list_jobs().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let built = lab.built();
+    assert_eq!(built.len(), 4, "{built:?}");
+    assert!(built[3].0 == Linux && built[3].1 != "b", "{built:?}");
+    let game = lab.games.find_by_id(GAME_ID).await.unwrap().unwrap();
+    assert!(game.os_ready.linux && game.repo_for_target(Linux).is_some());
+}
+
 /// Another project of the same game can need the same version, so trying them all would only spend
 /// the quota of the AI.
 #[tokio::test]
