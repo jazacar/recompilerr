@@ -135,6 +135,7 @@
   "common_error_storage_busy_work": "The storage mode cannot change during a project search, an import, an export or a change to a game. Try again when it ends.",
   "common_error_disk_space_insufficient": "There is not enough disk space on the server ({{missing}} missing). Free up space and try again.",
   "common_error_disk_space_reserved": "Other builds or transfers need the disk space of the server now ({{missing}} missing). Try again when they end.",
+  "common_error_disk_busy": "Other builds or transfers are using the disk of the server now. Try again in a moment.",
   "common_copied": "Copied to clipboard",
   "common_toggle_password_visibility": "Show or hide password",
   "common_status_uncompiled": "Uncompiled",
