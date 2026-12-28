@@ -61,6 +61,7 @@ use crate::engine::space::system_disk_meter::SystemDiskMeter;
 use crate::engine::space::unknown_disks::UnknownDisks;
 use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
+use crate::engine::storage::cloud_exports::CloudExports;
 use crate::engine::storage::cloud_imports::CloudImports;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_switch::StorageSwitch;
@@ -93,6 +94,7 @@ pub struct AppState {
     pub cloud_registry: Arc<CloudStorageRegistry>,
     pub cloud_deletions: Arc<CloudDeletions>,
     pub cloud_imports: Arc<CloudImports>,
+    pub cloud_exports: Arc<CloudExports>,
     pub ai_provider: Arc<dyn AiProvider>,
     pub ai_registry: Arc<AiProviderRegistry>,
     pub discovery_service: Arc<DiscoveryService>,
@@ -517,6 +519,7 @@ impl AppState {
             cloud_registry,
             cloud_deletions,
             cloud_imports,
+            cloud_exports: Arc::default(),
             ai_provider,
             ai_registry,
             discovery_service,

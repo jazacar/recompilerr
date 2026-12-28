@@ -13,12 +13,14 @@ use uuid::Uuid;
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
 use crate::api::handlers::new_game::{self, NewGameResponse};
-use crate::api::handlers::webdav_handler::{is_last_storage, missing_id_of, refuse_games_in_webdav};
+use crate::api::handlers::webdav_export::export_to_webdav;
+use crate::api::handlers::webdav_handler::{is_last_storage, missing_id_of};
 use crate::api::handlers::webdav_import::import_from_webdav;
 use crate::api::optional_json::OptionalJson;
 use crate::api::typed_secret::typed_secret;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
+use crate::data::model::cloud_export::CloudExport;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_import::CloudImport;
@@ -162,6 +164,8 @@ pub struct CloudImportRomRequest {
 pub struct CloudExportBuildRequest {
     pub os: Option<String>,
     pub artifact_id: Option<String>,
+    /// Only for WebDAV. Answers 202 at once, and `GET /api/v1/cloud/exports` tells the rest
+    pub background: Option<bool>,
 }
 
 #[utoipa::path(
@@ -921,9 +925,11 @@ pub async fn import_rom_from_cloud(
     params(("id" = String, Path, description = "Game ID")),
     request_body(content = Option<CloudExportBuildRequest>, description = "Optional OS or artifact_id"),
     responses(
-        (status = 200, description = "Build exported to cloud storage as AES-256 password-protected .zip", body = CloudExportResult),
+        (status = 200, description = "Build exported to cloud storage. In Google Drive it is always a .zip with the ZIP password (AES-256); in WebDAV, if `encrypt_files` is on or the build already has it", body = CloudExportResult),
+        (status = 202, description = "The export goes on, for a request with `background` to WebDAV", body = CloudExport),
         (status = 404, description = "Game or build not found"),
-        (status = 409, description = "Cloud storage is not the active storage mode")
+        (status = 409, description = "Cloud storage is not the active storage mode, or the export takes long and goes on without this request (`cloud_export_running`, only with WebDAV). The same request joins it, and gets the result if it has ended"),
+        (status = 507, description = "Only with WebDAV, if the build has to be downloaded or encrypted: not enough disk space (`disk_space_insufficient`, `disk_space_reserved`, `disk_busy`)")
     )
 )]
 pub async fn export_build_to_cloud(
@@ -931,11 +937,10 @@ pub async fn export_build_to_cloud(
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
     OptionalJson(req): OptionalJson<CloudExportBuildRequest>,
-) -> Result<Json<CloudExportResult>, ApiError> {
-    let (settings, _work) = start_cloud_work(&state).await?;
+) -> Result<Response, ApiError> {
+    let (settings, work) = start_cloud_work(&state).await?;
     let provider_id = require_cloud_mode(&settings)?;
     state.active_games.require(&id).await?;
-    refuse_games_in_webdav(StorageScope::active(&settings.cloud))?;
     let artifact = if let Some(art_id) = req
         .artifact_id
         .as_deref()
@@ -978,6 +983,10 @@ pub async fn export_build_to_cloud(
             "The cloud provider is not connected. Ask the administrator to connect it in Settings → Storage.",
         ));
     }
+    if provider_id == CloudProviderId::Webdav {
+        let is_background = req.background.unwrap_or(false);
+        return export_to_webdav(state, artifact, is_background, settings.cloud, work, user).await;
+    }
     let zip_pw = settings
         .cloud
         .zip_password_raw
@@ -1013,18 +1022,12 @@ pub async fn export_build_to_cloud(
                 .copy_file(&creds, &art_file_id, &artifact.file_name, &exports_folder_id)
                 .await?
         } else {
-            return Err(ApiError::new(
-                ErrorCode::BuildInOtherCloud,
-                "the artifact belongs to a cloud provider other than the active one",
-            ));
+            return Err(build_in_other_cloud());
         }
     } else {
         let local_src = std::path::PathBuf::from(&artifact.file_path);
         if !local_src.exists() {
-            return Err(ApiError::new(
-                ErrorCode::BuildFileMissing,
-                "the local build file no longer exists on the server",
-            ));
+            return Err(build_file_missing());
         }
         let temp_dir = state.config.uploads_dir();
         std::fs::create_dir_all(&temp_dir)
@@ -1074,7 +1077,19 @@ pub async fn export_build_to_cloud(
         web_view_link: uploaded.web_view_link,
         size_bytes: uploaded.size_bytes.max(artifact.size_bytes),
         encrypted_aes256: true,
-    }))
+    })
+    .into_response())
+}
+
+pub(super) fn build_in_other_cloud() -> ApiError {
+    ApiError::new(
+        ErrorCode::BuildInOtherCloud,
+        "the artifact belongs to a cloud provider other than the active one",
+    )
+}
+
+pub(super) fn build_file_missing() -> ApiError {
+    ApiError::new(ErrorCode::BuildFileMissing, "the local build file no longer exists on the server")
 }
 
 pub(super) fn enabled_provider(
