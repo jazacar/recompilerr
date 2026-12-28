@@ -104,10 +104,11 @@ export function GameDetailHero({
                 iconSize="14px"
                 loading={buildAction === 'search'}
                 disabled={buildAction !== undefined}
+                title={t('main_game_detail_search_projects_hint')}
                 data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_SEARCH}
                 onClick={onSearch}
               >
-                <span>{t('main_game_detail_check_updates')}</span>
+                <span>{t('main_library_search_now')}</span>
               </AppButton>
               {isAdmin ? (
                 <>

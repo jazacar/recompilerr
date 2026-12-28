@@ -14,6 +14,8 @@ pub struct FakeDiskMeter {
     folder_reads: AtomicUsize,
     /// Reading a folder waits while a test holds this.
     pub reading: tokio::sync::Mutex<()>,
+    /// Called each time that the free space of a disk is going to be read
+    pub before_disk_read: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 struct FakeDisk {
@@ -32,6 +34,7 @@ impl FakeDiskMeter {
             declared: Mutex::default(),
             folder_reads: AtomicUsize::new(0),
             reading: Default::default(),
+            before_disk_read: Mutex::default(),
         };
         meter.mount(root, total_bytes);
         meter
@@ -119,6 +122,9 @@ impl DiskMeter for FakeDiskMeter {
             let mounts: Vec<PathBuf> = disks.iter().map(|disk| disk.root.clone()).collect();
             (disk.total_bytes, disk.other_bytes, mounts)
         };
+        if let Some(call) = self.before_disk_read.lock().unwrap().as_mut() {
+            call();
+        }
         let used = other_bytes + self.used_bytes(&root, &mounts);
         Some(DiskVolume {
             id: VolumeId::MountPoint(root),

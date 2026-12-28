@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::{Row, SqlitePool};
 
+use crate::data::local::old_content::SecretChange;
 use crate::data::model::ai_config::AiConfig;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
@@ -99,6 +100,7 @@ impl UserAiSettingsRepository for UserAiSettingsRepositoryImpl {
             .map_err(|e| RepoError::Database(format!("serialize provider_keys: {}", e)))?;
         let now = Utc::now().to_rfc3339();
 
+        let change = SecretChange::begin(&self.pool);
         sqlx::query(
             "INSERT INTO user_ai_settings (
                 user_id, provider, transport, model, connected,
@@ -123,15 +125,18 @@ impl UserAiSettingsRepository for UserAiSettingsRepositoryImpl {
         .bind(&now)
         .execute(&self.pool)
         .await?;
+        change.finish().await;
 
         Ok(normalized)
     }
 
     async fn delete(&self, user_id: &str) -> Result<bool, RepoError> {
+        let change = SecretChange::begin(&self.pool);
         let res = sqlx::query("DELETE FROM user_ai_settings WHERE user_id = ?")
             .bind(user_id)
             .execute(&self.pool)
             .await?;
+        change.finish().await;
         Ok(res.rows_affected() > 0)
     }
 

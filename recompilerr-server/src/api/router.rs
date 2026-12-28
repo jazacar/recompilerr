@@ -11,7 +11,7 @@ use crate::api::error_responses::ErrorResponses;
 use crate::api::handlers::{
     api_tokens_handler, auth_handler, build_logs_handler, cloud_handler, consoles_handler,
     downloads_handler, events_handler, games_handler, i18n_handler, settings_handler,
-    upload_handler, user_ai_handler, users_handler, webdav_handler,
+    upload_handler, user_ai_handler, users_handler, webdav_handler, webdav_import,
 };
 use crate::api::mcp::mcp_handler;
 use crate::config::APP_VERSION;
@@ -33,10 +33,14 @@ use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
+use crate::data::model::cloud_import::CloudImport;
+use crate::data::model::cloud_import_status::CloudImportStatus;
+use crate::data::model::cloud_import_step::CloudImportStep;
 use crate::data::model::cloud_oauth_mode::CloudOAuthMode;
 use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
+use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
 use crate::data::model::create_api_token_request::CreateApiTokenRequest;
@@ -147,6 +151,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         cloud_handler::disconnect_cloud,
         cloud_handler::list_cloud_files,
         cloud_handler::import_rom_from_cloud,
+        webdav_import::list_cloud_imports,
         cloud_handler::export_build_to_cloud,
         webdav_handler::connect_webdav,
         events_handler::sse_events,
@@ -244,6 +249,10 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         WebdavConfig,
         WebdavInfo,
         WebdavTestStep,
+        CloudImport,
+        CloudImportStatus,
+        CloudImportStep,
+        CodedError,
     )),
     tags(
         (name = "System", description = "Health, runtime status, and OpenAPI schema"),
@@ -393,6 +402,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cloud/disconnect", post(cloud_handler::disconnect_cloud))
         .route("/api/v1/cloud/files", get(cloud_handler::list_cloud_files))
         .route("/api/v1/cloud/import-rom", post(cloud_handler::import_rom_from_cloud))
+        .route("/api/v1/cloud/imports", get(webdav_import::list_cloud_imports))
         // Chunked uploads
         .route("/api/v1/uploads", post(upload_handler::create_upload))
         .route(

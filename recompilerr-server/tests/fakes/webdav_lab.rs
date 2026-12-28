@@ -4,15 +4,18 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
+use chrono::{TimeDelta, Utc};
 use http_body_util::BodyExt;
 use recompilerr_server::api::router::build_router;
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
+use recompilerr_server::data::model::cloud_deletion::CloudDeletion;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use recompilerr_server::data::repo::cloud_deletion_repository_impl::CloudDeletionRepositoryImpl;
+use recompilerr_server::data::repo::cloud_import_repository_impl::CloudImportRepositoryImpl;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use recompilerr_server::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
@@ -41,6 +44,7 @@ use super::sample_game::sample_game;
 
 const ADMIN_PASSWORD: &str = "SamplePassword123!";
 const GOOGLE_TOKEN: &str = "sample-google-token";
+pub const ZIP_PASSWORD: &str = "SampleZip99!";
 
 pub fn timeouts() -> WebdavTimeouts {
     WebdavTimeouts {
@@ -51,6 +55,7 @@ pub fn timeouts() -> WebdavTimeouts {
         finish_bytes_per_sec: 1 << 30,
         poll: Duration::from_millis(50),
         announce: Duration::from_millis(200),
+        client_wait: Duration::from_secs(20),
         retry: Duration::from_millis(10),
     }
 }
@@ -73,7 +78,16 @@ impl WebdavLab {
 
     /// With a new WebDAV storage in use.
     pub async fn with_storage(server: &FakeWebdavServer) -> Self {
-        let lab = Self::new().await;
+        Self::with_storage_and_wait(server, timeouts().client_wait).await
+    }
+
+    /// `with_storage`, where the request of an import only waits this long.
+    pub async fn with_storage_and_wait(server: &FakeWebdavServer, client_wait: Duration) -> Self {
+        Self::with_storage_and_timeouts(server, WebdavTimeouts { client_wait, ..timeouts() }).await
+    }
+
+    pub async fn with_storage_and_timeouts(server: &FakeWebdavServer, timeouts: WebdavTimeouts) -> Self {
+        let lab = Self::with_registry(registry_with(timeouts)).await;
         lab.connect(first_connection(server)).await;
         lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
         lab
@@ -123,6 +137,7 @@ impl WebdavLab {
             Arc::new(SystemCpuCount),
             Arc::new(InMemoryDiskUsageRepository::default()),
             Arc::new(CloudDeletionRepositoryImpl::new(pool.clone())),
+            Arc::new(CloudImportRepositoryImpl::new(pool.clone())),
             Arc::new(UnknownDisks),
         )
     }
@@ -148,7 +163,7 @@ impl WebdavLab {
             client_id: Some("sample-client".to_string()),
             client_secret_raw: Some("sample-client-secret".to_string()),
             refresh_token_raw: Some(GOOGLE_TOKEN.to_string()),
-            zip_password_raw: Some("SampleZip99!".to_string()),
+            zip_password_raw: Some(ZIP_PASSWORD.to_string()),
             roms_folder_id: Some("roms-folder".to_string()),
             ..Default::default()
         };
@@ -258,10 +273,58 @@ impl WebdavLab {
         self.state.game_repo.find_by_id(id).await.unwrap().unwrap()
     }
 
+    pub async fn set_encryption(&self, encrypt_files: bool) {
+        self.show(json!({ "cloud_zip_password": ZIP_PASSWORD, "cloud_encrypt_files": encrypt_files })).await;
+    }
+
+    pub async fn delete_game(&self, id: &str) {
+        let (status, answer) = self.send(Method::DELETE, &format!("/api/v1/games/{id}"), Value::Null).await;
+        assert!(status.is_success(), "{answer}");
+    }
+
+    /// Imports a file of the WebDAV account.
+    pub async fn import(&self, file_id: &str, title: &str) -> (StatusCode, Value) {
+        self.send(Method::POST, "/api/v1/cloud/import-rom", import_of(file_id, title)).await
+    }
+
+    pub async fn import_well(&self, file_id: &str, title: &str) -> Game {
+        let (status, game) = self.import(file_id, title).await;
+        assert_eq!(status, StatusCode::CREATED, "{game}");
+        self.game(game["id"].as_str().unwrap()).await
+    }
+
+    /// The code of an import that must not work.
+    pub async fn refused_import(&self, file_id: &str) -> String {
+        let (status, error) = self.import(file_id, "Refused").await;
+        assert!(!status.is_success(), "{error}");
+        error["code"].as_str().unwrap().to_string()
+    }
+
+    pub async fn imports(&self) -> Vec<Value> {
+        self.get("/api/v1/cloud/imports").await.as_array().unwrap().clone()
+    }
+
     /// The files that nobody uses or that are being stored.
     pub async fn waiting_files(&self) -> Vec<String> {
         let waiting = self.state.cloud_deletions.pending().await.unwrap();
         waiting.into_iter().map(|file| file.uri).collect()
+    }
+
+    /// What a server does with the files that a crash left, when it starts.
+    pub async fn first_round(&self) {
+        let rounds = self.state.cloud_deletions.start().await;
+        wait_until("the first round", async || {
+            let waiting = self.state.cloud_deletions.pending().await.unwrap();
+            let wait = |file: &CloudDeletion| (file.next_attempt_at - Utc::now()).num_minutes();
+            waiting.iter().all(|file| (5..30).contains(&wait(file)))
+        })
+        .await;
+        drop(rounds);
+    }
+
+    /// The round of so many minutes from now.
+    pub async fn round(&self, minutes: i64) {
+        self.state.cloud_deletions.retry_due(Utc::now() + TimeDelta::minutes(minutes)).await.unwrap();
     }
 
     pub fn local_uploads(&self) -> usize {
@@ -293,7 +356,11 @@ impl WebdavLab {
 }
 
 fn registry() -> CloudStorageRegistry {
-    let webdav = Arc::new(WebdavProvider::new(timeouts()));
+    registry_with(timeouts())
+}
+
+fn registry_with(timeouts: WebdavTimeouts) -> CloudStorageRegistry {
+    let webdav = Arc::new(WebdavProvider::new(timeouts));
     let drive = Arc::new(FakeCloudStorageProvider::new());
     CloudStorageRegistry::with_providers(vec![drive, webdav])
 }
@@ -303,4 +370,30 @@ pub fn first_connection(server: &FakeWebdavServer) -> Value {
     json!({
         "url": server.url, "username": USERNAME, "password": PASSWORD, "create_root_folder": true,
     })
+}
+
+pub fn import_of(file_id: &str, title: &str) -> Value {
+    json!({ "file_id": file_id, "file_name": "Sample Game.zip", "console_id": "switch", "game_name": title })
+}
+
+/// The path in the account of the ROM of a game.
+pub fn rom_of(game: &Game) -> String {
+    let uri = game.rom_path.as_deref().unwrap();
+    let file = uri.strip_prefix("cloud://webdav/").unwrap_or_else(|| panic!("{uri}"));
+    let (_, path) = file.split_once('/').unwrap();
+    format!("Recompilerr/{path}")
+}
+
+pub fn assert_logged(game: &Game, text: &str) {
+    assert!(game.logs.iter().any(|line| line.msg.contains(text)), "{:?}", game.logs);
+}
+
+pub async fn wait_until(what: &str, mut is_done: impl AsyncFnMut() -> bool) {
+    for _ in 0..1000 {
+        if is_done().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("waited too long for {what}");
 }

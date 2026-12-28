@@ -268,7 +268,7 @@ fn webdav_connection(creds: &CloudCredentials) -> Result<&WebdavConnection, Code
 pub fn cannot_store_yet() -> CodedError {
     CodedError::new(
         ErrorCode::CloudProviderNotEnabled,
-        "This version of the server cannot import, build or export games in WebDAV yet.",
+        "This version of the server cannot build or export games in WebDAV yet.",
     )
     .with("provider", NAME)
 }

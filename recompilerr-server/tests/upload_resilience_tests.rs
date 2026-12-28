@@ -62,17 +62,17 @@ use fakes::sample_game::sample_game;
 const ADMIN_PASSWORD: &str = "SamplePassword123!";
 const ZIP_PASSWORD: &str = "SampleZip99!";
 
-/// Wraps `FakeGameRepository` with optional `upsert` gating and failure injection.
+/// Wraps `FakeGameRepository` with optional `create` gating and failure injection.
 struct InterceptingGameRepo {
     inner: FakeGameRepository,
-    upsert_calls: AtomicUsize,
-    entered_upsert: Semaphore,
-    release_upsert: Semaphore,
-    pause_next_upsert: AtomicBool,
-    fail_next_upsert: AtomicBool,
-    commit_then_fail_next_upsert: AtomicBool,
-    upsert_attempted: AtomicBool,
-    fail_find_after_upsert: AtomicUsize,
+    create_calls: AtomicUsize,
+    entered_create: Semaphore,
+    release_create: Semaphore,
+    pause_next_create: AtomicBool,
+    fail_next_create: AtomicBool,
+    commit_then_fail_next_create: AtomicBool,
+    create_attempted: AtomicBool,
+    fail_find_after_create: AtomicUsize,
     entered_update: Semaphore,
     release_update: Semaphore,
     pause_next_update: AtomicBool,
@@ -84,14 +84,14 @@ impl InterceptingGameRepo {
     fn new() -> Self {
         Self {
             inner: FakeGameRepository::new(),
-            upsert_calls: AtomicUsize::new(0),
-            entered_upsert: Semaphore::new(0),
-            release_upsert: Semaphore::new(0),
-            pause_next_upsert: AtomicBool::new(false),
-            fail_next_upsert: AtomicBool::new(false),
-            commit_then_fail_next_upsert: AtomicBool::new(false),
-            upsert_attempted: AtomicBool::new(false),
-            fail_find_after_upsert: AtomicUsize::new(0),
+            create_calls: AtomicUsize::new(0),
+            entered_create: Semaphore::new(0),
+            release_create: Semaphore::new(0),
+            pause_next_create: AtomicBool::new(false),
+            fail_next_create: AtomicBool::new(false),
+            commit_then_fail_next_create: AtomicBool::new(false),
+            create_attempted: AtomicBool::new(false),
+            fail_find_after_create: AtomicUsize::new(0),
             entered_update: Semaphore::new(0),
             release_update: Semaphore::new(0),
             pause_next_update: AtomicBool::new(false),
@@ -100,29 +100,29 @@ impl InterceptingGameRepo {
         }
     }
 
-    fn pause_next_upsert(&self) {
-        self.pause_next_upsert.store(true, Ordering::SeqCst);
+    fn pause_next_create(&self) {
+        self.pause_next_create.store(true, Ordering::SeqCst);
     }
 
-    fn fail_next_upsert(&self) {
-        self.fail_next_upsert.store(true, Ordering::SeqCst);
+    fn fail_next_create(&self) {
+        self.fail_next_create.store(true, Ordering::SeqCst);
     }
 
-    fn commit_then_fail_next_upsert(&self) {
-        self.commit_then_fail_next_upsert.store(true, Ordering::SeqCst);
+    fn commit_then_fail_next_create(&self) {
+        self.commit_then_fail_next_create.store(true, Ordering::SeqCst);
     }
 
-    fn fail_next_finds_after_upsert(&self, count: usize) {
-        self.upsert_attempted.store(false, Ordering::SeqCst);
-        self.fail_find_after_upsert.store(count, Ordering::SeqCst);
+    fn fail_next_finds_after_create(&self, count: usize) {
+        self.create_attempted.store(false, Ordering::SeqCst);
+        self.fail_find_after_create.store(count, Ordering::SeqCst);
     }
 
-    fn release_upsert(&self) {
-        self.release_upsert.add_permits(1);
+    fn release_create(&self) {
+        self.release_create.add_permits(1);
     }
 
-    fn upsert_calls(&self) -> usize {
-        self.upsert_calls.load(Ordering::SeqCst)
+    fn create_calls(&self) -> usize {
+        self.create_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -139,11 +139,11 @@ impl GameRepository for InterceptingGameRepo {
     }
 
     async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError> {
-        if self.upsert_attempted.load(Ordering::SeqCst) {
-            let remaining = self.fail_find_after_upsert.load(Ordering::SeqCst);
+        if self.create_attempted.load(Ordering::SeqCst) {
+            let remaining = self.fail_find_after_create.load(Ordering::SeqCst);
             if remaining > 0
                 && self
-                    .fail_find_after_upsert
+                    .fail_find_after_create
                     .compare_exchange(remaining, remaining - 1, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
             {
@@ -154,20 +154,24 @@ impl GameRepository for InterceptingGameRepo {
     }
 
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
-        self.upsert_calls.fetch_add(1, Ordering::SeqCst);
-        self.upsert_attempted.store(true, Ordering::SeqCst);
-        if self.pause_next_upsert.swap(false, Ordering::SeqCst) {
-            self.entered_upsert.add_permits(1);
-            self.release_upsert.acquire().await.unwrap().forget();
+        self.inner.upsert(game).await
+    }
+
+    async fn create(&self, game: &Game) -> Result<Option<Game>, RepoError> {
+        self.create_calls.fetch_add(1, Ordering::SeqCst);
+        self.create_attempted.store(true, Ordering::SeqCst);
+        if self.pause_next_create.swap(false, Ordering::SeqCst) {
+            self.entered_create.add_permits(1);
+            self.release_create.acquire().await.unwrap().forget();
         }
-        if self.commit_then_fail_next_upsert.swap(false, Ordering::SeqCst) {
-            let _ = self.inner.upsert(game).await?;
+        if self.commit_then_fail_next_create.swap(false, Ordering::SeqCst) {
+            let _ = self.inner.create(game).await?;
             return Err(RepoError::Busy("simulated post-commit failure".to_string()));
         }
-        if self.fail_next_upsert.swap(false, Ordering::SeqCst) {
+        if self.fail_next_create.swap(false, Ordering::SeqCst) {
             return Err(RepoError::Busy("simulated database lock".to_string()));
         }
-        self.inner.upsert(game).await
+        self.inner.create(game).await
     }
 
     async fn update(
@@ -404,12 +408,12 @@ impl Lab {
     ) -> String {
         let id = self.full_upload("Unconfirmed.zip", title, auto_recompile).await;
         if saved {
-            self.games.commit_then_fail_next_upsert();
+            self.games.commit_then_fail_next_create();
         } else {
-            self.games.fail_next_upsert();
+            self.games.fail_next_create();
         }
         self.games
-            .fail_next_finds_after_upsert(LOOKUPS_PER_ATTEMPT + more_failures);
+            .fail_next_finds_after_create(LOOKUPS_PER_ATTEMPT + more_failures);
         let (status, body) = self.complete(&id).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         assert!(self.session(&id).await.unwrap().pending_commit.is_some());
@@ -495,7 +499,7 @@ async fn test_complete_upload_survives_dropped_http_future() {
     let upload_id = lab.create_upload("Cancel_Safe.zip", rom.len(), "Cancel Safe").await;
     assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
 
-    lab.games.pause_next_upsert();
+    lab.games.pause_next_create();
     let app = lab.app.clone();
     let token = lab.admin.clone();
     let complete_uri = format!("/api/v1/uploads/{upload_id}/complete");
@@ -507,8 +511,8 @@ async fn test_complete_upload_survives_dropped_http_future() {
         .unwrap();
     let http_task = tokio::spawn(async move { app.oneshot(req).await });
 
-    // Wait until the detached task is mid-upsert, then drop the HTTP request future.
-    lab.games.entered_upsert.acquire().await.unwrap().forget();
+    // Wait until the detached task is mid-create, then drop the HTTP request future.
+    lab.games.entered_create.acquire().await.unwrap().forget();
     http_task.abort();
     let _ = http_task.await;
 
@@ -555,13 +559,13 @@ async fn test_complete_upload_survives_dropped_http_future() {
     assert_eq!(sw_st, StatusCode::CONFLICT, "{sw_body}");
 
     // Release finalization and retry `/complete`; it returns 201 Created with the same game.
-    lab.games.release_upsert();
+    lab.games.release_create();
     let (retry_st, game) = lab
         .send_json(Method::POST, &complete_uri, Value::Null)
         .await;
     assert_eq!(retry_st, StatusCode::CREATED, "{game}");
     assert_eq!(game["id"], "cancel-safe");
-    assert_eq!(lab.games.upsert_calls(), 1);
+    assert_eq!(lab.games.create_calls(), 1);
     assert_eq!(
         lab.games.list(None, None, None, None).await.unwrap().len(),
         1
@@ -642,7 +646,7 @@ async fn test_concurrent_complete_upload_is_idempotent() {
         .await;
     assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
 
-    lab.games.pause_next_upsert();
+    lab.games.pause_next_create();
     let complete_uri = format!("/api/v1/uploads/{upload_id}/complete");
 
     let mut handles = Vec::new();
@@ -665,9 +669,9 @@ async fn test_concurrent_complete_upload_is_idempotent() {
         }));
     }
 
-    lab.games.entered_upsert.acquire().await.unwrap().forget();
+    lab.games.entered_create.acquire().await.unwrap().forget();
     tokio::time::sleep(Duration::from_millis(50)).await;
-    lab.games.release_upsert();
+    lab.games.release_create();
 
     let mut game_ids = Vec::new();
     for handle in handles {
@@ -676,7 +680,7 @@ async fn test_concurrent_complete_upload_is_idempotent() {
         game_ids.push(body["id"].as_str().unwrap().to_string());
     }
     assert_eq!(game_ids, vec!["concurrent-game"; 3]);
-    assert_eq!(lab.games.upsert_calls(), 1);
+    assert_eq!(lab.games.create_calls(), 1);
     assert_eq!(
         lab.games.list(None, None, None, None).await.unwrap().len(),
         1
@@ -802,16 +806,146 @@ async fn test_cloud_upload_failure_leaves_no_encrypted_temp_and_retries_cleanly(
     assert!(dir_file_names(&lab.state.config.roms_dir).is_empty());
 }
 
+/// Two games with the same title, where the second one is saved after the first one chose its ID.
 #[tokio::test]
-async fn test_local_upsert_failure_rolls_back_rom_and_allows_retry() {
+async fn test_an_upload_never_replaces_a_game_that_took_its_id() {
+    for (mode, other_file) in [
+        (StorageBackendMode::Local, "Other.zip"),
+        (StorageBackendMode::Local, "Same.zip"),
+        (StorageBackendMode::Cloud, "Other.zip"),
+    ] {
+        let lab = Lab::new(mode).await;
+        let first = lab.full_upload("Same.zip", "Same Title", false).await;
+        let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"another dump");
+        let second = lab.create_upload(other_file, rom.len(), "Same Title").await;
+        assert_eq!(lab.send_chunk(&second, 0, rom).await, StatusCode::OK);
+
+        lab.games.pause_next_create();
+        let complete_second = async {
+            lab.games.entered_create.acquire().await.unwrap().forget();
+            let completed = lab.complete(&second).await;
+            lab.games.release_create();
+            completed
+        };
+        let (first, second) = tokio::join!(lab.complete(&first), complete_second);
+        let ids = [&first, &second].map(|(status, game)| {
+            assert_eq!(*status, StatusCode::CREATED, "{game}");
+            game["id"].as_str().unwrap().to_string()
+        });
+        assert!(ids.iter().any(|id| id == "same-title") && ids[0] != ids[1], "{ids:?}");
+        assert!(ids.iter().all(|id| id == "same-title" || id.starts_with("same-title-")), "{ids:?}");
+        assert_own_roms(&lab, &ids, ["Same Title", "another dump"]).await;
+    }
+}
+
+/// Also with the same file name, which is the one of the local ROM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_uploads_that_end_at_once_get_their_own_game() {
+    for mode in [StorageBackendMode::Local, StorageBackendMode::Cloud] {
+        let lab = Lab::new(mode).await;
+        let contents: [String; 8] = std::array::from_fn(|i| format!("dump number {i}"));
+        let mut uploads = Vec::new();
+        for content in &contents {
+            let rom = sample_switch_zip("010093801237C000/exefs/main.nso", content.as_bytes());
+            let id = lab.create_upload("Same.zip", rom.len(), "Same Title").await;
+            assert_eq!(lab.send_chunk(&id, 0, rom).await, StatusCode::OK);
+            uploads.push(id);
+        }
+        let answers = futures::future::join_all(uploads.iter().map(|id| lab.complete(id))).await;
+        let ids: Vec<String> = answers
+            .into_iter()
+            .map(|(status, game)| {
+                assert_eq!(status, StatusCode::CREATED, "{game}");
+                game["id"].as_str().unwrap().to_string()
+            })
+            .collect();
+        let ids: [String; 8] = ids.try_into().unwrap();
+        assert_own_roms(&lab, &ids, contents.each_ref().map(String::as_str)).await;
+    }
+}
+
+/// The database fails, and the ID now is of another game: that one is not the result of this upload.
+#[tokio::test]
+async fn test_a_failed_save_is_not_taken_for_the_game_of_another_upload() {
     let lab = Lab::new(StorageBackendMode::Local).await;
-    let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0upsert-rollback");
+    let upload = lab.full_upload("Own.zip", "Same Title", false).await;
+    lab.games.pause_next_create();
+    lab.games.fail_next_create();
+    let take_id = async {
+        lab.games.entered_create.acquire().await.unwrap().forget();
+        let other = Game { rom_path: Some("/other.zip".to_string()), ..sample_game("same-title") };
+        lab.games.upsert(&other).await.unwrap();
+        lab.games.release_create();
+    };
+    let ((status, body), ()) = tokio::join!(lab.complete(&upload), take_id);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(lab.rom_files(), [""; 0]);
+
+    let (status, game) = lab.complete(&upload).await;
+    assert_eq!(status, StatusCode::CREATED, "{game}");
+    assert_own_roms(&lab, &[game["id"].as_str().unwrap().to_string()], ["Same Title"]).await;
+}
+
+#[tokio::test]
+async fn test_an_import_from_google_drive_never_replaces_a_game_that_took_its_id() {
+    let lab = Lab::new(StorageBackendMode::Cloud).await;
+    for (file, content) in [("first", "one dump"), ("second", "another dump")] {
+        let rom = sample_switch_zip("010093801237C000/exefs/main.nso", content.as_bytes());
+        lab.drive.seed_file(file, &format!("{file}.zip"), "user", rom);
+    }
+    let import = async |file: &str| {
+        let body = json!({
+            "file_id": file, "file_name": format!("{file}.zip"), "console_id": "switch", "game_name": "Same Title",
+        });
+        let (status, game) = lab.send_json(Method::POST, "/api/v1/cloud/import-rom", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{game}");
+        game["id"].as_str().unwrap().to_string()
+    };
+    lab.games.pause_next_create();
+    let import_second = async {
+        lab.games.entered_create.acquire().await.unwrap().forget();
+        let id = import("second").await;
+        lab.games.release_create();
+        id
+    };
+    let (first, second) = tokio::join!(import("first"), import_second);
+    assert_eq!(second, "same-title");
+    assert_own_roms(&lab, &[first, second], ["one dump", "another dump"]).await;
+}
+
+/// The games are only these, and each one has its own ROM, with its own content.
+async fn assert_own_roms<const N: usize>(lab: &Lab, ids: &[String; N], contents: [&str; N]) {
+    let mut roms = std::collections::HashSet::new();
+    for (id, content) in ids.iter().zip(contents) {
+        let game = lab.games.find_by_id(id).await.unwrap().unwrap();
+        let rom_path = game.rom_path.unwrap();
+        let rom = match rom_path.strip_prefix("cloud://google_drive/") {
+            Some(file) => lab.drive.get_bytes(file).unwrap(),
+            None => std::fs::read(&rom_path).unwrap(),
+        };
+        let mut zip = zip::ZipArchive::new(Cursor::new(rom)).unwrap();
+        let mut found = String::new();
+        let password = game.rom_encrypted.then_some(ZIP_PASSWORD);
+        let mut entry = match password {
+            Some(password) => zip.by_index_decrypt(0, password.as_bytes()).unwrap(),
+            None => zip.by_index(0).unwrap(),
+        };
+        std::io::Read::read_to_string(&mut entry, &mut found).unwrap();
+        assert_eq!(found, content, "{id}");
+        assert!(roms.insert(rom_path), "two games have the same ROM");
+    }
+}
+
+#[tokio::test]
+async fn test_local_create_failure_rolls_back_rom_and_allows_retry() {
+    let lab = Lab::new(StorageBackendMode::Local).await;
+    let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0create-rollback");
     let upload_id = lab
         .create_upload("Rollback_Game.zip", rom.len(), "Rollback Game")
         .await;
     assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
 
-    lab.games.fail_next_upsert();
+    lab.games.fail_next_create();
     let complete_uri = format!("/api/v1/uploads/{upload_id}/complete");
     let (st, body) = lab
         .send_json(Method::POST, &complete_uri, Value::Null)
@@ -1091,7 +1225,7 @@ async fn test_upload_chunk_cancellation_keeps_lock_and_digest_consistent() {
 }
 
 #[tokio::test]
-async fn test_upsert_error_after_commit_completes_normally() {
+async fn test_create_error_after_commit_completes_normally() {
     let lab = Lab::new(StorageBackendMode::Local).await;
     let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0committed-err");
     let upload_id = lab
@@ -1099,7 +1233,7 @@ async fn test_upsert_error_after_commit_completes_normally() {
         .await;
     assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
 
-    lab.games.commit_then_fail_next_upsert();
+    lab.games.commit_then_fail_next_create();
     let (st, game) = lab
         .send_json(
             Method::POST,
@@ -1125,7 +1259,7 @@ async fn test_upsert_error_after_commit_completes_normally() {
 }
 
 #[tokio::test]
-async fn test_ambiguous_upsert_failure_recovers_when_row_was_persisted() {
+async fn test_ambiguous_create_failure_recovers_when_row_was_persisted() {
     let lab = Lab::new(StorageBackendMode::Local).await;
     let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0ambiguous-yes");
     let upload_id = lab
@@ -1133,9 +1267,9 @@ async fn test_ambiguous_upsert_failure_recovers_when_row_was_persisted() {
         .await;
     assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
 
-    lab.games.commit_then_fail_next_upsert();
+    lab.games.commit_then_fail_next_create();
     // Initial lookup + 3 retries = 4 failures.
-    lab.games.fail_next_finds_after_upsert(4);
+    lab.games.fail_next_finds_after_create(4);
 
     let complete_uri = format!("/api/v1/uploads/{upload_id}/complete");
     let (st, body) = lab
@@ -1168,13 +1302,13 @@ async fn test_ambiguous_upsert_failure_recovers_when_row_was_persisted() {
     assert_eq!(patch_st, StatusCode::CONFLICT, "{patch_body}");
     assert_eq!(patch_body["code"], "upload_already_completing");
 
-    // Once lookups recover, retrying `/complete` reconciles to 201 Created without re-upserting.
+    // Once lookups recover, retrying `/complete` reconciles to 201 Created without re-creating.
     let (retry_st, game) = lab
         .send_json(Method::POST, &complete_uri, Value::Null)
         .await;
     assert_eq!(retry_st, StatusCode::CREATED, "{game}");
     assert_eq!(game["id"], "ambiguous-yes");
-    assert_eq!(lab.games.upsert_calls(), 1);
+    assert_eq!(lab.games.create_calls(), 1);
     assert!(dir_file_names(&lab.state.config.uploads_dir()).is_empty());
     assert_eq!(
         dir_file_names(&lab.state.config.roms_dir.join("switch")).len(),
@@ -1190,7 +1324,7 @@ async fn test_ambiguous_upsert_failure_recovers_when_row_was_persisted() {
 }
 
 #[tokio::test]
-async fn test_ambiguous_upsert_failure_rolls_back_and_retries_when_row_missing() {
+async fn test_ambiguous_create_failure_rolls_back_and_retries_when_row_missing() {
     let lab = Lab::new(StorageBackendMode::Local).await;
     let rom = sample_switch_zip("010093801237C000/exefs/main.nso", b"NSO0ambiguous-no");
     let upload_id = lab
@@ -1198,9 +1332,9 @@ async fn test_ambiguous_upsert_failure_rolls_back_and_retries_when_row_missing()
         .await;
     assert_eq!(lab.send_chunk(&upload_id, 0, rom).await, StatusCode::OK);
 
-    lab.games.fail_next_upsert();
+    lab.games.fail_next_create();
     // Initial lookup + 3 retries = 4 failures.
-    lab.games.fail_next_finds_after_upsert(4);
+    lab.games.fail_next_finds_after_create(4);
 
     let complete_uri = format!("/api/v1/uploads/{upload_id}/complete");
     let (st, body) = lab
@@ -1229,7 +1363,7 @@ async fn test_ambiguous_upsert_failure_rolls_back_and_retries_when_row_missing()
         .await;
     assert_eq!(retry_st, StatusCode::CREATED, "{game}");
     assert_eq!(game["id"], "ambiguous-no");
-    assert_eq!(lab.games.upsert_calls(), 2);
+    assert_eq!(lab.games.create_calls(), 2);
     assert!(dir_file_names(&lab.state.config.uploads_dir()).is_empty());
     assert_eq!(
         dir_file_names(&lab.state.config.roms_dir.join("switch")).len(),
@@ -1367,7 +1501,7 @@ async fn test_discovery_that_cannot_start_does_not_undo_the_upload() {
         assert!(matches!(session.finalization, UploadFinalizationState::Completed { .. }));
         assert!(!session.is_in_progress(Instant::now()));
         assert_eq!(lab.complete(&id).await, (StatusCode::CREATED, game));
-        assert_eq!(lab.games.upsert_calls(), 1);
+        assert_eq!(lab.games.create_calls(), 1);
         assert_eq!(lab.rom_files().len(), 1);
         assert!(lab.upload_files().is_empty());
     }
@@ -1414,7 +1548,7 @@ async fn test_cancel_of_an_unconfirmed_upload_keeps_a_saved_game() {
     assert_eq!(status, StatusCode::CREATED, "{game}");
     assert_eq!(game["id"], "saved-commit");
     assert_eq!(game["status"], "uncompiled");
-    assert_eq!(lab.games.upsert_calls(), 1);
+    assert_eq!(lab.games.create_calls(), 1);
     assert_eq!(lab.switch_to("cloud").await, StatusCode::OK);
 }
 
@@ -1439,7 +1573,7 @@ async fn test_the_cloud_file_of_a_lost_upload_is_deleted_later_after_a_failure()
     lab.drive.fail_deletes(true);
     // The database says that the game was not saved, and then it does not know
     let id = lab.full_upload("Lost.zip", "Certainly Lost", false).await;
-    lab.games.fail_next_upsert();
+    lab.games.fail_next_create();
     assert_eq!(lab.complete(&id).await.0, StatusCode::SERVICE_UNAVAILABLE);
     let id = lab.unconfirmed_upload("Perhaps Lost", false, false, 0).await;
     assert_eq!(lab.cancel(&id).await.0, StatusCode::OK);

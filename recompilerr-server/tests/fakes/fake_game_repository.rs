@@ -130,6 +130,15 @@ impl GameRepository for FakeGameRepository {
         Ok(self.games.lock().unwrap().get(id).cloned())
     }
 
+    async fn create(&self, game: &Game) -> Result<Option<Game>, RepoError> {
+        let mut games = self.games.lock().unwrap();
+        if games.contains_key(&game.id) {
+            return Ok(None);
+        }
+        games.insert(game.id.clone(), game.clone());
+        Ok(Some(game.clone()))
+    }
+
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
         self.games
             .lock()

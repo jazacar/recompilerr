@@ -12,6 +12,8 @@ export interface ServerStatus {
   cpu_total: number;
   concurrency: number;
   queue_count: number;
+  /** Jobs running now. */
+  active_jobs: number;
   quiet_active: boolean;
   quiet_resume_time?: string | null;
   runner_mode: string;

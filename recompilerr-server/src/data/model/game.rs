@@ -70,6 +70,47 @@ pub struct Game {
 }
 
 impl Game {
+    /// A game that was just added. The caller adds what it knows about its ROM.
+    pub fn new(id: String, console_id: ConsoleId, title: String) -> Self {
+        let now = Utc::now().to_rfc3339();
+        Self {
+            id,
+            console_id,
+            initials: Self::compute_initials(&title),
+            title,
+            title_id: String::new(),
+            cover_url: None,
+            cover_path: None,
+            rom_path: None,
+            rom_file_name: None,
+            rom_size_bytes: 0,
+            rom_encrypted: false,
+            status: GameStatus::Uncompiled,
+            progress: 0,
+            progress_label: None,
+            phase_index: 0,
+            queue_position: None,
+            stalled_since: None,
+            build_activity: None,
+            has_build: false,
+            latest_build_size_bytes: 0,
+            latest_build_at: None,
+            os_ready: TargetOsFlags::empty(),
+            repo: None,
+            platform_repos: Vec::new(),
+            last_search_at: None,
+            update_summary: None,
+            error_diagnosis: None,
+            improvements: Vec::new(),
+            strategy: None,
+            candidates: Vec::new(),
+            builds: Vec::new(),
+            logs: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        }
+    }
+
     /// Adds the new log lines. The progress only applies while the game is still recompiling, so
     /// that a late update does not undo a status change.
     pub fn apply_build_progress(&mut self, update: &BuildProgressUpdate) {

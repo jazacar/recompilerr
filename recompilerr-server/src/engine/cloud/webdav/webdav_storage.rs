@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::TimeDelta;
 use tokio::time::{sleep, Instant};
@@ -10,11 +11,14 @@ use crate::data::model::error_code::ErrorCode;
 use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
+use crate::engine::cloud::webdav::remote_zip::inspect_remote_zip;
 use crate::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot, CONTENT_FOLDERS};
-use crate::engine::cloud::webdav::webdav_client::{Outcome, WebdavClient};
+use crate::engine::cloud::webdav::webdav_client::{changed_while_read, Outcome, WebdavClient};
 use crate::engine::cloud::webdav::webdav_download::WebdavDownload;
 use crate::engine::cloud::webdav::webdav_errors::provider_error;
 use crate::util::app_logger;
+use crate::util::secret::Secret;
+use crate::util::zip_crypto::ZipInspectSummary;
 
 /// An ID has 36 characters. Anything much longer is another file.
 const MAX_STORAGE_ID_BYTES: usize = 256;
@@ -62,6 +66,15 @@ impl MissingStorageId {
 pub struct StoredFile {
     pub path: StoragePath,
     pub size_bytes: u64,
+}
+
+/// What a server did with a copy that did not fail.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CopyResult {
+    Stored(StoredFile),
+    /// The server does not copy this file, for this reason, and nothing was stored. It can still be
+    /// possible to download it and to upload it
+    Refused(CodedError),
 }
 
 #[derive(Clone, Copy)]
@@ -131,6 +144,11 @@ impl WebdavStorage {
         }
     }
 
+    /// How long the request of a client can wait for this storage.
+    pub fn client_wait(&self) -> Duration {
+        self.client.timeouts().client_wait
+    }
+
     /// Looks whether the server refuses an upload of this size, before anybody sends its content. One
     /// that accepts it says nothing, so a large file takes a few seconds. Neither does one behind a
     /// proxy that waits for the content: then only the upload finds the limit.
@@ -148,25 +166,64 @@ impl WebdavStorage {
     /// Uploads a local file, which gets its final name only when it is complete. It is an error if
     /// another file has that name.
     pub async fn publish(&self, local: &Path, target: &StoragePath) -> Result<StoredFile, CodedError> {
-        let metadata = tokio::fs::metadata(local).await.map_err(|e| unreadable(local, &e))?;
-        self.publish_from(Source::Local(local), metadata.len(), target).await
+        let size = tokio::fs::metadata(local).await.map_err(|e| unreadable(local, &e))?.len();
+        self.prepare(target, size).await?;
+        let temporary = self.fill(target, Source::Local(local), size).await?;
+        self.place(&temporary, size, target).await
+    }
+
+    /// Reads the list of files of a `.zip` of the account with a few small reads, and checks that
+    /// `password` opens it if it is encrypted. The entry identifies the content that it had then.
+    pub async fn inspect(
+        &self,
+        source: &AccountPath,
+        password: Option<Secret>,
+    ) -> Result<(RemoteEntry, ZipInspectSummary), CodedError> {
+        let entry = self.client.stat(source).await?.ok_or_else(file_not_found)?;
+        let zip = inspect_remote_zip(&self.client, &entry, password).await?;
+        Ok((entry, zip))
     }
 
     /// Copies a file of the account into the storage, without downloading it. The source is only read.
+    /// It is an error if it is no longer the one of the entry.
     pub async fn publish_copy(
         &self,
-        source: &AccountPath,
+        source: &RemoteEntry,
         target: &StoragePath,
-    ) -> Result<StoredFile, CodedError> {
-        let size = match self.client.stat(source).await? {
-            Some(RemoteEntry { is_folder: false, size_bytes: Some(size), .. }) => size,
-            Some(RemoteEntry { is_folder: true, .. }) => {
-                return Err(provider_error("Only a file can be copied, not a folder."))
-            }
-            Some(_) => return Err(provider_error("The WebDAV server does not say the size of the file.")),
-            None => return Err(file_not_found()),
+    ) -> Result<CopyResult, CodedError> {
+        let version = source.version().ok_or_else(|| provider_error("Only a file can be copied."))?;
+        let size = version.size_bytes;
+        self.prepare(target, size).await?;
+        let temporary = match self.fill(target, Source::Remote(&source.path), size).await {
+            Err(e) if is_about_the_copy(e.code) => return Ok(CopyResult::Refused(e)),
+            result => result?,
         };
-        self.publish_from(Source::Remote(source), size, target).await
+        let now = self.client.stat(&source.path).await;
+        let is_same = now.map(|now| {
+            let now = now.and_then(|entry| entry.version());
+            now.is_some_and(|now| now.is_same(&version) != Some(false))
+        });
+        if !matches!(is_same, Ok(true)) {
+            self.discard(&temporary).await;
+            return Err(is_same.err().unwrap_or_else(changed_while_read));
+        }
+        self.place(&temporary, size, target).await.map(CopyResult::Stored)
+    }
+
+    /// Downloads a file of the account that `inspect` looked at. It is an error if it changed since
+    /// then. See `WebdavDownload::save` for `on_written`.
+    pub async fn download_source(
+        &self,
+        source: &RemoteEntry,
+        local: &Path,
+        on_written: impl Fn(u64) + Send,
+    ) -> Result<(), CodedError> {
+        let download = WebdavDownload::open(self.client.clone(), source.path.clone()).await?;
+        let version = source.version().ok_or_else(|| provider_error("Only a file can be downloaded."))?;
+        if download.version().is_same(&version) == Some(false) {
+            return Err(changed_while_read());
+        }
+        download.save(local, on_written).await
     }
 
     /// Starts to read a file. It goes on after a cut, if the file is still the same.
@@ -230,12 +287,8 @@ impl WebdavStorage {
         })
     }
 
-    async fn publish_from(
-        &self,
-        source: Source<'_>,
-        size: u64,
-        target: &StoragePath,
-    ) -> Result<StoredFile, CodedError> {
+    /// Before a file of this size gets into the storage with the name `target`.
+    async fn prepare(&self, target: &StoragePath, size: u64) -> Result<(), CodedError> {
         if size == 0 {
             return Err(provider_error("An empty file cannot be stored."));
         }
@@ -245,21 +298,32 @@ impl WebdavStorage {
         if let Some(folder) = self.root.parent_of(target) {
             self.client.create_folder(&folder).await?;
         }
-        let temporary = self.root.temporary_of(target);
-        if let Err(e) = self.fill(&temporary, source, size).await {
-            self.discard(&temporary).await;
-            return Err(e);
-        }
-        self.place(&temporary, size, target).await?;
-        app_logger::info(
-            "WebdavStorage::publish_from",
-            &format!("stored {} ({size} bytes)", target.relative()),
-        );
-        Ok(StoredFile { path: target.clone(), size_bytes: size })
+        Ok(())
     }
 
-    /// Writes the content of `source` in a new file and checks its size.
-    async fn fill(&self, temporary: &StoragePath, source: Source<'_>, size: u64) -> Result<(), CodedError> {
+    /// Writes the content of `source` in the temporary file of `target`, which it returns. After an
+    /// error there is no file.
+    async fn fill(
+        &self,
+        target: &StoragePath,
+        source: Source<'_>,
+        size: u64,
+    ) -> Result<StoragePath, CodedError> {
+        let temporary = self.root.temporary_of(target);
+        let filled = self.fill_and_check(&temporary, source, size).await;
+        if filled.is_err() {
+            self.discard(&temporary).await;
+        }
+        filled.map(|()| temporary)
+    }
+
+    async fn fill_and_check(
+        &self,
+        temporary: &StoragePath,
+        source: Source<'_>,
+        size: u64,
+    ) -> Result<(), CodedError> {
+        let started = Instant::now();
         let mut outcome = self.fill_once(temporary, source, size).await?;
         if matches!(outcome, Outcome::FolderMissing) {
             self.client.create_folder(&self.root.temporary_folder()).await?;
@@ -268,10 +332,18 @@ impl WebdavStorage {
         match outcome {
             Outcome::Done if self.size_of(temporary).await? == Some(size) => Ok(()),
             Outcome::Done => Err(provider_error("The WebDAV server did not store the whole file.")),
-            // A proxy can stop waiting for the answer while the server still works on a large file
             Outcome::Unclear(e) => {
-                // From now, because the upload can have taken hours
-                let deadline = Instant::now() + self.client.timeouts().finish(size);
+                // A proxy can stop waiting for the answer while the server still works on a large
+                // file. Any other error is of a server that has ended
+                let is_working = e.code == ErrorCode::CloudUnreachable;
+                let wait = if is_working { self.client.timeouts().finish(size) } else { Duration::ZERO };
+                let work_started = match source {
+                    // The upload can have taken hours
+                    Source::Local(_) => Instant::now(),
+                    // The request had this same limit
+                    Source::Remote(_) => started,
+                };
+                let deadline = work_started + wait;
                 while self.size_of(temporary).await? != Some(size) {
                     if Instant::now() >= deadline {
                         return Err(e);
@@ -304,6 +376,20 @@ impl WebdavStorage {
     /// Gives a complete file its final name. When it is not clear what the server did, the temporary
     /// file stays: deleting it could cut a move in progress.
     async fn place(
+        &self,
+        temporary: &StoragePath,
+        size: u64,
+        target: &StoragePath,
+    ) -> Result<StoredFile, CodedError> {
+        self.move_into_place(temporary, size, target).await?;
+        app_logger::info(
+            "WebdavStorage::place",
+            &format!("stored {} ({size} bytes)", target.relative()),
+        );
+        Ok(StoredFile { path: target.clone(), size_bytes: size })
+    }
+
+    async fn move_into_place(
         &self,
         temporary: &StoragePath,
         size: u64,
@@ -453,6 +539,16 @@ pub(super) fn storage_id_missing() -> CodedError {
 
 fn storage_mismatch(message: &str) -> CodedError {
     CodedError::new(ErrorCode::CloudStorageMismatch, message)
+}
+
+/// Whether the server can say this because it does not copy the file, and still let it be downloaded.
+fn is_about_the_copy(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::CloudServerUnsupported
+            | ErrorCode::CloudPermissionDenied
+            | ErrorCode::CloudProviderError
+    )
 }
 
 fn file_not_found() -> CodedError {

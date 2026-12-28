@@ -366,9 +366,12 @@ docker compose pull
 docker compose up -d
 ```
 
+**First start after upgrading from a version that kept removed secrets in the database:** the server rewrites the database once to erase them. Keep free space of about the size of the database, both for `./data` and for Docker (the temporary files of the container). It takes about a minute per GB on a busy disk. Without enough space the server starts anyway, logs a warning and tries again at the next start. This is done only once: if you go back to an earlier version and remove a secret there, revoke it, because the next upgrade may not erase it.
+
 **Installed before the build worker existed?** Builds keep running inside the server, with a warning in its log, until you copy the new [`docker-compose.yml`](docker-compose.yml): the `./worker` volume and `RECOMPILERR_WORKER_DIR` of the server, and the `recompilerr-build-worker` and `recompilerr-build-proxy` services. Remove the `/var/run/docker.sock` volume if you had it. The first build of each game then starts from zero. The old caches are not used any more: to free their space, delete the folders of the games in `./data/work` while the server is stopped, but not `.opencode`.
 
 - **Back up regularly:** `/data/recompilerr.db`, `/data/jwt.secret` (or store `RECOMPILERR_JWT_SECRET` in your secrets manager), `/data/keys/`, `/data/covers/`, and `/data/roms/`.
+- **Backups keep old secrets:** a backup still has the secrets that were removed or replaced after it was made, and one made by an earlier version can have even older ones. Delete the backups that you do not need, and revoke the secrets that must stop working.
 - **Safe to exclude from backups:** `/data/work/` (incremental Git/CMake/Cargo build caches and temporary upload chunks that regenerate automatically) and `./worker/` (build caches of the build worker).
 - **Never share `/data` with `:next`:** SQLite schema migrations are forward-only; always keep pre-release testing in a separate folder (`./data-next`).
 

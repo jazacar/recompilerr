@@ -4,7 +4,6 @@
 #[allow(dead_code)]
 mod fakes;
 
-use std::io::{Cursor, Read, Write};
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
@@ -17,84 +16,19 @@ use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
-use zip::write::SimpleFileOptions;
-use zip::{AesMode, ZipArchive, ZipWriter};
 
 use fakes::fake_webdav_server::{hours_ago, FakeWebdavServer, Fault, Flavor};
 use fakes::sample_game::sample_game;
-use fakes::webdav_lab::{first_connection, WebdavLab};
+use fakes::sample_rom::{payload_of, sample_rom};
+use fakes::webdav_lab::{assert_logged, first_connection, rom_of, wait_until, WebdavLab, ZIP_PASSWORD};
 
-const ID_FILE: &str = "Recompilerr/.recompilerr/storage-id";
 const ROMS: &str = "Recompilerr/roms/";
 const TEMPORARY_FILES: &str = "Recompilerr/.recompilerr/tmp/";
-const ZIP_PASSWORD: &str = "SampleZip99!";
 const GIB: u64 = 1 << 30;
-
-/// A valid ROM file with `payload` in it.
-fn sample_rom(payload: &str, password: Option<&str>) -> Vec<u8> {
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default();
-    let options = match password {
-        Some(password) => options.with_aes_encryption(AesMode::Aes256, password),
-        None => options,
-    };
-    zip.start_file("010093801237C000/exefs/main.nso", options).unwrap();
-    zip.write_all(payload.as_bytes()).unwrap();
-    zip.finish().unwrap().into_inner()
-}
-
-/// What `sample_rom` put in a file. `None` if it needs the ZIP password.
-fn payload_of(rom: &[u8], password: Option<&str>) -> Option<String> {
-    let mut zip = ZipArchive::new(Cursor::new(rom.to_vec())).unwrap();
-    let mut file = match password {
-        Some(password) => zip.by_index_decrypt(0, password.as_bytes()).unwrap(),
-        None => zip.by_index(0).ok()?,
-    };
-    let mut payload = String::new();
-    file.read_to_string(&mut payload).unwrap();
-    Some(payload)
-}
-
-/// The files that the server stored, without the one with the ID of the storage.
-fn stored_files(server: &FakeWebdavServer) -> Vec<String> {
-    server.files().into_iter().filter(|file| file != ID_FILE).collect()
-}
-
-/// The path in the account of the ROM of a game.
-fn rom_of(game: &Game) -> String {
-    let uri = game.rom_path.as_deref().unwrap();
-    let file = uri.strip_prefix("cloud://webdav/").unwrap_or_else(|| panic!("{uri}"));
-    let (_, path) = file.split_once('/').unwrap();
-    format!("Recompilerr/{path}")
-}
-
-fn assert_logged(game: &Game, text: &str) {
-    assert!(game.logs.iter().any(|line| line.msg.contains(text)), "{:?}", game.logs);
-}
-
-async fn set_encryption(lab: &WebdavLab, encrypt_files: bool) {
-    let settings = json!({ "cloud_zip_password": ZIP_PASSWORD, "cloud_encrypt_files": encrypt_files });
-    lab.show(settings).await;
-}
-
-async fn delete_game(lab: &WebdavLab, id: &str) {
-    let (status, answer) = lab.send(Method::DELETE, &format!("/api/v1/games/{id}"), Value::Null).await;
-    assert!(status.is_success(), "{answer}");
-}
-
-async fn wait_until(what: &str, mut is_done: impl AsyncFnMut() -> bool) {
-    for _ in 0..1000 {
-        if is_done().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("waited too long for {what}");
-}
 
 /// Nothing of an upload is left, here or on the server.
 async fn assert_nothing_left(lab: &WebdavLab, server: &FakeWebdavServer) {
-    assert_eq!(stored_files(server), [""; 0]);
+    assert_eq!(server.stored_files(), [""; 0]);
     assert_eq!(server.trash(), [""; 0]);
     assert_eq!(lab.waiting_files().await, [""; 0]);
     assert_eq!(lab.games().await, [""; 0]);
@@ -111,7 +45,7 @@ async fn test_an_upload_is_stored_as_it_is() {
         let game = lab.upload("Pokémon & más 100%", &rom).await;
         let stored = rom_of(&game);
         assert!(stored.starts_with("Recompilerr/roms/") && stored.ends_with(".zip"), "{stored}");
-        assert_eq!(stored_files(&server), [stored.as_str()], "{flavor:?}");
+        assert_eq!(server.stored_files(), [stored.as_str()], "{flavor:?}");
         assert!(server.read(&stored).unwrap() == rom);
         assert_eq!((game.rom_encrypted, game.rom_size_bytes), (false, rom.len() as u64));
         assert_logged(&game, "[Cloud] Uploaded to WebDAV without encryption");
@@ -140,12 +74,12 @@ async fn test_only_new_files_are_encrypted_and_both_kinds_coexist() {
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let lab = WebdavLab::with_storage(&server).await;
     let plain = lab.upload("Plain", &sample_rom("plain", None)).await;
-    set_encryption(&lab, true).await;
+    lab.set_encryption(true).await;
     let encrypted = lab.upload("Encrypted", &sample_rom("encrypted", None)).await;
     // It has the ZIP password already
     let own_rom = sample_rom("own", Some(ZIP_PASSWORD));
     let own = lab.upload("Own", &own_rom).await;
-    set_encryption(&lab, false).await;
+    lab.set_encryption(false).await;
     let own_later = lab.upload("Own Later", &own_rom).await;
     let last = lab.upload("Last", &sample_rom("last", None)).await;
 
@@ -162,7 +96,7 @@ async fn test_only_new_files_are_encrypted_and_both_kinds_coexist() {
         assert!(game.rom_encrypted);
         assert!(content(game) == own_rom, "it was encrypted again");
     }
-    assert_eq!((stored_files(&server).len(), lab.local_uploads()), (5, 0));
+    assert_eq!((server.stored_files().len(), lab.local_uploads()), (5, 0));
 }
 
 #[tokio::test]
@@ -175,7 +109,7 @@ async fn test_a_rom_with_another_password_is_refused_before_anything_is_sent() {
     let (status, error) = lab.complete(&without_password).await;
     assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("zip_password_required")));
     for encrypt_files in [false, true] {
-        set_encryption(&lab, encrypt_files).await;
+        lab.set_encryption(encrypt_files).await;
         let upload = lab.send_upload("Second", &rom).await;
         let (status, error) = lab.complete(&upload).await;
         assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("zip_password_incorrect")));
@@ -216,13 +150,13 @@ async fn test_a_limit_that_only_the_upload_finds_leaves_only_the_received_file()
         // The client can raise the limit and complete it, without sending the file again
         server.set_upload_limit(None);
         let game = lab.complete_well(&upload).await;
-        assert_eq!(stored_files(&server), [rom_of(&game)]);
+        assert_eq!(server.stored_files(), [rom_of(&game)]);
         assert_eq!(lab.local_uploads(), 0);
     }
     // Or cancel it. The encrypted copy never stays
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let lab = WebdavLab::with_storage(&server).await;
-    set_encryption(&lab, true).await;
+    lab.set_encryption(true).await;
     let upload = lab.send_upload("Sample", &sample_rom("synthetic rom", None)).await;
     server.set_upload_limit(Some(100));
     assert_eq!(lab.complete(&upload).await.1["code"], "cloud_file_too_large");
@@ -247,7 +181,7 @@ async fn test_a_game_that_cannot_be_saved_leaves_no_file() {
 
     sqlx::query("DROP TRIGGER full_disk").execute(&lab.pool).await.unwrap();
     let game = lab.complete_well(&upload).await;
-    assert_eq!(stored_files(&server), [rom_of(&game)]);
+    assert_eq!(server.stored_files(), [rom_of(&game)]);
 }
 
 #[tokio::test]
@@ -258,14 +192,16 @@ async fn test_a_file_that_a_failed_upload_leaves_is_deleted_later() {
     server.always_refuse("MOVE", 503);
     server.always_refuse("DELETE", 503);
     assert!(!lab.complete(&upload).await.0.is_success());
-    let left = stored_files(&server);
+    let left = server.stored_files();
     assert!(left.len() == 1 && left[0].starts_with(TEMPORARY_FILES), "{left:?}");
     assert_eq!(lab.waiting_files().await.len(), 1);
 
     let server = server.start_for_same_files().await;
     assert_eq!(lab.send(Method::DELETE, &upload, Value::Null).await.0, StatusCode::OK);
     lab.connect(first_connection(&server)).await;
-    lab.state.cloud_deletions.retry_due(Utc::now() + TimeDelta::hours(1)).await.unwrap();
+    lab.round(2).await;
+    assert_eq!(server.stored_files(), [""; 0]);
+    lab.round(13 * 60).await;
     assert_nothing_left(&lab, &server).await;
 }
 
@@ -303,7 +239,7 @@ fn test_a_restart_during_an_upload_leaves_nothing() {
                 }
                 assert_eq!(lab.waiting_files().await.len(), 1, "{method}");
                 wait_until("the file", async || {
-                    let files = stored_files(&server);
+                    let files = server.stored_files();
                     left_on_the_server.is_none_or(|folder| files.iter().any(|file| file.starts_with(folder)))
                 })
                 .await;
@@ -317,11 +253,12 @@ fn test_a_restart_during_an_upload_leaves_nothing() {
         first_run.shutdown_background();
         outside.block_on(async {
             server.take_requests();
-            let left = stored_files(&server);
+            let left = server.stored_files();
             assert_eq!(left.len(), usize::from(left_on_the_server.is_some()), "{method}: {left:?}");
             lab.restart_after_a_crash().await;
-            let _deletions = lab.state.cloud_deletions.start().await;
-            wait_until("the deletion", async || lab.waiting_files().await.is_empty()).await;
+            lab.first_round().await;
+            assert_eq!(server.stored_files(), [""; 0], "{method}");
+            lab.round(13 * 60).await;
             assert_nothing_left(&lab, &server).await;
         });
     }
@@ -336,7 +273,7 @@ async fn test_a_restart_never_deletes_the_rom_of_a_game() {
     lab.state.cloud_deletions.expect(game.rom_path.as_deref().unwrap()).await.unwrap();
     let _deletions = lab.state.cloud_deletions.start().await;
     wait_until("the first round", async || lab.waiting_files().await.is_empty()).await;
-    assert_eq!(stored_files(&server), [rom_of(&game)]);
+    assert_eq!(server.stored_files(), [rom_of(&game)]);
 }
 
 /// In Nextcloud and rclone a copy has the date of its source, so it can look old while it is in use.
@@ -348,22 +285,22 @@ async fn test_only_leftovers_that_nobody_uses_are_deleted() {
     server.fail_next("MOVE", Fault::AnswerLate(Duration::from_millis(500)));
     let cleanup = async {
         wait_until("the upload", async || {
-            stored_files(&server).iter().any(|file| file.starts_with(TEMPORARY_FILES))
+            server.stored_files().iter().any(|file| file.starts_with(TEMPORARY_FILES))
         })
         .await;
-        let in_use = stored_files(&server).remove(0);
+        let in_use = server.stored_files().remove(0);
         let content = server.read(&in_use).unwrap();
         server.write_dated(&in_use, &content, hours_ago(500));
         let leftover = format!("{TEMPORARY_FILES}leftover");
         server.write_dated(&leftover, b"partial", hours_ago(25));
         lab.state.cloud_deletions.remove_leftovers().await.unwrap();
-        assert_eq!(stored_files(&server), [in_use.as_str()]);
+        assert_eq!(server.stored_files(), [in_use.as_str()]);
         // Neither does a round, however long the upload takes
         lab.state.cloud_deletions.retry_due(Utc::now() + TimeDelta::days(30)).await.unwrap();
-        assert_eq!(stored_files(&server), [in_use]);
+        assert_eq!(server.stored_files(), [in_use]);
     };
     let (game, ()) = tokio::join!(lab.complete_well(&upload), cleanup);
-    assert_eq!(stored_files(&server), [rom_of(&game)]);
+    assert_eq!(server.stored_files(), [rom_of(&game)]);
 }
 
 // Deletion
@@ -374,8 +311,8 @@ async fn test_the_rom_of_a_deleted_game_goes_to_the_trash() {
     let lab = WebdavLab::with_storage(&server).await;
     let game = lab.upload("Sample", &sample_rom("synthetic rom", None)).await;
     let other = lab.upload("Other", &sample_rom("other", None)).await;
-    delete_game(&lab, "sample").await;
-    assert_eq!(stored_files(&server), [rom_of(&other)]);
+    lab.delete_game("sample").await;
+    assert_eq!(server.stored_files(), [rom_of(&other)]);
     assert_eq!(server.trash().len(), 1, "{:?}", server.trash());
     assert_eq!(lab.waiting_files().await, [""; 0]);
 
@@ -391,7 +328,7 @@ async fn test_a_deletion_with_the_storage_off_ends_after_a_restart() {
     let mut lab = WebdavLab::with_storage(&server).await;
     let game = lab.upload("Sample", &sample_rom("synthetic rom", None)).await;
     server.reject_everyone();
-    delete_game(&lab, "sample").await;
+    lab.delete_game("sample").await;
     assert_eq!(lab.waiting_files().await, [game.rom_path.unwrap()]);
 
     let server = server.start_for_same_files().await;
@@ -399,7 +336,7 @@ async fn test_a_deletion_with_the_storage_off_ends_after_a_restart() {
     lab.connect(first_connection(&server)).await;
     let _deletions = lab.state.cloud_deletions.start().await;
     wait_until("the deletion", async || lab.waiting_files().await.is_empty()).await;
-    assert_eq!(stored_files(&server), [""; 0]);
+    assert_eq!(server.stored_files(), [""; 0]);
 }
 
 // ZIP password and encryption
@@ -408,11 +345,11 @@ async fn test_a_deletion_with_the_storage_off_ends_after_a_restart() {
 async fn test_the_zip_password_cannot_change_while_webdav_has_files_with_it() {
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let lab = WebdavLab::with_storage(&server).await;
-    set_encryption(&lab, true).await;
+    lab.set_encryption(true).await;
     for title in ["First", "Second"] {
         lab.upload(title, &sample_rom(title, None)).await;
     }
-    set_encryption(&lab, false).await;
+    lab.set_encryption(false).await;
     lab.upload("Plain", &sample_rom("plain", None)).await;
 
     let change = |password: &str| lab.save(json!({ "cloud_zip_password": password }));
@@ -434,9 +371,9 @@ async fn test_the_zip_password_cannot_change_while_webdav_has_files_with_it() {
     lab.connect(first_connection(&server)).await;
     lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
 
-    delete_game(&lab, "first").await;
+    lab.delete_game("first").await;
     assert_in_use(1).await;
-    delete_game(&lab, "second").await;
+    lab.delete_game("second").await;
     assert_eq!(change("OtherZip99!").await.0, StatusCode::OK);
     assert_eq!(change("").await.0, StatusCode::OK);
 }
@@ -445,7 +382,7 @@ async fn test_the_zip_password_cannot_change_while_webdav_has_files_with_it() {
 async fn test_the_zip_password_waits_for_the_end_of_an_upload() {
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let lab = WebdavLab::with_storage(&server).await;
-    set_encryption(&lab, true).await;
+    lab.set_encryption(true).await;
     let change = || lab.save(json!({ "cloud_zip_password": "OtherZip99!" }));
     let work = lab.state.storage_gate.enter().await.start_work();
     let (status, error) = change().await;
@@ -487,7 +424,7 @@ async fn test_encryption_needs_the_zip_password_only_when_webdav_is_in_use() {
     lab.show(json!({ "cloud_encrypt_files": false })).await;
     lab.show(use_cloud).await;
     assert_missing(lab.save(encrypt).await);
-    set_encryption(&lab, true).await;
+    lab.set_encryption(true).await;
     assert_missing(lab.save(json!({ "cloud_zip_password": "" })).await);
     assert_eq!(lab.get("/api/v1/settings").await["cloud"]["webdav"]["encrypt_files"], true);
 }
@@ -534,10 +471,10 @@ async fn test_a_build_ends_before_it_compiles_anything() {
     lab.state.scheduler.start_background_loops();
     lab.state.scheduler.enqueue_recompile("sample".to_string(), false).await.unwrap();
     wait_until("the end", async || lab.game("sample").await.status == GameStatus::Failed).await;
-    let error = "This version of the server cannot import, build or export games in WebDAV yet.";
+    let error = "This version of the server cannot build or export games in WebDAV yet.";
     assert_logged(&lab.game("sample").await, error);
     assert!(lab.runner.requested.lock().unwrap().is_empty());
-    assert_eq!(stored_files(&server), [rom_of(&game)]);
+    assert_eq!(server.stored_files(), [rom_of(&game)]);
 }
 
 // Database
