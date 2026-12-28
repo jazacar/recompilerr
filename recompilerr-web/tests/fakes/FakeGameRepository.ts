@@ -1,9 +1,12 @@
 import type { CloudExportResult } from '../../src/data/model/CloudExportResult';
 import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomRequest';
+import type { ConsoleDetection } from '../../src/data/model/ConsoleDetection';
 import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
+import type { DetectConsoleRequest } from '../../src/data/model/DetectConsoleRequest';
 import type { BuildLogInfo } from '../../src/data/model/BuildLogInfo';
 import type { Game } from '../../src/data/model/Game';
 import type { GameQueryParams } from '../../src/data/model/GameQueryParams';
+import type { NewGame } from '../../src/data/model/NewGame';
 import type { RecompileRequest } from '../../src/data/model/RecompileRequest';
 import type { ServerEvent } from '../../src/data/model/ServerEvent';
 import type { UpdateGameRequest } from '../../src/data/model/UpdateGameRequest';
@@ -29,6 +32,15 @@ export class FakeGameRepository implements GameRepository {
   searchCalls: string[] = [];
   /** False like a server that does not know `console_id`. */
   changesConsoles = true;
+  detectRequests: DetectConsoleRequest[] = [];
+  /** What the server finds in each file. */
+  detection: Partial<ConsoleDetection> = { console_id: 'switch', confidence: 'likely' };
+  /** Error of the next detections. */
+  detectError: Error | null = null;
+  /** The next detections wait for it. */
+  detectGate: Promise<void> | null = null;
+  /** Warning in the answer about the next new games. */
+  consoleWarning: string | null = null;
   uploadRequests: UploadSessionInitRequest[] = [];
   /** Error of the next completions of an upload. */
   completeError: Error | null = null;
@@ -83,6 +95,22 @@ export class FakeGameRepository implements GameRepository {
       ...c,
       game_count: this.games.filter((g) => g.console_id === c.id).length,
     }));
+  }
+
+  async detectConsole(req: DetectConsoleRequest): Promise<ConsoleDetection> {
+    this.detectRequests.push(req);
+    const { detection } = this;
+    await this.detectGate;
+    if (this.detectError) throw this.detectError;
+    return {
+      console_id: null,
+      confidence: 'none',
+      signals: [],
+      alternatives: [],
+      unsupported_format: null,
+      has_game: true,
+      ...detection,
+    };
   }
 
   async uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo> {
@@ -223,7 +251,7 @@ export class FakeGameRepository implements GameRepository {
     return { ...session };
   }
 
-  async completeUpload(uploadId: string): Promise<Game> {
+  async completeUpload(uploadId: string): Promise<NewGame> {
     if (this.completeError) throw this.completeError;
     const session = this.uploads.get(uploadId);
     if (!session) throw new ApiError(404, 'Upload not found');
@@ -243,7 +271,7 @@ export class FakeGameRepository implements GameRepository {
     };
     this.games = [game, ...this.games];
     this.uploads.delete(uploadId);
-    return game;
+    return { ...game, console_warning: this.consoleWarning };
   }
 
   async cancelUpload(uploadId: string): Promise<void> {
@@ -253,12 +281,14 @@ export class FakeGameRepository implements GameRepository {
     this.uploads.delete(uploadId);
   }
 
-  async importRomFromCloud(req: CloudImportRomRequest): Promise<Game> {
+  async importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame> {
     if (this.importError) throw this.importError;
     this.importedCloudRequests.push(req);
+    const console_id = req.console_id === 'auto' ? this.detection.console_id : req.console_id;
+    if (!console_id) throw new ApiError(409, 'Unknown console', 'console_undetermined');
     const game: Game = {
       id: `cloud-game-${Date.now()}`,
-      console_id: req.console_id,
+      console_id,
       title: req.game_name || req.file_name.replace(/\.zip$/i, ''),
       title_id: '0100000000000099',
       status: req.auto_recompile ? 'searching' : 'uncompiled',
@@ -271,7 +301,7 @@ export class FakeGameRepository implements GameRepository {
       logs: [],
     };
     this.games = [game, ...this.games];
-    return game;
+    return { ...game, console_warning: this.consoleWarning };
   }
 
   async exportBuildToCloud(

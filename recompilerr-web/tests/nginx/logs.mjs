@@ -22,12 +22,15 @@ let container;
 let base;
 let stream;
 let page;
+let part;
+let largeSize;
+let temporaryFiles;
 let accessLog;
 let errorLog;
 
-async function request(uri) {
+async function request(uri, headers = {}) {
   const response = await fetch(base + uri, {
-    headers: { Referer: `${base}/settings?code=made-up-code` },
+    headers: { Referer: `${base}/settings?code=made-up-code`, ...headers },
     signal: AbortSignal.timeout(10_000),
   });
   const chunks = [];
@@ -39,6 +42,16 @@ async function request(uri) {
     // The upstream closed the connection in the middle of the answer
   }
   return { response, chunks };
+}
+
+/** Reads a large file only after nginx had time to take as much of it as it wants. */
+async function readSlowly(uri) {
+  const response = await fetch(base + uri, { signal: AbortSignal.timeout(30_000) });
+  await sleep(1_000);
+  temporaryFiles = docker('exec', container, 'find', '/var/cache/nginx', '-type', 'f');
+  let size = 0;
+  for await (const chunk of response.body) size += chunk.length;
+  return size;
 }
 
 async function waitUntil(check) {
@@ -69,6 +82,10 @@ before(async () => {
   for (const route of ROUTES_WITH_QUERY) await request(`${route}?${QUERY}&mode=cut`);
   await request('/api/v1/users?mode=cut');
   stream = await request(`/api/v1/events?${QUERY}`);
+  part = await request(`/api/v1/games/game-1/download?${QUERY}&mode=part`, {
+    Range: 'bytes=5-', 'If-Range': '"sample"', 'If-Match': '"sample"',
+  });
+  largeSize = await readSlowly(`/api/v1/games/game-1/download?${QUERY}&mode=large`);
   page = await request('/settings?code=made-up-code');
 
   // Each request writes its errors before its line of the access log
@@ -117,4 +134,21 @@ test('the event stream is not buffered and keeps the proxy headers', () => {
     assert.ok(first.text.includes(`${header}: `), first.text);
   }
   assert.ok(!first.text.includes('Connection:'), first.text);
+});
+
+test('a download can go on: the headers of a part go through in both directions', () => {
+  const { response, chunks } = part;
+  const received = chunks.map((chunk) => chunk.text).join('');
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('content-range'), `bytes 5-${received.length + 4}/900`);
+  assert.equal(response.headers.get('accept-ranges'), 'bytes');
+  assert.equal(response.headers.get('etag'), '"sample"');
+  for (const header of ['range: bytes=5-', 'if-range: "sample"', 'if-match: "sample"']) {
+    assert.ok(received.toLowerCase().includes(`${header}|`), received);
+  }
+});
+
+test('a large download is complete and is not written to the disk of nginx', () => {
+  assert.equal(largeSize, 209_715_200);
+  assert.equal(temporaryFiles, '');
 });

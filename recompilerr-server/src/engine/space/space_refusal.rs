@@ -34,6 +34,9 @@ impl SpaceRefusal {
 
     /// Why a build fails.
     pub fn build_failure(&self) -> String {
+        if self.reason == RefusalReason::DiskBusy {
+            return format!("Other work is using the disk of the {} now. Try again.", self.place.name());
+        }
         format!(
             "Not enough disk space to build: it needs at least {} in the {}, and {} are missing even \
              without build caches and other work. Free up space and try again.",

@@ -75,6 +75,8 @@ recompilerr-server/
 │   │   │   └── host_resolver.rs      # HostResolver trait (system_host_resolver.rs: real implementation)
 │   │   ├── downloads/                # Short-lived links to download builds and logs, in memory
 │   │   │   ├── download_links.rs     # Tickets: creates them, and finds the ones that have not expired
+│   │   │   ├── byte_range.rs         # Range, If-Range and If-Match of a request
+│   │   │   ├── build_source.rs       # The package of a build, local or in the cloud: its version, and a part of it
 │   │   │   ├── download_target.rs    # The only file that a link opens
 │   │   │   └── download_access.rs    # DownloadAccess extractor: the session, or a link
 │   │   ├── login/                    # Limit of failed logins, in memory
@@ -184,6 +186,7 @@ recompilerr-server/
     ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── download_link_tests.rs        # Links to download builds and logs: file, user, time and logs
+    ├── download_resume_tests.rs      # Downloads that go on after a cut: parts, changed files, Google Drive, WebDAV and how long links last
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
     ├── space_*_tests.rs              # Disk space of the manager, the queue and the uploads, on disks in memory
@@ -215,6 +218,7 @@ recompilerr-server/
 - **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
 - **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
 - **Download links (`downloads/`):** a browser cannot send a header with a download, so the client asks for a link with a `POST` to the path of the file and opens it. Its ticket is only in memory, for one user and one file, and for 5 minutes, which count for the start of a download. It can be used again in that time, because download managers repeat and split the request. Handlers of files use `DownloadAccess`, which reads the user again, and must compare `link_target` with the requested file and check the role. Never write a ticket to a log: the span of the requests has only the path.
+- **Resumed downloads:** a build can be asked for in parts, so that a cut download goes on. Never join two contents: the `ETag` is of the exact file (`BuildSource`), Chromium sends it in `If-Range` and Firefox in `If-Match`, and a `Range` that does not say its content only gets a part if the build is known and is still what the link sent first. A link that started to send a build lasts while it has a connection and `RESUME_LIFETIME` more, up to `MAX_LINK_LIFETIME`. After all the bytes were sent it only has `LINK_LIFETIME` left, because the last ones can still be lost. A restart of the server ends the links, and then both browsers drop what they had: the download starts from zero. A cloud provider allows parts with `file_version`, which needs a strong identifier of the content that is known without downloading it. Without one the file is only sent whole, with `Accept-Ranges: none`.
 - **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.
 - **Removed secrets (`data/local/old_content.rs`):** they must not stay in the database files. A write that removes or replaces a secret calls `SecretChange::begin` before it and `finish` after it, and a new table with such secrets is added to `REWRITE_SECRET_TABLES`.
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
@@ -322,7 +326,7 @@ recompilerr-server/
 - **Wait or fail:** a request is refused for good only if it does not fit once everything else has ended (`RefusalReason::NeverFits`). A size that is only a guess never fails a build: the job tries it with a warning in its log.
 - **Waiting jobs** stay in the queue, and keep their space from the jobs behind them and from new uploads. A job that needs nothing on the short disk goes ahead.
 - **A disk without a measure never stops anything.** `DiskMeter::volume` returns `None` and the disk is left out.
-- **Reading a folder is slow** (caches reach 12 GB, with many files). Use `CacheSizes`, never walk a cache in a loop or in an async thread. The watch uses only the free space, and reads the folder of a build every 5 minutes at most.
+- **Reading a folder is slow** (caches reach 12 GB, with many files). Use `CacheSizes`, never walk a cache in a loop or in an async thread. The watch uses only the free space. It reads the folder of a build when its disk has lost 512 MB since the last read, or after 5 minutes, but never spends more than 1/20 of the time on it. A low measure lowers the stored size only half of the way.
 - **The watch covers every disk that a running build uses**, also the ones of the server when the build worker has its own. As a last resort it stops a build, only if that frees space on the low disk: finished packages stay, so they do not count. A build that writes a big file outside its folder (a copy of the ROM, a package) uses `start_file`, so that the watch knows its size and can stop it. Drop the result before telling the size with `set_written`. Uploads and imports are not watched: they reserve the size of their file, and a larger one has to ask again.
 - **Lock order:** the storage gate or the `WorkLock` of the game that asks, then `planning`, then other `WorkLock`s only with `try_lock`. Never reserve space with the queue locked. A job can be cancelled or requested again meanwhile: use the result only if its `revision` is still in the queue.
 - Tests use `FakeDiskMeter`, never the free space of the machine. `ServerConfig::for_temp_dir` does not measure disks.

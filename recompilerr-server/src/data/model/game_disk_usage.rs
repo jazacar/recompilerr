@@ -12,7 +12,8 @@ pub struct GameDiskUsage {
 }
 
 impl GameDiskUsage {
-    /// Adds what a build used. Only one that finished every platform can lower the numbers.
+    /// Adds what a build used. Only one that finished every platform can lower the numbers, and only
+    /// half of the way: files that it deleted between two reads were not seen.
     pub fn after_build(
         previous: Option<Self>,
         game_id: &str,
@@ -28,9 +29,11 @@ impl GameDiskUsage {
             is_complete: false,
             last_used_at: String::new(),
         });
-        let peak = if finished_all { peak_bytes } else { peak_bytes.max(previous.peak_bytes) };
+        let after = |known: u64| peak_bytes.max(known - known.saturating_sub(peak_bytes) / 2);
+        let peak =
+            if finished_all { after(previous.peak_bytes) } else { peak_bytes.max(previous.peak_bytes) };
         let clean_peak_bytes = if finished_all && was_clean {
-            Some(peak_bytes)
+            Some(previous.clean_peak_bytes.map_or(peak_bytes, after))
         } else {
             previous.clean_peak_bytes
         };
