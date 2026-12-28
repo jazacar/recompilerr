@@ -166,7 +166,8 @@ impl WebdavStorage {
     /// Looks whether the server refuses an upload of this size, before anybody sends its content. One
     /// that accepts it says nothing, so a large file takes a few seconds. Neither does one behind a
     /// proxy that waits for the content: then only the upload finds the limit. For Nextcloud it is about
-    /// one part of the file, and the space for all of it.
+    /// one part of the file. A full quota is often only found by the upload, after its first part: with
+    /// Apache, Nextcloud answers about it when it has the whole request.
     pub async fn check_upload_size(&self, size_bytes: u64) -> Result<(), CodedError> {
         if size_bytes < MIN_ANNOUNCED_BYTES {
             return Ok(());

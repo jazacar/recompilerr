@@ -225,7 +225,7 @@ impl<'a> NextcloudUpload<'a> {
     }
 
     /// Every request needs the destination. With the size of the file, the server checks the space
-    /// before the first part, and before it joins them that none is missing.
+    /// with each part, and before it joins them that none is missing.
     fn with_headers(&self, request: RequestBuilder) -> RequestBuilder {
         request
             .header("Destination", self.destination.as_str())
