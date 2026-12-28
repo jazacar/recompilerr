@@ -209,8 +209,10 @@ impl SpaceLedger {
         previous.is_none_or(|previous| previous.reason != reason)
     }
 
-    pub fn retain_waiting(&self, keep: impl Fn(&str) -> bool) {
-        self.state().waiting.retain(|game_id, _| keep(game_id));
+    /// Returns the games that it forgets.
+    pub fn retain_waiting(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut state = self.state();
+        state.waiting.extract_if(|game_id, _| !keep(game_id)).map(|(game_id, _)| game_id).collect()
     }
 
     /// The disks where `plan` does not fit. Disks that it does not use never stop it.

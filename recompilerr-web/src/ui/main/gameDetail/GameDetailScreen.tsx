@@ -188,6 +188,7 @@ export function GameDetailScreen() {
             buildMetrics={vm.state.buildMetrics}
             buildAction={vm.buildAction}
             isOpeningFullLog={vm.isOpeningFullLog}
+            quietActive={sessionState.serverStatus?.quiet_active}
             quietResumeTime={sessionState.serverStatus?.quiet_resume_time}
             logsExpanded={vm.state.logsExpanded}
             logsErrorsOnly={vm.state.logsErrorsOnly}

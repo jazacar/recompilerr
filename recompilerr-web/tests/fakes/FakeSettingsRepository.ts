@@ -236,6 +236,7 @@ export class FakeSettingsRepository implements SettingsRepository {
           check_frequency: 'weekly',
           auto_recompile: false,
           retention: 'last2',
+          build_cache_mode: 'automatic',
           quiet_enabled: true,
           quiet_rules: [
             { id: 'r1', start: '09:00', end: '23:00', days: ['L', 'M', 'X', 'J', 'V'] },
@@ -391,6 +392,7 @@ export class FakeSettingsRepository implements SettingsRepository {
       check_frequency: req.check_frequency ?? this.settings.check_frequency,
       auto_recompile: req.auto_recompile ?? this.settings.auto_recompile,
       retention: req.retention ?? this.settings.retention,
+      build_cache_mode: req.build_cache_mode ?? this.settings.build_cache_mode,
       quiet_enabled: req.quiet_enabled ?? this.settings.quiet_enabled,
       quiet_rules: req.quiet_rules ?? this.settings.quiet_rules,
       target_os: req.target_os ?? this.settings.target_os,

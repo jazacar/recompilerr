@@ -242,9 +242,9 @@ impl SpaceManager {
         self.ledger.set_waiting(&game.id, &game.title, plan, reason)
     }
 
-    /// Forgets the builds that no longer wait.
-    pub fn retain_waiting(&self, keep: impl Fn(&str) -> bool) {
-        self.ledger.retain_waiting(keep);
+    /// Forgets the builds that no longer wait, and returns their games.
+    pub fn retain_waiting(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        self.ledger.retain_waiting(keep)
     }
 
     /// Whether finished uploads can be moved to this folder of ROMs without copying them.

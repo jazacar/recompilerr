@@ -8,6 +8,7 @@ import { ProgressBar } from '../../../components/ProgressBar';
 import type { GameBuildAction } from '../GameBuildAction';
 import { BuildActivityLine } from './BuildActivityLine';
 import { BuildCpuUsageLine } from './BuildCpuUsageLine';
+import { QueuedBanner } from './QueuedBanner';
 import { TerminalLogsConsole } from './TerminalLogsConsole';
 
 const PHASE_KEYS = [
@@ -25,6 +26,7 @@ export function PipelineCard({
   buildMetrics = null,
   buildAction,
   isOpeningFullLog,
+  quietActive = false,
   quietResumeTime,
   logsExpanded,
   logsErrorsOnly,
@@ -40,6 +42,7 @@ export function PipelineCard({
   buildMetrics?: BuildMetrics | null;
   buildAction?: GameBuildAction;
   isOpeningFullLog: boolean;
+  quietActive?: boolean;
   quietResumeTime?: string | null;
   logsExpanded: boolean;
   logsErrorsOnly: boolean;
@@ -143,14 +146,12 @@ export function PipelineCard({
       ) : null}
 
       {game.status === 'queued' ? (
-        <div className="info-banner" role="status">
-          <span className="od-row">
-            <AppIcon name="moon" size="18px" />
-            <span>
-              {t('main_game_detail_quiet_banner', { time: quietResumeTime || '23:00' })}
-            </span>
-          </span>
-        </div>
+        <QueuedBanner
+          game={game}
+          isAdmin={isAdmin}
+          quietActive={quietActive}
+          quietResumeTime={quietResumeTime}
+        />
       ) : null}
 
       {game.status === 'failed' ? (

@@ -35,6 +35,9 @@ export function describeError(
     if (seconds > 0) params.wait = FormatHelper.formatWait(seconds, lang);
     else key += '_no_wait';
   }
+  if (err.params.missing_bytes !== undefined) {
+    params.missing = FormatHelper.formatBytes(Number(err.params.missing_bytes));
+  }
   const placeholders = [...t(key).matchAll(/\{\{(\w+)\}\}/g)].map(([, name]) => name);
   return placeholders.every((name) => params[name] !== undefined) ? t(key, params) : err.message;
 }

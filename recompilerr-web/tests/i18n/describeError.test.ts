@@ -58,6 +58,17 @@ describe('describeError', () => {
     expect(describeError(err, i18n('es'))).toContain(message);
   });
 
+  it.each([
+    ['disk_space_insufficient', 'en', 'not enough disk space on the server (3.20 GB missing)'],
+    ['disk_space_insufficient', 'es', 'faltan 3.20 GB'],
+    ['disk_space_reserved', 'en', 'Other builds or transfers need the disk space'],
+    ['disk_space_reserved', 'es', 'faltan 3.20 GB'],
+  ] as const)('tells how much space is missing (%s, %s)', (code, lang, message) => {
+    const params = { missing_bytes: 3.2 * 1024 ** 3 };
+    expect(describeError(new ApiError(507, 'raw', code, undefined, params), i18n(lang))).toContain(message);
+    expect(describeError(new ApiError(507, 'server text', code), i18n(lang))).toBe('server text');
+  });
+
   it('shows what the cloud provider answered', () => {
     const err = new ApiError(400, 'HTTP 403: quota exceeded', 'cloud_provider_error');
     expect(describeError(err, i18n('es'))).toContain('HTTP 403: quota exceeded');

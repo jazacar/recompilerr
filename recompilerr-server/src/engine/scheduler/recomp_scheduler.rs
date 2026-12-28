@@ -883,7 +883,8 @@ impl RecompScheduler {
         let settings = self.settings_repo.get_settings().await.unwrap_or_default();
         let max_concurrency = (settings.concurrency.max(1) as usize)
             .min(self.build_runner.max_parallel_builds().unwrap_or(usize::MAX));
-        let (quiet_active, _) = is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
+        let (quiet_active, resume_time) =
+            is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
 
         // Jobs that got no disk space in this pass. They keep it from the ones behind them.
         let mut without_space: HashSet<String> = HashSet::new();
@@ -949,9 +950,29 @@ impl RecompScheduler {
 
         // The jobs that are paused, cancelled or running no longer keep space from uploads
         let q = self.queue.lock().await;
-        self.space.retain_waiting(|game_id| {
+        let not_waiting = self.space.retain_waiting(|game_id| {
             q.iter().any(|job| job.game_id == game_id && (job.force || !quiet_active))
         });
+        for game_id in not_waiting {
+            let Some(idx) = q.iter().position(|job| job.game_id == game_id) else {
+                continue;
+            };
+            // The quiet hours stop it now, not the disk
+            let mut is_queued = false;
+            let saved = self
+                .game_repo
+                .update(&game_id, &mut |game| {
+                    is_queued = game.status == GameStatus::Queued;
+                    if is_queued {
+                        show_as_queued(game, idx as u32 + 1, true, resume_time.as_deref());
+                    }
+                    is_queued
+                })
+                .await;
+            if let (Ok(Some(game)), true) = (saved, is_queued) {
+                let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game)));
+            }
+        }
     }
 
     /// Ends a running job: shows its game as queued if another build was requested meanwhile, or
@@ -1162,6 +1183,7 @@ impl RecompScheduler {
             game.log("warn", format!("[Scheduler] {}", warning));
         }
         let requested_by = job.request.requested_by_user_id.clone();
+        self.clear_waiting_for_space(&mut game).await;
 
         // First of all, because the game is still shown as queued
         if let Err(err) = self.build_runner.wait_until_ready().await {
@@ -1281,6 +1303,7 @@ impl RecompScheduler {
                             provider.name()
                         ),
                     );
+                    show_as_preparing(&mut game, "Downloading the ROM...");
                     self.save_build_state(&mut game).await;
                     let file = space.start_file(DiskPlace::Work);
                     let download = async {
@@ -1325,6 +1348,8 @@ impl RecompScheduler {
                     .await;
                     return;
                 };
+                show_as_preparing(&mut game, "Decrypting the ROM...");
+                self.save_build_state(&mut game).await;
                 let plain_tmp = job_rom_dir.join("rom_build_plain.zip");
                 let src_clone = p.clone();
                 let dst_clone = plain_tmp.clone();
@@ -2179,7 +2204,7 @@ impl RecompScheduler {
 
     /// Saves a status change right away. A busy database is retried, because a lost change would
     /// leave the game "recompiling" and drop its last logs.
-    async fn save_build_state(&self, game: &mut JobGame) {
+    pub(super) async fn save_build_state(&self, game: &mut JobGame) {
         const MAX_ATTEMPTS: u32 = 30;
         let mut attempt = 1;
         loop {
@@ -2596,6 +2621,15 @@ fn show_as_queued(game: &mut Game, pos: u32, paused: bool, resume_time: Option<&
     } else {
         format!("Queued (#{})", pos)
     });
+}
+
+/// For the steps of a running job before it compiles, which can take minutes with a large ROM.
+fn show_as_preparing(game: &mut Game, label: &str) {
+    game.status = GameStatus::Preparing;
+    game.progress = 0;
+    game.progress_label = Some(label.to_string());
+    game.queue_position = None;
+    game.phase_index = 2;
 }
 
 /// A game with builds stays usable if the job was only for some platforms (`targets`).
