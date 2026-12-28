@@ -55,6 +55,7 @@ use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_manager::SpaceManager;
 use crate::engine::space::unfinished_file::UnfinishedFile;
 use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::build_uses::BuildUses;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
 use crate::engine::storage::cloud_packages::CloudPackages;
 use crate::engine::storage::storage_gate::StorageGate;
@@ -132,8 +133,9 @@ pub struct RecompScheduler {
     pub(super) active_games: Arc<ActiveGames>,
     pub(super) storage_gate: Arc<StorageGate>,
     pub(super) cloud_registry: Arc<CloudStorageRegistry>,
-    cloud_deletions: Arc<CloudDeletions>,
+    pub(super) cloud_deletions: Arc<CloudDeletions>,
     pub(super) cloud_packages: Arc<CloudPackages>,
+    pub build_uses: Arc<BuildUses>,
     /// Wakes `uploads_loop`
     pub(super) uploads_wake: Notify,
     ai_provider: Arc<dyn AiProvider>,
@@ -218,6 +220,7 @@ impl RecompScheduler {
     ) -> Self {
         let initial_cpu_total = cpu_count.available_cpus().max(1);
         Self {
+            build_uses: Arc::default(),
             uploads_wake: Notify::new(),
             config,
             game_repo,
@@ -2487,7 +2490,7 @@ impl RecompScheduler {
             {
                 Ok(outcome) if outcome.build_requested => {
                     let enabled = &settings.target_os;
-                    let targets = outcome.game.targets_to_update(enabled);
+                    let targets = outcome.game.targets_to_update_automatically(enabled);
                     let is_partial = targets.len() < enabled.enabled_targets().len();
                     self.enqueue_after_discovery(
                         game.id,

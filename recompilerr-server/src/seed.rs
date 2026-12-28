@@ -716,6 +716,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
             candidates: Vec::new(),
             builds: Vec::new(),
             pending_uploads: Vec::new(),
+            deleted_builds: Vec::new(),
             logs: spec
                 .logs
                 .into_iter()

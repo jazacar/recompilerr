@@ -102,6 +102,8 @@ The server downloads the ROM to its own disk for each build, and uploads the pac
 
 If a package cannot be uploaded, it stays on the disk of the server, and only its upload is tried again: after 1, 5, 15, 30 and then every 60 minutes, and after a restart. This is the same with Google Drive. `pending_uploads` of the game says what waits, why, and how much disk space it takes (`size_bytes`). That space is reserved, so other builds can have to wait for it. A game that was never built asks for 10 GB or more (see `RECOMPILERR_BUILD_SIZE_GB`), so on a small disk even a small package can hold it back until the cloud works again or the package is deleted. An administrator can try the uploads at once with `POST /api/v1/games/:id/pending-uploads/retry`, or delete a finished build that waits with `DELETE /api/v1/games/:id/pending-uploads/:upload_id`. A new build of the same platform replaces the one that waits.
 
+An administrator can also delete one build of the library with `DELETE /api/v1/games/:id/builds/:build_id`. The game, its ROM and its other builds stay, and the newest build that is left for that platform becomes the current one. The automatic update does not build that version again: it waits for a newer commit of the project.
+
 ### Exports
 
 `POST /api/v1/games/:id/export-cloud` puts a copy of a build in `downloads/<export>/`, for the user. Recompilerr never deletes it, not even with its game. The WebDAV server makes the copy itself. Only to add the ZIP password, or if the server refuses to copy, Recompilerr downloads the build and uploads it, with the limit of the [last section](#size-of-an-upload).

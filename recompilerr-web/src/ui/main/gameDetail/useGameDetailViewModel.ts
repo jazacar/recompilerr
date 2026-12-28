@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Game } from '../../../data/model/Game';
+import type { GameBuildArtifact } from '../../../data/model/GameBuildArtifact';
 import type { RecompileRequest } from '../../../data/model/RecompileRequest';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { ApiError } from '../../../data/remote/ApiError';
@@ -10,6 +11,7 @@ import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { ClientOsHelper } from '../../../util/ClientOsHelper';
 import { openDownload } from '../../../util/openDownload';
+import { osLabelKey } from '../../../util/osLabelKey';
 import { useCloudExports } from '../../app/useCloudExports';
 import { usePendingActions } from '../../app/usePendingActions';
 import { useRequestOrder } from '../../app/useRequestOrder';
@@ -404,6 +406,31 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     [errorMessage, gameRepository, loadGame, showToast, state.game, t],
   );
 
+  const deleteBuild = useCallback(
+    async ({ id, target_os, version }: GameBuildArtifact) => {
+      if (!state.game) return;
+      AppLogger.debug(TAG, `deleteBuild - gameId=${state.game.id} buildId=${id}`);
+      try {
+        const updated = await gameRepository.deleteBuild(state.game.id, id);
+        setState((prev) => (prev.game?.id === updated.id ? { ...prev, game: updated } : prev));
+        showToast(
+          t('main_game_detail_toast_build_deleted', { os: t(osLabelKey(target_os)), version }),
+          'success',
+        );
+      } catch (err) {
+        AppLogger.error(TAG, 'deleteBuild - failed', err);
+        if (err instanceof ApiError && err.code === 'build_not_found') {
+          showToast(t('main_game_detail_delete_build_gone'), 'info');
+        } else {
+          showToast(errorMessage(err), 'error');
+        }
+        // Its builds or its status are not the ones on the screen
+        void loadGame({ background: true });
+      }
+    },
+    [errorMessage, gameRepository, loadGame, showToast, state.game, t],
+  );
+
   const openDeleteConfirm = useCallback(() => {
     setState((prev) => ({ ...prev, deleteConfirmOpen: true }));
   }, []);
@@ -434,6 +461,9 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     isExportingLatest: pendingAction('export:latest') !== undefined,
     isExportingArtifact: (artifactId: string) =>
       pendingAction(`export:${artifactId}`) !== undefined,
+    isDeletingBuild: (buildId: string) => pendingAction(`delete-build:${buildId}`) !== undefined,
+    deleteBuild: (build: GameBuildArtifact) =>
+      run(`delete-build:${build.id}`, 'delete', () => deleteBuild(build)),
     isRetryingUploads: pendingAction('uploads') === 'retry',
     isDeletingUpload: pendingAction('uploads') === 'delete',
     retryUploads: () => run('uploads', 'retry', retryUploads),

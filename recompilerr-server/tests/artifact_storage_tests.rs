@@ -184,6 +184,7 @@ fn sample_game() -> Game {
         candidates: vec![],
         builds: vec![],
         pending_uploads: vec![],
+        deleted_builds: vec![],
         logs: vec![],
         created_at: now.clone(),
         updated_at: now,

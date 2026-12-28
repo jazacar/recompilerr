@@ -42,6 +42,11 @@ export class FakeGameRepository implements GameRepository {
   private exportCount = 0;
   /** Error of the next download links. */
   downloadError: Error | null = null;
+  /** Error of the next deletions of a build. */
+  deleteBuildError: Error | null = null;
+  /** The next deletions of a build wait for it. */
+  deleteBuildGate: Promise<void> | null = null;
+  deletedBuilds: string[] = [];
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
   refreshProjectCalls: string[] = [];
   updateRequests: UpdateGameRequest[] = [];
@@ -239,6 +244,28 @@ export class FakeGameRepository implements GameRepository {
   async deletePendingUpload(id: string, uploadId: string): Promise<Game> {
     const uploads = this.games.find((g) => g.id === id)?.pending_uploads ?? [];
     return this.withPendingUploads(id, uploads.filter((one) => one.id !== uploadId));
+  }
+
+  async deleteBuild(id: string, buildId: string): Promise<Game> {
+    this.deletedBuilds.push(buildId);
+    await this.deleteBuildGate;
+    if (this.deleteBuildError) throw this.deleteBuildError;
+    const game = this.games.find((g) => g.id === id);
+    const deleted = game?.builds?.find((build) => build.id === buildId);
+    if (!game || !deleted) throw new ApiError(404, 'No such build', 'build_not_found');
+    const builds = (game.builds ?? []).filter((build) => build !== deleted);
+    const updated: Game = {
+      ...game,
+      builds,
+      has_build: builds.length > 0,
+      status: builds.length > 0 ? game.status : 'uncompiled',
+      os_ready: {
+        ...game.os_ready,
+        [deleted.target_os]: builds.some((build) => build.target_os === deleted.target_os),
+      },
+    };
+    this.games = this.games.map((g) => (g.id === id ? updated : g));
+    return updated;
   }
 
   async cancelBuild(id: string): Promise<Game> {

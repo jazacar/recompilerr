@@ -65,6 +65,10 @@ impl RecompScheduler {
     async fn show_stored(&self, build: &BuildArtifact, settings: &AppSettings) {
         let note = format!("[Packager/{}] {} is now in the cloud.", build.target_os.short_label(), build.file_name);
         self.change_game(&build.game_id, |game| {
+            // Deleted by an administrator since it was stored
+            if !game.builds.iter().any(|stored| stored.id == build.id) {
+                return;
+            }
             game.os_ready.set_os(build.target_os, true);
             game.has_build = true;
             game.latest_build_size_bytes = build.size_bytes;

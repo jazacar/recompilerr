@@ -47,9 +47,9 @@ pub struct CloudDeletions {
     cloud_registry: Arc<CloudStorageRegistry>,
 }
 
-/// The files of a game that is being deleted, already written down: if the server stops in the middle,
-/// it deletes them when it starts again.
-pub struct GameFilesDeletion {
+/// The files of a game or a build that is being deleted, already written down: if the server stops in the
+/// middle, it deletes them when it starts again.
+pub struct FilesDeletion {
     owner: Arc<CloudDeletions>,
     files: Vec<CloudDeletion>,
 }
@@ -65,8 +65,8 @@ impl CloudDeletions {
         Self { deletion_repo, game_repo, artifact_repo, settings_repo, cloud_registry }
     }
 
-    /// Starts to delete the files of a game, before anything about it changes in the database.
-    pub async fn start_game(self: &Arc<Self>, uris: Vec<String>) -> Result<GameFilesDeletion, RepoError> {
+    /// Starts to delete the files of a game or a build, before anything about it changes in the database.
+    pub async fn start_files(self: &Arc<Self>, uris: Vec<String>) -> Result<FilesDeletion, RepoError> {
         let now = Utc::now();
         let mut files = Vec::with_capacity(uris.len());
         for uri in uris {
@@ -74,7 +74,7 @@ impl CloudDeletions {
             self.deletion_repo.save(&file).await?;
             files.push(file);
         }
-        Ok(GameFilesDeletion { owner: Arc::clone(self), files })
+        Ok(FilesDeletion { owner: Arc::clone(self), files })
     }
 
     /// Writes down a file before it exists. If the server stops before `keep` or `delete`, it
@@ -285,8 +285,15 @@ impl CloudDeletions {
     }
 }
 
-impl GameFilesDeletion {
-    /// Deletes the files, once neither the game nor its builds are in the database. After a failure the
+impl FilesDeletion {
+    /// The game or the build stays, and so do its files.
+    pub async fn abandon(self) {
+        for file in self.files {
+            self.owner.forget(&file.uri).await;
+        }
+    }
+
+    /// Deletes the files, once nothing in the database has them. After a failure the
     /// others are left for later, because the server is probably off.
     pub async fn run(self, cloud: &CloudConfig) {
         let mut files = self.files.into_iter();

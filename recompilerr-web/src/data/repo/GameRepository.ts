@@ -35,6 +35,8 @@ export interface GameRepository {
   retryPendingUploads(id: string): Promise<Game>;
   /** The finished build is lost. */
   deletePendingUpload(id: string, uploadId: string): Promise<Game>;
+  /** The game, its ROM and its other builds stay. */
+  deleteBuild(id: string, buildId: string): Promise<Game>;
   /** Complete build logs, newest first (administrators only) */
   getBuildLogs(id: string): Promise<BuildLogInfo[]>;
   /** These two return an address that expires soon: open it at once. */

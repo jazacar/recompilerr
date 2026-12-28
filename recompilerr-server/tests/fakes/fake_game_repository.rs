@@ -186,6 +186,35 @@ impl GameRepository for FakeGameRepository {
         Ok(Some(game))
     }
 
+    /// Only with the builds that are in the game itself.
+    async fn delete_build(
+        &self,
+        id: &str,
+        build_id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError> {
+        let mut games = self.games.lock().unwrap();
+        let Some(stored) = games.get_mut(id) else {
+            return Ok(None);
+        };
+        let mut game = stored.clone();
+        let Some(index) = game.builds.iter().position(|build| build.id == build_id) else {
+            return Ok(None);
+        };
+        let deleted = game.builds.remove(index);
+        let others = game.builds.iter_mut().filter(|build| build.target_os == deleted.target_os);
+        if let Some(newest) =
+            others.max_by(|a, b| (a.is_current, &a.created_at).cmp(&(b.is_current, &b.created_at)))
+        {
+            newest.is_current = true;
+        }
+        if change(&mut game) {
+            self.check_failures(&game)?;
+            *stored = game.clone();
+        }
+        Ok(Some(game))
+    }
+
     async fn append_build_progress(
         &self,
         id: &str,

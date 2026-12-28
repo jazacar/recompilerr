@@ -534,7 +534,7 @@ async fn delete_game_and_start_files(
     let builds = state.artifact_repo.list_by_game(id).await?;
     let files = builds.into_iter().map(|build| build.file_path).chain(game.rom_path.clone());
     let (cloud_files, local_files): (Vec<_>, Vec<_>) = files.partition(|path| is_cloud_uri(path));
-    let deletion = state.cloud_deletions.start_game(cloud_files).await?;
+    let deletion = state.cloud_deletions.start_files(cloud_files).await?;
 
     library.discard_game(id).await?;
     state.artifact_repo.delete_by_game(id).await?;
@@ -816,6 +816,29 @@ pub async fn discard_pending_upload(
     Path((id, upload_id)): Path<(String, String)>,
 ) -> Result<Json<Game>, ApiError> {
     state.scheduler.discard_upload(&id, &upload_id).await?.map(Json).ok_or_else(no_pending_upload)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/games/{id}/builds/{build_id}",
+    tag = "Games",
+    params(
+        ("id" = String, Path, description = "Game ID"),
+        ("build_id" = String, Path, description = "ID of the build")
+    ),
+    responses(
+        (status = 200, description = "The build was deleted. The game, its ROM and its other builds stay, and the newest one that is left for that platform is now the current one. The server goes on with its file in the cloud if it takes more than a few seconds, and tries again later if it fails", body = Game),
+        (status = 403, description = "Only for administrators"),
+        (status = 404, description = "Game not found, or it has no such build (`build_not_found`)"),
+        (status = 409, description = "The game is being searched or built, or waits for that (`game_busy`), or the build is being exported (`build_in_use`)")
+    )
+)]
+pub async fn delete_build(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path((id, build_id)): Path<(String, String)>,
+) -> Result<Json<Game>, ApiError> {
+    Ok(Json(state.scheduler.delete_build(&id, &build_id).await?))
 }
 
 fn no_pending_upload() -> ApiError {
