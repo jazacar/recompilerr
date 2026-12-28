@@ -183,17 +183,15 @@ describe('Console of a new game', () => {
     await pickCloud();
     await waitFor(() => expect(select).toHaveValue('auto'));
     const importButton = dialog.getByTestId(T.MODAL_UPLOAD_CLOUD_IMPORT_BTN);
-    games.importError = new ApiError(409, 'English text', 'console_undetermined');
     await user.click(importButton);
     expect(await dialog.findByRole('alert')).toHaveTextContent('Choose it and try again');
     expect(select).toHaveValue('');
     expect(importButton).toBeDisabled();
 
-    games.importError = null;
     await user.selectOptions(select, 'switch2');
     await user.click(importButton);
-    await waitFor(() => expect(games.importedCloudRequests).toHaveLength(1));
-    expect(games.importedCloudRequests[0].console_id).toBe('switch2');
+    await waitFor(() => expect(games.importedCloudRequests).toHaveLength(2));
+    expect(games.importedCloudRequests.map((r) => r.console_id)).toEqual(['auto', 'switch2']);
   });
 
   it('says when a new game can have the wrong console', async () => {

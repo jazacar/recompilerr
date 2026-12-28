@@ -13,6 +13,7 @@ import type { UpdateGameRequest } from '../../src/data/model/UpdateGameRequest';
 import type { UploadSession } from '../../src/data/model/UploadSession';
 import type { UploadSessionInitRequest } from '../../src/data/model/UploadSessionInitRequest';
 import { ApiError } from '../../src/data/remote/ApiError';
+import type { RequestOptions } from '../../src/data/remote/RequestOptions';
 import type { GameRepository } from '../../src/data/repo/GameRepository';
 
 export class FakeGameRepository implements GameRepository {
@@ -46,6 +47,8 @@ export class FakeGameRepository implements GameRepository {
   cancelError: Error | null = null;
   /** The next cancellations wait for it. */
   cancelGate: Promise<void> | null = null;
+  /** Options of each request of the list of games. */
+  listOptions: (RequestOptions | undefined)[] = [];
   private listeners = new Set<(event: ServerEvent) => void>();
   private uploads = new Map<string, UploadSession>();
 
@@ -116,7 +119,8 @@ export class FakeGameRepository implements GameRepository {
     return { ...target };
   }
 
-  async listGames(_params?: GameQueryParams): Promise<Game[]> {
+  async listGames(_params?: GameQueryParams, options?: RequestOptions): Promise<Game[]> {
+    this.listOptions.push(options);
     return [...this.games];
   }
 
@@ -276,9 +280,11 @@ export class FakeGameRepository implements GameRepository {
   async importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame> {
     if (this.importError) throw this.importError;
     this.importedCloudRequests.push(req);
+    const console_id = req.console_id === 'auto' ? this.detection.console_id : req.console_id;
+    if (!console_id) throw new ApiError(409, 'Unknown console', 'console_undetermined');
     const game: Game = {
       id: `cloud-game-${Date.now()}`,
-      console_id: req.console_id,
+      console_id,
       title: req.game_name || req.file_name.replace(/\.zip$/i, ''),
       title_id: '0100000000000099',
       status: req.auto_recompile ? 'searching' : 'uncompiled',

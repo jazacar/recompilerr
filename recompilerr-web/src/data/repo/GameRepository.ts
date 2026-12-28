@@ -12,14 +12,15 @@ import type { ServerEvent } from '../model/ServerEvent';
 import type { UpdateGameRequest } from '../model/UpdateGameRequest';
 import type { UploadSession } from '../model/UploadSession';
 import type { UploadSessionInitRequest } from '../model/UploadSessionInitRequest';
+import type { RequestOptions } from '../remote/RequestOptions';
 
 export interface GameRepository {
-  listConsoles(): Promise<ConsoleInfo[]>;
   /** The console of a .zip, from its name and the names in it. */
   detectConsole(req: DetectConsoleRequest, signal?: AbortSignal): Promise<ConsoleDetection>;
+  listConsoles(options?: RequestOptions): Promise<ConsoleInfo[]>;
   uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo>;
-  listGames(params?: GameQueryParams): Promise<Game[]>;
-  getGame(id: string): Promise<Game>;
+  listGames(params?: GameQueryParams, options?: RequestOptions): Promise<Game[]>;
+  getGame(id: string, options?: RequestOptions): Promise<Game>;
   updateGame(id: string, req: UpdateGameRequest): Promise<Game>;
   uploadGameCover(id: string, file: File): Promise<Game>;
   fetchOnlineCover(id: string): Promise<Game>;

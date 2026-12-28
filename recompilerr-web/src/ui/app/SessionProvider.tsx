@@ -159,18 +159,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!state.currentUser) return undefined;
     AppLogger.debug(TAG, 'useEffect - subscribing to SSE server events');
     let knownStorage: string | null = null;
+    const reloadCloudStatus = () => {
+      settingsRepository
+        .getCloudStatus({ background: true })
+        .then((cloudStatus) => setState((prev) => ({ ...prev, cloudStatus })))
+        .catch((err) => AppLogger.warn(TAG, `getCloudStatus - failed: ${String(err)}`));
+    };
     return gameRepository.subscribeEvents((event) => {
       if (event.type === 'server_status') {
         const { storage_backend, active_cloud_provider, storage_id, cloud_connected } = event.payload;
         setState((prev) => ({ ...prev, serverStatus: event.payload }));
         const storage = `${storage_backend}:${active_cloud_provider}:${storage_id}:${cloud_connected}`;
         if (knownStorage !== null && knownStorage !== storage) {
-          settingsRepository
-            .getCloudStatus({ background: true })
-            .then((cloudStatus) => setState((prev) => ({ ...prev, cloudStatus })))
-            .catch((err) => AppLogger.warn(TAG, `getCloudStatus - failed: ${String(err)}`));
+          reloadCloudStatus();
         }
         knownStorage = storage;
+      } else if (event.type === 'reconnected') {
+        // The server status is the first event of every connection
+        reloadCloudStatus();
       }
       eventListenersRef.current.forEach((listener) => listener(event));
     });

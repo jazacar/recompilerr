@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Game } from '../../../data/model/Game';
 import type { RecompileRequest } from '../../../data/model/RecompileRequest';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { ApiError } from '../../../data/remote/ApiError';
+import type { RequestOptions } from '../../../data/remote/RequestOptions';
 import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
@@ -54,22 +56,30 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     needsUserAiSetup: false,
   });
 
-  const loadGame = useCallback(async () => {
+  /** The last event of the open game: it can be newer than the answer of a load in flight. */
+  const liveGameRef = useRef<Game | null>(null);
+
+  const loadGame = useCallback(async (options?: RequestOptions) => {
     AppLogger.debug(TAG, `loadGame - fetching gameId=${gameId}`);
     const isCurrent = startRequest('game');
-    setState((prev) => ({
-      ...prev,
-      isLoading: true,
-      // A reload of the same game keeps the CPU use until the next sample
-      buildMetrics: isAdmin && prev.buildMetrics?.game_id === gameId ? prev.buildMetrics : null,
-      errorMessage: null,
-    }));
+    liveGameRef.current = null;
+    if (!options?.background) {
+      setState((prev) => ({
+        ...prev,
+        isLoading: true,
+        // A reload of the same game keeps the CPU use until the next sample
+        buildMetrics: isAdmin && prev.buildMetrics?.game_id === gameId ? prev.buildMetrics : null,
+        errorMessage: null,
+      }));
+    }
     try {
-      const game = await gameRepository.getGame(gameId);
+      const loaded = await gameRepository.getGame(gameId, options);
       if (!isCurrent()) return;
+      const game = liveGameRef.current ?? loaded;
       setState((prev) => ({
         ...prev,
         isLoading: false,
+        errorMessage: null,
         game,
         buildMetrics:
           isAdmin && game.status === 'recompiling' && prev.buildMetrics?.game_id === game.id
@@ -79,13 +89,19 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     } catch (err) {
       if (!isCurrent()) return;
       AppLogger.error(TAG, `loadGame - failed gameId=${gameId}`, err);
-      setState((prev) => ({
-        ...prev,
-        isLoading: false,
-        game: null,
-        buildMetrics: null,
-        errorMessage: errorMessage(err),
-      }));
+      const isGone = err instanceof ApiError && err.status === 404;
+      setState((prev) =>
+        // The user did not ask for a background load, so the game on the screen stays
+        options?.background && !prev.isLoading && !isGone
+          ? prev
+          : {
+              ...prev,
+              isLoading: false,
+              game: null,
+              buildMetrics: null,
+              errorMessage: errorMessage(err),
+            },
+      );
     }
   }, [errorMessage, gameId, gameRepository, isAdmin, startRequest]);
 
@@ -106,6 +122,7 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   useEffect(() => {
     return subscribeEvents((event) => {
       if (event.type === 'game_updated' && event.payload.id === gameId) {
+        liveGameRef.current = event.payload;
         setState((prev) => ({
           ...prev,
           game: event.payload,
@@ -120,9 +137,11 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
           }
           return { ...prev, buildMetrics: event.payload };
         });
+      } else if (event.type === 'reconnected') {
+        void loadGame({ background: true });
       }
     });
-  }, [gameId, isAdmin, onDeleted, subscribeEvents]);
+  }, [gameId, isAdmin, loadGame, onDeleted, subscribeEvents]);
 
   const downloadBuild = useCallback(
     (artifactId?: string, targetOs?: TargetOsId) => {
