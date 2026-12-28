@@ -18,7 +18,7 @@ use crate::di::app_state::AppState;
 use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::storage_path::StorageRoot;
 use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
-use crate::engine::cloud::webdav::webdav_provider::{cannot_export_yet, WebdavTarget};
+use crate::engine::cloud::webdav::webdav_provider::WebdavTarget;
 use crate::engine::cloud::webdav::webdav_storage::{KnownRom, MissingStorageId, WebdavStorage};
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::engine::storage::storage_switch::WEBDAV_FILES;
@@ -197,14 +197,6 @@ pub(super) fn missing_id_of(error: CodedError, restorable: Option<Uuid>) -> Code
     match restorable {
         Some(id) => error.with("storage_id", id.to_string().as_str()),
         None => error,
-    }
-}
-
-/// For the exports, until the server can do them in WebDAV (#163).
-pub(super) fn refuse_games_in_webdav(scope: StorageScope) -> Result<(), CodedError> {
-    match scope.webdav_storage() {
-        Some(_) => Err(cannot_export_yet()),
-        None => Ok(()),
     }
 }
 

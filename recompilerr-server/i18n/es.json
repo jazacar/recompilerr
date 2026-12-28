@@ -154,6 +154,7 @@
   "common_error_cloud_storage_id_invalid": "El archivo que identifica el almacenamiento (.recompilerr/storage-id) tiene otro contenido. Recupéralo de una copia de seguridad o usa otra carpeta.",
   "common_error_cloud_storage_inactive": "El almacenamiento en la nube no está activo. Un administrador puede activarlo en Ajustes → Almacenamiento.",
   "common_error_cloud_import_running": "La importación tarda un poco, así que sigue en el servidor. El juego aparecerá en la biblioteca cuando termine: no hace falta importarlo otra vez.",
+  "common_error_cloud_export_running": "La exportación tarda, así que sigue en el servidor. Vuelve a exportar más tarde para saber cómo terminó: mientras está en curso, eso no inicia otra.",
   "common_error_build_in_other_cloud": "Esta compilación está en un proveedor de nube que no es el activo.",
   "common_error_storage_busy_builds": "El modo de almacenamiento no puede cambiar mientras hay compilaciones en cola o en curso ({{count}}). Espera a que terminen o cancélalas.",
   "common_error_storage_busy_upload": "El modo de almacenamiento no puede cambiar mientras se sube una ROM. Espera a que termine la subida o cancélala.",

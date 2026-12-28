@@ -99,6 +99,12 @@ impl CloudDeletions {
         }
     }
 
+    /// An export is complete, so it is no longer one to delete. After an error it still is: unlike a ROM
+    /// or a build, nothing in the database would protect it at the next start.
+    pub async fn release(&self, uri: &str) -> Result<(), RepoError> {
+        self.deletion_repo.remove(uri).await
+    }
+
     /// Deletes a file that no game or build uses, now or later.
     pub async fn delete(&self, uri: &str, trash: TrashUse, cloud: &CloudConfig) {
         match self.try_delete(uri, trash, cloud).await {

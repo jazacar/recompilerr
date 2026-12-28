@@ -26,6 +26,7 @@ use crate::engine::cloud::google_drive_credentials::{GoogleDriveCredentials, Goo
 use crate::util::app_logger;
 use crate::util::secret::Secret;
 use crate::util::secret_redactor::SecretRedactor;
+use crate::util::upload_connection::{with_send_limit, STALLED_UPLOAD_LIMIT};
 
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -71,7 +72,8 @@ impl GoogleDriveProvider {
     ) -> Self {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .user_agent("Recompilerr/1.0 (+https://github.com/recompilerr)")
+            .user_agent("Recompilerr/1.0 (+https://github.com/recompilerr)");
+        let http = with_send_limit(http, Some(STALLED_UPLOAD_LIMIT))
             .build()
             .unwrap_or_else(|_| Client::new());
         Self {

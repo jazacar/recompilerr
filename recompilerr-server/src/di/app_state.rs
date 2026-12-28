@@ -65,6 +65,7 @@ use crate::engine::space::unknown_disks::UnknownDisks;
 use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
 use crate::engine::storage::cloud_builds::CloudBuilds;
+use crate::engine::storage::cloud_exports::CloudExports;
 use crate::engine::storage::cloud_imports::CloudImports;
 use crate::engine::storage::cloud_packages::CloudPackages;
 use crate::engine::storage::storage_gate::StorageGate;
@@ -99,6 +100,7 @@ pub struct AppState {
     pub cloud_deletions: Arc<CloudDeletions>,
     pub cloud_imports: Arc<CloudImports>,
     pub cloud_packages: Arc<CloudPackages>,
+    pub cloud_exports: Arc<CloudExports>,
     pub ai_provider: Arc<dyn AiProvider>,
     pub ai_registry: Arc<AiProviderRegistry>,
     pub discovery_service: Arc<DiscoveryService>,
@@ -540,6 +542,7 @@ impl AppState {
             cloud_deletions,
             cloud_imports,
             cloud_packages,
+            cloud_exports: Arc::default(),
             ai_provider,
             ai_registry,
             discovery_service,

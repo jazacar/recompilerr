@@ -25,6 +25,7 @@ use utoipa::ToSchema;
 ///   only if the folder has some of its ROMs, so it can be restored)
 /// - All the errors of a WebDAV connection test: `step` (see `WebdavTestStep`)
 /// - `cloud_import_running`: `import_id` (see `GET /api/v1/cloud/imports`)
+/// - `cloud_export_running`: `export_id` (see `GET /api/v1/cloud/exports`)
 /// - `storage_busy_builds`, `zip_password_in_use`: `count`
 /// - `disk_space_insufficient`, `disk_space_reserved`: `missing_bytes`
 /// - `language_not_found`: `code` (requested language code)
@@ -194,6 +195,8 @@ pub enum ErrorCode {
     CloudStorageInactive,
     /// Not a failure: the import takes long and goes on without the request
     CloudImportRunning,
+    /// Not a failure: the export takes long and goes on without the request
+    CloudExportRunning,
     BuildInOtherCloud,
     StorageBusyBuilds,
     StorageBusyUpload,

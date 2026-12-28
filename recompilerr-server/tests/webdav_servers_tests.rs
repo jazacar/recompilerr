@@ -252,6 +252,25 @@ async fn test_a_real_server() {
     storage.download_source(&before, local.path(), |_| {}).await.unwrap();
     assert_eq!(Some(local.as_file().metadata().unwrap().len()), before.size_bytes);
 
+    println!("- an export of a build");
+    let build = storage.entry(&first.path).await.unwrap();
+    let exports = ["export-1", "export-2"].map(|id| root.export(id, "Pokémon: sample.zip"));
+    for export in &exports {
+        let stored = copied(storage.publish_copy(&build, export).await);
+        assert_eq!((&stored.path, stored.size_bytes), (export, content.len() as u64));
+    }
+    let local = NamedTempFile::new().unwrap();
+    let exported = storage.entry(&exports[0]).await.unwrap();
+    storage.download_source(&exported, local.path(), |_| {}).await.unwrap();
+    assert!(std::fs::read(local.path()).unwrap() == content);
+    let after = client.stat(&first.path.account_path()).await.unwrap().unwrap();
+    assert_eq!((after.size_bytes, after.modified_at), (build.size_bytes, build.modified_at));
+    // One that failed takes its folder with it, and nothing of the other
+    storage.delete_file(&exports[1], TrashUse::Skip).await.unwrap();
+    let folders = client.list(&path("Backups/Recompilerr/downloads")).await.unwrap().unwrap();
+    let names: Vec<_> = folders.iter().filter_map(|entry| entry.path.name()).collect();
+    assert_eq!(names, ["export-1"]);
+
     println!("- the size of an upload, without sending it");
     let started = std::time::Instant::now();
     let checked = storage.check_upload_size(LARGE_BYTES).await;
@@ -320,7 +339,7 @@ async fn test_a_slow_deletion() {
     let started = std::time::Instant::now();
     storage.delete_file(&copy.path, TrashUse::Keep).await.unwrap();
     println!("- deleted in {:.1} s", started.elapsed().as_secs_f32());
-    assert!(started.elapsed() > WebdavTimeouts::default().metadata, "the disk is too fast for this test");
+    assert!(started.elapsed() > std::time::Duration::from_secs(60), "the disk is too fast for this test");
     assert_eq!(client.stat(&copy.path.account_path()).await.unwrap(), None);
     let names = names_in_the_trash().await.unwrap();
     assert!(names.len() == 1 && names[0].starts_with("game-1_large-"), "{names:?}");

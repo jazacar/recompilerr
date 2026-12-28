@@ -18,6 +18,7 @@ pub mod build_strategy;
 pub mod check_frequency;
 pub mod cloud_config;
 pub mod cloud_deletion;
+pub mod cloud_export;
 pub mod cloud_export_result;
 pub mod cloud_file_entry;
 pub mod cloud_import;

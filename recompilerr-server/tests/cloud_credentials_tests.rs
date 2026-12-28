@@ -426,6 +426,12 @@ async fn test_publish_uploads_to_the_chosen_folder() {
         let stored = repo.get_settings().await.unwrap().cloud;
         assert_eq!(stored.roms_folder_id.as_deref(), Some(folder));
     }
+    // The HTTP client cut an upload that did not move for 30 seconds, also with a server that is alive
+    #[cfg(target_os = "linux")]
+    {
+        let limits = fakes::send_limits::send_limits_to(&url);
+        assert!(!limits.is_empty() && limits.iter().all(|limit| limit.as_secs() == 300), "{limits:?}");
+    }
 }
 
 #[tokio::test]
