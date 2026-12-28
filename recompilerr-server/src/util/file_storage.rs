@@ -1,4 +1,6 @@
 use std::cell::OnceCell;
+use std::collections::HashSet;
+use std::fs::Metadata;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -187,6 +189,60 @@ fn probe_volume(path: &Path, disks_cache: &OnceCell<Vec<Disk>>) -> Option<DiskVo
             .unwrap_or_default()
     });
     probe_sysinfo_volume(path, disks)
+}
+
+/// The disk that holds `path`, or `None` if it cannot be measured. A network disk can take long.
+pub fn measure_volume(path: &Path) -> Option<DiskVolume> {
+    // The list of mounts could give another disk for a path that the system cannot measure
+    #[cfg(unix)]
+    return probe_unix_volume(path);
+    #[cfg(not(unix))]
+    probe_volume(path, &OnceCell::new())
+}
+
+/// Space that the files below `dir` take on its disk, without following links. `skip` is a name
+/// directly inside `dir`. Not recursive: a build can nest folders deep enough to overflow the stack.
+pub fn allocated_bytes(dir: &Path, skip: &str) -> u64 {
+    let mut total = 0u64;
+    let mut linked = HashSet::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        // `symlink_metadata`, because `dir` or a folder that was just listed can be a link now
+        if !std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if folder == dir && !skip.is_empty() && entry.file_name() == skip {
+                continue;
+            }
+            // Of the entry itself, also if it is a link
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            total = total.saturating_add(file_bytes(&meta, &mut linked));
+            if meta.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    total
+}
+
+/// A file with several names takes its space once.
+#[cfg(unix)]
+fn file_bytes(meta: &Metadata, linked: &mut HashSet<(u64, u64)>) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let is_repeated =
+        meta.is_file() && meta.nlink() > 1 && !linked.insert((meta.dev(), meta.ino()));
+    if is_repeated { 0 } else { meta.blocks().saturating_mul(512) }
+}
+
+#[cfg(not(unix))]
+fn file_bytes(meta: &Metadata, _linked: &mut HashSet<(u64, u64)>) -> u64 {
+    if meta.is_file() { meta.len() } else { 0 }
 }
 
 /// Computes exclusion lists for `[roms, builds, worker, work]` so nested or identical paths are

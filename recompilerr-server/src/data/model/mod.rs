@@ -30,6 +30,7 @@ pub mod create_api_token_response;
 pub mod error_code;
 pub mod error_param;
 pub mod game;
+pub mod game_disk_usage;
 pub mod game_repo_info;
 pub mod game_status;
 pub mod job_log;
