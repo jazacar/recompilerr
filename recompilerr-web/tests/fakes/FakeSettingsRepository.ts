@@ -24,8 +24,12 @@ import type { TestOpenCodeResult } from '../../src/data/model/TestOpenCodeResult
 import type { UpdateSettingsRequest } from '../../src/data/model/UpdateSettingsRequest';
 import type { UpdateUserAiRequest } from '../../src/data/model/UpdateUserAiRequest';
 import type { UserAiSettingsResponse } from '../../src/data/model/UserAiSettingsResponse';
+import type { WebdavConnectRequest } from '../../src/data/model/WebdavConnectRequest';
+import type { WebdavConnectResponse } from '../../src/data/model/WebdavConnectResponse';
+import { WEBDAV_TEST_STEPS } from '../../src/data/model/WebdavTestStep';
 import { ApiError } from '../../src/data/remote/ApiError';
 import type { SettingsRepository } from '../../src/data/repo/SettingsRepository';
+import { FakeWebdavServer } from './FakeWebdavServer';
 
 const DEFAULT_PROVIDER_MODELS: Record<AiProviderId, string[]> = {
   opencode: [
@@ -51,6 +55,12 @@ export class FakeSettingsRepository implements SettingsRepository {
   pickerSession: CloudPickerSession | null;
   /** Error of the server when it rejects a change of storage mode. */
   switchError: ApiError | null = null;
+  /** Null if the server does not offer WebDAV yet, as a normal one. */
+  webdavServer: FakeWebdavServer | null;
+  webdavConnectCalls: WebdavConnectRequest[] = [];
+  /** The connections of the providers, which are kept while another one is active. */
+  private googleConnected: boolean;
+  private webdavPassword: string | null = null;
   startOAuthCalls: CloudOAuthStartRequest[] = [];
   exchangeCalls: {
     code?: string;
@@ -72,7 +82,10 @@ export class FakeSettingsRepository implements SettingsRepository {
     pickerSession?: CloudPickerSession | null;
     storageBackend?: StorageBackendMode;
     cloudFiles?: CloudFileEntry[];
+    webdavServer?: FakeWebdavServer;
   }) {
+    this.webdavServer = options?.webdavServer ?? null;
+    this.googleConnected = options?.cloudConnected ?? false;
     this.serverStatus = options?.serverStatus ?? {
       version: 'v1.0.0',
       mode: 'idle',
@@ -321,6 +334,13 @@ export class FakeSettingsRepository implements SettingsRepository {
     }
     if (req.cloud_active_provider !== undefined) {
       nextCloud.active_provider = req.cloud_active_provider;
+      const isWebdav = req.cloud_active_provider === 'webdav';
+      nextCloud.connected = isWebdav ? this.webdavPassword !== null : this.googleConnected;
+      nextCloud.account_email = !nextCloud.connected
+        ? null
+        : isWebdav
+          ? this.webdavAccount(nextCloud)
+          : 'gamer@gmail.com';
     }
     if (req.cloud_client_id !== undefined) {
       nextCloud.client_id = req.cloud_client_id;
@@ -332,6 +352,9 @@ export class FakeSettingsRepository implements SettingsRepository {
     if (req.cloud_zip_password !== undefined) {
       nextCloud.zip_password_set = req.cloud_zip_password.length > 0;
       nextCloud.zip_password_masked = req.cloud_zip_password.length > 0 ? '••••••' : null;
+    }
+    if (req.cloud_encrypt_files !== undefined && nextCloud.webdav) {
+      nextCloud.webdav = { ...nextCloud.webdav, encrypt_files: req.cloud_encrypt_files };
     }
     if (req.cloud_roms_folder_name !== undefined) {
       nextCloud.roms_folder_name = req.cloud_roms_folder_name;
@@ -763,8 +786,11 @@ export class FakeSettingsRepository implements SettingsRepository {
   }
 
   async getCloudStatus(): Promise<CloudStatusResponse> {
+    const isWebdav = this.settings.cloud.active_provider === 'webdav';
+    const { webdav } = this.settings.cloud;
     const oauthMode = this.settings.cloud.oauth_mode ?? 'custom';
     const pickerAvailable =
+      !isWebdav &&
       this.settings.cloud.connected &&
       ((oauthMode === 'broker' && this.oauthBrokerAvailable) || this.pickerSession !== null);
     return {
@@ -786,10 +812,23 @@ export class FakeSettingsRepository implements SettingsRepository {
           short_name: 'Drive',
           enabled: true,
           future: false,
-          connected: this.settings.cloud.connected,
-          account_email: this.settings.cloud.account_email,
+          connected: !isWebdav && this.settings.cloud.connected,
+          has_connection: isWebdav ? this.googleConnected : this.settings.cloud.connected,
+          account_email: isWebdav ? null : this.settings.cloud.account_email,
           supports_primary_storage: true,
           supports_direct_transfer: true,
+        },
+        {
+          id: 'webdav',
+          name: 'WebDAV',
+          short_name: 'WebDAV',
+          enabled: this.webdavServer !== null,
+          future: this.webdavServer === null,
+          connected: isWebdav && this.settings.cloud.connected,
+          has_connection: this.webdavPassword !== null,
+          account_email: this.webdavPassword === null ? null : this.webdavAccount(),
+          supports_primary_storage: this.webdavServer !== null,
+          supports_direct_transfer: false,
         },
         {
           id: 'dropbox',
@@ -814,6 +853,60 @@ export class FakeSettingsRepository implements SettingsRepository {
           supports_direct_transfer: false,
         },
       ],
+      webdav: webdav
+        ? {
+            url: webdav.url,
+            username: webdav.username,
+            root_folder: webdav.root_folder,
+            storage_id: webdav.storage_id,
+            connected: isWebdav && this.settings.cloud.connected,
+            has_ca_certificate: Boolean(webdav.ca_certificate),
+            insecure_http: webdav.url.startsWith('http://'),
+            encrypt_files: webdav.encrypt_files,
+          }
+        : null,
+    };
+  }
+
+  private webdavAccount(cloud = this.settings.cloud): string | null {
+    return cloud.webdav ? `${cloud.webdav.username}@${new URL(cloud.webdav.url).host}` : null;
+  }
+
+  async connectWebdav(
+    req: WebdavConnectRequest,
+    signal?: AbortSignal,
+  ): Promise<WebdavConnectResponse> {
+    this.webdavConnectCalls.push(req);
+    signal?.throwIfAborted();
+    const server = this.webdavServer;
+    if (!server) throw new ApiError(400, 'raw', 'cloud_provider_not_enabled');
+    const saved = this.settings.cloud.webdav;
+    const isSameAccount =
+      saved && new URL(saved.url).origin === new URL(req.url).origin && saved.username === req.username;
+    const password = req.password ?? (isSameAccount ? this.webdavPassword : null);
+    if (!password) throw new ApiError(400, 'raw', 'cloud_password_required');
+    const encrypts = req.encrypt_files ?? (isSameAccount ? saved.encrypt_files : false);
+    const storageId = server.connect(req, password, saved?.storage_id ?? null);
+
+    this.webdavPassword = password;
+    this.settings.cloud.webdav = {
+      url: req.url,
+      username: req.username,
+      root_folder: `/${(req.root_folder ?? 'Recompilerr').replace(/^\/+/, '')}`,
+      storage_id: storageId,
+      ca_certificate: (req.ca_certificate ?? (isSameAccount ? saved.ca_certificate : '')) || null,
+      encrypt_files: encrypts,
+    };
+    this.settings.cloud.active_provider = 'webdav';
+    this.settings.cloud.connected = true;
+    this.settings.cloud.account_email = this.webdavAccount();
+    return {
+      settings: await this.getSettings(),
+      is_new_storage: saved?.storage_id !== storageId,
+      insecure_http: req.url.startsWith('http://'),
+      steps: [...WEBDAV_TEST_STEPS],
+      storage_used_bytes: server.usedBytes,
+      storage_limit_bytes: server.limitBytes,
     };
   }
 
@@ -876,6 +969,8 @@ export class FakeSettingsRepository implements SettingsRepository {
     if (params.mode !== undefined) call.mode = params.mode;
     if (params.redirect_uri !== undefined) call.redirect_uri = params.redirect_uri;
     this.exchangeCalls.push(call);
+    this.googleConnected = true;
+    this.settings.cloud.active_provider = 'google_drive';
     this.settings.cloud.connected = true;
     this.settings.cloud.oauth_mode = mode;
     this.settings.cloud.refresh_token_set = true;
@@ -894,6 +989,24 @@ export class FakeSettingsRepository implements SettingsRepository {
   }
 
   async testCloudConnection(): Promise<CloudTestResponse> {
+    const { webdav } = this.settings.cloud;
+    if (this.settings.cloud.active_provider === 'webdav' && webdav && this.webdavServer) {
+      const quota = {
+        storage_used_bytes: this.webdavServer.usedBytes,
+        storage_limit_bytes: this.webdavServer.limitBytes,
+      };
+      try {
+        this.webdavServer.connect(
+          { url: webdav.url, username: webdav.username, root_folder: webdav.root_folder },
+          this.webdavPassword ?? '',
+          webdav.storage_id,
+        );
+        return { ok: true, email: null, display_name: null, message: 'raw', ...quota };
+      } catch (err) {
+        const { code, params, message } = err as ApiError;
+        return { ok: false, email: null, display_name: null, message, code, params };
+      }
+    }
     return {
       ok: this.settings.cloud.connected,
       email: this.settings.cloud.account_email,
@@ -907,6 +1020,14 @@ export class FakeSettingsRepository implements SettingsRepository {
   }
 
   async disconnectCloud(): Promise<AppSettings> {
+    if (this.settings.cloud.active_provider === 'webdav') {
+      this.webdavPassword = null;
+      return this.updateSettings({
+        cloud_active_provider: 'google_drive',
+        cloud_storage_backend: 'local',
+      });
+    }
+    this.googleConnected = false;
     this.settings.cloud.connected = false;
     this.settings.cloud.oauth_mode = 'custom';
     this.settings.cloud.refresh_token_set = false;

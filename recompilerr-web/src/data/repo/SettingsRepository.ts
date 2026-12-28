@@ -19,6 +19,8 @@ import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
 import type { UpdateUserAiRequest } from '../model/UpdateUserAiRequest';
 import type { UserAiSettingsResponse } from '../model/UserAiSettingsResponse';
+import type { WebdavConnectRequest } from '../model/WebdavConnectRequest';
+import type { WebdavConnectResponse } from '../model/WebdavConnectResponse';
 import type { RequestOptions } from '../remote/RequestOptions';
 
 export interface SettingsRepository {
@@ -44,6 +46,8 @@ export interface SettingsRepository {
   exchangeCloudOAuth(params: CloudOAuthExchangeRequest): Promise<AppSettings>;
   createCloudPickerSession(): Promise<CloudPickerSession>;
   testCloudConnection(): Promise<CloudTestResponse>;
+  /** Tests the connection and saves it only if it works. Aborting it saves nothing. */
+  connectWebdav(req: WebdavConnectRequest, signal?: AbortSignal): Promise<WebdavConnectResponse>;
   disconnectCloud(): Promise<AppSettings>;
   listCloudFiles(folderId?: string, query?: string): Promise<CloudFileEntry[]>;
 }

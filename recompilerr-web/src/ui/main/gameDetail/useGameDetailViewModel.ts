@@ -149,7 +149,10 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       );
       try {
         const res = await gameRepository.exportBuildToCloud(state.game.id, resolvedOs, artifactId);
-        showToast(t('main_game_detail_toast_export_cloud_ok', { file: res.file_name }), 'success');
+        const toastKey = res.encrypted_aes256
+          ? 'main_game_detail_toast_export_cloud_ok'
+          : 'main_game_detail_toast_export_cloud_plain_ok';
+        showToast(t(toastKey, { file: res.file_name }), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'exportToCloud - failed', err);
         showToast(errorMessage(err), 'error');

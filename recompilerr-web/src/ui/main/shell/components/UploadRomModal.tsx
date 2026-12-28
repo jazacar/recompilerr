@@ -23,7 +23,7 @@ function isZipFileName(name: string): boolean {
 
 export function UploadRomModal() {
   const { gameRepository } = useAppContainer();
-  const { isCloud, cloudConnected, providerName } = useStorageMode();
+  const { isCloud, cloudConnected, providerName, encryptsFiles } = useStorageMode();
   const { showToast } = useToast();
   const {
     modalOpen,
@@ -334,7 +334,10 @@ export function UploadRomModal() {
             <div className="od-row" style={{ '--od-gap': '10px' } as React.CSSProperties}>
               <AppIcon name="cloud" size="18px" />
               <span className="t-caption od-fill">
-                {t('main_upload_cloud_stored_hint', { provider: providerName })}
+                {t(
+                  encryptsFiles ? 'main_upload_cloud_stored_hint' : 'main_upload_cloud_stored_plain_hint',
+                  { provider: providerName },
+                )}
               </span>
             </div>
           </div>

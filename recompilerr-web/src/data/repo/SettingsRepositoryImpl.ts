@@ -20,6 +20,8 @@ import type { TestOpenCodeResult } from '../model/TestOpenCodeResult';
 import type { UpdateSettingsRequest } from '../model/UpdateSettingsRequest';
 import type { UpdateUserAiRequest } from '../model/UpdateUserAiRequest';
 import type { UserAiSettingsResponse } from '../model/UserAiSettingsResponse';
+import type { WebdavConnectRequest } from '../model/WebdavConnectRequest';
+import type { WebdavConnectResponse } from '../model/WebdavConnectResponse';
 import type { ApiClient } from '../remote/ApiClient';
 import type { RequestOptions } from '../remote/RequestOptions';
 import type { SettingsRepository } from './SettingsRepository';
@@ -194,6 +196,18 @@ export class SettingsRepositoryImpl implements SettingsRepository {
     return this.apiClient.requestJson<CloudTestResponse>('/api/v1/cloud/test', {
       method: 'POST',
       body: {},
+    });
+  }
+
+  async connectWebdav(
+    req: WebdavConnectRequest,
+    signal?: AbortSignal,
+  ): Promise<WebdavConnectResponse> {
+    AppLogger.debug(TAG, 'connectWebdav - testing and saving the WebDAV connection');
+    return this.apiClient.requestJson<WebdavConnectResponse>('/api/v1/cloud/webdav/connect', {
+      method: 'POST',
+      body: req,
+      signal,
     });
   }
 

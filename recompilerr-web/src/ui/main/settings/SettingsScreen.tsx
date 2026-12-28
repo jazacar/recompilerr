@@ -349,10 +349,11 @@ export function SettingsScreen() {
               cloudStatus={vm.state.cloudStatus}
               cloudTestLoading={vm.state.cloudTestLoading}
               cloudTestResult={vm.state.cloudTestResult}
+              webdavOutcome={vm.state.webdavOutcome}
               isPending={vm.isPending}
               modeSwitchLoading={vm.state.storageSwitchLoading}
               modeSwitchError={vm.state.storageSwitchError}
-              onSwitchMode={(mode) => void vm.switchStorageMode(mode)}
+              onSwitchMode={(mode, provider) => void vm.switchStorageMode(mode, provider)}
               onDismissSwitchError={vm.dismissStorageSwitchError}
               onSave={vm.saveSettings}
               onAdjust={vm.adjustSettings}
@@ -360,6 +361,9 @@ export function SettingsScreen() {
               onExchangeOAuth={vm.exchangeCloudOAuth}
               onTestConnection={() => void vm.testCloudConnection()}
               onDisconnect={() => void vm.disconnectCloud()}
+              onConnectWebdav={vm.connectWebdav}
+              onCancelWebdavConnect={vm.cancelWebdavConnect}
+              onDismissWebdavOutcome={vm.dismissWebdavOutcome}
             />
           ) : activeTab === 'perf' ? (
             <PerformanceSettingsTab
