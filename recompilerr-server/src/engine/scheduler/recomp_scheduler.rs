@@ -145,8 +145,11 @@ pub struct RecompScheduler {
     pub(super) running: std::sync::Mutex<HashMap<String, RunningJob>>,
     /// Wakes `worker_loop`, its only consumer. Use `notify_one`: it is kept if the worker is busy.
     notify: Notify,
-    /// Held while a server status is read and sent, so that clients never end with an old one.
-    sending_status: Mutex<()>,
+    /// Calls to `broadcast_server_status`.
+    status_requests: AtomicU64,
+    /// Held while a server status is read and sent, so that clients never end with an old one. Has
+    /// the number of calls that the last one sent covers.
+    sending_status: Mutex<u64>,
 }
 
 impl RecompScheduler {
@@ -228,7 +231,8 @@ impl RecompScheduler {
             space,
             running: std::sync::Mutex::default(),
             notify: Notify::new(),
-            sending_status: Mutex::new(()),
+            status_requests: AtomicU64::new(0),
+            sending_status: Mutex::new(0),
         }
     }
 
@@ -361,15 +365,22 @@ impl RecompScheduler {
     async fn status_with(&self, settings: &AppSettings) -> ServerStatus {
         let scope = StorageScope::active(&settings.cloud);
         let cpu_total = self.available_cpus();
-        let active = self.active_jobs_count();
-        let runtime_queue = self.queue_len().await;
-        let queued_in_db = self
+        let queued_games = self
             .game_repo
             .list(None, Some("queued"), None, None)
             .await
-            .map(|games| games.iter().filter(|g| scope.contains(g)).count())
-            .unwrap_or(0);
-        let queue_count = runtime_queue.max(queued_in_db);
+            .unwrap_or_default();
+        // After the games, and in one step: a job leaves the queue and counts as running at once
+        let (active, queue_count) = {
+            let queue = self.queue.lock().await;
+            // A job that just started still has its game as queued
+            let running = self.running.lock().unwrap();
+            let queued_in_db = queued_games
+                .iter()
+                .filter(|g| scope.contains(g) && !running.contains_key(&g.id))
+                .count();
+            (self.active_jobs_count(), queue.len().max(queued_in_db))
+        };
 
         let (quiet_active, quiet_resume_time) =
             is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
@@ -408,12 +419,20 @@ impl RecompScheduler {
         }
     }
 
+    /// Sends the status to the clients. Calls that arrive while one is being sent share the next
+    /// one, which is read after all of them, so a burst of changes does not repeat it.
     pub async fn broadcast_server_status(&self) {
-        let _sending = self.sending_status.lock().await;
+        let request = self.status_requests.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut covered = self.sending_status.lock().await;
+        if *covered >= request {
+            return;
+        }
+        let covering = self.status_requests.load(Ordering::SeqCst);
         match self.server_status().await {
             Ok(status) => {
                 self.last_cpu_total.store(status.cpu_total, Ordering::SeqCst);
                 let _ = self.sse_tx.send(SseEvent::ServerStatus(Box::new(status)));
+                *covered = covering;
             }
             Err(err) => app_logger::warn(
                 "RecompScheduler::broadcast_server_status",
@@ -823,7 +842,9 @@ impl RecompScheduler {
             }
             drop(q);
             drop(owners);
-            self.broadcast_server_status().await;
+            if idx.is_none() {
+                self.broadcast_server_status().await;
+            }
             return Ok(game);
         }
         let paused = quiet_active && !job.force;
@@ -869,7 +890,9 @@ impl RecompScheduler {
         let _ = self
             .sse_tx
             .send(SseEvent::GameUpdated(Box::new(saved.clone())));
-        self.broadcast_server_status().await;
+        if idx.is_none() {
+            self.broadcast_server_status().await;
+        }
         self.notify.notify_one();
         Ok(saved)
     }
@@ -934,10 +957,12 @@ impl RecompScheduler {
                 };
                 // Before releasing the queue, so that a cancellation always finds the job
                 self.register_job(job.clone(), space);
+                self.active_jobs.fetch_add(1, Ordering::SeqCst);
                 job
             };
+            // Before the job starts, so that this is sent before anything that the job changes
+            self.broadcast_server_status().await;
 
-            self.active_jobs.fetch_add(1, Ordering::SeqCst);
             let sched = Arc::clone(self);
             tokio::spawn(async move {
                 if let Err(err) = sched.game_repo.mark_job_started(&job.game_id).await {
@@ -1411,7 +1436,6 @@ impl RecompScheduler {
 
         let full_log = self.start_full_log(job, &settings, resolved_ai.api_key.as_deref());
         self.save_build_state(&mut game).await;
-        self.broadcast_server_status().await;
 
         let total_targets = target_oses.len();
         // The platforms that share the projects of the game, also the ones that this job skips

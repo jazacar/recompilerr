@@ -34,12 +34,12 @@ const STATS_HANGS: &str = r#"echo $$ > "$dir/stats.tmp"
 mv "$dir/stats.tmp" "$dir/stats.pid"
 exec sleep 30"#;
 
-/// A `docker` whose `run` and `stats` do what the test says. `$dir` is the folder of the test,
+/// A `docker` whose `start` and `stats` do what the test says. `$dir` is the folder of the test,
 /// and the arguments of every call are written in `$dir/<command>.calls`.
 fn fake_docker(dir: &Path, run: &str, stats: &str) -> PathBuf {
     let path = dir.join("docker");
     let script = format!(
-        "#!/bin/sh\ndir='{}'\necho \"$@\" >> \"$dir/$1.calls\"\ncase \"$1\" in\nrun)\n{run}\n;;\nstats)\n{stats}\n;;\nesac\n",
+        "#!/bin/sh\ndir='{}'\necho \"$@\" >> \"$dir/$1.calls\"\ncase \"$1\" in\nstart)\n{run}\n;;\nstats)\n{stats}\n;;\nesac\n",
         dir.display()
     );
     write_fake_script(&path, &script);
@@ -139,8 +139,8 @@ async fn test_docker_runner_reports_the_cpu_of_its_container() {
     );
     assert_eq!(samples[0], BuildMetrics::from_cores("game", 0.5, 1));
     assert_eq!(samples[1], BuildMetrics::from_cores("game", 1.0, 1));
-    let run_call = std::fs::read_to_string(tmp.path().join("run.calls")).unwrap();
-    let mut args = run_call.split_whitespace().skip_while(|arg| *arg != "--name");
+    let create_call = std::fs::read_to_string(tmp.path().join("create.calls")).unwrap();
+    let mut args = create_call.split_whitespace().skip_while(|arg| *arg != "--name");
     let container = args.nth(1).unwrap();
     let stats_calls = std::fs::read_to_string(tmp.path().join("stats.calls")).unwrap();
     let expected = format!("stats --no-stream --format {{{{.CPUPerc}}}} {container}");
