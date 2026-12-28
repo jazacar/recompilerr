@@ -1,10 +1,12 @@
 //! A `.zip` with the firmware of a console. Projects unpack it, so nothing in it is trusted: neither
 //! its names, nor its links, nor the sizes that it declares.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
+use std::rc::Rc;
 
 use zip::ZipArchive;
 
@@ -12,6 +14,7 @@ use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::builder::staged_files::list_staged_files;
 use crate::engine::console::console_adapter::ConsoleAdapter;
+use crate::util::limited_reader::LimitedReader;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Several times the largest firmware
@@ -161,9 +164,10 @@ fn crc32(file: &mut File) -> std::io::Result<u32> {
 }
 
 /// Opens an archive without reading more than the list of files of a normal one.
-fn open_list(path: &Path) -> Result<ZipArchive<LimitedReader>, String> {
+fn open_list(path: &Path) -> Result<ZipArchive<LimitedReader<File>>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
-    ZipArchive::new(LimitedReader { file, left: MAX_LIST_BYTES }).map_err(|e| e.to_string())
+    let budget = Rc::new(Cell::new(MAX_LIST_BYTES));
+    ZipArchive::new(LimitedReader::new(file, budget)).map_err(|e| e.to_string())
 }
 
 /// Whether a file is an archive with files that `is_wanted` accepts by their name.
@@ -172,27 +176,4 @@ pub fn is_archive_with(path: &Path, is_wanted: impl Fn(&str) -> bool) -> bool {
         let mut names = archive.file_names();
         names.any(|name| name.is_ok_and(|name| is_wanted(&name)))
     })
-}
-
-struct LimitedReader {
-    file: File,
-    left: u64,
-}
-
-impl Read for LimitedReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.left == 0 {
-            return Err(std::io::Error::other("the list of files is too long"));
-        }
-        let limit = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
-        let read = self.file.read(&mut buf[..limit])?;
-        self.left -= read as u64;
-        Ok(read)
-    }
-}
-
-impl Seek for LimitedReader {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        self.file.seek(to)
-    }
 }
