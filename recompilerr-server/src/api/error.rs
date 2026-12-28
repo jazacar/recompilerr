@@ -133,7 +133,18 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::CloudPickerUnavailable
         | ErrorCode::CloudNotConnected
         | ErrorCode::CloudZipPasswordMissing
-        | ErrorCode::BuildInOtherCloud => StatusCode::BAD_REQUEST,
+        | ErrorCode::BuildInOtherCloud
+        // Also when the storage server answers 401: for a client, that status ends its session
+        | ErrorCode::CloudCredentialsRejected
+        | ErrorCode::CloudPermissionDenied
+        | ErrorCode::CloudFileNotFound
+        | ErrorCode::CloudFileTooLarge
+        | ErrorCode::CloudFileLocked
+        | ErrorCode::CloudStorageFull
+        | ErrorCode::CloudUnreachable
+        | ErrorCode::CloudRedirectRefused
+        | ErrorCode::CloudUrlInvalid
+        | ErrorCode::CloudServerUnsupported => StatusCode::BAD_REQUEST,
 
         ErrorCode::SessionMissing
         | ErrorCode::SessionInvalid
@@ -164,6 +175,9 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::UploadAlreadyCompleted
         | ErrorCode::UploadStorageChanged
         | ErrorCode::CloudStorageInactive
+        | ErrorCode::CloudStorageMismatch
+        | ErrorCode::CloudStorageIdMissing
+        | ErrorCode::CloudStorageIdInvalid
         | ErrorCode::StorageBusyBuilds
         | ErrorCode::StorageBusyUpload
         | ErrorCode::StorageBusyWork

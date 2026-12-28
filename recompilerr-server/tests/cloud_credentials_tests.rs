@@ -457,3 +457,35 @@ async fn test_a_rejected_sign_in_does_not_repeat_the_secrets() {
         }
     }
 }
+
+/// Whoever has the address of an upload session can write to it without signing in.
+#[tokio::test]
+async fn test_a_failed_chunk_does_not_show_the_address_of_the_upload_session() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let session = format!("http://{}/session?upload_id=sample-session", closed.local_addr().unwrap());
+    drop(closed);
+    let app = Router::new()
+        .route("/token", post(|| async { Json(json!({ "access_token": "ya29.sample" })) }))
+        .route("/upload/files", post(|| async move { [("location", session)] }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let cloud = CloudConfig {
+        client_id: Some(CLIENT_ID.to_string()),
+        client_secret_raw: Some(CLIENT_SECRET.to_string()),
+        refresh_token_raw: Some(REFRESH_TOKEN.to_string()),
+        ..Default::default()
+    };
+    let drive = google_drive(&url, "/token");
+    let creds = CloudStorageRegistry::with_providers_and_broker(vec![Arc::clone(&drive)], None)
+        .credentials_for(&cloud)
+        .unwrap();
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut file, b"synthetic rom").unwrap();
+    let error = drive.upload_file_streaming(&creds, file.path(), "rom.zip", "roms").await.unwrap_err();
+    assert!(error.contains("failed to upload chunk bytes 0-12/13"), "{error}");
+    for part in ["http", "session", "upload_id"] {
+        assert!(!error.contains(part), "{error}");
+    }
+}

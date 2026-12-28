@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use zip::read::ZipFile;
@@ -20,6 +20,13 @@ pub struct ZipInspectSummary {
 
 fn invalid_zip(message: String) -> CodedError {
     CodedError::new(ErrorCode::ZipInvalid, message)
+}
+
+fn password_required() -> CodedError {
+    CodedError::new(
+        ErrorCode::ZipPasswordRequired,
+        "The .zip file is password-protected. Configure the ZIP password in Settings → Storage.",
+    )
 }
 
 fn cannot_decrypt(message: &str) -> CodedError {
@@ -67,12 +74,8 @@ pub fn inspect_zip_archive(
             m
         } else {
             encrypted = true;
-            let pw = password.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-                CodedError::new(
-                    ErrorCode::ZipPasswordRequired,
-                    "The .zip file is password-protected. Configure the ZIP password in Settings → Storage.",
-                )
-            })?;
+            let pw =
+                password.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(password_required)?;
             let mut entry = archive.by_index_decrypt(i, pw.as_bytes()).map_err(|_| {
                 cannot_decrypt(
                     "Incorrect ZIP password for the encrypted file. Check the password in Settings → Storage.",
@@ -93,6 +96,61 @@ pub fn inspect_zip_archive(
 
         total_uncompressed = total_uncompressed.saturating_add(size);
         entry_names.push(name);
+    }
+
+    Ok(ZipInspectSummary {
+        entry_count: archive.len(),
+        total_uncompressed_bytes: total_uncompressed,
+        encrypted,
+        entry_names,
+    })
+}
+
+/// Like `inspect_zip_archive`, but it only reads the list of files at the end of the archive and, if
+/// it is encrypted, the start of one file. For an archive where each read is a request to a server.
+/// It does not find damage in the files themselves.
+pub fn inspect_zip_directory<R: Read + Seek>(
+    reader: R,
+    password: Option<&str>,
+) -> Result<ZipInspectSummary, CodedError> {
+    let mut archive =
+        ZipArchive::new(reader).map_err(|e| invalid_zip(format!("invalid .zip archive: {}", e)))?;
+    if archive.is_empty() {
+        return Err(CodedError::new(ErrorCode::ZipEmpty, "the .zip archive is empty"));
+    }
+
+    let mut total_uncompressed = 0u64;
+    let mut encrypted_file = None;
+    let mut encrypted = false;
+    let mut entry_names = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index_data(i)
+            .map_err(|e| invalid_zip(format!("corrupt zip entry #{}: {}", i, e)))?;
+        let name = entry
+            .name()
+            .map_err(|e| invalid_zip(format!("invalid zip entry name: {}", e)))?
+            .into_owned();
+        if entry.encrypted() {
+            encrypted = true;
+            if encrypted_file.is_none() && !entry.is_dir() {
+                encrypted_file = Some(i);
+            }
+        }
+        total_uncompressed = total_uncompressed.saturating_add(entry.size());
+        entry_names.push(name);
+    }
+
+    if encrypted {
+        let password = password.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(password_required)?;
+        if let Some(i) = encrypted_file {
+            let incorrect =
+                || cannot_decrypt("Incorrect ZIP password or corrupted encrypted file.");
+            let mut entry =
+                archive.by_index_decrypt(i, password.as_bytes()).map_err(|_| incorrect())?;
+            let mut probe = [0u8; 256];
+            entry.read(&mut probe).map_err(|_| incorrect())?;
+        }
     }
 
     Ok(ZipInspectSummary {

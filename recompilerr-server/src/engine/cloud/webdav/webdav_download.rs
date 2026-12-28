@@ -1,0 +1,87 @@
+use bytes::Bytes;
+use futures::stream::BoxStream;
+use futures::{Stream, StreamExt};
+use tokio::time::{sleep, timeout};
+
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
+use crate::engine::cloud::webdav::account_path::AccountPath;
+use crate::engine::cloud::webdav::webdav_client::{FileVersion, WebdavClient};
+use crate::engine::cloud::webdav::webdav_errors::{no_answer, provider_error, transport_error};
+
+/// Cuts in a row, without a byte between them
+const MAX_CUTS: u32 = 5;
+
+/// A file that is being read from the server. After a cut it asks for the rest, if the file is still
+/// the same: a download of many gigabytes does not start again. If the server cannot tell, it ends with
+/// an error, because what was already sent could be of another content.
+pub struct WebdavDownload {
+    client: WebdavClient,
+    file: AccountPath,
+    version: FileVersion,
+    position: u64,
+    body: Option<BoxStream<'static, reqwest::Result<Bytes>>>,
+    cuts: u32,
+}
+
+impl WebdavDownload {
+    pub(super) async fn open(client: WebdavClient, file: AccountPath) -> Result<Self, CodedError> {
+        let (response, version) = client.read(|| client.open(&file)).await?;
+        let body = Some(response.bytes_stream().boxed());
+        Ok(Self { client, file, version, position: 0, body, cuts: 0 })
+    }
+
+    pub fn size_bytes(&self) -> u64 {
+        self.version.size_bytes
+    }
+
+    /// The content. It ends with an error if a part of it is missing.
+    pub fn into_stream(self) -> impl Stream<Item = std::io::Result<Bytes>> + Send + Unpin {
+        futures::stream::try_unfold(self, |mut download| async move {
+            let block = download.next_block().await.map_err(std::io::Error::other)?;
+            Ok(block.map(|block| (block, download)))
+        })
+        .boxed()
+    }
+
+    async fn next_block(&mut self) -> Result<Option<Bytes>, CodedError> {
+        while self.position < self.version.size_bytes {
+            let cut = match self.read_on().await {
+                Ok(block) => {
+                    self.position += block.len() as u64;
+                    if self.position > self.version.size_bytes {
+                        return Err(provider_error("The WebDAV server sent more than the whole file."));
+                    }
+                    self.cuts = 0;
+                    return Ok(Some(block));
+                }
+                Err(e) if e.code == ErrorCode::CloudUnreachable => e,
+                Err(e) => return Err(e),
+            };
+            self.body = None;
+            self.cuts += 1;
+            if self.cuts > MAX_CUTS {
+                return Err(cut);
+            }
+            sleep(self.client.timeouts().retry * self.cuts).await;
+        }
+        Ok(None)
+    }
+
+    async fn read_on(&mut self) -> Result<Bytes, CodedError> {
+        let body = match &mut self.body {
+            Some(body) => body,
+            None => {
+                let rest = self.position..self.version.size_bytes;
+                let response = self.client.open_range(&self.file, rest, &self.version).await?;
+                self.body.insert(response.bytes_stream().boxed())
+            }
+        };
+        match timeout(self.client.timeouts().idle, body.next()).await {
+            Ok(Some(Ok(block))) => Ok(block),
+            Ok(Some(Err(e))) => Err(transport_error("GET", e)),
+            Ok(None) => Err(no_answer("GET", "the content is not complete")),
+            Err(_) => Err(no_answer("GET", "the transfer stopped")),
+        }
+    }
+}

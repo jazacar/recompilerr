@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Checks the WebDAV client with real servers: Nextcloud, Apache (mod_dav) and rclone.
+
+    python3 recompilerr-server/tests/webdav/run.py [nextcloud] [apache] [apache-tls] [rclone]
+
+Each server runs in a container with its default settings, only on this computer, and is removed at
+the end. It needs Docker, openssl and about 10 GB of free space, and downloads the images. CI does
+not run it.
+"""
+import io
+import os
+import pathlib
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+PACKAGE = pathlib.Path(__file__).resolve().parents[2]
+USER = "sample-user"
+PASSWORD = f"Sample-{secrets.token_hex(12)}"
+# More than the 1 GiB that Nextcloud and Apache accept in an upload
+LARGE_MIB = 1500
+OWN_FILE = "Sample & más [0100] 100%.zip"
+
+APACHE_CONFIG = """
+LoadModule dav_module modules/mod_dav.so
+LoadModule dav_fs_module modules/mod_dav_fs.so
+LoadModule ssl_module modules/mod_ssl.so
+DavLockDB /usr/local/apache2/var/DavLock
+Alias /dav /data
+<Directory /data>
+    Dav On
+    AuthType Basic
+    AuthName "sample"
+    AuthUserFile /tmp/users
+    Require valid-user
+</Directory>
+Listen 443
+<VirtualHost *:443>
+    SSLEngine on
+    SSLCertificateFile /tls/server.pem
+    SSLCertificateKeyFile /tls/server.key
+</VirtualHost>
+"""
+
+
+def run(*command, **options):
+    return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, **options).stdout.strip()
+
+
+def sample_zip():
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w") as archive:
+        archive.writestr("Sample Game [0100000000010000].bin", bytes(range(256)) * 20_000)
+    return content.getvalue()
+
+
+class Container:
+    started = []
+
+    def __init__(self, image, *options, command=()):
+        self.id = run("docker", "run", "-d", *options, image, *command)
+        self.started.append(self)
+
+    def port(self, inside):
+        return run("docker", "port", self.id, str(inside)).splitlines()[0].rsplit(":", 1)[1]
+
+    def execute(self, command, user="root", **options):
+        return run("docker", "exec", "-i", "-u", user, self.id, "sh", "-ec", command, **options)
+
+    def add_own_files(self, folder, user="root"):
+        """Writes them in the disk of the server, because an upload of the large one is refused."""
+        quoted = f"'{folder}/Own files'"
+        self.execute(f"mkdir -p {quoted}", user)
+        subprocess.run(
+            ["docker", "exec", "-i", "-u", user, self.id, "sh", "-ec", f"cat > {quoted}/'{OWN_FILE}'"],
+            input=sample_zip(), check=True,
+        )
+        self.execute(f"dd if=/dev/zero of={quoted}/large.zip bs=1M count={LARGE_MIB} 2>/dev/null", user)
+
+    @classmethod
+    def remove_all(cls):
+        while cls.started:
+            subprocess.run(["docker", "rm", "-f", "-v", cls.started.pop().id], stdout=subprocess.DEVNULL)
+
+
+def wait_for(url):
+    for _ in range(120):
+        try:
+            urllib.request.urlopen(url, timeout=5)
+            return
+        except urllib.error.HTTPError:
+            return
+        except OSError:
+            time.sleep(1)
+    raise SystemExit(f"{url} does not answer")
+
+
+def start_nextcloud(_folder):
+    server = Container("nextcloud:35-apache", "-p", "127.0.0.1::80", "-e", "NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1")
+    url = f"http://127.0.0.1:{server.port(80)}"
+    wait_for(f"{url}/status.php")
+    server.execute(
+        f"php occ maintenance:install --database sqlite --admin-user {USER} --admin-pass {PASSWORD}\n"
+        "php occ config:system:set trusted_domains 1 --value=127.0.0.1", "www-data",
+    )
+    server.add_own_files(f"/var/www/html/data/{USER}/files", "www-data")
+    server.execute(f"php occ files:scan -q {USER}", "www-data")
+    return {"WEBDAV_URL": f"{url}/remote.php/dav/files/{USER}/", "WEBDAV_HAS_UPLOAD_LIMIT": "1"}
+
+
+def create_certificates(folder):
+    """An authority and a certificate of a server signed by it."""
+    def openssl(*arguments):
+        run("openssl", *arguments, cwd=folder, stderr=subprocess.DEVNULL)
+
+    pathlib.Path(folder, "names").write_text("subjectAltName=IP:127.0.0.1\n")
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Sample authority",
+            "-keyout", "ca.key", "-out", "ca.pem")
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
+            "-keyout", "server.key", "-out", "server.csr")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
+            "-days", "2", "-extfile", "names", "-out", "server.pem")
+
+
+def start_apache(folder, has_tls=False):
+    create_certificates(folder)
+    pathlib.Path(folder, "dav.conf").write_text(APACHE_CONFIG)
+    script = (
+        f"mkdir -p /data /usr/local/apache2/var; htpasswd -bc /tmp/users {USER} {PASSWORD}\n"
+        "chown www-data /data /usr/local/apache2/var\n"
+        "cat /tls/dav.conf >> conf/httpd.conf; exec httpd-foreground"
+    )
+    server = Container(
+        "httpd:2.4", "-p", "127.0.0.1::80", "-p", "127.0.0.1::443", "-v", f"{folder}:/tls:ro",
+        command=("sh", "-ec", script),
+    )
+    wait_for(f"http://127.0.0.1:{server.port(80)}/")
+    server.add_own_files("/data", "www-data")
+    settings = {"WEBDAV_URL": f"http://127.0.0.1:{server.port(80)}/dav", "WEBDAV_HAS_UPLOAD_LIMIT": "1"}
+    if has_tls:
+        settings["WEBDAV_URL"] = f"https://127.0.0.1:{server.port(443)}/dav"
+        settings["WEBDAV_CA"] = f"{folder}/ca.pem"
+    return settings
+
+
+def start_rclone(_folder):
+    server = Container(
+        "rclone/rclone:latest", "-p", "127.0.0.1::8080", "-v", "/data",
+        command=("serve", "webdav", "/data", "--addr", ":8080", "--user", USER, "--pass", PASSWORD),
+    )
+    url = f"http://127.0.0.1:{server.port(8080)}/"
+    wait_for(url)
+    server.add_own_files("/data")
+    return {"WEBDAV_URL": url}
+
+
+SERVERS = {
+    "nextcloud": start_nextcloud,
+    "apache": start_apache,
+    "apache-tls": lambda folder: start_apache(folder, has_tls=True),
+    "rclone": start_rclone,
+}
+
+
+def main():
+    names = sys.argv[1:] or list(SERVERS)
+    failed = []
+    for name in names:
+        print(f"== {name}", flush=True)
+        with tempfile.TemporaryDirectory() as folder:
+            os.chmod(folder, 0o755)
+            try:
+                settings = SERVERS[name](folder)
+                command = ["cargo", "test", "-q", "--test", "webdav_servers_tests", "--", "--ignored", "--nocapture"]
+                environment = {**os.environ, "WEBDAV_USER": USER, "WEBDAV_PASSWORD": PASSWORD, **settings}
+                if subprocess.run(command, cwd=PACKAGE, env=environment).returncode != 0:
+                    failed.append(name)
+            finally:
+                Container.remove_all()
+    print(f"FAILED: {', '.join(failed)}" if failed else "all right")
+    sys.exit(bool(failed))
+
+
+main()

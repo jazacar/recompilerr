@@ -12,6 +12,8 @@ pub mod fake_isolated_runner;
 pub mod fake_host_resolver;
 pub mod fake_settings_repository;
 pub mod fake_user_repository;
+#[allow(dead_code)]
+pub mod fake_webdav_server;
 #[cfg(target_os = "linux")]
 pub mod fake_worker;
 pub mod sample_game;

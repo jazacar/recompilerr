@@ -1,0 +1,144 @@
+use uuid::Uuid;
+
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
+use crate::engine::cloud::webdav::account_path::AccountPath;
+
+/// Folders whose presence means that the storage has files of Recompilerr.
+pub(super) const CONTENT_FOLDERS: [&str; 3] = ["roms", "builds", "downloads"];
+const OWN_FOLDER: &str = ".recompilerr";
+/// Some file systems accept 255 bytes, and the name can also have the ID of a game and a suffix
+const MAX_NAME_LEN: usize = 120;
+
+/// The folder of Recompilerr in the WebDAV account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageRoot(AccountPath);
+
+/// A file or folder inside the folder of Recompilerr, never that folder itself. The client only
+/// writes, moves and deletes what has this type. Outside this module, it can only be a file in one of
+/// the folders for ROMs, builds and exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoragePath {
+    root: AccountPath,
+    names: Vec<String>,
+}
+
+impl StorageRoot {
+    pub fn new(folder: AccountPath) -> Self {
+        Self(folder)
+    }
+
+    pub fn account_path(&self) -> &AccountPath {
+        &self.0
+    }
+
+    /// Reads a path below this folder, as the references of the database have it.
+    pub fn resolve(&self, relative: &str) -> Result<StoragePath, CodedError> {
+        // Same rules for the names, and it leaves out the empty ones
+        let relative = AccountPath::parse(relative)?.to_string();
+        let names: Vec<_> = relative.split('/').filter(|name| !name.is_empty()).collect();
+        // The other files there, such as the ID of the storage, are never of a game
+        let is_content = names.len() > 1 && CONTENT_FOLDERS.contains(&names[0]);
+        if !is_content {
+            return Err(CodedError::new(
+                ErrorCode::InvalidRequest,
+                "The path is not of a file that the server keeps in the WebDAV storage.",
+            ));
+        }
+        Ok(self.path(&names))
+    }
+
+    pub(super) fn storage_id(&self) -> StoragePath {
+        self.path(&[OWN_FOLDER, "storage-id"])
+    }
+
+    pub(super) fn temporary_folder(&self) -> StoragePath {
+        self.path(&[OWN_FOLDER, "tmp"])
+    }
+
+    /// A new name each time. It has no extension because Nextcloud reserves some, such as `.part`.
+    pub(super) fn new_temporary_file(&self) -> StoragePath {
+        self.temporary_folder().child(&Uuid::new_v4().to_string())
+    }
+
+    pub fn rom(&self, game_id: &str, file_name: &str) -> StoragePath {
+        self.path(&["roms", &format!("{}_{}", safe_name(game_id), zip_name(file_name))])
+    }
+
+    pub fn build(&self, game_id: &str, build_id: &str, file_name: &str) -> StoragePath {
+        self.path(&["builds", &safe_name(game_id), &safe_name(build_id), &zip_name(file_name)])
+    }
+
+    pub fn export(&self, export_id: &str, file_name: &str) -> StoragePath {
+        self.path(&["downloads", &safe_name(export_id), &zip_name(file_name)])
+    }
+
+    /// The folder of a file, or `None` if it is this one.
+    pub(super) fn parent_of(&self, file: &StoragePath) -> Option<StoragePath> {
+        let (_, folders) = file.names.split_last()?;
+        let has_folder = !folders.is_empty();
+        has_folder.then(|| StoragePath { root: self.0.clone(), names: folders.to_vec() })
+    }
+
+    fn path(&self, names: &[&str]) -> StoragePath {
+        StoragePath {
+            root: self.0.clone(),
+            names: names.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+}
+
+impl StoragePath {
+    /// The path below the folder of Recompilerr, such as `roms/game_file.zip`.
+    pub fn relative(&self) -> String {
+        self.names.join("/")
+    }
+
+    pub fn account_path(&self) -> AccountPath {
+        self.root.join(&self.names)
+    }
+
+    pub(super) fn child(&self, name: &str) -> Self {
+        let mut path = self.clone();
+        path.names.push(name.to_string());
+        path
+    }
+
+    /// Another name in the same folder, for a file whose name is taken.
+    pub(super) fn with_new_name(&self) -> Self {
+        let mut path = self.clone();
+        if let Some(name) = path.names.last_mut() {
+            let suffix = &Uuid::new_v4().simple().to_string()[..8];
+            *name = match name.rsplit_once('.') {
+                Some((stem, extension)) => format!("{stem}-{suffix}.{extension}"),
+                None => format!("{name}-{suffix}"),
+            };
+        }
+        path
+    }
+}
+
+/// A name that every server accepts: without the characters that some file systems reject, and
+/// always `.zip`, because some servers reserve other extensions.
+fn zip_name(file_name: &str) -> String {
+    let stem = match file_name.rsplit_once('.') {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case("zip") => stem,
+        _ => file_name,
+    };
+    format!("{}.zip", safe_name(stem))
+}
+
+fn safe_name(raw: &str) -> String {
+    let mut name = String::new();
+    for c in raw.chars() {
+        let c = if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') { c } else { '_' };
+        if name.len() < MAX_NAME_LEN && !(c == '_' && name.ends_with('_')) {
+            name.push(c);
+        }
+    }
+    // A name of dots is another folder, and one that starts with a dot is hidden
+    match name.trim_matches(['.', '_']) {
+        "" => "file".to_string(),
+        name => name.to_string(),
+    }
+}
