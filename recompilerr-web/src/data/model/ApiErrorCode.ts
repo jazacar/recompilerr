@@ -30,6 +30,7 @@ export const API_ERROR_CODES = [
   'keys_file_empty',
   'game_not_found',
   'game_title_empty',
+  'game_busy',
   'cover_missing',
   'cover_too_large',
   'cover_format_unsupported',

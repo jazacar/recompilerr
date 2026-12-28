@@ -27,6 +27,10 @@ pub trait ConsoleAdapter: Send + Sync {
     fn match_dump(&self, _title_id: &str, _file_names: &[&str]) -> DumpMatch {
         DumpMatch::None
     }
+    /// The title ID that a game gets if its dump has none. It is made up from the name of its file.
+    fn made_up_title_id(&self, _file_name: &str) -> Option<String> {
+        None
+    }
     fn default_aux_status(&self) -> &'static str;
     fn default_aux_summary(&self) -> &'static str;
     fn inspect_rom_archive(

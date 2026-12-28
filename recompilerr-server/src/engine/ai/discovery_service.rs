@@ -458,6 +458,10 @@ impl DiscoveryService {
         let updated = self
             .game_repo
             .update(game_id, &mut |g| {
+                // The projects of the other console were cleared meanwhile
+                if g.console_id != game.console_id {
+                    return false;
+                }
                 g.platform_repos = assignments.clone();
                 true
             })
