@@ -14,6 +14,7 @@ use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::model::build_cache_mode::BuildCacheMode;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::sse_event::SseEvent;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
@@ -855,6 +856,13 @@ async fn a_package_that_waits_for_google_drive_keeps_its_space_until_it_is_store
     assert_eq!(holders, [expected]);
 
     lab.drive.fail_uploads(false);
+    // The database adds the stored build to its game, and the games in memory do not
+    let build = waiting[0].build.clone();
+    let add_build = &mut |game: &mut Game| {
+        game.builds = vec![build.clone()];
+        true
+    };
+    lab.games.update("a", add_build).await.unwrap();
     lab.state.scheduler.upload_due(chrono::Utc::now() + chrono::TimeDelta::minutes(2)).await;
     assert_eq!(lab.drive.uploaded_count(), uploads + 1);
     assert_eq!(lab.game("a").await.status, GameStatus::Ready);
