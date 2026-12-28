@@ -1,0 +1,343 @@
+//! Who gets the disk space, which caches are deleted for it, and when a build is stopped.
+
+#[allow(dead_code)]
+mod fakes;
+
+use std::collections::HashSet;
+
+use recompilerr_server::data::local::database::init_database;
+use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::data::model::game_disk_usage::GameDiskUsage;
+use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
+use recompilerr_server::data::repo::disk_usage_repository_impl::DiskUsageRepositoryImpl;
+use recompilerr_server::data::repo::game_repository::GameRepository;
+use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
+use recompilerr_server::engine::space::build_estimate::BuildEstimate;
+use recompilerr_server::engine::space::build_needs::BuildNeeds;
+use recompilerr_server::engine::space::disk_meter::DiskMeter;
+use recompilerr_server::engine::space::disk_place::DiskPlace;
+use recompilerr_server::engine::space::disk_reservation::DiskReservation;
+use recompilerr_server::engine::space::place_bytes::PlaceBytes;
+use recompilerr_server::engine::space::space_holder::SpaceHolder;
+use recompilerr_server::engine::space::space_plan::SpacePlan;
+use recompilerr_server::engine::space::space_refusal::{RefusalReason, SpaceRefusal};
+use recompilerr_server::engine::space::space_request::{BuildDetails, SpaceRequest};
+use recompilerr_server::engine::space::system_disk_meter::SystemDiskMeter;
+use tempfile::TempDir;
+
+use fakes::sample_game::sample_game;
+use fakes::space_lab::{SpaceLab, GB};
+
+fn upload(name: &str) -> SpaceHolder {
+    SpaceHolder::Upload { file_name: name.to_string() }
+}
+
+fn work(bytes: u64) -> SpacePlan {
+    SpacePlan::single(PlaceBytes::of(DiskPlace::Work, bytes))
+}
+
+/// Sizes of a build. `known` is less than `plan` only if the size is a guess.
+struct Sizes {
+    plan: u64,
+    plan_without_cache: u64,
+    known: u64,
+}
+
+impl Sizes {
+    fn known(bytes: u64) -> Self {
+        Self { plan: bytes, plan_without_cache: bytes, known: bytes }
+    }
+}
+
+async fn reserve_build(
+    lab: &SpaceLab,
+    game_id: &str,
+    sizes: Sizes,
+) -> Result<DiskReservation, SpaceRefusal> {
+    let lock = lab.state.space.work_locks().try_lock(game_id).expect("the game is in use");
+    lab.state.space.cache_size(game_id).await;
+    let request = SpaceRequest {
+        holder: SpaceHolder::Build { title: format!("Game {game_id}") },
+        plan: work(sizes.plan),
+        known: work(sizes.known),
+        build: Some(BuildDetails {
+            game_id,
+            lock: &lock,
+            place: DiskPlace::Work,
+            input_bytes: 0,
+            ahead: &HashSet::new(),
+            plan_without_cache: work(sizes.plan_without_cache),
+            known_without_cache: work(sizes.known.min(sizes.plan_without_cache)),
+        }),
+    };
+    lab.state.space.reserve(request).await
+}
+
+async fn reserve_file(lab: &SpaceLab, bytes: u64) -> Result<DiskReservation, SpaceRefusal> {
+    let request = SpaceRequest::temporary(upload("rom.zip"), DiskPlace::Work, bytes);
+    lab.state.space.reserve(request).await
+}
+
+#[tokio::test]
+async fn caches_go_from_the_oldest_and_only_as_many_as_needed() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("newest", 4 * GB, "2026-03-01T00:00:00Z").await;
+    lab.add_cache("oldest", 4 * GB, "2026-01-01T00:00:00Z").await;
+    lab.add_cache("middle", 4 * GB, "2026-02-01T00:00:00Z").await;
+    // Data of the user that must stay whatever happens
+    let kept = ["roms/switch/rom.zip", "builds/a/build.zip", "covers/a.jpg"];
+    for file in kept {
+        lab.meter.put(lab.tmp.path().join(file), 1);
+    }
+
+    let small = reserve_file(&lab, 5 * GB).await.unwrap();
+    assert!(lab.cache_file("oldest").exists(), "nothing was needed");
+    drop(small);
+
+    let _space = reserve_file(&lab, 14 * GB).await.unwrap();
+    assert!(!lab.cache_file("oldest").exists());
+    assert!(!lab.cache_file("middle").exists());
+    assert!(lab.cache_file("newest").exists());
+    for file in kept {
+        assert!(lab.tmp.path().join(file).exists(), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_deleted_if_it_would_not_be_enough() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("a", 4 * GB, "2026-01-01T00:00:00Z").await;
+    let refusal = reserve_file(&lab, 25 * GB).await.unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::NeverFits);
+    assert_eq!(refusal.missing_bytes / GB, 6);
+    assert_eq!(refusal.file_error().code, ErrorCode::DiskSpaceInsufficient);
+    assert!(lab.cache_file("a").exists());
+}
+
+#[tokio::test]
+async fn a_cache_in_use_is_waited_for_and_not_deleted() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("busy", 10 * GB, "2026-01-01T00:00:00Z").await;
+    let lock = lab.state.space.work_locks().try_lock("busy").unwrap();
+    lab.state.space.cache_size("busy").await;
+    let refusal = reserve_file(&lab, 15 * GB).await.unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::InUse);
+    assert!(lab.cache_file("busy").exists());
+    drop(lock);
+    reserve_file(&lab, 15 * GB).await.unwrap();
+    assert!(!lab.cache_file("busy").exists());
+}
+
+#[tokio::test]
+async fn the_cache_of_the_game_itself_goes_last() {
+    // Building again needs 1 GB more, or 8 GB from zero
+    let sizes = || Sizes { plan: 6 * GB, plan_without_cache: 8 * GB, known: 6 * GB };
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("own", 7 * GB, "2026-01-01T00:00:00Z").await;
+    lab.add_cache("other", 7 * GB, "2026-02-01T00:00:00Z").await;
+    let space = reserve_build(&lab, "own", sizes()).await.unwrap();
+    assert!(lab.cache_file("own").exists());
+    assert!(!lab.cache_file("other").exists());
+    assert_eq!(space.notes().len(), 1);
+    drop(space);
+
+    lab.meter.set_other_bytes(lab.tmp.path(), 7 * GB + GB / 2);
+    let space = reserve_build(&lab, "own", sizes()).await.unwrap();
+    assert!(!lab.cache_file("own").exists());
+    assert!(space.notes()[0].contains("starts from zero"), "{:?}", space.notes());
+}
+
+#[tokio::test]
+async fn a_guess_warns_but_does_not_stop_a_build() {
+    let lab = SpaceLab::new(8 * GB).await;
+    lab.add_cache("other", 2 * GB, "2026-01-01T00:00:00Z").await;
+    lab.add_game("a").await;
+    let sizes = || Sizes { plan: 10 * GB, plan_without_cache: 10 * GB, known: GB };
+    let space = reserve_build(&lab, "a", sizes()).await.unwrap();
+    let warning = space.warning().unwrap();
+    assert!(warning.contains("guess") && warning.contains("3.3 GB seem"), "{warning}");
+    drop(space);
+
+    // It waits while something else can still free its space
+    let file = reserve_file(&lab, GB).await.unwrap();
+    let refusal = reserve_build(&lab, "a", sizes()).await.unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::InUse);
+    drop(file);
+
+    // The part that is known does not fit
+    lab.meter.set_other_bytes(lab.tmp.path(), 7 * GB);
+    let refusal = reserve_build(&lab, "a", sizes()).await.unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::NeverFits);
+}
+
+#[tokio::test]
+async fn two_reservations_never_count_on_the_same_bytes() {
+    let lab = SpaceLab::new(20 * GB).await;
+    let (a, b) = tokio::join!(reserve_file(&lab, 12 * GB), reserve_file(&lab, 12 * GB));
+    assert_ne!(a.is_ok(), b.is_ok());
+    let space = a.or(b).unwrap();
+    // What is written is no longer free, so it must not count twice
+    let file = lab.state.config.work_dir.join("rom.part");
+    lab.meter.put(file, 12 * GB);
+    assert!(reserve_file(&lab, 5 * GB).await.is_err());
+    space.set_written(DiskPlace::Work, 12 * GB);
+    reserve_file(&lab, 5 * GB).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reservation_that_cannot_grow_stays_as_it_was() {
+    let lab = SpaceLab::new(20 * GB).await;
+    let space = reserve_file(&lab, 5 * GB).await.unwrap();
+    let _other = reserve_file(&lab, 5 * GB).await.unwrap();
+    assert!(lab.state.space.resize(&space, work(15 * GB)).await.is_err());
+    assert!(reserve_file(&lab, 10 * GB).await.is_err(), "5 GB are still reserved twice");
+    lab.state.space.resize(&space, work(12 * GB)).await.unwrap();
+    lab.state.space.resize(&space, work(0)).await.unwrap();
+    reserve_file(&lab, 13 * GB).await.unwrap();
+}
+
+#[tokio::test]
+async fn places_on_another_disk_have_their_own_space() {
+    let lab = SpaceLab::new(5 * GB).await;
+    lab.meter.mount(&lab.state.config.roms_dir, 50 * GB);
+    let in_roms = SpaceRequest::temporary(upload("rom.zip"), DiskPlace::Roms, 30 * GB);
+    let _space = lab.state.space.reserve(in_roms).await.unwrap();
+    reserve_file(&lab, 3 * GB).await.unwrap();
+    assert!(reserve_file(&lab, 5 * GB).await.is_err());
+    assert!(!lab.state.space.can_move_to(lab.state.config.roms_dir.clone()).await);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_a_cache_never_follows_a_link() {
+    use std::os::unix::fs::symlink;
+    let lab = SpaceLab::new(20 * GB).await;
+    let outside = lab.tmp.path().join("roms/switch");
+    lab.meter.put(outside.join("rom.zip"), GB);
+    lab.add_cache("a", 5 * GB, "2026-01-01T00:00:00Z").await;
+    symlink(&outside, lab.state.config.work_dir.join("a/cache/link")).unwrap();
+    // The whole folder of a game is a link
+    lab.add_game("b").await;
+    lab.set_usage("b", GB, None, "2025-01-01T00:00:00Z").await;
+    symlink(&outside, lab.state.config.work_dir.join("b")).unwrap();
+
+    lab.state.space.delete_idle_caches().await;
+    let _space = reserve_file(&lab, 16 * GB).await.unwrap();
+    assert!(!lab.cache_file("a").exists());
+    assert!(outside.join("rom.zip").exists());
+}
+
+#[tokio::test]
+async fn deleting_every_cache_leaves_the_ones_in_use() {
+    let lab = SpaceLab::new(50 * GB).await;
+    lab.add_cache("idle", 5 * GB, "2026-01-01T00:00:00Z").await;
+    lab.add_cache("busy", 5 * GB, "2026-01-01T00:00:00Z").await;
+    assert_eq!(lab.state.space.cache_bytes(), None, "not read yet");
+    lab.state.space.read_caches().await;
+    assert_eq!(lab.state.space.cache_bytes(), Some(10 * GB));
+    let _lock = lab.state.space.work_locks().try_lock("busy").unwrap();
+    lab.state.space.delete_idle_caches().await;
+    assert!(!lab.cache_file("idle").exists());
+    assert!(lab.cache_file("busy").exists());
+    assert_eq!(lab.state.space.cache_bytes(), Some(5 * GB));
+}
+
+#[test]
+fn estimates_come_from_measures_or_are_guesses() {
+    let usage = |is_complete: bool| GameDiskUsage {
+        game_id: "a".to_string(),
+        peak_bytes: 20 * GB,
+        clean_peak_bytes: Some(16 * GB),
+        is_complete,
+        last_used_at: String::new(),
+    };
+    let measured = BuildEstimate::new(Some(&usage(true)), 9 * GB, Some(5 * GB));
+    let expected =
+        BuildEstimate { peak_bytes: 20 * GB, clean_peak_bytes: 16 * GB, is_guess: false };
+    assert_eq!(measured, expected);
+    // A build that did not end would have used more
+    assert_eq!(BuildEstimate::new(Some(&usage(false)), 0, None).peak_bytes, 25 * GB);
+    assert!(BuildEstimate::new(Some(&usage(false)), 0, None).is_guess);
+    assert_eq!(BuildEstimate::new(None, GB, None).peak_bytes, 10 * GB);
+    assert_eq!(BuildEstimate::new(None, 5 * GB, None).peak_bytes, 20 * GB);
+    let configured = BuildEstimate::new(None, 5 * GB, Some(3 * GB));
+    assert_eq!((configured.peak_bytes, configured.is_guess), (3 * GB, false));
+}
+
+#[test]
+fn a_build_needs_its_copies_and_only_what_its_cache_does_not_have() {
+    let needs = BuildNeeds {
+        download_bytes: 4 * GB,
+        decrypted_bytes: 4 * GB,
+        input_bytes: 0,
+        build_place: DiskPlace::Work,
+        packages: PlaceBytes::of(DiskPlace::Builds, 2 * GB),
+        estimate: BuildEstimate { peak_bytes: 10 * GB, clean_peak_bytes: 9 * GB, is_guess: false },
+        cache_bytes: 7 * GB,
+        is_simulated: false,
+    };
+    // Both copies exist only until the first step ends
+    assert_eq!(needs.plan().need_on(&[DiskPlace::Work]), 8 * GB);
+    assert_eq!(needs.plan_without_cache().need_on(&[DiskPlace::Work]), 13 * GB);
+    assert_eq!(needs.plan().need_on(&[DiskPlace::Builds]), 2 * GB);
+    assert_eq!(needs.plan().need_on(&[DiskPlace::Work, DiskPlace::Builds]), 9 * GB);
+    assert_eq!(needs.known(), needs.plan());
+    let guess = BuildNeeds {
+        estimate: BuildEstimate { is_guess: true, ..needs.estimate },
+        ..needs.clone()
+    };
+    assert_eq!(guess.known().need_on(&[DiskPlace::Builds]), 0);
+}
+
+#[tokio::test]
+async fn disk_usage_is_stored_and_goes_away_with_its_game() {
+    let tmp = TempDir::new().unwrap();
+    let pool = init_database(&tmp.path().join("test.db")).await.unwrap();
+    let games = GameRepositoryImpl::new(pool.clone());
+    let repo = DiskUsageRepositoryImpl::new(pool);
+    games.upsert(&sample_game("a")).await.unwrap();
+    assert_eq!(repo.find("a").await.unwrap(), None);
+
+    let build = |previous, peak, was_clean, finished| {
+        GameDiskUsage::after_build(previous, "a", peak, was_clean, finished, "now".to_string())
+    };
+    let first = build(None, 12 * GB, true, true);
+    repo.save(&first).await.unwrap();
+    // One that failed early says nothing about the size of a whole build
+    let second = build(repo.find("a").await.unwrap(), 2 * GB, false, false);
+    repo.save(&second).await.unwrap();
+    let stored = repo.find("a").await.unwrap().unwrap();
+    assert_eq!(stored, second);
+    assert_eq!((stored.peak_bytes, stored.is_complete), (12 * GB, true));
+    assert_eq!(stored.clean_peak_bytes, Some(12 * GB));
+    assert_eq!(repo.list().await.unwrap().len(), 1);
+
+    games.delete("a").await.unwrap();
+    assert_eq!(repo.find("a").await.unwrap(), None);
+}
+
+#[test]
+fn the_real_meter_reads_disks_and_folders() {
+    let tmp = TempDir::new().unwrap();
+    let meter = SystemDiskMeter;
+    let dir = tmp.path().join("game");
+    for name in ["cache/deep/a.o", "rom/rom.zip"] {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(name), vec![1u8; 100_000]).unwrap();
+    }
+    let all = meter.folder_bytes(&dir, "");
+    let without_rom = meter.folder_bytes(&dir, "rom");
+    assert!(without_rom >= 100_000 && all >= without_rom + 100_000, "{without_rom} {all}");
+    assert_eq!(meter.folder_bytes(&tmp.path().join("missing"), ""), 0);
+    assert!(meter.can_move(tmp.path(), &dir));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the probe leaves nothing");
+    #[cfg(unix)]
+    {
+        assert!(meter.volume(tmp.path()).is_some());
+        // Neither inside nor instead of the folder
+        std::os::unix::fs::symlink(&dir, dir.join("cache/link")).unwrap();
+        assert!(meter.folder_bytes(&dir, "rom") < without_rom + 50_000);
+        std::os::unix::fs::symlink(&dir, tmp.path().join("link")).unwrap();
+        assert_eq!(meter.folder_bytes(&tmp.path().join("link"), ""), 0);
+    }
+}

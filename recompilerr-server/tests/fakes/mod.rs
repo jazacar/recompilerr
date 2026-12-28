@@ -6,6 +6,8 @@ pub mod fake_clock;
 pub mod fake_cloud_provider;
 #[allow(dead_code)]
 pub mod fake_cpu_count;
+#[allow(dead_code)]
+pub mod fake_disk_meter;
 pub mod fake_game_repository;
 pub mod fake_isolated_runner;
 #[allow(dead_code)]
@@ -15,3 +17,5 @@ pub mod fake_user_repository;
 #[cfg(target_os = "linux")]
 pub mod fake_worker;
 pub mod sample_game;
+#[allow(dead_code)]
+pub mod space_lab;

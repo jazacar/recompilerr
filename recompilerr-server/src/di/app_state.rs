@@ -21,9 +21,12 @@ use crate::data::repo::api_token_repository::ApiTokenRepository;
 use crate::data::repo::api_token_repository_impl::ApiTokenRepositoryImpl;
 use crate::data::repo::artifact_repository::ArtifactRepository;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
+use crate::data::repo::disk_usage_repository::DiskUsageRepository;
+use crate::data::repo::disk_usage_repository_impl::DiskUsageRepositoryImpl;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::game_repository_impl::GameRepositoryImpl;
 use crate::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
+use crate::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
 use crate::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::data::repo::settings_repository_impl::SettingsRepositoryImpl;
@@ -45,6 +48,10 @@ use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::console::console_registry::ConsoleRegistry;
 use crate::engine::cover::cover_fetcher::CoverFetcher;
 use crate::engine::scheduler::recomp_scheduler::RecompScheduler;
+use crate::engine::space::disk_meter::DiskMeter;
+use crate::engine::space::space_manager::SpaceManager;
+use crate::engine::space::system_disk_meter::SystemDiskMeter;
+use crate::engine::space::unknown_disks::UnknownDisks;
 use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_switch::StorageSwitch;
@@ -81,6 +88,7 @@ pub struct AppState {
     pub cover_fetcher: Arc<CoverFetcher>,
     pub build_runner: Arc<dyn BuildRunner>,
     pub scheduler: Arc<RecompScheduler>,
+    pub space: Arc<SpaceManager>,
     pub upload_sessions: Arc<RwLock<HashMap<String, UploadSession>>>,
     pub cloud_oauth_states: Arc<RwLock<HashMap<String, PendingCloudOAuthState>>>,
     pub storage_gate: Arc<StorageGate>,
@@ -138,7 +146,9 @@ impl AppState {
             config.worker_dir.as_deref(),
         );
 
-        let mut state = Self::from_parts_full_with_cpu_count(
+        let usage_repo = Arc::new(DiskUsageRepositoryImpl::new(pool.clone()));
+        let disk_meter = disk_meter_for(&config);
+        let mut state = Self::from_parts_with_disks(
             Arc::new(config),
             user_repo,
             user_ai_repo,
@@ -152,6 +162,8 @@ impl AppState {
             ai_provider,
             build_runner,
             cpu_count,
+            usage_repo,
+            disk_meter,
         );
 
         if let Ok(settings) = state.settings_repo.get_settings().await {
@@ -341,6 +353,44 @@ impl AppState {
         build_runner: Arc<dyn BuildRunner>,
         cpu_count: Arc<dyn CpuCountProvider>,
     ) -> Self {
+        let disk_meter = disk_meter_for(&config);
+        Self::from_parts_with_disks(
+            config,
+            user_repo,
+            user_ai_repo,
+            api_token_repo,
+            game_repo,
+            artifact_repo,
+            settings_repo,
+            upstream_repo,
+            console_registry,
+            cloud_registry,
+            ai_provider,
+            build_runner,
+            cpu_count,
+            Arc::new(InMemoryDiskUsageRepository::default()),
+            disk_meter,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_with_disks(
+        config: Arc<ServerConfig>,
+        user_repo: Arc<dyn UserRepository>,
+        user_ai_repo: Arc<dyn UserAiSettingsRepository>,
+        api_token_repo: Arc<dyn ApiTokenRepository>,
+        game_repo: Arc<dyn GameRepository>,
+        artifact_repo: Arc<dyn ArtifactRepository>,
+        settings_repo: Arc<dyn SettingsRepository>,
+        upstream_repo: Arc<dyn UpstreamMetadataRepository>,
+        console_registry: Arc<ConsoleRegistry>,
+        cloud_registry: Arc<CloudStorageRegistry>,
+        ai_provider: Arc<dyn AiProvider>,
+        build_runner: Arc<dyn BuildRunner>,
+        cpu_count: Arc<dyn CpuCountProvider>,
+        disk_usage_repo: Arc<dyn DiskUsageRepository>,
+        disk_meter: Arc<dyn DiskMeter>,
+    ) -> Self {
         let (sse_tx, _) = broadcast::channel(256);
         let ai_registry = Arc::new(AiProviderRegistry::new(
             config.opencode_home_dir(),
@@ -372,6 +422,14 @@ impl AppState {
             sse_tx.clone(),
         ));
 
+        let space = Arc::new(SpaceManager::new(
+            Arc::clone(&config),
+            Arc::clone(&game_repo),
+            disk_usage_repo,
+            Arc::clone(&build_runner),
+            Arc::default(),
+            disk_meter,
+        ));
         let scheduler = Arc::new(RecompScheduler::new_with_cpu_count(
             Arc::clone(&config),
             Arc::clone(&game_repo),
@@ -384,6 +442,7 @@ impl AppState {
             Arc::clone(&ai_provider),
             Arc::clone(&discovery_service),
             Arc::clone(&build_runner),
+            Arc::clone(&space),
             cpu_count,
             sse_tx.clone(),
         ));
@@ -422,6 +481,7 @@ impl AppState {
             cover_fetcher,
             build_runner,
             scheduler,
+            space,
             upload_sessions,
             cloud_oauth_states: Arc::new(RwLock::new(HashMap::new())),
             storage_gate,
@@ -434,4 +494,8 @@ impl AppState {
             upload_reaper_guard: None,
         }
     }
+}
+
+fn disk_meter_for(config: &ServerConfig) -> Arc<dyn DiskMeter> {
+    if config.measures_disks { Arc::new(SystemDiskMeter) } else { Arc::new(UnknownDisks) }
 }

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,14 +49,15 @@ use crate::engine::scheduler::candidate_fallback::{
 };
 use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::running_job::RunningJob;
-use crate::engine::scheduler::work_locks::WorkLocks;
+use crate::engine::scheduler::work_locks::{WorkLock, WorkLocks};
+use crate::engine::space::disk_place::DiskPlace;
+use crate::engine::space::space_manager::SpaceManager;
 use crate::engine::storage::active_games::ActiveGames;
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 use crate::util::cpu_count::CpuCountProvider;
-use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
 use crate::util::file_storage::compute_storage_stats;
 use crate::util::system_cpu_count::SystemCpuCount;
 use crate::util::zip_crypto::{decrypt_zip_to_plain_streaming, is_zip_encrypted};
@@ -104,7 +105,7 @@ pub struct RecompScheduler {
     pub(super) config: Arc<ServerConfig>,
     pub(super) game_repo: Arc<dyn GameRepository>,
     pub(super) artifact_repo: Arc<dyn ArtifactRepository>,
-    settings_repo: Arc<dyn SettingsRepository>,
+    pub(super) settings_repo: Arc<dyn SettingsRepository>,
     user_ai_repo: Arc<dyn UserAiSettingsRepository>,
     pub(super) active_games: Arc<ActiveGames>,
     pub(super) storage_gate: Arc<StorageGate>,
@@ -118,6 +119,7 @@ pub struct RecompScheduler {
     pub(super) queue: Mutex<VecDeque<QueuedJob>>,
     active_jobs: AtomicUsize,
     work_locks: Arc<WorkLocks>,
+    pub(super) space: Arc<SpaceManager>,
     /// Jobs taken from the queue until `close_job`, by game id.
     pub(super) running: std::sync::Mutex<HashMap<String, RunningJob>>,
     /// Wakes `worker_loop`, its only consumer. Use `notify_one`: it is kept if the worker is busy.
@@ -140,6 +142,7 @@ impl RecompScheduler {
         ai_provider: Arc<dyn AiProvider>,
         discovery_service: Arc<DiscoveryService>,
         build_runner: Arc<dyn BuildRunner>,
+        space: Arc<SpaceManager>,
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
         Self::new_with_cpu_count(
@@ -154,6 +157,7 @@ impl RecompScheduler {
             ai_provider,
             discovery_service,
             build_runner,
+            space,
             Arc::new(SystemCpuCount),
             sse_tx,
         )
@@ -172,6 +176,7 @@ impl RecompScheduler {
         ai_provider: Arc<dyn AiProvider>,
         discovery_service: Arc<DiscoveryService>,
         build_runner: Arc<dyn BuildRunner>,
+        space: Arc<SpaceManager>,
         cpu_count: Arc<dyn CpuCountProvider>,
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
@@ -193,7 +198,8 @@ impl RecompScheduler {
             sse_tx,
             queue: Mutex::new(VecDeque::new()),
             active_jobs: AtomicUsize::new(0),
-            work_locks: Default::default(),
+            work_locks: space.work_locks(),
+            space,
             running: std::sync::Mutex::default(),
             notify: Notify::new(),
             sending_status: Mutex::new(()),
@@ -214,6 +220,12 @@ impl RecompScheduler {
         let cpu_sched = Arc::clone(self);
         tokio::spawn(async move {
             cpu_sched.periodic_cpu_refresh_loop().await;
+        });
+
+        let cache_sched = Arc::clone(self);
+        tokio::spawn(async move {
+            cache_sched.space.read_caches().await;
+            cache_sched.broadcast_server_status().await;
         });
     }
 
@@ -836,10 +848,12 @@ impl RecompScheduler {
     }
 
     async fn worker_loop(self: Arc<Self>) {
+        let freed_space = self.space.freed();
         loop {
             self.try_dispatch_next().await;
             tokio::select! {
                 _ = self.notify.notified() => {}
+                _ = freed_space.notified() => {}
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {}
             }
         }
@@ -851,32 +865,46 @@ impl RecompScheduler {
             .min(self.build_runner.max_parallel_builds().unwrap_or(usize::MAX));
         let (quiet_active, _) = is_in_blackout_now(settings.quiet_enabled, &settings.quiet_rules);
 
+        // Jobs that got no disk space in this pass. They keep it from the ones behind them.
+        let mut without_space: HashSet<String> = HashSet::new();
         loop {
             let active = self.active_jobs.load(Ordering::SeqCst);
             if active >= max_concurrency {
                 break;
             }
 
-            let next_job = {
-                let mut q = self.queue.lock().await;
+            let candidate = {
+                let q = self.queue.lock().await;
                 // A game asked for again during its own job stays queued until that job is closed. The
                 // lock also covers its cleanup, and `running` what the job has to build.
-                let candidate = q.iter().enumerate().find_map(|(idx, job)| {
-                    if quiet_active && !job.force {
-                        return None;
-                    }
-                    Some((idx, self.work_locks.try_lock(&job.game_id)?))
-                });
-                let job = candidate.and_then(|(idx, lock)| Some((q.remove(idx)?, lock)));
-                if let Some((job, _)) = &job {
-                    // Before releasing the queue, so that a cancellation always finds the job
-                    self.register_job(job.clone());
-                }
-                job
+                q.iter()
+                    .filter(|job| job.force || !quiet_active)
+                    .filter(|job| !without_space.contains(&job.game_id))
+                    .find_map(|job| Some((job.clone(), self.work_locks.try_lock(&job.game_id)?)))
+            };
+            let Some((job, using_folder)) = candidate else {
+                break;
             };
 
-            let Some((job, using_folder)) = next_job else {
-                break;
+            // Not with the queue locked, because deleting caches can take a while
+            let space = match self.reserve_space(&job, &using_folder, &without_space).await {
+                Ok(space) => Ok(space),
+                Err(refused) if refused.refusal.can_fit_later() => {
+                    without_space.insert(job.game_id);
+                    self.show_waiting_for_space(*refused).await;
+                    continue;
+                }
+                Err(refused) => Err(refused.refusal.build_failure()),
+            };
+            let job = {
+                let mut q = self.queue.lock().await;
+                let idx = q.iter().position(|queued| queued.game_id == job.game_id);
+                let Some(job) = idx.and_then(|idx| q.remove(idx)) else {
+                    continue; // cancelled meanwhile
+                };
+                // Before releasing the queue, so that a cancellation always finds the job
+                self.register_job(job.clone(), space);
+                job
             };
 
             self.active_jobs.fetch_add(1, Ordering::SeqCst);
@@ -888,7 +916,7 @@ impl RecompScheduler {
                         &format!("could not mark game={} as started: {}", job.game_id, err),
                     );
                 }
-                sched.run_and_clean(&job.game_id).await;
+                sched.run_and_clean(&job.game_id, &using_folder).await;
                 sched.close_job(&job.game_id).await;
                 drop(using_folder);
                 sched.active_jobs.fetch_sub(1, Ordering::SeqCst);
@@ -896,6 +924,12 @@ impl RecompScheduler {
                 sched.notify.notify_one();
             });
         }
+
+        // The jobs that are paused, cancelled or running no longer keep space from uploads
+        let q = self.queue.lock().await;
+        self.space.retain_waiting(|game_id| {
+            q.iter().any(|job| job.game_id == game_id && (job.force || !quiet_active))
+        });
     }
 
     /// Ends a running job: shows its game as queued if another build was requested meanwhile, or
@@ -977,35 +1011,54 @@ impl RecompScheduler {
         game_id: String,
         requested_by_user_id: Option<String>,
     ) {
-        let _using_folder = self.work_locks.lock(&game_id).await;
-        self.register_job(QueuedJob {
+        let using_folder = self.work_locks.lock(&game_id).await;
+        let job = QueuedJob {
             game_id: game_id.clone(),
             force: true,
             targets: None,
             requested_by_user_id,
-        });
-        self.run_and_clean(&game_id).await;
+        };
+        let space = self.reserve_space(&job, &using_folder, &HashSet::new()).await;
+        self.register_job(job, space.map_err(|refused| refused.refusal.build_failure()));
+        self.run_and_clean(&game_id, &using_folder).await;
         self.running.lock().unwrap().remove(&game_id);
     }
 
     /// Needs the work lock of the game, and its job in `running`.
-    async fn run_and_clean(&self, game_id: &str) {
+    async fn run_and_clean(&self, game_id: &str, using_folder: &WorkLock) {
         let Some(job) = self.running_job(game_id) else {
             return;
         };
-        self.prepare_and_run(game_id, &job).await;
+        match job.space.as_ref() {
+            Ok(_) => self.prepare_and_run(game_id, &job).await,
+            Err(reason) => self.fail_before_start(game_id, reason.clone()).await,
+        }
         job.settled.cancel();
+        if let (Ok(space), Some(_)) = (job.space.as_ref(), job.full_log.get()) {
+            let finished_all = job.finished_all.load(Ordering::SeqCst);
+            self.space.record_build(space, finished_all, !job.cancel.is_cancelled()).await;
+        }
         self.build_runner.finish_job(game_id).await;
         // If this fails, the next startup or job tries again
         let _ = self
             .with_work_folder(game_id, work_cleaner::clean_game)
             .await;
+        self.space.settle_cache(game_id, using_folder, true).await;
+        if let Ok(space) = job.space.as_ref() {
+            space.release();
+        }
     }
 
-    async fn prepare_and_run(&self, game_id: &str, job: &RunningJob) {
+    async fn fail_before_start(&self, game_id: &str, reason: String) {
         let Ok(Some(game)) = self.game_repo.find_by_id(game_id).await else {
             return;
         };
+        let mut game = JobGame::new(game);
+        game.log("error", format!("[Scheduler] {}", reason));
+        self.save_failed(&mut game, reason).await;
+    }
+
+    async fn prepare_and_run(&self, game_id: &str, job: &RunningJob) {
         match self
             .with_work_folder(game_id, work_cleaner::prepare_job)
             .await
@@ -1013,9 +1066,7 @@ impl RecompScheduler {
             Ok(()) => self.run_build_job(game_id.to_string(), job).await,
             Err(err) => {
                 let msg = format!("The work folder could not be prepared for the build: {}", err);
-                let mut game = JobGame::new(game);
-                game.log("error", format!("[Scheduler] {}", msg));
-                self.save_failed(&mut game, msg).await;
+                self.fail_before_start(game_id, msg).await;
             }
         }
     }
@@ -1044,6 +1095,7 @@ impl RecompScheduler {
                 .with_work_folder(&game_id, work_cleaner::remove_game)
                 .await;
             self.build_runner.remove_game(&game_id).await;
+            self.space.forget_game(&game_id);
             return;
         }
         let sched = Arc::clone(self);
@@ -1055,25 +1107,9 @@ impl RecompScheduler {
                     .with_work_folder(&game_id, work_cleaner::remove_game)
                     .await;
                 sched.build_runner.remove_game(&game_id).await;
+                sched.space.forget_game(&game_id);
             }
         });
-    }
-
-    /// Fails the job if `copies_bytes` do not fit in the work folder. Returns whether to go on.
-    async fn has_disk_space(&self, game: &mut JobGame, copies_bytes: u64) -> bool {
-        let free = free_disk_bytes(&self.config.work_dir).await;
-        match check_space(free, copies_bytes, game.rom_size_bytes) {
-            SpaceCheck::Enough => true,
-            SpaceCheck::Tight(msg) => {
-                game.log("warn", format!("[Scheduler] {}", msg));
-                true
-            }
-            SpaceCheck::NotEnough(msg) => {
-                game.log("error", format!("[Scheduler] {}", msg));
-                self.save_failed(game, msg).await;
-                false
-            }
-        }
     }
 
     /// Returns when nothing of the job is running any more, also if it is cancelled.
@@ -1097,6 +1133,15 @@ impl RecompScheduler {
         };
         let mut game = JobGame::new(game);
 
+        let Ok(space) = job.space.as_ref() else {
+            return;
+        };
+        for note in space.notes() {
+            game.log("info", format!("[Scheduler] {}", note));
+        }
+        if let Some(warning) = space.warning() {
+            game.log("warn", format!("[Scheduler] {}", warning));
+        }
         let requested_by = job.request.requested_by_user_id.clone();
 
         // First of all, because the game is still shown as queued
@@ -1183,13 +1228,6 @@ impl RecompScheduler {
         // Prepare ROM for compilation: download temporarily if stored in Cloud, and decrypt
         // temporarily if password-protected so build tools / OpenCode can inspect it seamlessly.
         let mut temp_rom_cleanup: Vec<PathBuf> = Vec::new();
-        let rom_download_bytes = match game.rom_path.as_deref().and_then(parse_cloud_uri) {
-            Some(_) => game.rom_size_bytes,
-            None => 0,
-        };
-        if !self.has_disk_space(&mut game, rom_download_bytes).await {
-            return;
-        }
         // Created empty by `prepare_job`. No build of this job has run yet, so nothing in it can be
         // a link planted to redirect these copies.
         let job_rom_dir = self
@@ -1232,6 +1270,7 @@ impl RecompScheduler {
                         self.mark_job_failed(&mut game, err).await;
                         return;
                     }
+                    space.set_written(DiskPlace::Work, file_size(&tmp_cloud_rom));
                     temp_rom_cleanup.push(tmp_cloud_rom.clone());
                     Some(tmp_cloud_rom)
                 } else {
@@ -1262,13 +1301,6 @@ impl RecompScheduler {
                     .await;
                     return;
                 };
-                let encrypted_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                if !self.has_disk_space(&mut game, encrypted_bytes).await {
-                    for f in &temp_rom_cleanup {
-                        let _ = std::fs::remove_file(f);
-                    }
-                    return;
-                }
                 let plain_tmp = job_rom_dir.join("rom_build_plain.zip");
                 let src_clone = p.clone();
                 let dst_clone = plain_tmp.clone();
@@ -1288,11 +1320,18 @@ impl RecompScheduler {
                     self.mark_job_failed(&mut game, err).await;
                     return;
                 }
+                // The encrypted download is not needed any more, and it is as big as the ROM
+                for f in temp_rom_cleanup.drain(..) {
+                    let _ = std::fs::remove_file(f);
+                }
                 temp_rom_cleanup.push(plain_tmp.clone());
                 Some(plain_tmp)
             }
             other => other,
         };
+
+        let copies = temp_rom_cleanup.iter().map(|copy| file_size(copy)).sum();
+        space.finish_step(DiskPlace::Work, copies);
 
         game.status = GameStatus::Recompiling;
         game.progress = 10;
@@ -1327,6 +1366,8 @@ impl RecompScheduler {
         let mut target_failures: Vec<String> = Vec::new();
         let mut blocked_targets: Vec<TargetOs> = Vec::new();
         let mut hit_limit = false;
+        let mut stop_reason: Option<String> = None;
+        let mut local_package_bytes = 0u64;
 
         // Each round builds the platforms that still have to be tried: first all of them, and then
         // only the ones that got another project after a `BUILD_BLOCKED`. There are at most
@@ -1516,7 +1557,7 @@ impl RecompScheduler {
                     target_os,
                     cpu_cores,
                     simulate: self.config.simulate_pipeline,
-                    cancel: job.cancel.clone(),
+                    cancel: job.cancel_build.clone(),
                     full_log: Arc::clone(&full_log),
                     metrics_tx: Some(metrics_tx),
                 };
@@ -1544,6 +1585,10 @@ impl RecompScheduler {
 
                 let output = match build_res {
                     Ok(out) => out,
+                    Err(_) if job.stop_reason().is_some() => {
+                        stop_reason = job.stop_reason();
+                        break;
+                    }
                     Err(err) => {
                         full_log.write("error", &format!("[Build] Error: {}", err)).await;
                         game.log(
@@ -1715,6 +1760,8 @@ impl RecompScheduler {
                             }
                         };
                         unregistered_file = Some(remove_file);
+                        local_package_bytes += packaged.size_bytes;
+                        space.set_written(DiskPlace::Builds, local_package_bytes);
                         (
                             packaged.file_name,
                             packaged.file_path.to_string_lossy().to_string(),
@@ -1806,6 +1853,13 @@ impl RecompScheduler {
             }
 
             pending.clear();
+            if let Some(reason) = &stop_reason {
+                full_log.write("error", &format!("[Scheduler] {}", reason)).await;
+                game.log("error", format!("[Scheduler] {}", reason));
+                target_failures.extend(blocked.into_iter().map(|(_, failure)| failure));
+                target_failures.push(reason.clone());
+                break;
+            }
             if blocked.is_empty() {
                 break;
             }
@@ -1909,6 +1963,11 @@ impl RecompScheduler {
             let _ = std::fs::remove_file(f);
         }
 
+        if let Some(reason) = stop_reason.filter(|_| succeeded_targets == 0) {
+            self.save_failed(&mut game, reason).await;
+            return;
+        }
+
         if succeeded_targets == 0
             && !blocked_targets.is_empty()
             && blocked_targets.len() == target_failures.len()
@@ -1941,6 +2000,9 @@ impl RecompScheduler {
             self.mark_job_failed(&mut game, combined_err).await;
             return;
         }
+
+        let is_full_job = total_targets >= settings.target_os.enabled_targets().len();
+        job.finished_all.store(is_full_job && target_failures.is_empty(), Ordering::SeqCst);
 
         // Platforms that were not built now can still have a build of an older commit
         if let Ok(builds) = self.artifact_repo.list_by_game(&game.id).await {
@@ -2212,8 +2274,12 @@ impl RecompScheduler {
     }
 }
 
+fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
 /// Platforms that a job builds. Empty if none of the requested ones is enabled anymore.
-fn job_targets(enabled: &TargetOsFlags, requested: Option<&[TargetOs]>) -> Vec<TargetOs> {
+pub(super) fn job_targets(enabled: &TargetOsFlags, requested: Option<&[TargetOs]>) -> Vec<TargetOs> {
     let mut targets = enabled.enabled_targets();
     if let Some(requested) = requested {
         targets.retain(|os| requested.contains(os));

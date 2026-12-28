@@ -1,0 +1,340 @@
+//! Builds that share a disk with little space.
+
+#[allow(dead_code)]
+mod fakes;
+
+use std::io::{Cursor, Write};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::blackout_window::BlackoutWindow;
+use recompilerr_server::data::model::cloud_config::CloudConfig;
+use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
+use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
+use recompilerr_server::data::repo::settings_repository::SettingsRepository;
+use recompilerr_server::engine::space::disk_place::DiskPlace;
+use recompilerr_server::engine::space::space_holder::SpaceHolder;
+use recompilerr_server::util::zip_crypto::encrypt_zip_aes256_streaming;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
+
+use fakes::space_lab::{SpaceLab, GB};
+
+/// Enough for the queue to start a job that it should not start.
+const A_WHILE: Duration = Duration::from_millis(300);
+
+#[tokio::test]
+async fn two_builds_with_space_for_one_run_one_after_the_other() {
+    let lab = SpaceLab::new(15 * GB).await;
+    lab.add_game("a").await;
+    lab.add_game("b").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.enqueue("b").await;
+
+    lab.wait_until_started(1).await;
+    lab.wait_until_waiting("b").await;
+    assert_eq!(lab.game("b").await.status, GameStatus::Queued);
+    let log = lab.log_of("b").await;
+    assert!(log.contains("the build of Game a (10.7 GB)"), "{log}");
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(lab.started(), ["a"]);
+
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+    lab.wait_for_status("b", GameStatus::Ready).await;
+    assert_eq!(lab.runner.most_running.load(Ordering::SeqCst), 1);
+    // One line for each reason, however many times it was checked
+    assert_eq!(lab.log_of("b").await.matches("Waiting for disk space").count(), 1);
+}
+
+#[tokio::test]
+async fn builds_with_space_for_both_run_at_once() {
+    let lab = SpaceLab::new(25 * GB).await;
+    lab.add_game("a").await;
+    lab.add_game("b").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.enqueue("b").await;
+    lab.wait_until_started(2).await;
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+    lab.wait_for_status("b", GameStatus::Ready).await;
+}
+
+#[tokio::test]
+async fn a_build_that_can_never_fit_fails_before_it_starts() {
+    let lab = SpaceLab::new(8 * GB).await;
+    lab.add_game("a").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_for_status("a", GameStatus::Failed).await;
+    let error = lab.game("a").await.error_diagnosis.unwrap();
+    assert!(error.starts_with("Not enough disk space"), "{error}");
+    assert!(error.contains("at least 10.7 GB") && error.contains("3.3 GB are missing"), "{error}");
+    assert!(lab.started().is_empty());
+    assert_eq!(lab.state.scheduler.queue_len().await, 0);
+}
+
+#[tokio::test]
+async fn a_job_that_waits_for_space_can_be_cancelled() {
+    let lab = SpaceLab::new(15 * GB).await;
+    lab.add_game("a").await;
+    lab.add_game("b").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    lab.enqueue("b").await;
+    lab.wait_until_waiting("b").await;
+
+    lab.state.scheduler.cancel_build("b").await.unwrap();
+    let game = lab.game("b").await;
+    assert_ne!(game.status, GameStatus::Queued);
+    assert_ne!(game.progress_label.as_deref(), Some("Waiting for disk space"));
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(lab.started(), ["a"]);
+}
+
+#[tokio::test]
+async fn cancelling_a_running_build_frees_its_space() {
+    let lab = SpaceLab::new(15 * GB).await;
+    lab.add_game("a").await;
+    lab.add_game("b").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    lab.enqueue("b").await;
+    lab.wait_until_waiting("b").await;
+    lab.state.scheduler.cancel_build("a").await.unwrap();
+    lab.wait_until_started(2).await;
+    assert_eq!(lab.started(), ["a", "b"]);
+}
+
+#[tokio::test]
+async fn a_small_build_does_not_overtake_one_that_waits_for_space() {
+    let lab = SpaceLab::new(15 * GB).await;
+    // The small one fits next to "a", but not next to the large one
+    for (id, gigabytes) in [("a", 9), ("large", 12), ("small", 4)] {
+        lab.add_game(id).await;
+        lab.set_usage(id, gigabytes * GB, None, "2026-01-01T00:00:00Z").await;
+    }
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    lab.enqueue("large").await;
+    lab.wait_until_waiting("large").await;
+    // The large one would wait for longer if the small one used the free space
+    lab.enqueue("small").await;
+    lab.wait_until_waiting("small").await;
+    let log = lab.log_of("small").await;
+    assert!(log.contains("the build of Game large, which goes first"), "{log}");
+    lab.runner.permits.add_permits(1);
+    lab.wait_until_started(2).await;
+    assert_eq!(lab.started()[1], "large");
+}
+
+#[tokio::test]
+async fn a_job_that_waits_for_space_survives_a_restart() {
+    let old = SpaceLab::new(15 * GB).await;
+    old.add_game("a").await;
+    old.add_game("b").await;
+    old.state.scheduler.start_background_loops();
+    old.enqueue("a").await;
+    old.wait_until_started(1).await;
+    old.enqueue("b").await;
+    old.wait_until_waiting("b").await;
+
+    let lab = old.restart().await;
+    assert_eq!(lab.game("b").await.status, GameStatus::Queued);
+    lab.state.scheduler.start_background_loops();
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("b", GameStatus::Ready).await;
+    assert_eq!(lab.runner.most_running.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn quiet_hours_also_stop_a_job_that_waits_for_space() {
+    let lab = SpaceLab::new(15 * GB).await;
+    lab.add_game("a").await;
+    lab.add_game("b").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    lab.enqueue("b").await;
+    lab.wait_until_waiting("b").await;
+
+    let day = |id: &str, start: &str, end: &str| BlackoutWindow {
+        id: id.to_string(),
+        start: start.to_string(),
+        end: end.to_string(),
+        days: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map(String::from).to_vec(),
+    };
+    let quiet = AppSettings {
+        concurrency: 2,
+        quiet_enabled: true,
+        quiet_rules: vec![day("am", "00:00", "12:00"), day("pm", "12:00", "00:00")],
+        ..Default::default()
+    };
+    lab.settings.save_settings(&quiet).await.unwrap();
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(lab.started(), ["a"]);
+
+    let awake = AppSettings { quiet_enabled: false, ..quiet };
+    lab.settings.save_settings(&awake).await.unwrap();
+    lab.state.scheduler.notify_settings_changed();
+    lab.wait_for_status("b", GameStatus::Ready).await;
+}
+
+#[tokio::test]
+async fn a_job_that_waits_does_not_stop_one_that_uses_another_disk() {
+    let lab = SpaceLab::with_config(15 * GB, |config| {
+        config.build_runner = "worker".to_string();
+        config.worker_dir = Some(config.data_dir.join("worker"));
+    })
+    .await;
+    lab.meter.mount(&lab.tmp.path().join("worker"), 15 * GB);
+    for id in ["a", "b", "far"] {
+        lab.add_game(id).await;
+    }
+    lab.runner.worker_games.lock().unwrap().insert("far".to_string());
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    lab.enqueue("b").await;
+    lab.wait_until_waiting("b").await;
+    lab.enqueue("far").await;
+    lab.wait_until_started(2).await;
+    assert_eq!(lab.started(), ["a", "far"]);
+}
+
+#[tokio::test]
+async fn the_log_says_which_package_a_build_waits_for() {
+    let lab = SpaceLab::new(15 * GB).await;
+    lab.add_game("a").await;
+    let package = lab.state.config.work_dir.join("package.zip");
+    lab.meter.put(package.clone(), 6 * GB);
+    let holder = SpaceHolder::Package { file_name: "game-v1.zip".to_string() };
+    let held = lab.state.space.hold_existing(holder, DiskPlace::Work, 6 * GB);
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_waiting("a").await;
+    let log = lab.log_of("a").await;
+    assert!(log.contains("the package game-v1.zip, which waits for its upload"), "{log}");
+
+    // Without any other event
+    std::fs::remove_file(package).unwrap();
+    drop(held);
+    lab.wait_until_started(1).await;
+}
+
+#[tokio::test]
+async fn a_build_deletes_the_oldest_idle_cache_and_says_so() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("old", 5 * GB, "2026-01-01T00:00:00Z").await;
+    lab.add_cache("new", 5 * GB, "2026-02-01T00:00:00Z").await;
+    lab.add_game("a").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    assert!(!lab.cache_file("old").exists());
+    assert!(lab.cache_file("new").exists());
+    lab.runner.permits.add_permits(1);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+    let log = lab.log_of("a").await;
+    assert!(log.contains("Deleted the build cache of Game old (5.4 GB)"), "{log}");
+}
+
+#[tokio::test]
+async fn the_cache_of_a_running_game_is_never_deleted() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_cache("a", 5 * GB, "2026-01-01T00:00:00Z").await;
+    lab.add_game("b").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    // Only the cache of the running game could make room
+    lab.meter.set_other_bytes(lab.tmp.path(), 5 * GB);
+    lab.enqueue("b").await;
+    lab.wait_until_waiting("b").await;
+    assert!(lab.cache_file("a").exists());
+    assert_eq!(lab.started(), ["a"]);
+
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("b", GameStatus::Ready).await;
+    assert!(!lab.cache_file("a").exists(), "it was idle at the end, and its space was needed");
+}
+
+#[tokio::test]
+async fn the_next_estimate_comes_from_what_the_last_build_used() {
+    let lab = SpaceLab::new(15 * GB).await;
+    lab.add_game("a").await;
+    lab.runner.writes.lock().unwrap().insert("a".to_string(), 3 * GB);
+    lab.runner.permits.add_permits(10);
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_for_status("a", GameStatus::Ready).await;
+    // The row is stored before the job ends, but after its status
+    for _ in 0..200 {
+        if lab.state.scheduler.active_jobs_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let usage = lab.usage.find("a").await.unwrap().unwrap();
+    assert!(usage.is_complete);
+    assert_eq!(usage.peak_bytes / GB, 3);
+    assert_eq!(usage.clean_peak_bytes, Some(usage.peak_bytes));
+
+    // Far from the 10 GB of the configuration
+    lab.meter.set_other_bytes(lab.tmp.path(), 9 * GB);
+    lab.enqueue("a").await;
+    lab.wait_until_started(2).await;
+}
+
+#[tokio::test]
+async fn the_encrypted_copy_of_a_rom_is_deleted_as_soon_as_it_is_decrypted() {
+    const PASSWORD: &str = "SampleZip99!";
+    let lab = SpaceLab::new(50 * GB).await;
+    let plain = lab.tmp.path().join("plain.zip");
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("0100000000010000/exefs/main.nso", SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"synthetic test data").unwrap();
+    std::fs::write(&plain, zip.finish().unwrap().into_inner()).unwrap();
+    let encrypted = lab.tmp.path().join("encrypted.zip");
+    encrypt_zip_aes256_streaming(&plain, &encrypted, None, PASSWORD).unwrap();
+    lab.drive.seed_file("rom", "rom.zip", "roms", std::fs::read(encrypted).unwrap());
+    let cloud = CloudConfig {
+        storage_backend: StorageBackendMode::Cloud,
+        connected: true,
+        client_id: Some("fake-client-id".to_string()),
+        client_secret_raw: Some("fake-secret".to_string()),
+        refresh_token_raw: Some("fake-refresh".to_string()),
+        zip_password_raw: Some(PASSWORD.to_string()),
+        ..Default::default()
+    };
+    lab.settings.save_settings(&AppSettings { cloud, ..Default::default() }).await.unwrap();
+    lab.add_game_with("a", |game| {
+        game.rom_path = Some("cloud://google_drive/rom".to_string());
+        game.rom_size_bytes = 2 * GB;
+    })
+    .await;
+
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
+    let rom_dir: PathBuf = lab.state.config.work_dir.join("a/rom");
+    let copies: Vec<_> = std::fs::read_dir(rom_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(copies, ["rom_build_plain.zip"]);
+    lab.runner.permits.add_permits(1);
+    lab.wait_for_status("a", GameStatus::Ready).await;
+}

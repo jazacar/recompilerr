@@ -226,7 +226,8 @@ async fn periodic_cpu_refresh_detects_live_decrease_and_broadcasts_sse() {
 
     let status = loop {
         match rx.try_recv() {
-            Ok(SseEvent::ServerStatus(status)) => break status,
+            // The size of the caches is also sent at startup
+            Ok(SseEvent::ServerStatus(status)) if status.cpu_assigned == 4 => break status,
             Ok(_) => continue,
             Err(err) => panic!("expected periodic ServerStatus SSE event, got {:?}", err),
         }
