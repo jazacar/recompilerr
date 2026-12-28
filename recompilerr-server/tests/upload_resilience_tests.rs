@@ -201,8 +201,8 @@ impl GameRepository for InterceptingGameRepo {
         self.inner.delete(id).await
     }
 
-    async fn uses_rom(&self, rom_path: &str, except_id: Option<&str>) -> Result<bool, RepoError> {
-        self.inner.uses_rom(rom_path, except_id).await
+    async fn uses_rom(&self, rom_path: &str) -> Result<bool, RepoError> {
+        self.inner.uses_rom(rom_path).await
     }
 
     async fn count_encrypted_roms(&self, uri_prefix: &str) -> Result<u64, RepoError> {

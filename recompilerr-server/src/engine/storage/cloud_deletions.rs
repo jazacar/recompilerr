@@ -45,10 +45,7 @@ pub struct CloudDeletions {
 /// it deletes them when it starts again.
 pub struct GameFilesDeletion {
     owner: Arc<CloudDeletions>,
-    game_id: String,
     files: Vec<CloudDeletion>,
-    /// Why the first of `files` could not be deleted
-    failure: Option<CodedError>,
 }
 
 impl CloudDeletions {
@@ -63,11 +60,7 @@ impl CloudDeletions {
     }
 
     /// Starts to delete the files of a game, before anything about it changes in the database.
-    pub async fn start_game(
-        self: &Arc<Self>,
-        game_id: &str,
-        uris: Vec<String>,
-    ) -> Result<GameFilesDeletion, RepoError> {
+    pub async fn start_game(self: &Arc<Self>, uris: Vec<String>) -> Result<GameFilesDeletion, RepoError> {
         let now = Utc::now();
         let mut files = Vec::with_capacity(uris.len());
         for uri in uris {
@@ -75,8 +68,7 @@ impl CloudDeletions {
             self.deletion_repo.save(&file).await?;
             files.push(file);
         }
-        let (owner, game_id) = (Arc::clone(self), game_id.to_string());
-        Ok(GameFilesDeletion { owner, game_id, files, failure: None })
+        Ok(GameFilesDeletion { owner: Arc::clone(self), files })
     }
 
     /// Writes down a file before it exists. If the server stops before `keep_rom` or `delete`, it
@@ -99,7 +91,7 @@ impl CloudDeletions {
 
     /// Deletes a file that no game or build uses, now or later.
     pub async fn delete(&self, uri: &str, trash: TrashUse, cloud: &CloudConfig) {
-        match self.try_delete(uri, trash, cloud, None).await {
+        match self.try_delete(uri, trash, cloud).await {
             Ok(()) => self.forget(uri).await,
             Err(error) => {
                 let now = Utc::now();
@@ -124,7 +116,7 @@ impl CloudDeletions {
             let Some(file) = self.deletion_repo.take_due(&prefix, now, now + BUSY).await? else {
                 return Ok(());
             };
-            if let Err(error) = self.try_delete(&file.uri, file.trash, &cloud, None).await {
+            if let Err(error) = self.try_delete(&file.uri, file.trash, &cloud).await {
                 self.retry_later(file, Some(error), now).await;
                 return Ok(());
             }
@@ -197,7 +189,6 @@ impl CloudDeletions {
         uri: &str,
         trash: TrashUse,
         cloud: &CloudConfig,
-        deleted_game: Option<&str>,
     ) -> Result<(), CodedError> {
         let scope = StorageScope::of_file(uri);
         let provider = parse_cloud_uri(uri)
@@ -210,7 +201,7 @@ impl CloudDeletions {
             ));
         };
         let credentials = self.cloud_registry.credentials_for(cloud)?;
-        if self.game_repo.uses_rom(uri, deleted_game).await? || self.artifact_repo.uses_file(uri).await? {
+        if self.game_repo.uses_rom(uri).await? || self.artifact_repo.uses_file(uri).await? {
             app_logger::warn("CloudDeletions::try_delete", &format!("kept {uri}, which is in use"));
             return Ok(());
         }
@@ -251,29 +242,19 @@ impl CloudDeletions {
 }
 
 impl GameFilesDeletion {
-    /// Deletes the files, once the builds are no longer in the database. The game still is. After a
-    /// failure the others are not tried, because the server is probably off.
-    pub async fn run(&mut self, cloud: &CloudConfig) {
-        let mut deleted = 0;
-        for file in &self.files {
-            let game = Some(self.game_id.as_str());
-            if let Err(error) = self.owner.try_delete(&file.uri, file.trash, cloud, game).await {
-                self.failure = Some(error);
+    /// Deletes the files, once neither the game nor its builds are in the database. After a failure the
+    /// others are left for later, because the server is probably off.
+    pub async fn run(self, cloud: &CloudConfig) {
+        let mut files = self.files.into_iter();
+        for file in files.by_ref() {
+            if let Err(error) = self.owner.try_delete(&file.uri, file.trash, cloud).await {
+                self.owner.retry_later(file, Some(error), Utc::now()).await;
                 break;
             }
             self.owner.forget(&file.uri).await;
-            deleted += 1;
         }
-        self.files.drain(..deleted);
-    }
-
-    /// Leaves the files that could not be deleted for later, once the game is no longer in the database:
-    /// before, a round would find that it uses its ROM.
-    pub async fn finish(self) {
-        let now = Utc::now();
-        let mut failure = self.failure;
-        for file in self.files {
-            self.owner.retry_later(file, failure.take(), now).await;
+        for file in files {
+            self.owner.retry_later(file, None, Utc::now()).await;
         }
     }
 }

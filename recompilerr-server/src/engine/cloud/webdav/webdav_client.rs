@@ -43,6 +43,8 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><propfind x
 const MAX_TRIES: u32 = 3;
 /// Apache closes a connection without requests after 5 seconds
 const IDLE_CONNECTION: Duration = Duration::from_secs(4);
+/// For a server to notice that the client left in the middle of an upload.
+const LEAVING: Duration = Duration::from_millis(200);
 
 /// The requests of WebDAV, one method for each. It never follows a redirect, which could take the
 /// password or a deletion to another place, and it only repeats reads and the creation of folders.
@@ -408,8 +410,8 @@ impl WebdavClient {
     }
 
     /// Announces an upload of this size and sends nothing of it. It is an error if the server rejects
-    /// it already, as Nextcloud and Apache do with one over their limit. The others wait for the
-    /// content, and some of them create an empty file.
+    /// it already, as Nextcloud and Apache do with one over their limit, or if it fails: the upload
+    /// would get the same answer. The others wait for the content, and some of them create an empty file.
     pub(super) async fn announce(&self, size_bytes: u64, to: &StoragePath) -> Result<(), CodedError> {
         let request = self
             .request(Method::PUT, to.account_path().file_url(self.credentials.url()))
@@ -417,10 +419,12 @@ impl WebdavClient {
             .header(CONTENT_TYPE, "application/octet-stream")
             .body(Body::wrap_stream(futures::stream::pending::<std::io::Result<Bytes>>()));
         let Ok(result) = timeout(self.timeouts.announce, self.send(request, "PUT")).await else {
+            // rclone closes its empty file then. If it was deleted before, it appears again
+            sleep(LEAVING).await;
             return Ok(());
         };
         match outcome_of("PUT", result)? {
-            Outcome::Unclear(e) if e.code == ErrorCode::CloudUnreachable => Err(e),
+            Outcome::Unclear(e) => Err(e),
             _ => Ok(()),
         }
     }
@@ -464,22 +468,25 @@ impl WebdavClient {
     }
 
     /// Deletes without looking at what it is: many servers delete a folder with all that it contains.
+    /// `limit` is for the answer. The server can go on after it.
     pub(super) async fn delete_unchecked(
         &self,
         file: &StoragePath,
         trash: TrashUse,
+        limit: Duration,
     ) -> Result<Outcome, CodedError> {
-        self.delete_at(file.account_path().file_url(self.credentials.url()), trash).await
+        self.delete_at(file.account_path().file_url(self.credentials.url()), trash, limit).await
     }
 
     /// Deletes a folder with all that it contains, which skips the trash. Apache needs its final slash.
     pub(super) async fn delete_folder(&self, folder: &StoragePath) -> Result<Outcome, CodedError> {
-        self.delete_at(folder.account_path().folder_url(self.credentials.url()), TrashUse::Skip).await
+        let url = folder.account_path().folder_url(self.credentials.url());
+        self.delete_at(url, TrashUse::Skip, self.timeouts.metadata).await
     }
 
-    async fn delete_at(&self, url: Url, trash: TrashUse) -> Result<Outcome, CodedError> {
+    async fn delete_at(&self, url: Url, trash: TrashUse, limit: Duration) -> Result<Outcome, CodedError> {
         let is_nextcloud = url.path().contains(NEXTCLOUD_PATH);
-        let mut request = self.request(Method::DELETE, url).timeout(self.timeouts.metadata);
+        let mut request = self.request(Method::DELETE, url).timeout(limit);
         if trash == TrashUse::Skip && is_nextcloud {
             // A version that does not know it ignores it
             request = request.header("X-NC-Skip-Trashbin", "true");

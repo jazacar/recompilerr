@@ -51,9 +51,19 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
 | `RECOMPILERR_DEMO_PASSWORD` | — | Password for the seeded demo accounts, including `admin` (at least 6 characters) |
 
-## WebDAV: size of an upload
+## WebDAV storage
 
-WebDAV storage is not ready yet (see `RECOMPILERR_WEBDAV_PREVIEW`). Most servers, and the proxies in front of them, refuse uploads over a limit, and ROMs are often larger. Raise it in each one:
+It is not ready yet (see `RECOMPILERR_WEBDAV_PREVIEW`).
+
+### Deletions
+
+The ROM of a deleted game goes to the trash of Nextcloud. Other servers delete it for good. Nextcloud copies the file to its trash, which takes minutes for a large one, if the folder of Recompilerr is in an external storage or shared by another account. In that second case, both accounts get a copy. The game disappears at once, and the storage cannot be changed until the deletion ends.
+
+If a file cannot be deleted, the server tries again later, up to once an hour, also after a restart.
+
+### Size of an upload
+
+Most servers, and the proxies in front of them, refuse uploads over a limit, and ROMs are often larger. Raise it in each one:
 
 | Where | Setting | Default |
 |---|---|---|

@@ -205,17 +205,22 @@ impl WebdavStorage {
         entry: Option<RemoteEntry>,
         trash: TrashUse,
     ) -> Result<(), CodedError> {
-        match entry {
+        let size = match entry {
             Some(entry) if entry.is_folder => {
                 return Err(provider_error("A folder cannot be deleted as if it were a file."))
             }
-            Some(_) => {}
+            Some(entry) => entry.size_bytes.unwrap_or_default(),
             None => return Ok(()),
-        }
-        let result = self.client.delete_unchecked(file, trash).await;
+        };
+        // Nextcloud copies the file to its trash if that is on another disk, or if another account
+        // shares the folder
+        let limit = self.client.timeouts().finish(size);
+        let result = self.client.delete_unchecked(file, trash, limit).await;
         if matches!(result, Ok(Outcome::Done)) {
             return Ok(());
         }
+        // It can still be working, also after a proxy or this client stopped waiting. Then the file
+        // is there, Nextcloud answers 423 to another deletion, and a later one finds that it is gone
         if self.client.stat(&file.account_path()).await?.is_none() {
             return Ok(());
         }
@@ -347,10 +352,12 @@ impl WebdavStorage {
     }
 
     /// The temporary files with a date of a day ago or more. They can be in use, because in Nextcloud
-    /// and rclone a copy has the date of its source.
+    /// and rclone a copy has the date of its source. It is an error if the folder now has another
+    /// storage, whose files are not ours.
     pub async fn old_temporary_files(&self) -> Result<Vec<StoragePath>, CodedError> {
         let folder = self.root.temporary_folder();
-        let listing = self.client.list_with_date(&folder.account_path()).await?;
+        let path = folder.account_path();
+        let ((), listing) = tokio::try_join!(self.verify(), self.client.list_with_date(&path))?;
         // The clock of the server, which is the one that dated the files
         let Some((entries, Some(now))) = listing else { return Ok(vec![]) };
         let is_old = |entry: &&RemoteEntry| {
@@ -370,7 +377,8 @@ impl WebdavStorage {
 
     /// Leftovers are not an error: they never have the name of a file in use.
     async fn discard(&self, temporary: &StoragePath) {
-        let _ = self.client.delete_unchecked(temporary, TrashUse::Skip).await;
+        let limit = self.client.timeouts().metadata;
+        let _ = self.client.delete_unchecked(temporary, TrashUse::Skip, limit).await;
     }
 
     async fn size_of(&self, file: &StoragePath) -> Result<Option<u64>, CodedError> {

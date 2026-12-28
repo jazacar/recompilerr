@@ -200,9 +200,9 @@ impl GameRepository for FakeGameRepository {
         Ok(deleted.map(|game| Game { builds: vec![], ..game }))
     }
 
-    async fn uses_rom(&self, rom_path: &str, except_id: Option<&str>) -> Result<bool, RepoError> {
+    async fn uses_rom(&self, rom_path: &str) -> Result<bool, RepoError> {
         let games = self.games.lock().unwrap();
-        Ok(games.values().any(|g| g.rom_path.as_deref() == Some(rom_path) && Some(g.id.as_str()) != except_id))
+        Ok(games.values().any(|g| g.rom_path.as_deref() == Some(rom_path)))
     }
 
     async fn count_encrypted_roms(&self, uri_prefix: &str) -> Result<u64, RepoError> {

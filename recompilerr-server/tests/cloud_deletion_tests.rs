@@ -16,6 +16,9 @@ use recompilerr_server::data::model::build_artifact::BuildArtifact;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::cloud_deletion::CloudDeletion;
 use recompilerr_server::data::model::cloud_provider_id::CloudProviderId;
+use recompilerr_server::data::model::coded_error::CodedError;
+use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::data::model::sse_event::SseEvent;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::trash_use::TrashUse;
@@ -162,6 +165,15 @@ impl Lab {
     async fn round(&self, minutes: i64) {
         let now = self.started_at + TimeDelta::minutes(minutes);
         self.state.cloud_deletions.retry_due(now).await.unwrap();
+    }
+
+    /// The same database in a server that starts again, with all the files of `add_google_game`.
+    fn other_server(&self) -> (AppState, Arc<FakeCloudStorageProvider>) {
+        let drive = Arc::new(FakeCloudStorageProvider::new());
+        for id in ["rom", "build-1", "build-2"] {
+            drive.seed_file(id, id, "folder", id.as_bytes().to_vec());
+        }
+        (state_of(Arc::clone(&self.state.config), &self.pool, &drive), drive)
     }
 
     fn drive_files(&self) -> Vec<String> {
@@ -314,12 +326,8 @@ async fn test_the_deletion_reaches_its_end_without_the_client() {
     let request = perform_delete_game(&lab.state, GAME);
     assert!(tokio::time::timeout(Duration::from_millis(200), request).await.is_err());
     lab.drive.deletes.add_permits(3);
-    wait_until("the end of the deletion", async || {
-        lab.state.game_repo.find_by_id(GAME).await.unwrap().is_none()
-    })
-    .await;
+    wait_until("the end of the deletion", async || lab.waiting().await.is_empty()).await;
     assert_eq!(lab.drive_files(), [""; 0]);
-    wait_until("the last write", async || lab.waiting().await.is_empty()).await;
 }
 
 #[tokio::test]
@@ -329,20 +337,29 @@ async fn test_a_restart_in_the_middle_goes_on_with_the_files() {
     lab.drive.deletes.forget_permits(Semaphore::MAX_PERMITS);
     let request = perform_delete_game(&lab.state, GAME);
     assert!(tokio::time::timeout(Duration::from_millis(200), request).await.is_err());
-    assert!(lab.state.artifact_repo.list_by_game(GAME).await.unwrap().is_empty());
     // Something is deleting them
     lab.round(5).await;
     assert_eq!(lab.waiting().await.len(), 3);
 
     // The first server never goes on
-    let drive = Arc::new(FakeCloudStorageProvider::new());
-    for id in ["rom", "build-1", "build-2"] {
-        drive.seed_file(id, id, "folder", id.as_bytes().to_vec());
-    }
-    let state = state_of(Arc::clone(&lab.state.config), &lab.pool, &drive);
+    let (state, drive) = lab.other_server();
     let _running = state.cloud_deletions.start().await;
     wait_until("the first round", async || lab.waiting().await.is_empty()).await;
-    // The game is still there, so it keeps its ROM
+    assert!(state.game_repo.find_by_id(GAME).await.unwrap().is_none());
+    assert!(drive.files.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_a_restart_before_the_game_is_deleted_keeps_its_rom() {
+    let lab = Lab::new().await;
+    lab.add_google_game().await;
+    let files = ["build-1", "build-2", "rom"].map(google).to_vec();
+    drop(lab.state.cloud_deletions.start_game(files).await.unwrap());
+    lab.state.artifact_repo.delete_by_game(GAME).await.unwrap();
+
+    let (state, drive) = lab.other_server();
+    let _running = state.cloud_deletions.start().await;
+    wait_until("the first round", async || lab.waiting().await.is_empty()).await;
     assert!(state.game_repo.find_by_id(GAME).await.unwrap().is_some());
     assert_eq!(drive.files.lock().unwrap().keys().collect::<Vec<_>>(), ["rom"]);
 }
@@ -434,6 +451,51 @@ async fn test_a_webdav_file_waits_while_its_server_or_its_disk_are_not_there() {
     assert_eq!(lab.waiting().await, []);
     assert_eq!(server.files(), [ID_FILE]);
     assert_eq!(server.trash(), [rom]);
+}
+
+/// Nextcloud can need minutes to move a large file to its trash. The game is no longer there meanwhile.
+#[tokio::test]
+async fn test_the_client_does_not_wait_for_a_slow_deletion() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let (lab, id) = Lab::with_webdav(&server).await;
+    let rom = "Recompilerr/roms/game-1_rom.zip";
+    server.write(rom, b"rom");
+    lab.add_game(GAME, &format!("cloud://webdav/{id}/roms/game-1_rom.zip"), &[]).await;
+    server.fail_next("DELETE", Fault::AnswerLate(Duration::from_secs(4)));
+    let mut events = lab.state.sse_tx.subscribe();
+    lab.delete_game().await;
+    assert!(server.read(rom).is_some(), "it waited for the file");
+    assert!(matches!(events.recv().await, Ok(SseEvent::GameDeleted(_))));
+    // The storage stays connected until the end
+    let refused = lab.state.storage_switch.update_settings(|settings| {
+        settings.cloud.storage_backend = StorageBackendMode::Local;
+        Ok::<_, CodedError>(())
+    });
+    assert_eq!(refused.await.err().map(|error| error.code), Some(ErrorCode::StorageBusyWork));
+
+    wait_until("the end of the deletion", async || lab.waiting().await.is_empty()).await;
+    assert_eq!((server.files(), server.trash()), (vec![ID_FILE.to_string()], vec![rom.to_string()]));
+    let requests = server.take_requests();
+    assert_eq!(requests.iter().filter(|request| request.starts_with("DELETE")).count(), 1, "{requests:?}");
+}
+
+/// A proxy that does not wait answers 504, and the server goes on.
+#[tokio::test]
+async fn test_a_deletion_that_the_server_ends_later_is_not_repeated() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let (lab, id) = Lab::with_webdav(&server).await;
+    let rom = "Recompilerr/roms/game-1_rom.zip";
+    server.write(rom, b"rom");
+    lab.add_game(GAME, &format!("cloud://webdav/{id}/roms/game-1_rom.zip"), &[]).await;
+    server.fail_next("DELETE", Fault::WorkLater(Duration::from_millis(300)));
+    lab.delete_game().await;
+    assert_eq!(lab.waiting().await.remove(0).attempts, 1);
+    wait_until("the work of the server", async || server.read(rom).is_none()).await;
+    lab.round(2).await;
+    assert_eq!(lab.waiting().await, []);
+    assert_eq!(server.trash(), [rom]);
+    let requests = server.take_requests();
+    assert_eq!(requests.iter().filter(|request| request.starts_with("DELETE")).count(), 1, "{requests:?}");
 }
 
 #[tokio::test]

@@ -121,8 +121,10 @@ def wait_for(url):
     raise SystemExit(f"{url} does not answer")
 
 
-def start_nextcloud(_folder):
-    server = Container("nextcloud:35-apache", "-p", "127.0.0.1::80", "-e", "NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1")
+def start_nextcloud(_folder, *options, prepare=""):
+    server = Container(
+        "nextcloud:35-apache", "-p", "127.0.0.1::80", "-e", "NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1", *options,
+    )
     url = f"http://127.0.0.1:{server.port(80)}"
     wait_for(f"{url}/status.php")
     server.execute(
@@ -131,6 +133,8 @@ def start_nextcloud(_folder):
     )
     server.add_own_files(f"/var/www/html/data/{USER}/files", "www-data")
     server.execute(f"php occ files:scan -q {USER}", "www-data")
+    if prepare:
+        server.execute(prepare)
     wrong_urls = {
         "/": "cloud_url_not_webdav",
         "/index.php/apps/files/": "cloud_url_not_webdav",
@@ -145,6 +149,21 @@ def start_nextcloud(_folder):
         "WEBDAV_HAS_UPLOAD_LIMIT": "1",
         "WEBDAV_WRONG_URLS": " ".join(f"{url}{path}={code}:address" for path, code in wrong_urls.items()),
     }
+
+
+def start_slow_nextcloud(folder):
+    """With a folder on another disk than the trash, so that Nextcloud copies what is deleted there."""
+    docker_folder = run("docker", "info", "--format", "{{.DockerRootDir}}")
+    partition = run("findmnt", "-nvo", "SOURCE", "-T", docker_folder)
+    disk = run("lsblk", "-ndo", "PKNAME", partition)
+    limit = f"/dev/{disk}:16mb" if disk else f"{partition}:16mb"
+    # With little memory, the disk limits the writes from the start
+    settings = start_nextcloud(folder, "--memory", "700m", "--device-write-bps", limit, prepare=(
+        "mkdir /slow; chown www-data /slow\n"
+        "occ() { su -s /bin/sh www-data -c \"php occ $*\"; }\n"
+        "occ app:enable files_external; occ files_external:create /Slow local null::null -c datadir=/slow"
+    ))
+    return {**settings, "WEBDAV_SLOW_FOLDER": "Slow", "TEST": "test_a_slow_deletion"}
 
 
 def create_certificates(folder):
@@ -213,6 +232,7 @@ def start_read_only_rclone(folder):
 
 SERVERS = {
     "nextcloud": start_nextcloud,
+    "nextcloud-slow": start_slow_nextcloud,
     "apache": start_apache,
     "apache-tls": lambda folder: start_apache(folder, 443),
     "apache-behind-proxy": start_apache_behind_proxy,
@@ -232,7 +252,7 @@ def main():
             try:
                 settings = SERVERS[name](folder)
                 command = ["cargo", "test", "-q", "--test", "webdav_servers_tests", "--",
-                           "--ignored", "--nocapture", "--test-threads=1"]
+                           "--ignored", "--nocapture", "--test-threads=1", settings.pop("TEST", "")]
                 environment = {**os.environ, "WEBDAV_USER": USER, "WEBDAV_PASSWORD": PASSWORD, **settings}
                 if subprocess.run(command, cwd=PACKAGE, env=environment).returncode != 0:
                     failed.append(name)

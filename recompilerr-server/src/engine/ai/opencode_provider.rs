@@ -3158,7 +3158,7 @@ impl AiProvider for OpenCodeProvider {
             .iter()
             .rev()
             .find(|l| l.level == "error" || l.level == "warn")
-            .map(|l| l.msg.as_str())
+            .map(|l| l.msg.trim_end_matches('.'))
             .unwrap_or("Unknown error during the build");
 
         let message = if game.has_build {
