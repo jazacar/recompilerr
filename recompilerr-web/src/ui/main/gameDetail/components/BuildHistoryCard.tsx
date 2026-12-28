@@ -1,6 +1,7 @@
 import type { GameBuildArtifact } from '../../../../data/model/GameBuildArtifact';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
+import { osLabelKey } from '../../../../util/osLabelKey';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
@@ -8,15 +9,24 @@ import { AppIcon } from '../../../components/AppIcon';
 export function BuildHistoryCard({
   builds,
   canExportCloud = false,
+  canDelete = false,
+  isWorking = false,
   isExportingArtifact,
+  isDeletingArtifact,
   onDownloadArtifact,
   onExportArtifactToCloud,
+  onDeleteArtifact,
 }: {
   builds: GameBuildArtifact[];
   canExportCloud?: boolean;
+  canDelete?: boolean;
+  /** The server does not delete builds of a game that is being searched or built. */
+  isWorking?: boolean;
   isExportingArtifact: (artifactId: string) => boolean;
+  isDeletingArtifact: (artifactId: string) => boolean;
   onDownloadArtifact: (artifactId: string) => void;
   onExportArtifactToCloud?: (artifactId: string) => void;
+  onDeleteArtifact: (build: GameBuildArtifact) => void;
 }) {
   const { t, lang } = useI18n();
 
@@ -27,6 +37,9 @@ export function BuildHistoryCard({
       data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_HISTORY}
     >
       <h2 className="t-h2">{t('main_game_detail_history_title')}</h2>
+      {canDelete && isWorking && builds.length > 0 ? (
+        <p className="t-caption">{t('main_game_detail_delete_build_busy')}</p>
+      ) : null}
       {builds.length > 0 ? (
         builds.map((build) => {
           const size = build.size_bytes ? FormatHelper.formatBytes(build.size_bytes) : '—';
@@ -50,15 +63,7 @@ export function BuildHistoryCard({
                 <span className="t-caption">
                   {FormatHelper.formatDateTime(build.created_at, lang)}
                   {' · '}
-                  {t(
-                    build.target_os === 'linux'
-                      ? 'common_os_linux'
-                      : build.target_os === 'steamdeck'
-                        ? 'common_os_steamdeck'
-                        : build.target_os === 'macos'
-                          ? 'common_os_macos'
-                          : 'common_os_windows',
-                  )}
+                  {t(osLabelKey(build.target_os))}
                   {' · '}
                   <span className="t-mono od-nowrap">{size}</span>
                   {build.encrypted ? ` · ${t('main_game_detail_build_encrypted')}` : null}
@@ -80,7 +85,7 @@ export function BuildHistoryCard({
                 ) : null}
               </div>
 
-              <div className="od-row" style={{ '--od-gap': '6px' } as React.CSSProperties}>
+              <div className="od-cluster" style={{ '--od-gap': '6px' } as React.CSSProperties}>
                 <AppButton
                   variant="secondary"
                   size="sm"
@@ -100,6 +105,23 @@ export function BuildHistoryCard({
                     aria-label={t('main_game_detail_export_cloud')}
                     title={t('main_game_detail_export_cloud')}
                     onClick={() => onExportArtifactToCloud(build.id)}
+                  />
+                ) : null}
+                {canDelete ? (
+                  <AppButton
+                    variant="danger"
+                    size="sm"
+                    icon="trash"
+                    iconSize="14px"
+                    loading={isDeletingArtifact(build.id)}
+                    disabled={isWorking || isExportingArtifact(build.id)}
+                    aria-label={t('main_game_detail_delete_build_aria', {
+                      os: t(osLabelKey(build.target_os)),
+                      version: build.version,
+                    })}
+                    title={t('common_delete')}
+                    data-testid={`${RecompilerrTestTags.MAIN_GAME_DETAIL_DELETE_BUILD_PREFIX}${build.id}`}
+                    onClick={() => onDeleteArtifact(build)}
                   />
                 ) : null}
               </div>

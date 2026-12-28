@@ -519,10 +519,17 @@ async fn test_the_games_of_an_earlier_version_know_whether_they_are_encrypted() 
     }
     // Another connection could still see the column
     let mut connection = pool.acquire().await.unwrap();
-    let earlier = "ALTER TABLE games DROP COLUMN rom_encrypted";
-    sqlx::query(earlier).execute(&mut *connection).await.unwrap();
-    let migration = include_str!("../migrations/013_encrypted_roms.sql");
-    sqlx::raw_sql(migration).execute(&mut *connection).await.unwrap();
+    // With the later column too, so that the order of the columns stays the same
+    for column in ["rom_encrypted", "deleted_builds_json"] {
+        let earlier = format!("ALTER TABLE games DROP COLUMN {column}");
+        sqlx::query(sqlx::AssertSqlSafe(earlier)).execute(&mut *connection).await.unwrap();
+    }
+    for migration in [
+        include_str!("../migrations/013_encrypted_roms.sql"),
+        include_str!("../migrations/018_deleted_builds.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&mut *connection).await.unwrap();
+    }
     for (id, expected) in [("google", true), ("local", false), ("without-rom", false)] {
         assert_eq!(repo.find_by_id(id).await.unwrap().unwrap().rom_encrypted, expected, "{id}");
     }

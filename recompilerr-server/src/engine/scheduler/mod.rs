@@ -1,4 +1,5 @@
 mod build_cancellation;
+mod build_deletion;
 mod build_full_log;
 pub mod build_progress_writer;
 pub mod candidate_fallback;

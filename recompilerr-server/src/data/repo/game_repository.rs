@@ -35,6 +35,15 @@ pub trait GameRepository: Send + Sync {
         id: &str,
         change: &mut GameChange<'_>,
     ) -> Result<Option<Game>, RepoError>;
+    /// Deletes a build of a game in one atomic step with `change`, which gets the game without it. If it
+    /// was the current one of its platform, the newest one that is left takes its place. Returns `None`,
+    /// and changes nothing, if the game does not have that build. Its file stays.
+    async fn delete_build(
+        &self,
+        id: &str,
+        build_id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError>;
     /// Applies `Game::apply_build_progress` to the stored game in one atomic step, without touching
     /// any other field. Returns false, and stores nothing, if the game no longer exists.
     async fn append_build_progress(

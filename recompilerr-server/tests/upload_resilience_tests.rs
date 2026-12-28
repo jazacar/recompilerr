@@ -193,6 +193,15 @@ impl GameRepository for InterceptingGameRepo {
         self.inner.update(id, change).await
     }
 
+    async fn delete_build(
+        &self,
+        id: &str,
+        build_id: &str,
+        change: &mut GameChange<'_>,
+    ) -> Result<Option<Game>, RepoError> {
+        self.inner.delete_build(id, build_id, change).await
+    }
+
     async fn append_build_progress(
         &self,
         id: &str,

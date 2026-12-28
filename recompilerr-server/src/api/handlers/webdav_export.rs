@@ -26,6 +26,7 @@ use crate::data::model::user_role::UserRole;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::parse_cloud_uri;
 use crate::engine::space::space_holder::SpaceHolder;
+use crate::engine::storage::build_uses::BuildUse;
 use crate::engine::storage::cloud_exports::{ExportRun, ExportStart};
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
@@ -65,6 +66,7 @@ pub async fn list_cloud_exports(
 pub(super) async fn export_to_webdav(
     state: AppState,
     build: BuildArtifact,
+    using: BuildUse,
     is_background: bool,
     cloud: CloudConfig,
     work: StorageWork,
@@ -88,7 +90,8 @@ pub(super) async fn export_to_webdav(
             let export = run.watch();
             let holder = SpaceHolder::Export { file_name: build.file_name.clone() };
             let transfer = WebdavTransfer { state: state.clone(), files, cloud, holder, work };
-            tokio::spawn(run_to_the_end(WebdavExport { transfer, run, build, username: user.username }));
+            let export_task = WebdavExport { transfer, run, build, username: user.username };
+            tokio::spawn(run_to_the_end(export_task, using));
             export
         }
     };
@@ -121,11 +124,14 @@ fn still_running(export: &CloudExport) -> ApiError {
     ApiError::new(ErrorCode::CloudExportRunning, message).with("export_id", export.id.as_str())
 }
 
-async fn run_to_the_end(export: WebdavExport) {
+async fn run_to_the_end(export: WebdavExport, using: BuildUse) {
     let export = Arc::new(export);
     let result = run_in_task({
         let export = Arc::clone(&export);
-        async move { export.run().await }
+        async move {
+            let _using = using; // until its file is no longer needed
+            export.run().await
+        }
     })
     .await;
     export.run.finish(result);

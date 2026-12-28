@@ -114,6 +114,7 @@ describe('Builds that wait for their upload', () => {
     expect(await screen.findByTestId(T.MAIN_GAME_DETAIL_PENDING_UPLOADS)).toHaveTextContent(
       lang === 'en' ? 'Finished, but not in the cloud yet' : 'Terminado, pero todavía no está en la nube',
     );
+    expect(screen.getAllByText(/not in the cloud yet|todavía no está en la nube/)).toHaveLength(1);
     expect(screen.queryByText(/could not be uploaded yet/)).not.toBeInTheDocument();
     expect(screen.queryByTestId(T.MAIN_GAME_DETAIL_PARTIAL_FAILURE)).not.toBeInTheDocument();
   });

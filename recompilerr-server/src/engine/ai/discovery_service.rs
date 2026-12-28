@@ -1102,7 +1102,7 @@ fn apply_to_all_platforms(
     let will_build = match run.follow_up {
         DiscoveryFollowUp::None => false,
         DiscoveryFollowUp::Build | DiscoveryFollowUp::ContinueJob => true,
-        DiscoveryFollowUp::BuildIfUpdated => game.is_build_outdated(enabled),
+        DiscoveryFollowUp::BuildIfUpdated => game.needs_automatic_update(enabled),
     };
     if will_build {
         show_as_preparing(game);

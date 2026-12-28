@@ -8,10 +8,12 @@ use super::build_artifact::BuildArtifact;
 use super::build_progress_update::BuildProgressUpdate;
 use super::build_strategy::BuildStrategy;
 use super::console_id::ConsoleId;
+use super::deleted_build::DeletedBuild;
 use super::game_repo_info::GameRepoInfo;
 use super::game_status::GameStatus;
 use super::job_log::JobLog;
 use super::platform_repo_assignment::PlatformRepoAssignment;
+use super::platform_repo_status::PlatformRepoStatus;
 use super::project_candidate::ProjectCandidate;
 use super::target_os::TargetOs;
 use super::target_os_flags::TargetOsFlags;
@@ -68,6 +70,11 @@ pub struct Game {
     /// Builds that are finished, but not in the cloud yet
     #[serde(default)]
     pub pending_uploads: Vec<PendingUpload>,
+    /// The newest builds that an administrator deleted, at most one per platform. The automatic update
+    /// leaves out that version of the project.
+    #[serde(skip_serializing, default)]
+    #[schema(ignore)]
+    pub deleted_builds: Vec<DeletedBuild>,
     pub logs: Vec<JobLog>,
     pub created_at: String,
     pub updated_at: String,
@@ -110,6 +117,7 @@ impl Game {
             candidates: Vec::new(),
             builds: Vec::new(),
             pending_uploads: Vec::new(),
+            deleted_builds: Vec::new(),
             logs: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
@@ -283,6 +291,10 @@ impl Game {
     /// platform. The builds of disabled platforms, which nothing updates, only count if there are
     /// no others.
     pub fn is_build_outdated(&self, enabled: &TargetOsFlags) -> bool {
+        self.has_build && !self.outdated_builds(enabled).is_empty()
+    }
+
+    fn outdated_builds(&self, enabled: &TargetOsFlags) -> Vec<&BuildArtifact> {
         let mut builds: Vec<&BuildArtifact> = enabled
             .enabled_targets()
             .into_iter()
@@ -291,7 +303,62 @@ impl Game {
         if builds.is_empty() {
             builds.extend(self.latest_build(None));
         }
-        self.has_build && builds.into_iter().any(|b| self.is_older_than_project(b))
+        builds.retain(|b| self.is_older_than_project(b));
+        builds
+    }
+
+    /// `is_build_outdated` for the automatic update, which has nothing to do if an administrator deleted
+    /// the builds of the version that is missing.
+    pub fn needs_automatic_update(&self, enabled: &TargetOsFlags) -> bool {
+        self.has_build
+            && self.outdated_builds(enabled).iter().any(|b| !self.is_newest_deleted(b.target_os))
+            && !self.targets_to_update_automatically(enabled).is_empty()
+    }
+
+    /// `targets_to_update` without the platforms whose newest build was deleted by an administrator.
+    pub fn targets_to_update_automatically(&self, enabled: &TargetOsFlags) -> Vec<TargetOs> {
+        let mut targets = self.targets_to_update(enabled);
+        targets.retain(|os| !self.is_newest_deleted(*os));
+        targets
+    }
+
+    fn is_newest_deleted(&self, os: TargetOs) -> bool {
+        self.repo_for_target(os).is_some_and(|repo| {
+            self.deleted_builds.iter().any(|deleted| {
+                deleted.target_os == os
+                    && normalize_repo_identity(&deleted.repo_url) == normalize_repo_identity(&repo.url)
+                    && is_same_commit(&deleted.commit_hash, &repo.commit_hash)
+            })
+        })
+    }
+
+    /// Corrects what the game says about its builds, once `deleted` is no longer in `builds`. The status
+    /// stays as it is.
+    pub fn forget_build(&mut self, deleted: &BuildArtifact) {
+        let os = deleted.target_os;
+        if let Some(repo) = self.repo_for_target(os).filter(|_| !self.is_older_than_project(deleted)) {
+            let newest = DeletedBuild {
+                target_os: os,
+                repo_url: repo.url.clone(),
+                commit_hash: repo.commit_hash.clone(),
+            };
+            self.deleted_builds.retain(|known| known.target_os != os);
+            self.deleted_builds.push(newest);
+        }
+        let current = self.latest_build(Some(os));
+        let (is_ready, is_outdated) =
+            (current.is_some(), current.is_some_and(|build| self.is_older_than_project(build)));
+        self.os_ready.set_os(os, is_ready);
+        if let Some(assignment) =
+            self.platform_repos.iter_mut().find(|p| p.target_os == os && p.repo.is_some())
+        {
+            assignment.status =
+                if is_outdated { PlatformRepoStatus::UpdateAvailable } else { PlatformRepoStatus::Found };
+        }
+        let latest = self.latest_build(None).map(|build| (build.size_bytes, build.created_at.clone()));
+        self.has_build = latest.is_some();
+        (self.latest_build_size_bytes, self.latest_build_at) =
+            latest.map_or((0, None), |(size_bytes, date)| (size_bytes, Some(date)));
     }
 
     /// Whether the newest commit is already built for a platform, and only its upload is left.
@@ -370,6 +437,7 @@ impl Game {
         self.update_summary = None;
         self.error_diagnosis = None;
         self.last_search_at = None;
+        self.deleted_builds.clear();
     }
 
     pub fn compute_initials(title: &str) -> String {

@@ -138,7 +138,7 @@ export function GameDownloadBox({
         >
           <div className="od-field">
             <span className="t-title">
-              {t(isWaiting ? 'main_pending_upload_title' : 'main_game_detail_no_builds')}
+              {t(isWaiting ? 'main_game_detail_no_builds_waiting' : 'main_game_detail_no_builds')}
             </span>
             {isWaiting ? null : (
               <span className="t-caption">{t(`common_status_${game.status}`)}</span>

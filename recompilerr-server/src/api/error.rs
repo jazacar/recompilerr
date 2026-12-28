@@ -192,6 +192,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::SetupAlreadyDone
         | ErrorCode::UsernameTaken
         | ErrorCode::GameBusy
+        | ErrorCode::BuildInUse
         | ErrorCode::ConsoleUndetermined
         | ErrorCode::TargetsAlreadyBuilt
         | ErrorCode::NoActiveBuild
