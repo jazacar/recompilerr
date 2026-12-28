@@ -429,7 +429,7 @@ impl AppState {
             Arc::clone(&settings_repo),
         ));
 
-        let enrichment = Arc::new(UpstreamEnrichmentService::new(upstream_repo));
+        let enrichment = Arc::new(UpstreamEnrichmentService::new(upstream_repo, config.online_lookups));
         let discovery_service = Arc::new(DiscoveryService::new(
             Arc::clone(&config),
             Arc::clone(&game_repo),

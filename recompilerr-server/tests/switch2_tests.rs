@@ -444,9 +444,14 @@ fn a_switch2_dump_added_as_switch_gets_a_warning() {
     for (title_id, files, expected) in [
         (switch2_id, vec![], DumpMatch::Strong),
         ("", vec!["Sample [0400111122220000].nsp"], DumpMatch::Strong),
-        // A Switch 2 Edition can have both, and the first Switch also has `.nup` files
+        // A Switch 2 Edition can have both
         (switch2_id, vec!["Sample [0100111122220000].nsp"], DumpMatch::Hint),
-        (switch_id, vec!["update/Sample.NUP"], DumpMatch::Hint),
+        (switch_id, vec!["Sample.nsp2"], DumpMatch::Hint),
+        // The first Switch also has `.nup` files
+        (switch_id, vec!["update/Sample.NUP"], DumpMatch::None),
+        ("", vec!["Sample [0100111122220000].nup"], DumpMatch::None),
+        ("", vec!["update/Sample.NUP"], DumpMatch::Hint),
+        (switch2_id, vec!["update/Sample.NUP"], DumpMatch::Strong),
         ("0401111122220000", vec![], DumpMatch::Hint),
         ("", vec!["Sample.nsp2"], DumpMatch::Hint),
         ("", vec!["Sample.xci2"], DumpMatch::Hint),

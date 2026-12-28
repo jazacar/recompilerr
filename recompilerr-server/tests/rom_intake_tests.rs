@@ -87,6 +87,8 @@ async fn a_chosen_console_is_accepted_and_the_answer_warns_about_a_contradiction
         ("game.z64", "switch", Some("looks like a Nintendo 64 game")),
         ("game.3ds", "switch2", Some("has a .3ds file")),
         ("game.nup", "switch", Some("could be a Nintendo Switch 2 dump")),
+        ("Sample [01000000DEAD0000].nsp2", "switch", Some("could be a Nintendo Switch 2 dump")),
+        ("Sample [01000000DEAD0000].nup", "switch", None),
         (SWITCH, "switch", None),
         (SWITCH, "switch2", None),
         (UNKNOWN, "switch", None),

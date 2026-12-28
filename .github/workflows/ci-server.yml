@@ -89,8 +89,12 @@ jobs:
           diff -u recompilerr-web/src/i18n/en.json recompilerr-server/i18n/en.json
           diff -u recompilerr-web/src/i18n/es.json recompilerr-server/i18n/es.json
 
+      - name: Build Tests
+        run: cargo nextest run --no-run
+
+      # Fails if a test makes a real request. Everything is already downloaded and built.
       - name: Run Unit & API Tests
-        run: cargo nextest run --no-fail-fast
+        run: python3 tests/network_guard.py cargo nextest run --no-fail-fast
 
       # nextest does not run documentation tests.
       - name: Run Doc Tests

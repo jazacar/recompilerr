@@ -219,6 +219,12 @@ impl Game {
         }
     }
 
+    /// The platforms that lost their project in a build and were not searched since.
+    pub fn platforms_pending_search(&self) -> Vec<TargetOs> {
+        let pending = self.platform_repos.iter().filter(|p| p.search_pending && p.repo.is_none());
+        pending.map(|p| p.target_os).collect()
+    }
+
     pub fn has_any_project(&self) -> bool {
         self.repo.is_some() || self.platform_repos.iter().any(|p| p.repo.is_some())
     }
