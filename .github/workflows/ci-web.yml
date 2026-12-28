@@ -78,6 +78,12 @@ jobs:
       - name: Production Build
         run: npm run build
 
+      - name: Verify i18n dictionaries are in sync
+        working-directory: .
+        run: |
+          diff -u recompilerr-web/src/i18n/en.json recompilerr-server/i18n/en.json
+          diff -u recompilerr-web/src/i18n/es.json recompilerr-server/i18n/es.json
+
   # Required check for main and develop branch protection.
   gate:
     name: Web CI passed

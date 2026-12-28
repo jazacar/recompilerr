@@ -196,4 +196,85 @@ describe('LanguageSelector & remote i18n bundles', () => {
       screen.getByTestId(RecompilerrTestTags.LANGUAGE_SELECTOR_TRIGGER),
     ).toBeInTheDocument();
   });
+
+  it('normalizes an unbundled saved language to en when listLanguages fails offline', async () => {
+    window.localStorage.setItem('recompilerr.lang', 'fr');
+    const i18nRepo = new FakeI18nRepository();
+    i18nRepo.shouldFailList = true;
+    i18nRepo.shouldFailBundle = true;
+
+    render(
+      <AppContainerContext.Provider value={createContainer(i18nRepo)}>
+        <I18nProvider>
+          <LanguageProbe />
+        </I18nProvider>
+      </AppContainerContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-lang')).toHaveTextContent('en');
+      expect(screen.getByTestId('probe-langs')).toHaveTextContent('en,es');
+      expect(document.documentElement.lang).toBe('en');
+      expect(window.localStorage.getItem('recompilerr.lang')).toBe('en');
+    });
+  });
+
+  it('keeps bundled Spanish translations working when getLanguageBundle fails offline', async () => {
+    const user = userEvent.setup();
+    const i18nRepo = new FakeI18nRepository();
+    i18nRepo.shouldFailBundle = true;
+
+    renderWithProviders({
+      container: createContainer(i18nRepo),
+      ui: <LanguageProbe />,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-langs')).toHaveTextContent('en,es');
+    });
+
+    await user.click(screen.getByTestId(RecompilerrTestTags.LANGUAGE_SELECTOR_TRIGGER));
+    await user.click(
+      screen.getByTestId(`${RecompilerrTestTags.LANGUAGE_SELECTOR_OPTION_PREFIX}es`),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-lang')).toHaveTextContent('es');
+      expect(screen.getByTestId('probe-title')).toHaveTextContent('Ajustes');
+      expect(document.documentElement.lang).toBe('es');
+    });
+  });
+
+  it('displays the language selector trigger on SetupScreen and authenticated shell', async () => {
+    const i18nRepo = new FakeI18nRepository();
+    const unsetupAuth = new FakeAuthRepository({ needsSetup: true, initialUser: null });
+    const setupContainer = {
+      ...createContainer(i18nRepo, null),
+      authRepository: unsetupAuth,
+    };
+
+    const { unmount } = renderWithProviders({
+      container: setupContainer,
+      initialEntries: ['/setup'],
+    });
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.AUTH_SETUP_SCREEN),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(RecompilerrTestTags.LANGUAGE_SELECTOR_TRIGGER),
+    ).toBeInTheDocument();
+    unmount();
+
+    renderWithProviders({
+      container: createContainer(i18nRepo, ADMIN_USER),
+      initialEntries: ['/'],
+    });
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_SHELL_SIDEBAR),
+    ).toBeInTheDocument();
+    // Rendered in both AppSidebar (desktop) and MobileTopbar (mobile).
+    expect(
+      screen.getAllByTestId(RecompilerrTestTags.LANGUAGE_SELECTOR_TRIGGER).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
 });

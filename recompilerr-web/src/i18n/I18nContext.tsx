@@ -97,6 +97,15 @@ export function I18nProvider({
       .catch((err: unknown) => {
         if (!cancelled) {
           AppLogger.debug(TAG, `listLanguages - keeping fallback languages: ${String(err)}`);
+          const current = langRef.current;
+          if (!BUNDLED_DICTS[current]) {
+            AppLogger.debug(
+              TAG,
+              `listLanguages - saved language "${current}" is not bundled, falling back to "en"`,
+            );
+            setLangState('en');
+            persistLang('en');
+          }
         }
       });
 
