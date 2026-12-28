@@ -153,6 +153,7 @@
   "common_error_cloud_storage_id_invalid": "The file that identifies the storage (.recompilerr/storage-id) has something else inside. Restore it from a backup, or use another folder.",
   "common_error_cloud_storage_inactive": "Cloud storage is not active. An administrator can activate it in Settings → Storage.",
   "common_error_cloud_import_running": "The import takes a while, so it goes on in the server. The game will appear in the library when it ends: you do not need to import it again.",
+  "common_error_cloud_export_running": "The export takes long, so it goes on in the server. Export it again later to know how it ended: while it runs, that does not start another one.",
   "common_error_build_in_other_cloud": "This build is in a cloud provider that is not the active one.",
   "common_error_storage_busy_builds": "The storage mode cannot change while builds are queued or running ({{count}}). Wait for them to end, or cancel them.",
   "common_error_storage_busy_upload": "The storage mode cannot change while a ROM is being uploaded. Wait for the upload to end, or cancel it.",

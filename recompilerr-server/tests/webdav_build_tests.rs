@@ -3,13 +3,12 @@
 #[allow(dead_code)]
 mod fakes;
 
-use std::io::{Cursor, Read};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::header::CONTENT_LENGTH;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
@@ -19,16 +18,15 @@ use recompilerr_server::data::repo::artifact_repository::ArtifactRepository;
 use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
-use serde_json::{json, Value};
+use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
-use zip::ZipArchive;
 
 use fakes::fake_build_runner::FakeBuildRunner;
 use fakes::fake_webdav_server::{FakeWebdavServer, Fault, Flavor};
 use fakes::sample_game::sample_game;
-use fakes::sample_rom::sample_rom;
+use fakes::sample_rom::{opens, sample_rom};
 use fakes::webdav_lab::{assert_logged, path_of, rom_of, wait_until, WebdavLab, ZIP_PASSWORD};
 
 const GAME: &str = "sample";
@@ -67,16 +65,6 @@ async fn download(lab: &WebdavLab, build: &str) -> Option<Vec<u8>> {
     let content = response.into_body().collect().await.ok()?.to_bytes().to_vec();
     assert_eq!(content.len(), size);
     Some(content)
-}
-
-/// Whether the first file of a package can be read with this password, or without one.
-fn opens(package: &[u8], password: Option<&str>) -> bool {
-    let mut zip = ZipArchive::new(Cursor::new(package)).unwrap();
-    let entry = match password {
-        Some(password) => zip.by_index_decrypt(0, password.as_bytes()),
-        None => zip.by_index(0),
-    };
-    entry.is_ok_and(|mut entry| entry.read_to_end(&mut Vec::new()).is_ok())
 }
 
 #[tokio::test]
@@ -303,16 +291,6 @@ async fn test_a_build_without_its_rom_says_why() {
     server.unmount();
     assert_eq!(build(&lab).await, GameStatus::Failed);
     assert!(lab.runner.requested.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn test_exports_say_that_they_are_not_ready() {
-    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
-    let lab = new_game(&server).await;
-    build(&lab).await;
-    let uri = format!("/api/v1/games/{GAME}/export-cloud");
-    let (status, error) = lab.send(Method::POST, &uri, Value::Null).await;
-    assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("cloud_provider_not_enabled")));
 }
 
 #[tokio::test]

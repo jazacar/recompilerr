@@ -13,7 +13,7 @@ use crate::api::error_responses::ErrorResponses;
 use crate::api::handlers::{
     api_tokens_handler, auth_handler, build_logs_handler, cloud_handler, consoles_handler,
     downloads_handler, events_handler, games_handler, i18n_handler, settings_handler,
-    upload_handler, user_ai_handler, users_handler, webdav_handler, webdav_import,
+    upload_handler, user_ai_handler, users_handler, webdav_export, webdav_handler, webdav_import,
 };
 use crate::api::handlers::new_game::NewGameResponse;
 use crate::api::mcp::mcp_handler;
@@ -34,6 +34,7 @@ use crate::data::model::build_log_info::BuildLogInfo;
 use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::cloud_config::CloudConfig;
+use crate::data::model::cloud_export::CloudExport;
 use crate::data::model::cloud_export_result::CloudExportResult;
 use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_import::CloudImport;
@@ -164,6 +165,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         cloud_handler::list_cloud_files,
         cloud_handler::import_rom_from_cloud,
         webdav_import::list_cloud_imports,
+        webdav_export::list_cloud_exports,
         cloud_handler::export_build_to_cloud,
         webdav_handler::connect_webdav,
         events_handler::sse_events,
@@ -220,6 +222,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         CloudConfig,
         CloudProviderInfo,
         CloudFileEntry,
+        CloudExport,
         CloudExportResult,
         OpenCodeModelsResponse,
         OpenCodeQuotaWindow,
@@ -429,6 +432,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cloud/files", get(cloud_handler::list_cloud_files))
         .route("/api/v1/cloud/import-rom", post(cloud_handler::import_rom_from_cloud))
         .route("/api/v1/cloud/imports", get(webdav_import::list_cloud_imports))
+        .route("/api/v1/cloud/exports", get(webdav_export::list_cloud_exports))
         // Chunked uploads
         .route("/api/v1/uploads", get(upload_handler::list_uploads).post(upload_handler::create_upload))
         .route(

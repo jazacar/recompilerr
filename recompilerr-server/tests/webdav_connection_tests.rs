@@ -740,7 +740,7 @@ async fn test_agents_browse_the_account_too() {
 }
 
 #[tokio::test]
-async fn test_builds_cannot_be_exported_yet_and_a_game_can_be_deleted() {
+async fn test_the_mcp_server_can_delete_a_game() {
     let lab = WebdavLab::new().await;
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     server.write("Zelda.zip", b"12345");
@@ -749,13 +749,6 @@ async fn test_builds_cannot_be_exported_yet_and_a_game_can_be_deleted() {
     lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
     lab.add_game("webdav-game", &format!("cloud://webdav/{id}/roms/rom.zip")).await;
     server.write("Recompilerr/roms/rom.zip", b"rom");
-    let paths = server.paths();
-    let (status, error) =
-        lab.send(Method::POST, "/api/v1/games/webdav-game/export-cloud", Value::Null).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-    assert_eq!(error["code"], "cloud_provider_not_enabled");
-    assert_eq!(error["params"]["provider"], "WebDAV");
-    assert_eq!(server.paths(), paths);
 
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "delete_game", "arguments": { "id": "webdav-game" } } });
