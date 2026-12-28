@@ -139,6 +139,7 @@ impl Lab {
                 sha256: "00".to_string(),
                 is_current: i == 0,
                 created_at: format!("2026-01-0{}T00:00:00+00:00", 9 - i),
+                encrypted: false,
                 repo_name: None,
                 repo_url: None,
             };

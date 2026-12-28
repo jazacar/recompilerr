@@ -272,6 +272,7 @@ async fn test_a_connection_of_an_earlier_version_keeps_working() {
                 sha256: "00".to_string(),
                 is_current,
                 created_at: game.created_at.clone(),
+                encrypted: false,
                 repo_name: None,
                 repo_url: None,
             };

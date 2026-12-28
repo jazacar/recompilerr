@@ -43,7 +43,7 @@ use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRun
 use crate::engine::builder::portable_packager::{package_portable_zip, PackagedArtifact};
 use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
-use crate::engine::cloud::cloud_path::{format_cloud_uri, is_cloud_uri, parse_cloud_uri};
+use crate::engine::cloud::cloud_path::{is_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::engine::scheduler::candidate_fallback::{replace_refused_project, BlockedTarget};
@@ -54,8 +54,8 @@ use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_manager::SpaceManager;
 use crate::engine::space::unfinished_file::UnfinishedFile;
 use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::cloud_builds::CloudBuilds;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
-use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
@@ -132,6 +132,7 @@ pub struct RecompScheduler {
     pub(super) storage_gate: Arc<StorageGate>,
     cloud_registry: Arc<CloudStorageRegistry>,
     cloud_deletions: Arc<CloudDeletions>,
+    cloud_builds: CloudBuilds,
     ai_provider: Arc<dyn AiProvider>,
     pub(super) discovery_service: Arc<DiscoveryService>,
     build_runner: Arc<dyn BuildRunner>,
@@ -210,7 +211,13 @@ impl RecompScheduler {
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
         let initial_cpu_total = cpu_count.available_cpus().max(1);
+        let cloud_builds = CloudBuilds::new(
+            Arc::clone(&cloud_registry),
+            Arc::clone(&cloud_deletions),
+            Arc::clone(&settings_repo),
+        );
         Self {
+            cloud_builds,
             config,
             game_repo,
             artifact_repo,
@@ -1745,6 +1752,8 @@ impl RecompScheduler {
                 };
 
                 let cloud_provider = StorageScope::of(&game).cloud_provider();
+                let is_encrypted = cloud_provider.is_some() && settings.cloud.encrypts_files();
+                let artifact_id = format!("art-{}", Uuid::new_v4().simple());
 
                 let source = PackageSource {
                     game_id: game.id.clone(),
@@ -1760,15 +1769,10 @@ impl RecompScheduler {
                 let mut unregistered_file = None;
 
                 let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
-                    if let Some(provider_id) = cloud_provider {
-                        let Some(zip_pw) = settings
-                            .cloud
-                            .zip_password_raw
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                        else {
+                    if cloud_provider.is_some() {
+                        let zip_pw = settings.cloud.zip_password().map(String::from);
+                        let zip_pw = zip_pw.filter(|_| settings.cloud.encrypts_files());
+                        if settings.cloud.encrypts_files() && zip_pw.is_none() {
                             for f in &temp_rom_cleanup {
                                 let _ = std::fs::remove_file(f);
                             }
@@ -1779,7 +1783,7 @@ impl RecompScheduler {
                             )
                             .await;
                             return;
-                        };
+                        }
 
                         // The build has already run: do not write where it could have left a link
                         let tmp_pkg_dir = self
@@ -1791,7 +1795,7 @@ impl RecompScheduler {
                         let packaging = package_in_background(
                             source,
                             tmp_pkg_dir.clone(),
-                            Some(zip_pw),
+                            zip_pw,
                             remove_tmp,
                             file.progress().clone(),
                         );
@@ -1813,41 +1817,15 @@ impl RecompScheduler {
 
                         drop(file); // it stops growing, and goes away once it is uploaded
 
-                        let Some(provider) = self.cloud_registry.get(provider_id) else {
-                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                            for f in &temp_rom_cleanup {
-                                let _ = std::fs::remove_file(f);
-                            }
-                            self.mark_job_failed(
-                                &mut game,
-                                format!("cloud provider '{}' is not available", provider_id),
-                            )
-                            .await;
-                            return;
-                        };
-                        let creds =
-                            match self.cloud_registry.credentials_for(&settings.cloud) {
-                                Ok(c) => c,
-                                Err(err) => {
-                                    let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                                    for f in &temp_rom_cleanup {
-                                        let _ = std::fs::remove_file(f);
-                                    }
-                                    self.mark_job_failed(&mut game, err.message).await;
-                                    return;
-                                }
-                            };
-
-                        let upload = CloudFolder::Builds.publish(
-                            provider.as_ref(),
-                            &creds,
+                        let upload = self.cloud_builds.publish(
                             &settings.cloud,
-                            self.settings_repo.as_ref(),
+                            &game.id,
+                            &artifact_id,
                             &packaged.file_path,
                             &packaged.file_name,
                         );
-                        let uploaded = match upload.await {
-                            Ok(u) => u,
+                        let uploaded_uri = match upload.await {
+                            Ok(uri) => uri,
                             Err(err) => {
                                 let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
                                 for f in &temp_rom_cleanup {
@@ -1866,7 +1844,7 @@ impl RecompScheduler {
 
                         (
                             packaged.file_name,
-                            format_cloud_uri(provider_id, &uploaded.file_id),
+                            uploaded_uri,
                             packaged.size_bytes,
                             packaged.sha256,
                             packaged.skipped,
@@ -1914,7 +1892,7 @@ impl RecompScheduler {
 
                 let now_iso = Utc::now().to_rfc3339();
                 let artifact = BuildArtifact {
-                    id: format!("art-{}", Uuid::new_v4().simple()),
+                    id: artifact_id,
                     game_id: game.id.clone(),
                     version: version.clone(),
                     commit_hash: commit_hash.clone(),
@@ -1925,6 +1903,7 @@ impl RecompScheduler {
                     sha256: final_sha256.clone(),
                     is_current: true,
                     created_at: now_iso.clone(),
+                    encrypted: is_encrypted,
                     repo_name: target_repo.as_ref().map(|r| r.name.clone()),
                     repo_url: target_repo.as_ref().map(|r| r.url.clone()),
                 };
@@ -1976,10 +1955,10 @@ impl RecompScheduler {
                         target_os.short_label(),
                         final_file_name,
                         final_size_bytes,
-                        if cloud_provider.is_some() {
-                            ", AES-256 -> Cloud"
-                        } else {
-                            ""
+                        match (cloud_provider, is_encrypted) {
+                            (Some(_), true) => ", AES-256 -> Cloud",
+                            (Some(_), false) => " -> Cloud",
+                            (None, _) => "",
                         },
                         &final_sha256[..12.min(final_sha256.len())]
                     ),
@@ -2593,6 +2572,7 @@ async fn register_artifact(
         .await
         .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
     let Err(err) = inserted else {
+        cloud_deletions.keep(&artifact.file_path).await;
         return Ok(());
     };
     // No row points to the new file, so nothing else would ever remove it.

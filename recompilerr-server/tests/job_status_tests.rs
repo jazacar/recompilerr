@@ -185,6 +185,7 @@ fn built_game(id: &str, commit: &str) -> Game {
         sha256: "00".to_string(),
         is_current: true,
         created_at: Utc::now().to_rfc3339(),
+        encrypted: false,
         repo_name: None,
         repo_url: None,
     }];

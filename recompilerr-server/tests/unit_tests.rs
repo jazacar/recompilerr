@@ -392,6 +392,7 @@ async fn test_scheduler_pipeline_with_fakes_success_and_failure() {
         sha256: "abc".to_string(),
         is_current: false,
         created_at: "2025-01-01T00:00:00Z".to_string(),
+        encrypted: false,
         repo_name: None,
         repo_url: None,
     };

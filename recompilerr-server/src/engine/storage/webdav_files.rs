@@ -13,25 +13,25 @@ use crate::engine::cloud::webdav::storage_path::StoragePath;
 use crate::engine::cloud::webdav::webdav_storage::{CopyResult, WebdavStorage};
 use crate::engine::storage::cloud_deletions::CloudDeletions;
 
-/// Stores the ROMs of new games in the connected WebDAV storage. Each file is in `CloudDeletions`
-/// before it exists, and until `CloudDeletions::keep_rom` it is one to delete: so a failure or a
-/// restart never leave a file without a game.
-pub struct WebdavRoms {
+/// Stores new ROMs and builds in the connected WebDAV storage. Each file is in `CloudDeletions` before
+/// it exists, and until `CloudDeletions::keep` it is one to delete: so a failure or a restart never
+/// leave a file that nobody uses.
+pub struct WebdavFiles {
     storage: WebdavStorage,
     deletions: Arc<CloudDeletions>,
     cloud: CloudConfig,
 }
 
-/// The file that a ROM will have in the storage.
+/// The file that a ROM or a build will have in the storage.
 #[derive(Debug, Clone)]
-pub struct NewRom {
+pub struct NewFile {
     target: StoragePath,
     /// Its ID in the provider
     pub file_id: String,
     pub uri: String,
 }
 
-impl WebdavRoms {
+impl WebdavFiles {
     /// It makes no request. It is an error if new files need a ZIP password that is not there.
     pub fn new(
         registry: &CloudStorageRegistry,
@@ -55,41 +55,49 @@ impl WebdavRoms {
         &self.storage
     }
 
-    /// A file that does not exist yet. Its name is only for people.
-    pub fn new_rom(&self, game_id: &str, file_name: &str) -> NewRom {
-        let target = self.storage.root().new_rom(game_id, file_name);
+    /// The file of a ROM that does not exist yet. Its name is only for people.
+    pub fn new_rom(&self, game_id: &str, file_name: &str) -> NewFile {
+        self.new_file(self.storage.root().new_rom(game_id, file_name))
+    }
+
+    /// The file of a build that does not exist yet. `build_id` must be a new one.
+    pub fn new_build(&self, game_id: &str, build_id: &str, file_name: &str) -> NewFile {
+        self.new_file(self.storage.root().build(game_id, build_id, file_name))
+    }
+
+    fn new_file(&self, target: StoragePath) -> NewFile {
         let file_id = self.storage.reference(&target);
         let uri = format_cloud_uri(CloudProviderId::Webdav, &file_id);
-        NewRom { target, file_id, uri }
+        NewFile { target, file_id, uri }
     }
 
     /// Uploads a local ZIP as it is.
-    pub async fn upload(&self, zip: &Path, rom: &NewRom) -> Result<(), CodedError> {
-        self.deletions.expect(&rom.uri).await?;
-        if let Err(error) = self.storage.publish(zip, &rom.target).await {
-            self.delete(rom).await;
+    pub async fn upload(&self, zip: &Path, file: &NewFile) -> Result<(), CodedError> {
+        self.deletions.expect(&file.uri).await?;
+        if let Err(error) = self.storage.publish(zip, &file.target).await {
+            self.delete(file).await;
             return Err(error);
         }
         Ok(())
     }
 
     /// Copies a ZIP of the account as it is, without downloading it. See `WebdavStorage::publish_copy`.
-    pub async fn copy(&self, source: &RemoteEntry, rom: &NewRom) -> Result<CopyResult, CodedError> {
-        self.deletions.expect(&rom.uri).await?;
-        let result = self.storage.publish_copy(source, &rom.target).await;
+    pub async fn copy(&self, source: &RemoteEntry, file: &NewFile) -> Result<CopyResult, CodedError> {
+        self.deletions.expect(&file.uri).await?;
+        let result = self.storage.publish_copy(source, &file.target).await;
         match &result {
             Ok(CopyResult::Stored(_)) => {}
             // The server can go on with the copy, and says until its end that the file does not exist
             Err(error) if error.code == ErrorCode::CloudUnreachable => {
-                self.deletions.delete_unfinished(&rom.uri, &self.cloud).await;
+                self.deletions.delete_unfinished(&file.uri, &self.cloud).await;
             }
-            _ => self.delete(rom).await,
+            _ => self.delete(file).await,
         }
         result
     }
 
-    /// Deletes a file that has no game, or what there is of it.
-    pub async fn delete(&self, rom: &NewRom) {
-        self.deletions.delete(&rom.uri, TrashUse::Skip, &self.cloud).await;
+    /// Deletes a file that no game or build has, or what there is of it.
+    pub async fn delete(&self, file: &NewFile) {
+        self.deletions.delete(&file.uri, TrashUse::Skip, &self.cloud).await;
     }
 }

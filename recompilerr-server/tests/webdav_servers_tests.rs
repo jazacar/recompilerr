@@ -289,6 +289,8 @@ async fn test_a_real_server() {
         assert_eq!(client.stat(&file.account_path()).await.unwrap(), None);
         storage.delete_file(&file, trash).await.unwrap();
     }
+    let builds = client.list(&folder.account_path()).await.unwrap();
+    assert_eq!(builds.unwrap(), [], "the folder of the deleted build is still there");
     let old = storage.old_temporary_files().await.unwrap();
     storage.remove_leftovers(old, &[]).await;
     let leftovers = client.list(&path("Backups/Recompilerr/.recompilerr/tmp")).await.unwrap();
