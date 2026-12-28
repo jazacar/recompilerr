@@ -89,6 +89,7 @@ recompilerr-web/
     ├── fakes/                        # FakeAuth/Game/Settings/UserRepository, Slow* variants answered by the test (Deferred) + renderWithProviders
     ├── data/                         # ApiClient tests (requests in flight, errors)
     ├── i18n/                         # Translations of the API errors
+    ├── nginx/                        # Logs and /api/ proxy of nginx.conf, with the real nginx image (node --test)
     └── ui/                           # UI flow tests per screen (Auth, Library, GameDetail, Settings, loading states, ThemeAndI18n)
 ```
 
@@ -124,6 +125,7 @@ recompilerr-web/
 - `QueuedBanner` explains why a queued game does not start. It knows a wait for disk space and the quiet hours by the `progress_label` of the server. What a build waits for names other games and files, so it comes from the log, which only `ADMIN` gets.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.
+- The access log of `nginx.conf` has no query strings. The error log cannot be formatted, so the routes that the browser opens with a query string (events, build downloads and build logs) have a nested location without it: add any new one there. `node --test tests/nginx/logs.mjs` checks it with the nginx image (it needs Docker, and Web CI runs it).
 
 ### 4.6 Loading and Pending States
 - **Global bar:** `ApiClient` counts every request in flight and `TopLoadingBar` shows it after 150 ms. Pass `background: true` for requests that the user did not ask for (reloads caused by an SSE event) or that show their own progress (uploads).
