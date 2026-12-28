@@ -1,1 +1,1 @@
-export type LanguageCode = 'es' | 'en';
+export type LanguageCode = string;

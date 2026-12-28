@@ -10,8 +10,8 @@ use crate::api::error::ErrorBody;
 use crate::api::error_responses::ErrorResponses;
 use crate::api::handlers::{
     api_tokens_handler, auth_handler, build_logs_handler, cloud_handler, consoles_handler,
-    downloads_handler, events_handler, games_handler, settings_handler, upload_handler,
-    user_ai_handler, users_handler, webdav_handler,
+    downloads_handler, events_handler, games_handler, i18n_handler, settings_handler,
+    upload_handler, user_ai_handler, users_handler, webdav_handler,
 };
 use crate::api::mcp::mcp_handler;
 use crate::config::APP_VERSION;
@@ -47,6 +47,8 @@ use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::job_log::JobLog;
+use crate::data::model::language_bundle::LanguageBundle;
+use crate::data::model::language_info::LanguageInfo;
 use crate::data::model::opencode_local_stats::OpenCodeLocalStats;
 use crate::data::model::opencode_models_response::OpenCodeModelsResponse;
 use crate::data::model::opencode_quota_window::OpenCodeQuotaWindow;
@@ -83,6 +85,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
     ),
     paths(
         auth_handler::health,
+        i18n_handler::list_languages,
+        i18n_handler::get_language_bundle,
         auth_handler::auth_status,
         auth_handler::setup,
         auth_handler::login,
@@ -171,6 +175,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         ProjectCandidate,
         PlatformVerdict,
         JobLog,
+        LanguageInfo,
+        LanguageBundle,
         BuildLogInfo,
         BuildMetrics,
         Game,
@@ -291,6 +297,8 @@ pub fn build_router(state: AppState) -> Router {
         // System & OpenAPI
         .route("/api/v1/health", get(auth_handler::health))
         .route("/api/v1/openapi.json", get(openapi_json))
+        .route("/api/v1/i18n/languages", get(i18n_handler::list_languages))
+        .route("/api/v1/i18n/{code}", get(i18n_handler::get_language_bundle))
         .route(
             "/api/v1/server/status",
             get(settings_handler::get_server_status),

@@ -272,9 +272,15 @@ export function PopoverMenu({
               {item.separatorBefore ? <hr aria-hidden="true" /> : null}
               <button
                 type="button"
-                className={item.danger ? 'menu-danger' : undefined}
+                className={
+                  [item.danger ? 'menu-danger' : '', item.active ? 'menu-active' : '']
+                    .filter(Boolean)
+                    .join(' ') || undefined
+                }
                 disabled={item.disabled}
                 role={supportsFocusgroup ? undefined : 'menuitem'}
+                aria-current={item.active ? 'true' : undefined}
+                data-testid={item.testId}
                 onClick={() => {
                   closeMenu(false);
                   item.onSelect();

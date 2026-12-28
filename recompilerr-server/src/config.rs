@@ -72,6 +72,8 @@ pub struct ServerConfig {
     pub roms_dir: PathBuf,
     pub builds_dir: PathBuf,
     pub work_dir: PathBuf,
+    /// Directory scanned for `<lang>.json` translation files (`RECOMPILERR_LOCALES_DIR`).
+    pub locales_dir: PathBuf,
     pub jwt_secret: String,
     pub build_runner: String,
     /// Folder shared with the build worker. Set only if there is one.
@@ -144,6 +146,12 @@ impl ServerConfig {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("work"));
+
+        let locales_dir = std::env::var("RECOMPILERR_LOCALES_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_locales_dir(&data_dir));
 
         let build_runner = std::env::var("RECOMPILERR_BUILD_RUNNER")
             .ok()
@@ -220,6 +228,7 @@ impl ServerConfig {
             roms_dir,
             builds_dir,
             work_dir,
+            locales_dir,
             jwt_secret,
             build_runner,
             worker_dir,
@@ -250,6 +259,7 @@ impl ServerConfig {
         let roms_dir = data_dir.join("roms");
         let builds_dir = data_dir.join("builds");
         let work_dir = data_dir.join("work");
+        let locales_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("i18n");
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("failed to create temp data_dir: {}", e))?;
         let jwt_secret = load_or_create_jwt_secret(None, &data_dir)?;
@@ -260,6 +270,7 @@ impl ServerConfig {
             roms_dir,
             builds_dir,
             work_dir,
+            locales_dir,
             jwt_secret,
             build_runner: "local".to_string(),
             worker_dir: None,
@@ -376,6 +387,21 @@ fn login_limits_from_env() -> LoginLimits {
 
 fn parse_env_number<T: std::str::FromStr>(key: &str) -> Option<T> {
     std::env::var(key).ok()?.trim().parse().ok()
+}
+
+fn default_locales_dir(data_dir: &Path) -> PathBuf {
+    let custom = data_dir.join("i18n");
+    let has_custom_json = std::fs::read_dir(&custom)
+        .ok()
+        .is_some_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+        });
+    if has_custom_json {
+        return custom;
+    }
+    PathBuf::from("i18n")
 }
 
 fn parse_env_bool(key: &str, default: bool) -> bool {

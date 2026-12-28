@@ -22,7 +22,7 @@ export function AccountSettingsTab({
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   onLogout: () => void;
 }) {
-  const { t, lang, setLang } = useI18n();
+  const { t, lang, availableLanguages, setLang } = useI18n();
   const { mode, systemTheme, setMode } = useRecompilerrTheme();
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -116,24 +116,18 @@ export function AccountSettingsTab({
             <span className="t-caption">{t('main_settings_lang_hint')}</span>
           </div>
           <div className="segmented" role="group" aria-label={t('main_settings_lang_label')}>
-            <button
-              type="button"
-              className="segmented__btn"
-              aria-pressed={lang === 'es'}
-              data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_LANG_PREFIX}es`}
-              onClick={() => setLang('es')}
-            >
-              {t('main_settings_lang_es')}
-            </button>
-            <button
-              type="button"
-              className="segmented__btn"
-              aria-pressed={lang === 'en'}
-              data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_LANG_PREFIX}en`}
-              onClick={() => setLang('en')}
-            >
-              {t('main_settings_lang_en')}
-            </button>
+            {availableLanguages.map((item) => (
+              <button
+                key={item.code}
+                type="button"
+                className="segmented__btn"
+                aria-pressed={lang === item.code}
+                data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_LANG_PREFIX}${item.code}`}
+                onClick={() => setLang(item.code)}
+              >
+                {item.name}
+              </button>
+            ))}
           </div>
         </div>
       </section>

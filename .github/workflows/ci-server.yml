@@ -83,6 +83,12 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Verify i18n dictionaries are in sync
+        working-directory: .
+        run: |
+          diff -u recompilerr-web/src/i18n/en.json recompilerr-server/i18n/en.json
+          diff -u recompilerr-web/src/i18n/es.json recompilerr-server/i18n/es.json
+
       - name: Run Unit & API Tests
         run: cargo nextest run --no-fail-fast
 

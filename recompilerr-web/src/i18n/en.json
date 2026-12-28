@@ -50,6 +50,7 @@
   "common_error_invalid_request": "The server did not understand the request.",
   "common_error_request_too_large": "The file is too large for the server.",
   "common_error_not_found": "This item no longer exists.",
+  "common_error_language_not_found": "Language '{{code}}' is not available.",
   "common_error_already_exists": "This item already exists.",
   "common_error_session_missing": "Sign in to continue.",
   "common_error_session_invalid": "Your session has expired. Sign in again.",

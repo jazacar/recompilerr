@@ -3,6 +3,7 @@ import { AppLogger } from '../../../util/AppLogger';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { AppIcon } from '../../components/AppIcon';
 import { BrandLogo } from '../../components/BrandLogo';
+import { LanguageSelector } from '../../components/LanguageSelector';
 import { SetupStepAdminForm } from './components/SetupStepAdminForm';
 import { SetupStepIndicator } from './components/SetupStepIndicator';
 import { SetupStepOpenCodeForm } from './components/SetupStepOpenCodeForm';
@@ -20,6 +21,9 @@ export function SetupScreen({ onSetupComplete }: { onSetupComplete: () => void }
       className="auth-screen auth-screen--centered"
       data-testid={RecompilerrTestTags.AUTH_SETUP_SCREEN}
     >
+      <div className="auth-lang-switcher">
+        <LanguageSelector />
+      </div>
       <section className="auth-card setup-card">
         <div
           className="od-stack"

@@ -5,6 +5,7 @@ export const API_ERROR_CODES = [
   'invalid_request',
   'request_too_large',
   'not_found',
+  'language_not_found',
   'already_exists',
   'session_missing',
   'session_invalid',

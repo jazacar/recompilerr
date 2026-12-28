@@ -24,6 +24,7 @@ use utoipa::ToSchema;
 /// - All the errors of a WebDAV connection test: `step` (see `WebdavTestStep`)
 /// - `storage_busy_builds`, `zip_password_in_use`: `count`
 /// - `disk_space_insufficient`, `disk_space_reserved`: `missing_bytes`
+/// - `language_not_found`: `code` (requested language code)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -35,6 +36,8 @@ pub enum ErrorCode {
     InvalidRequest,
     RequestTooLarge,
     NotFound,
+    /// Requested language translation file is missing or invalid
+    LanguageNotFound,
     AlreadyExists,
 
     // Session and accounts
