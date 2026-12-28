@@ -6,6 +6,7 @@ import { useI18n } from '../../i18n/useI18n';
 import { AppLogger } from '../../util/AppLogger';
 import { useToast } from '../components/useToast';
 import { cloudImportsReactContext } from './cloudImportsReactContext';
+import { usePolling } from './usePolling';
 import { useRequestOrder } from './useRequestOrder';
 import { useSession } from './useSession';
 import { useStorageMode } from './useStorageMode';
@@ -15,6 +16,8 @@ const HIDDEN_KEY = 'recompilerr.hidden-imports';
 const RUNNING_INTERVAL_MS = 2_500;
 /** Finds the imports of other administrators: there is no event for them. */
 const IDLE_INTERVAL_MS = 30_000;
+// What the server writes in the log of a new game if its file can be of another console
+const CONSOLE_WARNING = '[Ingest] WARNING: ';
 const FAILURE_NOTICE_MS = 24 * 60 * 60 * 1000;
 
 const noticeKey = ({ id, status }: CloudImport) => `${id}:${status}`;
@@ -60,13 +63,29 @@ export function CloudImportsProvider({ children }: { children: ReactNode }) {
   const [consoleQuestion, askConsole] = useState<CloudImport | null>(null);
 
   const importsRef = useRef<CloudImport[]>([]);
-  const wakeRef = useRef<() => void>(() => undefined);
   const isEnabled = isAdmin && isWebdav && cloudConnected;
 
   const updateImports = useCallback((next: CloudImport[]) => {
     importsRef.current = next;
     setImports(next);
   }, []);
+
+  const announceImport = useCallback(
+    async ({ game_id, file_name }: CloudImport) => {
+      // Without its game, the import still ended well
+      const game = game_id
+        ? await gameRepository.getGame(game_id, { background: true }).catch(() => null)
+        : null;
+      const title = game?.title ?? file_name;
+      if (game?.logs?.some(({ msg }) => msg.startsWith(CONSOLE_WARNING))) {
+        showToast(t('main_upload_toast_console_warning', { title }), 'warning');
+      } else {
+        showToast(t('main_upload_cloud_toast_imported', { title }), 'success');
+      }
+      return game;
+    },
+    [gameRepository, showToast, t],
+  );
 
   const refresh = useCallback(async () => {
     const isCurrent = startRequest('imports');
@@ -79,56 +98,36 @@ export function CloudImportsProvider({ children }: { children: ReactNode }) {
       updateImports(next);
       next
         .filter((item) => item.status === 'completed' && wasRunning.has(item.id))
-        .forEach((item) =>
-          showToast(t('main_upload_cloud_toast_imported', { title: item.file_name }), 'success'),
-        );
+        .forEach((item) => void announceImport(item));
     } catch (err) {
       AppLogger.warn(TAG, `refresh - failed: ${String(err)}`);
     }
-  }, [gameRepository, showToast, startRequest, t, updateImports]);
+  }, [announceImport, gameRepository, startRequest, updateImports]);
 
-  // The language changes `refresh`, but it must not start the polling again
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
+  const wake = usePolling(refresh, {
+    isEnabled,
+    restartKey: scope,
+    getDelay: () =>
+      importsRef.current.some((item) => item.status === 'running')
+        ? RUNNING_INTERVAL_MS
+        : IDLE_INTERVAL_MS,
+  });
 
-  useEffect(() => {
-    if (!isEnabled) return undefined;
-    let active = true;
-    let timer: number | undefined;
-    const poll = async () => {
-      window.clearTimeout(timer);
-      if (document.visibilityState !== 'hidden') await refreshRef.current();
-      if (!active) return;
-      window.clearTimeout(timer);
-      const isRunning = importsRef.current.some((item) => item.status === 'running');
-      timer = window.setTimeout(() => void poll(), isRunning ? RUNNING_INTERVAL_MS : IDLE_INTERVAL_MS);
-    };
-    const wake = () => void poll();
-    const handleVisibility = () => {
-      if (document.visibilityState !== 'hidden') wake();
-    };
-    wakeRef.current = wake;
-    document.addEventListener('visibilitychange', handleVisibility);
-    wake();
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-      wakeRef.current = () => undefined;
-      document.removeEventListener('visibilitychange', handleVisibility);
+  useEffect(
+    () => () => {
       startRequest('imports'); // an answer on its way is of the earlier storage
       updateImports([]);
-    };
-  }, [isEnabled, scope, startRequest, updateImports]);
+    },
+    [isEnabled, scope, startRequest, updateImports],
+  );
 
   const followImport = useCallback(
     (started: CloudImport) => {
       updateImports([started, ...importsRef.current.filter((item) => item.id !== started.id)]);
-      wakeRef.current();
+      wake();
     },
-    [updateImports],
+    [updateImports, wake],
   );
-
-  const refreshImports = useCallback(() => wakeRef.current(), []);
 
   const hideNotice = useCallback((item: CloudImport) => {
     setHidden((prev) => {
@@ -146,12 +145,13 @@ export function CloudImportsProvider({ children }: { children: ReactNode }) {
       notices: imports.filter((item) => isNotice(item, imports) && !hidden.includes(noticeKey(item))),
       isRunning: imports.some((item) => item.status === 'running'),
       followImport,
-      refreshImports,
+      refreshImports: wake,
+      announceImport,
       consoleQuestion,
       askConsole,
       hideNotice,
     }),
-    [consoleQuestion, followImport, hidden, hideNotice, imports, refreshImports],
+    [announceImport, consoleQuestion, followImport, hidden, hideNotice, imports, wake],
   );
 
   return (

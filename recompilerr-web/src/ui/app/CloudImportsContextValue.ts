@@ -1,4 +1,5 @@
 import type { CloudImport } from '../../data/model/CloudImport';
+import type { Game } from '../../data/model/Game';
 
 export interface CloudImportsContextValue {
   /** Newest first. Empty if the active storage does not import in the background. */
@@ -10,6 +11,8 @@ export interface CloudImportsContextValue {
   followImport: (started: CloudImport) => void;
   /** Asks the server now, for example if it says that an import goes on. */
   refreshImports: () => void;
+  /** Tells that an import ended well, and gives its game if it can be read. */
+  announceImport: (item: CloudImport) => Promise<Game | null>;
   /** An import that failed because its console is not known, and that the user wants to try again. */
   consoleQuestion: CloudImport | null;
   /** Opens the dialog to add a game with the file of this import. */

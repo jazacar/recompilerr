@@ -38,10 +38,13 @@ export const RecompilerrTestTags = {
   MAIN_SHELL_ACCOUNT_TRIGGER: 'main_shell_account_trigger',
   MAIN_SHELL_TOP_LOADING_BAR: 'main_shell_top_loading_bar',
   MAIN_SHELL_UPLOAD_WIDGET: 'main_shell_upload_widget',
-  MAIN_SHELL_IMPORTS_WIDGET: 'main_shell_imports_widget',
+  MAIN_SHELL_CLOUD_TASKS_WIDGET: 'main_shell_cloud_tasks_widget',
   MAIN_SHELL_IMPORT_PREFIX: 'main_shell_import_',
   MAIN_SHELL_IMPORT_HIDE_PREFIX: 'main_shell_hide_import_',
   MAIN_SHELL_IMPORT_CONSOLE_PREFIX: 'main_shell_console_import_',
+  MAIN_SHELL_EXPORT_PREFIX: 'main_shell_export_',
+  MAIN_SHELL_EXPORT_HIDE_PREFIX: 'main_shell_hide_export_',
+  MAIN_SHELL_EXPORT_RETRY_PREFIX: 'main_shell_retry_export_',
 
   // Route: main.library
   MAIN_LIBRARY_SCREEN: 'main_library_screen',
@@ -163,7 +166,7 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_CLOUD_FOLDERS_SAVE: 'main_settings_cloud_folders_save',
   MAIN_SETTINGS_CLOUD_PROVIDER_PREFIX: 'main_settings_cloud_provider_',
   MAIN_SETTINGS_CLOUD_USE_BTN: 'main_settings_cloud_use_btn',
-  MAIN_SETTINGS_STORAGE_IMPORT_BANNER: 'main_settings_storage_import_banner',
+  MAIN_SETTINGS_STORAGE_BUSY_BANNER: 'main_settings_storage_busy_banner',
   MAIN_SETTINGS_WEBDAV_CARD: 'main_settings_webdav_card',
   MAIN_SETTINGS_WEBDAV_FORM: 'main_settings_webdav_form',
   MAIN_SETTINGS_WEBDAV_URL: 'main_settings_webdav_url',

@@ -1,4 +1,5 @@
 import { AppLogger } from '../../util/AppLogger';
+import type { CloudExport } from '../model/CloudExport';
 import type { CloudExportResult } from '../model/CloudExportResult';
 import type { CloudImport } from '../model/CloudImport';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
@@ -217,14 +218,20 @@ export class GameRepositoryImpl implements GameRepository {
     gameId: string,
     os = 'windows',
     artifactId?: string,
-  ): Promise<CloudExportResult> {
+    background = false,
+  ): Promise<CloudExportResult | CloudExport> {
     AppLogger.debug(TAG, `exportBuildToCloud - gameId=${gameId} os=${os}`);
-    const body: Record<string, string> = { os };
+    const body: Record<string, string | boolean> = { os };
     if (artifactId) body.artifact_id = artifactId;
-    return this.apiClient.requestJson<CloudExportResult>(
+    if (background) body.background = true;
+    return this.apiClient.requestJson<CloudExportResult | CloudExport>(
       `/api/v1/games/${encodeURIComponent(gameId)}/export-cloud`,
       { method: 'POST', body },
     );
+  }
+
+  async listCloudExports(options?: RequestOptions): Promise<CloudExport[]> {
+    return this.apiClient.requestJson<CloudExport[]>('/api/v1/cloud/exports', options);
   }
 
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {

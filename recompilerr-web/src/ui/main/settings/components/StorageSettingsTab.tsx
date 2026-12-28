@@ -14,6 +14,7 @@ import type { UpdateSettingsRequest } from '../../../../data/model/UpdateSetting
 import type { WebdavConnectRequest } from '../../../../data/model/WebdavConnectRequest';
 import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { useCloudExports } from '../../../app/useCloudExports';
 import { useCloudImports } from '../../../app/useCloudImports';
 import type { SettingsDraft } from '../SettingsDraft';
 import type { SettingsTarget } from '../SettingsTarget';
@@ -86,6 +87,7 @@ export function StorageSettingsTab({
 }) {
   const { t } = useI18n();
   const { isRunning: isImportRunning } = useCloudImports();
+  const { isRunning: isExportRunning } = useCloudExports();
   const { search, hash } = useLocation();
   const cloud = settings.cloud ?? DEFAULT_CLOUD;
   const activeMode = cloud.storage_backend;
@@ -133,14 +135,14 @@ export function StorageSettingsTab({
 
   return (
     <>
-      {isImportRunning ? (
+      {isImportRunning || isExportRunning ? (
         <div
           className="info-banner info-banner--info"
           role="status"
-          data-testid={RecompilerrTestTags.MAIN_SETTINGS_STORAGE_IMPORT_BANNER}
+          data-testid={RecompilerrTestTags.MAIN_SETTINGS_STORAGE_BUSY_BANNER}
         >
           <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
-            {t('main_upload_import_blocked')}
+            {t('main_shell_cloud_tasks_blocked')}
           </span>
         </div>
       ) : null}

@@ -1,3 +1,4 @@
+import type { CloudExport } from '../../src/data/model/CloudExport';
 import type { CloudExportResult } from '../../src/data/model/CloudExportResult';
 import type { CloudImport } from '../../src/data/model/CloudImport';
 import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomRequest';
@@ -31,6 +32,13 @@ export class FakeGameRepository implements GameRepository {
   /** What is different in the answer to the next imports, which can have ended already. */
   importAnswer: Partial<CloudImport> = {};
   listImportsCalls = 0;
+  /** What a WebDAV storage does with an export in the background. */
+  exportsInBackground = false;
+  cloudExports: CloudExport[] = [];
+  listExportsCalls = 0;
+  /** Error of the next exports. */
+  exportError: Error | null = null;
+  private exportCount = 0;
   /** Error of the next download links. */
   downloadError: Error | null = null;
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
@@ -334,20 +342,71 @@ export class FakeGameRepository implements GameRepository {
     return { ...game, console_warning: this.consoleWarning };
   }
 
+  async listCloudExports(): Promise<CloudExport[]> {
+    this.listExportsCalls += 1;
+    return this.cloudExports.map((item) => ({ ...item }));
+  }
+
   async exportBuildToCloud(
     gameId: string,
     os = 'windows',
     artifactId?: string,
-  ): Promise<CloudExportResult> {
+    background = false,
+  ): Promise<CloudExportResult | CloudExport> {
     this.exportedCloudCalls.push({ gameId, os, artifactId });
+    if (this.exportError) throw this.exportError;
+    const file_name = `${gameId}-${os}-portable.zip`;
+    if (this.exportsInBackground && background) {
+      const artifact_id = artifactId ?? `current-${os}`;
+      const running = this.cloudExports.find(
+        (item) => item.status === 'running' && item.artifact_id === artifact_id,
+      );
+      if (running) return { ...running };
+      const started: CloudExport = {
+        id: `export-${++this.exportCount}`,
+        game_id: gameId,
+        artifact_id,
+        file_name,
+        size_bytes: 1_524_713_390,
+        status: 'running',
+        step: 'inspecting',
+        result: null,
+        error: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+      };
+      this.cloudExports = [started, ...this.cloudExports];
+      return { ...started };
+    }
     return {
       provider_id: 'google_drive',
       file_id: `drive-export-${gameId}`,
-      file_name: `${gameId}-${os}-portable.zip`,
+      file_name,
       size_bytes: 1_524_713_390,
       encrypted_aes256: true,
       web_view_link: 'https://drive.google.com/file/d/drive-export/view',
     };
+  }
+
+  /** The server finishes an export to WebDAV. */
+  completeExport(id: string, encrypted_aes256 = false): void {
+    this.cloudExports = this.cloudExports.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            status: 'completed',
+            finished_at: new Date().toISOString(),
+            result: {
+              provider_id: 'webdav',
+              file_id: `storage-known/downloads/${id}/${item.file_name}`,
+              file_name: item.file_name,
+              size_bytes: item.size_bytes ?? 0,
+              encrypted_aes256,
+              web_view_link: null,
+            },
+          }
+        : item,
+    );
   }
 
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {

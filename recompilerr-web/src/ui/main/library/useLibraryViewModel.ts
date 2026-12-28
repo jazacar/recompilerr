@@ -11,6 +11,7 @@ import { useI18n } from '../../../i18n/useI18n';
 import { AppLogger } from '../../../util/AppLogger';
 import { ClientOsHelper } from '../../../util/ClientOsHelper';
 import { openDownload } from '../../../util/openDownload';
+import { useCloudExports } from '../../app/useCloudExports';
 import { usePendingActions } from '../../app/usePendingActions';
 import { useSession } from '../../app/useSession';
 import { useStorageMode } from '../../app/useStorageMode';
@@ -37,6 +38,7 @@ export function useLibraryViewModel() {
   const { subscribeEvents } = useSession();
   const { scope: storageScope } = useStorageMode();
   const { subscribeUploadCompleted } = useUpload();
+  const { exportBuild } = useCloudExports();
   const { showToast } = useToast();
   const { t } = useI18n();
   const errorMessage = useErrorMessage();
@@ -193,21 +195,8 @@ export function useLibraryViewModel() {
   );
 
   const exportGameToCloud = useCallback(
-    async (game: Game) => {
-      const targetOs = ClientOsHelper.resolvePreferredOs(game);
-      AppLogger.debug(TAG, `exportGameToCloud - gameId=${game.id} os=${targetOs}`);
-      try {
-        const res = await gameRepository.exportBuildToCloud(game.id, targetOs);
-        const toastKey = res.encrypted_aes256
-          ? 'main_game_detail_toast_export_cloud_ok'
-          : 'main_game_detail_toast_export_cloud_plain_ok';
-        showToast(t(toastKey, { file: res.file_name }), 'success');
-      } catch (err) {
-        AppLogger.error(TAG, 'exportGameToCloud - failed', err);
-        showToast(errorMessage(err), 'error');
-      }
-    },
-    [errorMessage, gameRepository, showToast, t],
+    (game: Game) => exportBuild(game.id, ClientOsHelper.resolvePreferredOs(game)),
+    [exportBuild],
   );
 
   const searchGame = useCallback(

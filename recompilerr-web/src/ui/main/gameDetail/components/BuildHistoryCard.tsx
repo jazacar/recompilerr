@@ -61,6 +61,7 @@ export function BuildHistoryCard({
                   )}
                   {' · '}
                   <span className="t-mono od-nowrap">{size}</span>
+                  {build.encrypted ? ` · ${t('main_game_detail_build_encrypted')}` : null}
                 </span>
                 {build.repo_name ? (
                   build.repo_url ? (

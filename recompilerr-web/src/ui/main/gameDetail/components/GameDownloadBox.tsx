@@ -353,6 +353,9 @@ export function GameDownloadBox({
         </span>
         <span className="t-caption">
           {t(isMissing ? 'main_game_detail_compile_hint' : hintKey)}
+          {!isMissing && matchingBuild?.encrypted
+            ? ` ${t('main_game_detail_build_encrypted_hint')}`
+            : null}
         </span>
         {creditRepo ? (
           <button
