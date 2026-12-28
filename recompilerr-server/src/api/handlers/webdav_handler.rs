@@ -21,6 +21,7 @@ use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
 use crate::engine::cloud::webdav::webdav_provider::{cannot_store_yet, WebdavTarget};
 use crate::engine::cloud::webdav::webdav_storage::{KnownRom, MissingStorageId, WebdavStorage};
 use crate::engine::storage::storage_scope::StorageScope;
+use crate::engine::storage::storage_switch::WEBDAV_FILES;
 use crate::util::app_logger;
 use crate::util::secret::Secret;
 
@@ -98,7 +99,13 @@ pub async fn connect_webdav(
     let scope = StorageScope::active(&cloud);
     let known_id = cloud.webdav.as_ref().map(|saved| saved.storage_id);
     let restores = req.missing_id_action == Some(WebdavMissingIdAction::Restore);
-    let (target, config) = target_of(req, cloud.webdav.clone())?;
+    let (mut target, config) = target_of(req, cloud.webdav.clone())?;
+    // Of any storage, also one from before the last. A new ID would hide them without a word
+    if target.if_missing == (MissingStorageId::CreateIfUnused { known: None })
+        && !known_roms(&state, WEBDAV_FILES).await?.is_empty()
+    {
+        target.if_missing = MissingStorageId::Ask;
+    }
     // Before the test. Again when it is saved, because the settings can change meanwhile
     let active_provider = CloudProviderId::Webdav;
     CloudConfig { active_provider, webdav: Some(config.clone()), ..cloud }.require_zip_password()?;
@@ -165,19 +172,24 @@ pub(super) async fn is_last_storage(
     storage: &WebdavStorage,
 ) -> Result<bool, CodedError> {
     let scope = StorageScope::Webdav(storage.id());
-    let prefix = scope.uri_prefix().unwrap_or_default();
+    let roms = known_roms(state, &scope.uri_prefix().unwrap_or_default()).await?;
+    let step = |error: CodedError| error.with("step", WebdavTestStep::StorageId.as_str());
+    storage.has_any_rom(&roms).await.map_err(step)
+}
+
+/// The ROMs of the database whose URI starts with `prefix`, with their path after it.
+async fn known_roms(state: &AppState, prefix: &str) -> Result<Vec<KnownRom>, CodedError> {
     let games = state.game_repo.list(None, None, None, None).await;
     let games = games.map_err(|e| CodedError::internal(format!("could not read the games: {e}")))?;
-    let roms: Vec<_> = games
+    let roms = games
         .iter()
         .filter_map(|game| {
-            let relative_path = game.rom_path.as_deref()?.strip_prefix(&prefix)?.to_string();
+            let relative_path = game.rom_path.as_deref()?.strip_prefix(prefix)?.to_string();
             let size_bytes = (!game.rom_encrypted).then_some(game.rom_size_bytes);
             Some(KnownRom { relative_path, size_bytes })
         })
         .collect();
-    let step = |error: CodedError| error.with("step", WebdavTestStep::StorageId.as_str());
-    storage.has_any_rom(&roms).await.map_err(step)
+    Ok(roms)
 }
 
 /// `cloud_storage_id_missing` with the ID that can be restored, if there is one.
@@ -253,7 +265,8 @@ fn target_of(
             ))
         }
         (None, _) => {
-            // An empty folder in the place of a storage means that its disk is not mounted
+            // An empty folder in the place of a storage means that its disk is not mounted. In another
+            // place, that depends on the games
             let known = same.filter(|saved| {
                 saved.url == url.as_str() && saved.root_folder == root.to_string()
             });

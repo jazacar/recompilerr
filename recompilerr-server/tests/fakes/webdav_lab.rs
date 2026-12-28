@@ -215,6 +215,13 @@ impl WebdavLab {
         self.post("/api/v1/cloud/webdav/connect", body).await
     }
 
+    /// Connects an empty folder although there are games in another storage.
+    pub async fn start_new(&self, server: &FakeWebdavServer) -> Value {
+        let mut body = first_connection(server);
+        body["missing_id_action"] = json!("start_new");
+        self.connect(body).await
+    }
+
     /// The error of a connection that must not work.
     pub async fn refused(&self, body: Value) -> (StatusCode, Value) {
         let (status, answer) = self.try_connect(body).await;

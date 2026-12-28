@@ -473,7 +473,7 @@ async fn test_events_tell_two_webdav_storages_apart() {
     send();
     assert!(next().await.contains("first-game"));
 
-    lab.connect(first_connection(&second)).await;
+    lab.start_new(&second).await;
     let second_id = lab.status().await["storage_id"].as_str().unwrap().to_string();
     let event = next().await;
     assert!(event.contains("server_status") && event.contains(&second_id), "{event}");
@@ -583,6 +583,48 @@ async fn test_an_id_is_not_restored_in_a_folder_without_the_files_of_its_storage
     assert_eq!(tested["code"], "cloud_storage_id_missing");
     assert_eq!(tested["params"].get("storage_id"), None);
     assert!(server.paths().is_empty(), "nothing is written where a disk should be");
+}
+
+/// The disk is not mounted, and the address is another one.
+#[tokio::test]
+async fn test_a_new_storage_is_never_a_surprise_if_there_are_games() {
+    for flavor in Flavor::ALL {
+        let server = FakeWebdavServer::start(flavor).await;
+        let lab = WebdavLab::with_storage(&server).await;
+        // Without games there is nothing to hide
+        let unused = FakeWebdavServer::start(flavor).await;
+        assert_eq!(lab.connect(first_connection(&unused)).await["is_new_storage"], true, "{flavor:?}");
+        lab.connect(first_connection(&server)).await;
+        lab.upload("Sample Game", &sample_rom("sample", None)).await;
+        let known_id = id_of(&server);
+        let games = lab.games().await;
+
+        // The address changes, and the disk is not there
+        let moved = server.start_for_same_files().await;
+        moved.unmount();
+        assert_id_is_missing(lab.refused(first_connection(&moved)).await, None, "moved");
+        // Also in an empty folder that exists, and in local mode
+        moved.create_folder("Recompilerr");
+        lab.show(json!({ "cloud_storage_backend": "local" })).await;
+        assert_id_is_missing(lab.refused(first_connection(&moved)).await, None, "local");
+        assert_eq!(moved.paths(), ["Recompilerr"], "{flavor:?}");
+        // The name of a folder can still be wrong
+        let wrong = json!({ "root_folder": "Wrong", "create_root_folder": false });
+        let (_, error) = lab.refused(with(first_connection(&moved), wrong)).await;
+        assert_eq!(error["code"], "cloud_root_folder_missing", "{flavor:?}");
+        lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
+
+        // Start from zero, and then another empty folder: the games are of the storage before the last
+        assert_eq!(lab.start_new(&moved).await["is_new_storage"], true, "{flavor:?}");
+        assert!(lab.games().await.is_empty(), "{flavor:?}");
+        let third = FakeWebdavServer::start(flavor).await;
+        assert_id_is_missing(lab.refused(first_connection(&third)).await, None, "third");
+
+        // The earlier games come back with their storage
+        lab.connect(first_connection(&server)).await;
+        assert_eq!(lab.status().await["storage_id"], known_id, "{flavor:?}");
+        assert_eq!(lab.games().await, games, "{flavor:?}");
+    }
 }
 
 #[tokio::test]
