@@ -31,7 +31,8 @@ use crate::engine::builder::build_output_reader::BuildOutputReader;
 use crate::engine::builder::build_phase::PHASE_MARKERS_PROMPT;
 use crate::engine::builder::container_cpu_sampler::spawn_container_cpu_sampler;
 use crate::engine::builder::docker_containers::{
-    container_label, load_or_create_server_id, remove_leftover_containers,
+    container_label, create_container, has_image, load_or_create_server_id, remove_container,
+    remove_leftover_containers,
 };
 use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, list_staged_files};
 use crate::engine::builder::work_cleaner::{self, CACHE_DIR, REPO_DIR, REPOS_DIR, TMP_DIR};
@@ -1693,11 +1694,32 @@ impl BuildRunner for DockerRunner {
             ),
         )];
 
+        // Apart from the creation of the container, so that a cancellation can stop a long download
+        if !has_image(&self.docker, &self.image).await {
+            let mut pull = Command::new(&self.docker);
+            pull.args(["pull", &self.image]);
+            execute_logged_command(
+                pull,
+                &req,
+                &progress_tx,
+                None,
+                &mut logs,
+                40,
+                BUILDING_PHASE,
+                "Downloading the build image...",
+                configured_build_timeout(),
+            )
+            .await?;
+        }
+        if req.cancel.is_cancelled() {
+            return Err(BUILD_CANCELLED.to_string());
+        }
+
         let container = format!("recompilerr-build-{}", Uuid::new_v4().simple());
-        let mut cmd = Command::new(&self.docker);
-        cmd.args([
-            "run",
+        let create_args = [
             "--rm",
+            "--pull",
+            "never",
             "--name",
             &container,
             "--label",
@@ -1726,7 +1748,14 @@ impl BuildRunner for DockerRunner {
             "sh",
             "-c",
             &build_command,
-        ]);
+        ];
+        if let Err(err) = create_container(&self.docker, &create_args).await {
+            // It may exist anyway, for example if the daemon answered too late
+            remove_container(&self.docker, &container).await;
+            return Err(err);
+        }
+        let mut cmd = Command::new(&self.docker);
+        cmd.args(["start", "--attach", &container]);
 
         let sampler_stop = req.cancel.child_token();
         let _sampler_stop_guard = sampler_stop.clone().drop_guard();
@@ -1760,10 +1789,7 @@ impl BuildRunner for DockerRunner {
         }
         if result.is_err() {
             // Stopping the docker client does not always stop its container
-            let _ = Command::new(&self.docker)
-                .args(["rm", "-f", &container])
-                .output()
-                .await;
+            remove_container(&self.docker, &container).await;
         }
         if let Err(err) = result {
             if let Some(explicit) = extract_explicit_blocker(&logs) {

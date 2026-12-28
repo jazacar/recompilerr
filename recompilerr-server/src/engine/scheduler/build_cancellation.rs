@@ -60,7 +60,6 @@ impl RecompScheduler {
             "RecompScheduler::cancel_build",
             &format!("cancelled build of game={}", game_id),
         );
-        self.broadcast_server_status().await;
         self.stored_game(game_id).await.map(Some)
     }
 
@@ -83,6 +82,10 @@ impl RecompScheduler {
         };
         if let Some(job) = running {
             drop(owners);
+            // The running job sends its own status when it ends
+            if queued {
+                self.broadcast_server_status().await;
+            }
             job.settled.cancelled().await;
             return Ok(true);
         }
@@ -102,6 +105,9 @@ impl RecompScheduler {
         drop(owners);
         if settled.is_err() {
             self.settle_cancelled(game_id, None, Some(CANCELLED)).await;
+        }
+        if queued || game.status == GameStatus::Queued {
+            self.broadcast_server_status().await;
         }
         Ok(true)
     }

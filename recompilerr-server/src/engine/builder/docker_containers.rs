@@ -7,7 +7,11 @@ use std::time::Duration;
 use tokio::process::Command;
 use uuid::Uuid;
 
+use crate::util::app_logger;
+
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longer, because a busy daemon is slow and an abandoned creation can leave the container behind
+const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Random ID of this server, created once in its data folder.
 pub fn load_or_create_server_id(data_dir: &Path) -> std::io::Result<String> {
@@ -39,9 +43,36 @@ pub async fn remove_leftover_containers(docker: &str, server_id: &str) -> Result
     Ok(ids.len())
 }
 
+pub async fn has_image(docker: &str, image: &str) -> bool {
+    run(docker, &["image", "inspect", "--format", "{{.Id}}", image]).await.is_ok()
+}
+
+/// Creates a container, without starting it. Do not interrupt it when a build is cancelled: the
+/// daemon goes on with the request of a client that is gone, and can create the container after it
+/// was removed. Once this returns, `remove_container` finds it.
+pub async fn create_container(docker: &str, args: &[&str]) -> Result<(), String> {
+    let args = [&["create"], args].concat();
+    run_with_timeout(docker, &args, CREATE_TIMEOUT).await.map(|_| ())
+}
+
+/// Removes the container with exactly this name, running or not, if it is still there.
+pub async fn remove_container(docker: &str, name: &str) {
+    let Err(err) = run(docker, &["rm", "--force", name]).await else {
+        return;
+    };
+    // It ended by itself, and `--rm` removed it or is doing it
+    if !err.contains("No such container") && !err.contains("already in progress") {
+        app_logger::warn("docker_containers::remove_container", &format!("{}: {}", name, err));
+    }
+}
+
 async fn run(docker: &str, args: &[&str]) -> Result<String, String> {
+    run_with_timeout(docker, args, COMMAND_TIMEOUT).await
+}
+
+async fn run_with_timeout(docker: &str, args: &[&str], limit: Duration) -> Result<String, String> {
     let output = Command::new(docker).args(args).kill_on_drop(true).output();
-    let output = tokio::time::timeout(COMMAND_TIMEOUT, output)
+    let output = tokio::time::timeout(limit, output)
         .await
         .map_err(|_| format!("docker {} timed out", args[0]))?
         .map_err(|e| format!("docker {} failed: {}", args[0], e))?;
