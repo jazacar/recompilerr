@@ -118,6 +118,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         consoles_handler::list_consoles,
         consoles_handler::detect_archive_console,
         consoles_handler::upload_console_keys,
+        consoles_handler::upload_console_firmware,
+        consoles_handler::delete_console_firmware,
         games_handler::list_games,
         games_handler::get_game,
         games_handler::update_game,
@@ -376,6 +378,12 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/consoles/detect",
             post(consoles_handler::detect_archive_console)
                 .layer(DefaultBodyLimit::max(consoles_handler::MAX_DETECTION_BODY)),
+        )
+        .route(
+            "/api/v1/consoles/{id}/firmware",
+            post(consoles_handler::upload_console_firmware)
+                .delete(consoles_handler::delete_console_firmware)
+                .layer(DefaultBodyLimit::max(consoles_handler::MAX_FIRMWARE_BODY)),
         )
         // Games
         .route("/api/v1/games", get(games_handler::list_games))

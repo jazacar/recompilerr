@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import sys
+import zipfile
 
 db = sqlite3.connect("/data/recompilerr.db", timeout=20)
 flags = json.dumps({"windows": False, "linux": False, "steamdeck": False, "macos": False})
@@ -24,4 +25,11 @@ db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('github_token',
 db.commit()
 os.makedirs("/data/keys/switch", exist_ok=True)
 with open("/data/keys/planted-for-the-probe", "w") as file:
+    file.write("PLANTED-SECRET")
+# Each job gets a copy of the firmware of its console, and nothing of the other ones
+for console in ("switch", "switch2"):
+    os.makedirs(f"/data/firmware/{console}", exist_ok=True)
+with zipfile.ZipFile("/data/firmware/switch/firmware.zip", "w") as archive:
+    archive.writestr("probe.nca", "made-up system file of the probe")
+with open("/data/firmware/switch2/firmware.zip", "w") as file:
     file.write("PLANTED-SECRET")

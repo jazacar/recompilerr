@@ -130,6 +130,25 @@ fn test_old_layout_keeps_compiled_objects_and_loses_game_data() {
 }
 
 #[test]
+fn test_copies_of_the_firmware_are_not_kept_in_the_cache() {
+    let f = fixture();
+    let zip = |name: &str| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.finish().unwrap().into_inner()
+    };
+    let cache = f.game.join("cache");
+    put(cache.join("a.bin"), &zip("firmware/0a.nca"));
+    put(cache.join("b.bin"), &zip("0b.nca/00"));
+    put(cache.join("firmware/0a.nca/00"), b"x");
+    put(cache.join("sdk.zip"), &zip("include/sample.h"));
+    put(cache.join("cut.zip"), b"PK\x03\x04");
+
+    clean_game(&f.config, GAME).unwrap();
+    assert_eq!(files_under(&cache), ["cut.zip", "sdk.zip"]);
+}
+
+#[test]
 fn test_repository_keeps_tracked_files_and_objects() {
     let f = fixture();
     let repo = f.game.join("repo");

@@ -61,6 +61,10 @@ pub struct SpaceRunner {
     pub inputs: Mutex<HashMap<String, u64>>,
     /// Bytes that take a long time to package, without using any disk
     pub output_bytes: AtomicU64,
+    /// The firmware that each build got
+    pub firmware: Mutex<Vec<Option<PathBuf>>>,
+    /// Another file for the output of the builds
+    pub extra_file: Mutex<Option<Vec<u8>>>,
     pub permits: Semaphore,
     pub started: Mutex<Vec<String>>,
     pub platforms: Mutex<Vec<TargetOs>>,
@@ -105,6 +109,7 @@ impl BuildRunner for SpaceRunner {
             self.meter.put(self.build_dir(&req.game_id).join("cache/a.o"), bytes);
         }
         self.platforms.lock().unwrap().push(req.target_os);
+        self.firmware.lock().unwrap().push(req.firmware_path.clone());
         self.started.lock().unwrap().push(req.game_id.clone());
         let is_released = tokio::select! {
             permit = self.permits.acquire() => { permit.unwrap().forget(); true }
@@ -117,6 +122,9 @@ impl BuildRunner for SpaceRunner {
         let staged = req.work_dir.join(&req.game_id).join("staged-test");
         std::fs::create_dir_all(&staged).unwrap();
         std::fs::write(staged.join("game.exe"), b"MZ").unwrap();
+        if let Some(content) = self.extra_file.lock().unwrap().clone() {
+            std::fs::write(staged.join("data.bin"), content).unwrap();
+        }
         let output_bytes = self.output_bytes.load(Ordering::SeqCst);
         if output_bytes > 0 {
             let data = staged.join("game.bin");
@@ -187,6 +195,8 @@ impl SpaceLab {
             writes: Mutex::default(),
             inputs: Mutex::default(),
             output_bytes: AtomicU64::new(0),
+            firmware: Mutex::default(),
+            extra_file: Mutex::default(),
             permits: Semaphore::new(0),
             started: Mutex::default(),
             platforms: Mutex::default(),

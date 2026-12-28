@@ -193,7 +193,7 @@ When you open `http://<server-ip>:3000` for the first time on a fresh server, Re
 
 1. **Create the Administrator Account (`ADMIN`)** — Choose a username, display name, and strong password (hashed with Argon2id).
 2. **Connect OpenCode AI** — Paste your **OpenCode Zen** or **OpenCode Go** API token (or click *Skip* and configure it later under **Settings → AI Agent & Repositories**).
-3. **Configure Consoles & Targets (Optional)** — In **Settings → Consoles & Target OS**, enable the operating systems you want built (Windows, Linux, Steam Deck) and upload your own legally dumped console keys (such as `prod.keys` for Switch).
+3. **Configure Consoles & Targets (Optional)** — In **Settings → Consoles & Target OS**, enable the operating systems you want built (Windows, Linux, Steam Deck) and upload your own legally dumped console keys (such as `prod.keys` for Switch). A few games also need data of the console's own system: for them, upload a `.zip` with the firmware dumped from your own console, of a version that matches your keys. A build that needs it says so, and all the others work without it.
 4. **Add Your First Backup** — Click **+ Add game** to upload a legal `.zip` backup via resumable chunked upload (or import one from Google Drive or WebDAV) and let Recompilerr discover and build the open-source recompilation automatically.
 
 ### 2. Roles at a Glance (`ADMIN` vs `USER`)
@@ -363,8 +363,8 @@ Recompilerr containers are **stateless** — all application data lives inside y
 **To upgrade safely:**
 
 ```bash
-# 1. (Recommended) Back up your SQLite database, JWT secret, keys, and covers
-cp -a ./data/recompilerr.db ./data/jwt.secret ./data/keys ./data/covers /path/to/backup/
+# 1. (Recommended) Back up your SQLite database, JWT secret, keys, firmware, and covers
+cp -a ./data/recompilerr.db ./data/jwt.secret ./data/keys ./data/firmware ./data/covers /path/to/backup/
 
 # 2. Pull the latest images and recreate containers
 docker compose pull
@@ -377,7 +377,7 @@ docker compose up -d
 
 **Installed before the build worker existed?** Builds keep running inside the server, with a warning in its log, until you copy the new [`docker-compose.yml`](docker-compose.yml): the `./worker` volume and `RECOMPILERR_WORKER_DIR` of the server, and the `recompilerr-build-worker` and `recompilerr-build-proxy` services. Remove the `/var/run/docker.sock` volume if you had it. The first build of each game then starts from zero. The old caches are not used any more: to free their space, delete the folders of the games in `./data/work` while the server is stopped, but not `.opencode`.
 
-- **Back up regularly:** `/data/recompilerr.db`, `/data/jwt.secret` (or store `RECOMPILERR_JWT_SECRET` in your secrets manager), `/data/keys/`, `/data/covers/`, and `/data/roms/`.
+- **Back up regularly:** `/data/recompilerr.db`, `/data/jwt.secret` (or store `RECOMPILERR_JWT_SECRET` in your secrets manager), `/data/keys/`, `/data/firmware/`, `/data/covers/`, and `/data/roms/`.
 - **Backups keep old secrets:** a backup still has the secrets that were removed or replaced after it was made, and one made by an earlier version can have even older ones. Delete the backups that you do not need, and revoke the secrets that must stop working.
 - **Safe to exclude from backups:** `/data/work/` (incremental Git/CMake/Cargo build caches and temporary upload chunks that regenerate automatically) and `./worker/` (build caches of the build worker).
 - **Never share `/data` with `:next`:** SQLite schema migrations are forward-only; always keep pre-release testing in a separate folder (`./data-next`).
@@ -392,7 +392,7 @@ By default, everything lives under a single `./data:/data` mount. On a homelab s
 
 | Container Path | Env Variable | Contents | Storage Tip |
 | :--- | :--- | :--- | :--- |
-| `/data` | `RECOMPILERR_DATA_DIR` | SQLite DB (`recompilerr.db`), `jwt.secret`, `covers/`, `keys/`, `logs/` | Fast local SSD; **back up regularly** |
+| `/data` | `RECOMPILERR_DATA_DIR` | SQLite DB (`recompilerr.db`), `jwt.secret`, `covers/`, `keys/`, `firmware/` (at most 4 GiB per console), `logs/` | Fast local SSD; **back up regularly** |
 | `/data/roms` | `RECOMPILERR_ROMS_DIR` | Verified `.zip` game backups | HDD / NAS friendly (large sequential reads) |
 | `/data/builds` | `RECOMPILERR_BUILDS_DIR` | Compiled portable `.zip` artifacts per OS | SSD or HDD depending on LAN download speed |
 | `/data/work` | `RECOMPILERR_WORK_DIR` | Incremental Git/CMake/Cargo build caches, staging, upload chunks, OpenCode XDG data (`.opencode/`) | **NVMe / SSD strongly recommended**; safe to skip in backups |
@@ -458,10 +458,11 @@ Never list a network that has clients in it: they could write any address in the
 
 ### Reverse Proxy & Networking Requirements
 
-The official `recompilerr-web` container ships with an optimized [`nginx.conf`](recompilerr-web/nginx.conf) that proxies `/api/` to `recompilerr-server:8080`. If you place an **external reverse proxy** (Nginx, Caddy, Traefik, NPM, Pangolin, etc.) in front of Recompilerr, add it to [`RECOMPILERR_TRUSTED_PROXIES`](#login-limit-and-client-addresses) and make sure it satisfies two requirements:
+The official `recompilerr-web` container ships with an optimized [`nginx.conf`](recompilerr-web/nginx.conf) that proxies `/api/` to `recompilerr-server:8080`. If you place an **external reverse proxy** (Nginx, Caddy, Traefik, NPM, Pangolin, etc.) in front of Recompilerr, add it to [`RECOMPILERR_TRUSTED_PROXIES`](#login-limit-and-client-addresses) and make sure it satisfies these requirements:
 
 1. **Unbuffered SSE streaming (`/api/v1/events`):** Disable proxy buffering and caching (`proxy_buffering off; proxy_cache off;`) and raise read/send timeouts (e.g. `3600s`) so live build progress and terminal logs stream smoothly without timing out.
 2. **Chunked multi-GB uploads (`PATCH /api/v1/uploads/:id`):** Allow request bodies of **at least 64 MB** (`128 MB` recommended, matching `client_max_body_size 128m;`).
+3. **Console firmware (`POST /api/v1/consoles/:id/firmware`, only if you use it):** It arrives in a single request, which can have up to 4 GiB. Allow the size of your archive in that path, without buffering the request.
 
 > [!TIP]
 > **Networking Recommendation:** Recompilerr is built for a **private LAN** or **mesh VPN** (**Tailscale**, **WireGuard**, **Nebula**). Avoid exposing the admin interface directly to the public internet.
@@ -478,6 +479,19 @@ server {
 
     # Allow 64 MB+ chunks for resumable multi-GB ROM uploads
     client_max_body_size 128m;
+
+    # Only to upload the firmware of a console
+    location ~ ^/api/v1/consoles/[^/]+/firmware$ {
+        client_max_body_size 4100m;
+        proxy_request_buffering off;
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:3000;

@@ -48,7 +48,7 @@ If the worker is not available, jobs wait in the queue or fail. They never run i
 **Known limits:**
 
 - A container shares the kernel of the host: an exploit of the kernel can escape from it. Use a dedicated VM if that matters to you.
-- A build can read its own game and the console keys, which it needs, and it has access to the internet: it can send them anywhere.
+- A build can read its own game, and the keys and the firmware of its console, which it can need, and it has access to the internet: it can send them anywhere.
 - The proxy cannot recognize your own public addresses. Services of your network with a public IPv6 address, or that your router publishes, can be reached like any other site of the internet.
 - A malicious build can spend the quota of the OpenCode account while it runs. Use a dedicated token with a limit.
 - `/worker` has no quota per game. The server deletes idle build caches when the disk is almost full, and stops a build if that is not enough. It checks every few seconds, so a build that writes very fast can still fill it.
@@ -61,7 +61,7 @@ If the worker is not available, jobs wait in the queue or fail. They never run i
 
 If `RECOMPILERR_WORKER_DIR` is not set, builds are **not isolated**, and the server logs a warning when it starts. They run in the same container and as the same user (`root` in the official image).
 
-- A malicious repository could read anything under `/data`, including the database, `jwt.secret`, stored API tokens, console keys and game backups.
+- A malicious repository could read anything under `/data`, including the database, `jwt.secret`, stored API tokens, console keys, console firmware and game backups.
 - The GitHub token and `RECOMPILERR_JWT_SECRET` are not passed to build processes as environment variables. This reduces accidental exposure but is not isolation, because both can also be stored under `/data`.
 - The OpenCode token is passed to the build agent, which needs it to work. Use a dedicated token that you can revoke.
 - Mounting `/var/run/docker.sock` effectively gives the server container root access to the host.

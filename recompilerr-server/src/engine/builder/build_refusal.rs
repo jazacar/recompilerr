@@ -2,6 +2,8 @@
 //! prefixes, which becomes the error of the build.
 
 pub const BUILD_BLOCKED_PREFIX: &str = "BUILD_BLOCKED:";
+/// After `BUILD_BLOCKED:`. The user can solve it, so the project is right and stays.
+const SYSTEM_DATA_PREFIX: &str = "SYSTEM_DATA:";
 pub const WRONG_PROJECT_PREFIX: &str = "INCOMPATIBLE:";
 pub const WRONG_DUMP_PREFIX: &str = "WRONG_DUMP:";
 
@@ -17,6 +19,9 @@ and exit with non-zero status (`exit 1`): \
 pub enum BuildRefusal {
     /// This platform cannot build the project here. Another project may work.
     Blocked(String),
+    /// The game cannot start without data of the console that is missing or cannot be read. An
+    /// administrator can upload it.
+    MissingSystemData(String),
     /// The project is for another game or console. Another project may work.
     WrongProject(String),
     /// The project needs another version of the dump, and so may any other project.
@@ -31,6 +36,13 @@ impl BuildRefusal {
             let reason = content.strip_prefix(prefix)?.trim();
             Some(if reason.is_empty() { default } else { reason }.to_string())
         };
+        let blocked = content.strip_prefix(BUILD_BLOCKED_PREFIX).unwrap_or_default().trim_start();
+        if let Some(reason) = blocked.strip_prefix(SYSTEM_DATA_PREFIX) {
+            let reason = Some(reason.trim()).filter(|reason| !reason.is_empty());
+            return Some(Self::MissingSystemData(
+                reason.unwrap_or("It needs the firmware of the console.").to_string(),
+            ));
+        }
         reason_after(BUILD_BLOCKED_PREFIX, "Build blocked in this server container.")
             .map(Self::Blocked)
             .or_else(|| {
@@ -45,7 +57,10 @@ impl BuildRefusal {
 
     pub fn reason(&self) -> &str {
         match self {
-            Self::Blocked(reason) | Self::WrongProject(reason) | Self::WrongDump(reason) => reason,
+            Self::Blocked(reason)
+            | Self::MissingSystemData(reason)
+            | Self::WrongProject(reason)
+            | Self::WrongDump(reason) => reason,
         }
     }
 

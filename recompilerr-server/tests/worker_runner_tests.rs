@@ -77,6 +77,7 @@ impl Lab {
             strategy: None,
             rom_path: Some(rom),
             keys_dir: None,
+            firmware_path: None,
             work_dir: self.tmp.path().join("work"),
             opencode_home: self.tmp.path().join("opencode"),
             opencode_token: None,
@@ -139,6 +140,25 @@ async fn a_job_uses_one_worker_and_leaves_everything_closed() {
     assert_eq!(lab.runner.input_bytes("a"), 0);
     assert_eq!(mode(&lab.layout.game_root("a")), 0o700);
     assert!(lab.layout.unclean_games().is_empty());
+}
+
+#[tokio::test]
+async fn a_job_gets_a_copy_of_the_firmware_that_ends_with_it() {
+    let lab = Lab::started().await;
+    let firmware = lab.tmp.path().join("saved.zip");
+    std::fs::write(&firmware, "firmware").unwrap();
+    let mut request = lab.request("a");
+    request.firmware_path = Some(firmware.clone());
+    lab.build(request).await.0.unwrap();
+    let build = lab.worker.last_build.lock().unwrap().clone().unwrap();
+    let copy = build.firmware_path.unwrap();
+    assert!(copy.starts_with(lab.tmp.path().join("worker/input")));
+    assert_eq!(std::fs::read(&copy).unwrap(), b"firmware");
+    assert_eq!(mode(&copy), 0o640);
+    assert_eq!(lab.runner.input_bytes("a"), 3 + 8);
+
+    lab.runner.finish_job("a").await;
+    assert!(!copy.exists() && firmware.exists());
 }
 
 #[tokio::test]

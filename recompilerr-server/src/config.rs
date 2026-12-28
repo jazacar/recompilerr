@@ -6,6 +6,7 @@ use crate::api::login::login_limits::LoginLimits;
 use crate::data::model::app_settings::{DEFAULT_OPENCODE_FALLBACK_MODEL, DEFAULT_OPENCODE_MODEL};
 use crate::engine::ai::opencode_fallback::normalize_fallback_setting;
 use crate::engine::builder::build_log_store::BuildLogStore;
+use crate::engine::console::firmware_store::FirmwareStore;
 use crate::util::crypto::load_or_create_jwt_secret;
 
 /// Set from the release tag at image build time; local builds report the `Cargo.toml` placeholder.
@@ -303,6 +304,7 @@ impl ServerConfig {
             &self.work_dir,
             &self.covers_dir(),
             &self.keys_dir(),
+            &self.firmware_dir(),
             &self.uploads_dir(),
             &self.logs_dir(),
             &self.opencode_home_dir(),
@@ -323,6 +325,15 @@ impl ServerConfig {
 
     pub fn keys_dir(&self) -> PathBuf {
         self.data_dir.join("keys")
+    }
+
+    pub fn firmware_dir(&self) -> PathBuf {
+        self.data_dir.join("firmware")
+    }
+
+    /// The firmware archive of each console
+    pub fn firmware(&self) -> FirmwareStore {
+        FirmwareStore::new(self.firmware_dir())
     }
 
     pub fn uploads_dir(&self) -> PathBuf {

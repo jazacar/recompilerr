@@ -7,10 +7,13 @@ pub enum DiskPlace {
     Builds,
     /// The folder shared with the build worker
     Worker,
+    /// Firmware of the consoles, next to the database
+    Data,
 }
 
 impl DiskPlace {
-    pub const ALL: [Self; 4] = [Self::Work, Self::Roms, Self::Builds, Self::Worker];
+    pub const ALL: [Self; 5] =
+        [Self::Work, Self::Roms, Self::Builds, Self::Worker, Self::Data];
 
     /// For messages, which never show the paths of the server.
     pub fn name(self) -> &'static str {
@@ -19,6 +22,7 @@ impl DiskPlace {
             Self::Roms => "ROM folder",
             Self::Builds => "builds folder",
             Self::Worker => "folder of the build worker",
+            Self::Data => "data folder",
         }
     }
 }

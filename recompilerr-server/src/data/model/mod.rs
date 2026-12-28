@@ -43,6 +43,7 @@ pub mod detection_signal_kind;
 pub mod download_link;
 pub mod error_code;
 pub mod error_param;
+pub mod firmware_summary;
 pub mod game;
 pub mod game_disk_usage;
 pub mod game_repo_info;

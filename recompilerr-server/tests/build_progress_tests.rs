@@ -112,6 +112,7 @@ fn test_real_problems_keep_their_level() {
         "src/error.c:10:5: warning: implicit declaration of function 'f' [-Wimplicit]",
         "warning[E0133]: unsafe block",
         "CMake Warning (dev) at CMakeLists.txt:4 (project):",
+        "SYSTEM_DATA_MISSING: the characters have no face",
         "npm WARN deprecated rimraf@3.0.2",
         "[WARN] the file already exists",
         "script.py:3: DeprecationWarning: use another function",

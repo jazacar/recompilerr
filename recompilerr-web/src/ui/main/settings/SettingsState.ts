@@ -21,6 +21,8 @@ export interface SettingsState {
   draft: SettingsDraft;
   serverStatus: ServerStatus | null;
   consoles: ConsoleInfo[];
+  /** How much of the firmware of a console was sent, by its ID, only during the upload. */
+  firmwareUploads: Record<string, number>;
   users: User[];
   apiTokens: ApiToken[];
   createApiTokenModalOpen: boolean;

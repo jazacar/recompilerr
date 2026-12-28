@@ -14,6 +14,8 @@ use crate::util::terminal_text::strip_ansi_codes;
 const MAX_CAPTURED_LINES: usize = 400;
 /// The agent prints it when it does not follow the build flags of the project (see its prompt)
 const FLAGS_CHANGED_MARKER: &str = "BUILD_FLAGS_CHANGED:";
+/// The agent prints it when the game works without some data of the console, but not completely
+pub const SYSTEM_DATA_MISSING_MARKER: &str = "SYSTEM_DATA_MISSING:";
 const MAX_LINE_CHARS: usize = 400;
 
 /// Turns the output of a build command into progress events. Cloned for stdout and stderr, which
@@ -90,7 +92,9 @@ impl BuildOutputReader {
             JobLog::now("info", format!("[Build] {}", phase.label()))
         } else {
             let level = output_level(line);
-            let is_step = line.starts_with(FLAGS_CHANGED_MARKER);
+            let is_step = [FLAGS_CHANGED_MARKER, SYSTEM_DATA_MISSING_MARKER]
+                .iter()
+                .any(|marker| line.starts_with(marker));
             // Without secrets before anything else, so that a cut cannot leave half of one
             let line = if is_step {
                 self.full_log.redact(line) // the scheduler writes the main steps

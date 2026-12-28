@@ -1,0 +1,105 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import type { LanguageCode } from '../../src/data/model/LanguageCode';
+import type { User } from '../../src/data/model/User';
+import { ApiError } from '../../src/data/remote/ApiError';
+import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
+import { Deferred } from '../fakes/Deferred';
+import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
+import { FakeGameRepository } from '../fakes/FakeGameRepository';
+import { FakeSettingsRepository } from '../fakes/FakeSettingsRepository';
+import { FakeUserRepository } from '../fakes/FakeUserRepository';
+import { renderWithProviders } from '../fakes/renderWithProviders';
+
+const ADMIN_USER: User = {
+  id: 'u-admin',
+  username: 'admin',
+  display_name: 'Admin User',
+  initials: 'AU',
+  role: 'ADMIN',
+  active: true,
+};
+
+const FIRMWARE = new File(['sample'], 'sample.zip', { type: 'application/zip' });
+
+async function openConsoles(gameRepository: FakeGameRepository, lang: LanguageCode = 'en') {
+  renderWithProviders({
+    lang,
+    initialEntries: ['/settings/consoles'],
+    container: {
+      authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+      gameRepository,
+      settingsRepository: new FakeSettingsRepository(),
+      userRepository: new FakeUserRepository(),
+    },
+  });
+  return screen.findByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_FIRMWARE_PREFIX}switch`);
+}
+
+const choose = (field: HTMLElement) =>
+  fireEvent.change(field.querySelector('input[type="file"]')!, { target: { files: [FIRMWARE] } });
+
+describe('Firmware of a console', () => {
+  it('shows the progress of the upload, and then what was saved', async () => {
+    const games = new FakeGameRepository();
+    const gate = new Deferred<void>();
+    games.firmwareGate = gate.promise;
+    const field = await openConsoles(games);
+    expect(within(field).getByText('Not uploaded')).toBeInTheDocument();
+    expect(within(field).queryByRole('button', { name: 'Delete firmware' })).toBeNull();
+
+    choose(field);
+    const bar = await within(field).findByRole('progressbar');
+    act(() => games.firmwareProgress(40));
+    expect(bar).toHaveAttribute('aria-valuenow', '40');
+    act(() => games.firmwareProgress(100));
+    expect(within(field).getByText('Checking the archive…')).toBeInTheDocument();
+
+    gate.resolve();
+    expect(await within(field).findByText(/2 system files · 6 B/)).toBeInTheDocument();
+    expect(within(field).queryByRole('progressbar')).toBeNull();
+    expect(games.consoles.find((c) => c.id === 'switch2')?.firmware_status).toBe('missing');
+  });
+
+  it('explains why an archive was refused and keeps the earlier one', async () => {
+    const games = new FakeGameRepository();
+    const field = await openConsoles(games);
+    choose(field);
+    await within(field).findByText(/2 system files/);
+
+    games.firmwareError = new ApiError(400, 'text of the server', 'firmware_invalid', undefined, {
+      console: 'Nintendo Switch',
+    });
+    choose(field);
+    expect(await screen.findByText(/has no system files of Nintendo Switch/)).toBeInTheDocument();
+    expect(within(field).getByText(/2 system files/)).toBeInTheDocument();
+    expect(within(field).queryByRole('progressbar')).toBeNull();
+  });
+
+  it('deletes it only after a confirmation', async () => {
+    const games = new FakeGameRepository();
+    const field = await openConsoles(games);
+    choose(field);
+    fireEvent.click(await within(field).findByRole('button', { name: 'Delete firmware' }));
+    expect(games.consoles[0].firmware_status).toBe('configured');
+
+    fireEvent.click(within(field).getByTestId(RecompilerrTestTags.MODAL_CONFIRM_ACCEPT));
+    await waitFor(() => expect(within(field).getByText('Not uploaded')).toBeInTheDocument());
+    expect(games.consoles[0].firmware_status).toBe('missing');
+  });
+
+  it('is in Spanish too', async () => {
+    const field = await openConsoles(new FakeGameRepository(), 'es');
+    expect(within(field).getByRole('button', { name: 'Subir firmware' })).toBeInTheDocument();
+  });
+
+  it('is not offered for a console without support or with an older server', async () => {
+    const games = new FakeGameRepository();
+    delete games.consoles[1].firmware_status;
+    await openConsoles(games);
+    for (const id of ['switch2', 'n64']) {
+      const testId = `${RecompilerrTestTags.MAIN_SETTINGS_FIRMWARE_PREFIX}${id}`;
+      expect(screen.queryByTestId(testId)).toBeNull();
+    }
+  });
+});

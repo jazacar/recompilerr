@@ -45,6 +45,7 @@ use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{is_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
+use crate::engine::console::console_registry::ConsoleRegistry;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::engine::scheduler::candidate_fallback::{replace_refused_project, BlockedTarget};
 use crate::engine::scheduler::job_game::JobGame;
@@ -1177,8 +1178,11 @@ impl RecompScheduler {
         self.show_uploads_of_an_earlier_run(&games).await;
         let ids: Vec<String> = games.into_iter().map(|g| g.id).collect();
         let config = Arc::clone(&self.config);
-        let _ = tokio::task::spawn_blocking(move || work_cleaner::clean_on_startup(&config, &ids))
-            .await;
+        let _ = tokio::task::spawn_blocking(move || {
+            config.firmware().remove_unfinished();
+            work_cleaner::clean_on_startup(&config, &ids)
+        })
+        .await;
     }
 
     /// Deletes the work folder of a deleted game, once no job is using it.
@@ -1478,8 +1482,8 @@ impl RecompScheduler {
         let mut target_failures: Vec<String> = Vec::new();
         let mut blocked_targets: Vec<TargetOs> = Vec::new();
         let mut hit_limit = false;
-        // The project fits, but the dump does not: another project could need the same one
-        let mut wrong_dumps: Vec<(TargetOs, String)> = Vec::new();
+        // The project fits, but what the user uploaded does not: another one could need the same
+        let mut user_files: Vec<(TargetOs, BuildRefusal)> = Vec::new();
         // Refusals that hold for every platform, by project, so that the agent only runs once
         let mut refused_projects: HashMap<String, BuildRefusal> = HashMap::new();
         let mut stop_reason: Option<String> = None;
@@ -1558,7 +1562,7 @@ impl RecompScheduler {
                             blocked.push((target, failure, next));
                         }
                         None => {
-                            wrong_dumps.push((target_os, refusal.reason().to_string()));
+                            user_files.push((target_os, refusal.clone()));
                             target_failures.push(failure);
                         }
                     }
@@ -1679,6 +1683,13 @@ impl RecompScheduler {
                 });
 
                 let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
+                let (store, console_id) = (self.config.firmware(), game.console_id);
+                let firmware = tokio::task::spawn_blocking(move || {
+                    let adapter = ConsoleRegistry::new_default().get(console_id)?;
+                    store.find(adapter.as_ref())
+                })
+                .await
+                .unwrap_or_default();
                 let ai_cfg = resolved_ai.clone();
                 let req = BuildRequest {
                     game_id: game.id.clone(),
@@ -1691,6 +1702,7 @@ impl RecompScheduler {
                     strategy: target_strategy.clone(),
                     rom_path: resolved_rom_for_build.clone(),
                     keys_dir: keys_dir.exists().then_some(keys_dir),
+                    firmware_path: firmware.as_ref().map(|(path, _)| path.clone()),
                     work_dir: self.config.work_dir.clone(),
                     opencode_home: ai_cfg.agent_home_dir,
                     opencode_token: ai_cfg.api_key,
@@ -1710,7 +1722,18 @@ impl RecompScheduler {
                 let work = job.hold();
                 let build_task = tokio::spawn(async move {
                     let _work = work;
-                    runner.run_build(req, prog_tx).await
+                    let output = runner.run_build(req, prog_tx).await?;
+                    if let (Some((_, archive)), Some(dir)) = (firmware, output.staged_dir.clone()) {
+                        let search = tokio::task::spawn_blocking(move || archive.find_raw_copy(&dir));
+                        let found = search.await.map_err(|e| e.to_string())??;
+                        if let Some(name) = found {
+                            return Err(format!(
+                                "The package has a raw file of the console firmware: {:?}. Only the data that the game needs, extracted from it, may be there.",
+                                name
+                            ));
+                        }
+                    }
+                    Ok(output)
                 });
                 let build_res = build_task
                     .await
@@ -1754,7 +1777,7 @@ impl RecompScheduler {
                                 blocked.push((target, failure, next));
                             }
                             None => {
-                                wrong_dumps.push((target_os, refusal.reason().to_string()));
+                                user_files.push((target_os, refusal.clone()));
                                 target_failures.push(failure);
                             }
                         }
@@ -2081,18 +2104,29 @@ impl RecompScheduler {
 
         if succeeded_targets == 0
             && !target_failures.is_empty()
-            && blocked_targets.len() + wrong_dumps.len() == target_failures.len()
+            && blocked_targets.len() + user_files.len() == target_failures.len()
         {
             // The agent already gave the reasons, so there is nothing for the AI to diagnose
             let mut summaries = Vec::new();
-            if !wrong_dumps.is_empty() {
-                let reasons: Vec<String> = wrong_dumps
-                    .iter()
-                    .map(|(os, reason)| format!("{}: {}", os.display_name(), reason))
+            let reasons = |is_kind: fn(&BuildRefusal) -> bool| {
+                let refusals = user_files.iter().filter(|(_, refusal)| is_kind(refusal));
+                let reasons: Vec<String> = refusals
+                    .map(|(os, refusal)| format!("{}: {}", os.display_name(), refusal.reason()))
                     .collect();
+                Some(reasons.join(" | ")).filter(|text| !text.is_empty())
+            };
+            if let Some(reasons) = reasons(|refusal| matches!(refusal, BuildRefusal::WrongDump(_))) {
                 summaries.push(format!(
                     "The uploaded dump is not the one that the project needs. {} — Upload the version that it asks for, or select another project.",
-                    reasons.join(" | ")
+                    reasons
+                ));
+            }
+            if let Some(reasons) =
+                reasons(|refusal| matches!(refusal, BuildRefusal::MissingSystemData(_)))
+            {
+                summaries.push(format!(
+                    "The game cannot start without data of the console. {} — Check the firmware and the keys in Settings → Consoles & Target OS, then build again.",
+                    reasons
                 ));
             }
             if !blocked_targets.is_empty() {

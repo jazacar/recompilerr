@@ -1530,6 +1530,7 @@ dependencies = [
  "axum",
  "bytes",
  "chrono",
+ "crc32fast",
  "futures",
  "hex",
  "http-body-util",

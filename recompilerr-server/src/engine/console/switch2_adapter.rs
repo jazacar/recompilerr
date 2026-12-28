@@ -11,6 +11,7 @@ use crate::data::model::error_code::ErrorCode;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
 use crate::engine::console::console_detector::detect_console;
 use crate::engine::console::dump_match::DumpMatch;
+use crate::engine::console::switch_adapter::is_system_archive;
 use crate::util::zip_crypto::ZipInspectSummary;
 
 pub struct Switch2Adapter;
@@ -228,6 +229,10 @@ impl ConsoleAdapter for Switch2Adapter {
             encrypted: zip.encrypted,
             summary,
         })
+    }
+
+    fn is_firmware_file(&self, name: &str) -> bool {
+        is_system_archive(name)
     }
 
     fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError> {

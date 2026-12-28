@@ -136,6 +136,7 @@ fn test_console_aware_discovery_and_build_prompt_for_switch2() {
         strategy: None,
         rom_path: None,
         keys_dir: None,
+        firmware_path: None,
         work_dir: tmp.path().to_path_buf(),
         opencode_home: tmp.path().join("opencode"),
         opencode_token: None,

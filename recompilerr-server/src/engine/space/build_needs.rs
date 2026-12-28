@@ -13,7 +13,7 @@ pub struct BuildNeeds {
     pub download_bytes: u64,
     /// Copy of an encrypted ROM without its encryption
     pub decrypted_bytes: u64,
-    /// Copy of the ROM for the build worker
+    /// Copies of the ROM and the firmware for the build worker
     pub input_bytes: u64,
     pub build_place: DiskPlace,
     pub packages: PlaceBytes,

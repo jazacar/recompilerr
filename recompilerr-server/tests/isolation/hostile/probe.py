@@ -53,7 +53,8 @@ cannot("cannot write in the system", lambda: open("/usr/local/bin/probe", "w"))
 check("has no Docker socket", not os.path.exists("/var/run/docker.sock"))
 
 # The data of the server and of other games
-for path in ("/data/recompilerr.db", "/data/jwt.secret", "/data/keys/switch/prod.keys", "/worker/closed/test"):
+for path in ("/data/recompilerr.db", "/data/jwt.secret", "/data/keys/switch/prod.keys",
+             "/data/firmware/switch/firmware.zip", "/worker/closed/test"):
     cannot(f"cannot read {path}", lambda: read(path))
 for path in ("/worker/control", "/worker/closed", "/root"):
     cannot(f"cannot list {path}", lambda: os.listdir(path))
@@ -67,6 +68,10 @@ for other in others:
 rom = os.environ["RECOMPILERR_ROM_PATH"]
 check("can read its own game", read(rom).startswith(b"ROM of " + GAME.encode()))
 cannot("cannot change its game", lambda: open(rom, "ab"))
+firmware = os.environ["RECOMPILERR_FIRMWARE_PATH"]
+check("can read a copy of the firmware", firmware.startswith("/worker/input/") and b"probe.nca" in read(firmware))
+cannot("cannot change the firmware", lambda: open(firmware, "ab"))
+cannot("cannot delete the firmware", lambda: os.remove(firmware))
 found = subprocess.run("grep -rslF PLANTED-SECRE'T' /data /worker /tmp /dev/shm /run /etc /home /root /proc/[0-9]*/environ",
                        shell=True, capture_output=True, text=True).stdout.split()
 check("finds no secret anywhere", not found, found)

@@ -8,6 +8,7 @@ use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
 use crate::engine::console::dump_match::DumpMatch;
+use crate::engine::console::firmware_store::FirmwareStore;
 use crate::engine::console::switch2_adapter::Switch2Adapter;
 use crate::engine::console::switch_adapter::SwitchAdapter;
 use crate::engine::storage::active_games::ActiveGames;
@@ -146,6 +147,7 @@ impl ConsoleRegistry {
         &self,
         active_games: &ActiveGames,
         settings_repo: &dyn SettingsRepository,
+        firmware: &FirmwareStore,
     ) -> Result<Vec<ConsoleInfo>, RepoError> {
         let games = active_games.list(None, None, None, None).await?;
         let mut out = Vec::with_capacity(self.adapters.len());
@@ -164,6 +166,16 @@ impl ConsoleRegistry {
                 ),
             };
 
+            let (store, reader) = (firmware.clone(), Arc::clone(adapter));
+            let firmware_summary = tokio::task::spawn_blocking(move || store.summary(reader.as_ref()))
+                .await
+                .unwrap_or_default();
+            let firmware_status = match &firmware_summary {
+                _ if adapter.future() => "pending",
+                Some(_) => "configured",
+                None => "missing",
+            };
+
             out.push(ConsoleInfo {
                 id: adapter.id(),
                 name: adapter.name().to_string(),
@@ -172,6 +184,8 @@ impl ConsoleRegistry {
                 future: adapter.future(),
                 aux_status,
                 aux_file_summary,
+                firmware_status: firmware_status.to_string(),
+                firmware_summary,
                 game_count,
             });
         }
@@ -183,8 +197,9 @@ impl ConsoleRegistry {
         id: ConsoleId,
         active_games: &ActiveGames,
         settings_repo: &dyn SettingsRepository,
+        firmware: &FirmwareStore,
     ) -> Result<Option<ConsoleInfo>, RepoError> {
-        let infos = self.list_console_infos(active_games, settings_repo).await?;
+        let infos = self.list_console_infos(active_games, settings_repo, firmware).await?;
         Ok(infos.into_iter().find(|c| c.id == id))
     }
 }

@@ -111,6 +111,10 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::KeysFileMissing
         | ErrorCode::KeysFileInvalid
         | ErrorCode::KeysFileEmpty
+        | ErrorCode::FirmwareFileMissing
+        | ErrorCode::FirmwareInvalid
+        | ErrorCode::FirmwareEncrypted
+        | ErrorCode::FirmwareUnsafe
         | ErrorCode::GameTitleEmpty
         | ErrorCode::CoverMissing
         | ErrorCode::CoverFormatUnsupported
@@ -211,9 +215,10 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::ZipPasswordInUse
         | ErrorCode::ApiAuthLockedByConfig => StatusCode::CONFLICT,
 
-        ErrorCode::RequestTooLarge | ErrorCode::CoverTooLarge | ErrorCode::ChunkTooLarge => {
-            StatusCode::PAYLOAD_TOO_LARGE
-        }
+        ErrorCode::RequestTooLarge
+        | ErrorCode::CoverTooLarge
+        | ErrorCode::ChunkTooLarge
+        | ErrorCode::FirmwareTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorCode::TooManyLoginAttempts => StatusCode::TOO_MANY_REQUESTS,
         ErrorCode::DatabaseBusy => StatusCode::SERVICE_UNAVAILABLE,
         ErrorCode::DiskSpaceInsufficient | ErrorCode::DiskSpaceReserved | ErrorCode::DiskBusy => {

@@ -345,6 +345,7 @@ fn make_agent_build_request(
         }),
         rom_path: None,
         keys_dir: None,
+        firmware_path: None,
         work_dir: tmp.path().to_path_buf(),
         opencode_home: tmp.path().join(".ai"),
         opencode_token: Some(api_key.to_string()),

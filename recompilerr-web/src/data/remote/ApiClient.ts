@@ -103,6 +103,35 @@ export class ApiClient {
     return this.send<T>(path, { method, headers, body: formData, signal: options?.signal });
   }
 
+  /** `requestFormData` that tells how much was sent, which `fetch` cannot do. */
+  async uploadFormData<T>(
+    path: string,
+    formData: FormData,
+    onProgress: (sentBytes: number, totalBytes: number) => void,
+  ): Promise<T> {
+    AppLogger.trace(TAG, `uploadFormData - POST ${path}`);
+    const token = this.tokenStore.getToken();
+    const response = await new Promise<Response>((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('POST', this.buildUrl(path));
+      request.setRequestHeader('Accept', 'application/json');
+      if (token) request.setRequestHeader('Authorization', `Bearer ${token}`);
+      request.upload.onprogress = (ev) => onProgress(ev.loaded, ev.total);
+      request.onerror = () => reject(new NetworkError('upload failed'));
+      request.onabort = request.onerror;
+      request.onload = () => {
+        const headers = new Headers();
+        for (const name of ['content-type', 'retry-after']) {
+          const value = request.getResponseHeader(name);
+          if (value) headers.set(name, value);
+        }
+        resolve(new Response(request.responseText || null, { status: request.status, headers }));
+      };
+      request.send(formData);
+    });
+    return this.parseResponse<T>(response);
+  }
+
   async requestBinary<T>(
     path: string,
     chunk: Blob,

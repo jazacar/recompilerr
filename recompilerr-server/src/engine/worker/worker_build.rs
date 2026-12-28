@@ -25,6 +25,8 @@ pub struct WorkerBuild {
     pub strategy: Option<BuildStrategy>,
     pub rom_path: Option<PathBuf>,
     pub keys_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub firmware_path: Option<PathBuf>,
     /// Socket of the model gateway. Without it there is no agent.
     pub model_socket: Option<PathBuf>,
     pub opencode_model: String,

@@ -9,6 +9,7 @@ use std::time::Duration;
 use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::game_disk_usage::GameDiskUsage;
+use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
 use recompilerr_server::data::repo::disk_usage_repository_impl::DiskUsageRepositoryImpl;
 use recompilerr_server::data::repo::game_repository::GameRepository;
@@ -363,6 +364,26 @@ async fn worker_lab() -> SpaceLab {
     .await;
     lab.meter.mount(&lab.tmp.path().join("worker"), 50 * GB);
     lab
+}
+
+#[tokio::test]
+async fn the_copy_of_the_firmware_for_the_build_worker_needs_space() {
+    let lab = worker_lab().await;
+    lab.add_game("a").await;
+    lab.runner.worker_games.lock().unwrap().insert("a".to_string());
+    // It takes nothing of the disk of the server here
+    let firmware = lab.state.config.firmware_dir().join("switch/firmware.zip");
+    lab.meter.put(firmware.clone(), 0);
+    std::fs::File::options().write(true).open(&firmware).unwrap().set_len(45 * GB).unwrap();
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("a").await;
+    lab.wait_for_status("a", GameStatus::Failed).await;
+    let log = lab.log_of("a").await;
+    assert!(log.contains("missing even without build caches"), "{log}");
+
+    std::fs::remove_file(firmware).unwrap();
+    lab.enqueue("a").await;
+    lab.wait_until_started(1).await;
 }
 
 /// A running build that has reserved 4 GB in the disk of the server and 5 GB in the one of the

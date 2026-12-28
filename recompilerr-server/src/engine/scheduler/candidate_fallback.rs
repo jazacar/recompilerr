@@ -22,7 +22,7 @@ pub struct BlockedTarget {
 }
 
 impl BlockedTarget {
-    /// `None` if the dump is the problem: another project could need the same one.
+    /// `None` if what the user uploaded is the problem: another project could need the same.
     pub fn new(
         target_os: TargetOs,
         repo: Option<GameRepoInfo>,
@@ -31,7 +31,7 @@ impl BlockedTarget {
         let is_wrong_project = match refusal {
             BuildRefusal::Blocked(_) => false,
             BuildRefusal::WrongProject(_) => true,
-            BuildRefusal::WrongDump(_) => return None,
+            BuildRefusal::WrongDump(_) | BuildRefusal::MissingSystemData(_) => return None,
         };
         Some(Self { target_os, repo, reason: refusal.reason().to_string(), is_wrong_project })
     }
