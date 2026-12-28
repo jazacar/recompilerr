@@ -2,6 +2,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { AppContainerContext } from './di/AppContainerContext';
 import { appContainer } from './di/appContainer';
 import { I18nProvider } from './i18n/I18nContext';
+import { CloudImportsProvider } from './ui/app/CloudImportsProvider';
 import { SessionProvider } from './ui/app/SessionProvider';
 import { UploadProvider } from './ui/app/UploadProvider';
 import { ToastProvider } from './ui/components/ToastProvider';
@@ -17,10 +18,12 @@ export function App() {
           <ToastProvider>
             <SessionProvider>
               <UploadProvider>
-                <BrowserRouter>
-                  <AppRouter />
-                  <ToastRegion />
-                </BrowserRouter>
+                <CloudImportsProvider>
+                  <BrowserRouter>
+                    <AppRouter />
+                    <ToastRegion />
+                  </BrowserRouter>
+                </CloudImportsProvider>
               </UploadProvider>
             </SessionProvider>
           </ToastProvider>

@@ -537,7 +537,7 @@ async fn test_only_an_administrator_sees_the_imports_of_the_connected_storage() 
     let (status, _) = lab.send_as(&lab.user, Method::GET, "/api/v1/cloud/imports", Value::Null).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let other = FakeWebdavServer::start(Flavor::Nextcloud).await;
-    lab.connect(first_connection(&other)).await;
+    lab.start_new(&other).await;
     assert_eq!(lab.imports().await, [Value::Null; 0]);
 }
 

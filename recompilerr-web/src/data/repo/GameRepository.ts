@@ -1,9 +1,13 @@
 import type { CloudExportResult } from '../model/CloudExportResult';
+import type { CloudImport } from '../model/CloudImport';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
+import type { ConsoleDetection } from '../model/ConsoleDetection';
 import type { ConsoleInfo } from '../model/ConsoleInfo';
+import type { DetectConsoleRequest } from '../model/DetectConsoleRequest';
 import type { BuildLogInfo } from '../model/BuildLogInfo';
 import type { Game } from '../model/Game';
 import type { GameQueryParams } from '../model/GameQueryParams';
+import type { NewGame } from '../model/NewGame';
 import type { RecompileRequest } from '../model/RecompileRequest';
 import type { ServerEvent } from '../model/ServerEvent';
 import type { UpdateGameRequest } from '../model/UpdateGameRequest';
@@ -12,6 +16,8 @@ import type { UploadSessionInitRequest } from '../model/UploadSessionInitRequest
 import type { RequestOptions } from '../remote/RequestOptions';
 
 export interface GameRepository {
+  /** The console of a .zip, from its name and the names in it. */
+  detectConsole(req: DetectConsoleRequest, signal?: AbortSignal): Promise<ConsoleDetection>;
   listConsoles(options?: RequestOptions): Promise<ConsoleInfo[]>;
   uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo>;
   listGames(params?: GameQueryParams, options?: RequestOptions): Promise<Game[]>;
@@ -36,9 +42,11 @@ export interface GameRepository {
     chunk: Blob,
     signal?: AbortSignal,
   ): Promise<UploadSession>;
-  completeUpload(uploadId: string): Promise<Game>;
+  completeUpload(uploadId: string): Promise<NewGame>;
   cancelUpload(uploadId: string): Promise<void>;
-  importRomFromCloud(req: CloudImportRomRequest): Promise<Game>;
+  /** Gives the game, or the import that goes on in the server if the storage is WebDAV. */
+  importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame | CloudImport>;
+  listCloudImports(options?: RequestOptions): Promise<CloudImport[]>;
   exportBuildToCloud(gameId: string, os?: string, artifactId?: string): Promise<CloudExportResult>;
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void;
 }

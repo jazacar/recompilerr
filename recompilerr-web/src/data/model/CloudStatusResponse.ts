@@ -2,6 +2,7 @@ import type { CloudOAuthMode } from './CloudOAuthMode';
 import type { CloudProviderId } from './CloudProviderId';
 import type { CloudProviderInfo } from './CloudProviderInfo';
 import type { StorageBackendMode } from './StorageBackendMode';
+import type { WebdavInfo } from './WebdavInfo';
 
 export interface CloudStatusResponse {
   storage_backend: StorageBackendMode;
@@ -16,4 +17,5 @@ export interface CloudStatusResponse {
   builds_folder_name: string;
   exports_folder_name: string;
   providers: CloudProviderInfo[];
+  webdav?: WebdavInfo | null;
 }

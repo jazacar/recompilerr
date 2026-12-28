@@ -217,7 +217,7 @@ describe('One-click Google Drive OAuth broker & Google Picker', () => {
         expect.objectContaining({
           file_id: 'picker-file-99',
           file_name: 'Zelda TOTK.zip',
-          console_id: 'switch',
+          console_id: 'auto',
         }),
       ),
     );

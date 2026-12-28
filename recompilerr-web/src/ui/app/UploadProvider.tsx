@@ -115,7 +115,11 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       AppLogger.info(TAG, `runChunkLoop - completed upload gameId=${createdGame.id}`);
       updateUpload(null);
       setModalOpen(false);
-      showToast(t('main_upload_toast_done', { title: createdGame.title }), 'success');
+      if (createdGame.console_warning) {
+        showToast(t('main_upload_toast_console_warning', { title: createdGame.title }), 'warning');
+      } else {
+        showToast(t('main_upload_toast_done', { title: createdGame.title }), 'success');
+      }
       completionListenersRef.current.forEach((listener) => listener(createdGame));
     } catch (err) {
       AppLogger.error(TAG, 'runChunkLoop - completeUpload failed', err);

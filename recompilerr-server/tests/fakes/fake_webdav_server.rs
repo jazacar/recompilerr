@@ -110,6 +110,8 @@ struct State {
     locked: Vec<String>,
     /// Methods that never work, with their answer
     refusals: BTreeMap<&'static str, u16>,
+    /// A folder that cannot be read, with the answer of the server
+    refused_folder: Option<(&'static str, u16)>,
     /// Used and available bytes, as text
     quota: Option<(&'static str, &'static str)>,
     /// A larger upload gets a 413, without reading its content
@@ -195,6 +197,11 @@ impl FakeWebdavServer {
     /// 200 or 405 to `PROPFIND`.
     pub fn always_refuse(&self, method: &'static str, status: u16) {
         self.state().refusals.insert(method, status);
+    }
+
+    /// Only when it is listed, while the rest of the account works.
+    pub fn refuse_folder(&self, folder: &'static str, status: u16) {
+        self.state().refused_folder = Some((folder, status));
     }
 
     pub fn set_quota(&self, used_bytes: &'static str, available_bytes: &'static str) {
@@ -337,7 +344,11 @@ impl FakeWebdavServer {
                 }
                 let next = state.faults.iter().position(|(method, _)| *method == request.method);
                 let next = next.and_then(|i| state.faults.remove(i)).map(|(_, fault)| fault);
-                let refusal = state.refusals.get(request.method.as_str());
+                let refused_folder = state.refused_folder.filter(|(folder, _)| {
+                    request.method == "PROPFIND" && request.path.trim_matches('/') == *folder
+                });
+                let refusal = refused_folder.as_ref().map(|(_, status)| status);
+                let refusal = refusal.or_else(|| state.refusals.get(request.method.as_str()));
                 next.or(refusal.map(|status| Fault::Refuse(*status)))
             };
             let refusal = match fault {

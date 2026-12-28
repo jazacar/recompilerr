@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
 use std::time::Duration;
@@ -44,6 +45,9 @@ pub enum MissingStorageId {
     /// before. In a storage in use, the file is lost or the disk is not mounted, and with a new ID
     /// all its games would disappear.
     CreateIfUnused { known: Option<Uuid> },
+    /// Never creates one. The database has games in WebDAV, and this can be their folder with another
+    /// address and without its disk.
+    Ask,
     /// The administrator says that it is this storage.
     Restore(Uuid),
     /// The administrator wants a new storage in this folder. The files in it are not used.
@@ -56,7 +60,7 @@ impl MissingStorageId {
         match self {
             Self::CreateIfUnused { known } => known,
             Self::Restore(id) => Some(id),
-            Self::StartNew => None,
+            Self::Ask | Self::StartNew => None,
         }
     }
 }
@@ -66,6 +70,15 @@ impl MissingStorageId {
 pub struct StoredFile {
     pub path: StoragePath,
     pub size_bytes: u64,
+}
+
+/// A ROM that the database has in a storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownRom {
+    /// The path below the folder of Recompilerr
+    pub relative_path: String,
+    /// Of the stored file. Unknown if it is encrypted: the database has the size that it had before
+    pub size_bytes: Option<u64>,
 }
 
 /// What a server did with a copy that did not fail.
@@ -256,7 +269,22 @@ impl WebdavStorage {
             let entry = self.client.stat(&file.account_path()).await?;
             self.delete_entry(file, entry, trash).await?;
         }
+        self.remove_build_folder(file).await;
         Ok(())
+    }
+
+    /// Deletes the folder of a build that has no file now, unless somebody put something in it. Never
+    /// the one of the game: a new build could be getting into it, and the server would delete that too.
+    async fn remove_build_folder(&self, build: &StoragePath) {
+        let Some(folder) = self.root.build_folder_of(build) else { return };
+        let removed = match self.client.list(&folder.account_path()).await {
+            Ok(Some(files)) if files.is_empty() => self.client.delete_folder(&folder).await.map(|_| ()),
+            other => other.map(|_| ()),
+        };
+        if let Err(error) = removed {
+            let what = format!("the empty folder {} stays: {error}", folder.relative());
+            app_logger::warn("WebdavStorage::remove_build_folder", &what);
+        }
     }
 
     /// `entry` is what the server has in the path of `file`.
@@ -524,6 +552,7 @@ impl WebdavStorage {
         let id = match if_missing {
             MissingStorageId::Restore(id) => id,
             MissingStorageId::StartNew => Uuid::new_v4(),
+            MissingStorageId::Ask => return Err(storage_id_missing()),
             MissingStorageId::CreateIfUnused { known } => {
                 if known.is_some() || self.has_content().await? {
                     return Err(storage_id_missing());
@@ -552,6 +581,23 @@ impl WebdavStorage {
             (None, Err(e) | Ok(Outcome::Unclear(e))) => Err(e),
             (None, Ok(_)) => Err(provider_error("The WebDAV server did not keep the ID of the storage.")),
         }
+    }
+
+    /// Whether the folder has at least one of these files, which says that it is the storage that had
+    /// them, also with another address. Their names have a random part, so another storage does not have
+    /// them. It only reads, and a server that does not answer is an error.
+    pub async fn has_any_rom(&self, roms: &[KnownRom]) -> Result<bool, CodedError> {
+        if roms.is_empty() {
+            return Ok(false);
+        }
+        let sizes: HashMap<_, _> =
+            roms.iter().map(|rom| (rom.relative_path.as_str(), rom.size_bytes)).collect();
+        let entries = self.client.list(&self.root.roms_folder().account_path()).await?;
+        Ok(entries.unwrap_or_default().iter().filter(|entry| !entry.is_folder).any(|entry| {
+            let path = entry.path.name().map(|name| self.root.roms_folder().child(name).relative());
+            let size = path.and_then(|path| sizes.get(path.as_str()).copied());
+            size.is_some_and(|known| known.is_none() || entry.size_bytes.is_none() || known == entry.size_bytes)
+        }))
     }
 
     /// Whether something was ever stored in it.

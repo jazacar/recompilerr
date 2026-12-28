@@ -43,13 +43,10 @@ use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRun
 use crate::engine::builder::portable_packager::{package_portable_zip, PackagedArtifact};
 use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
-use crate::engine::cloud::cloud_path::{format_cloud_uri, is_cloud_uri, parse_cloud_uri};
+use crate::engine::cloud::cloud_path::{is_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
-use crate::engine::scheduler::candidate_fallback::{
-    discard_blocked_project, next_candidate_for, remove_wrong_project, switch_projects,
-    BlockedTarget,
-};
+use crate::engine::scheduler::candidate_fallback::{replace_refused_project, BlockedTarget};
 use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::running_job::RunningJob;
 use crate::engine::scheduler::work_locks::{WorkLock, WorkLocks};
@@ -57,8 +54,8 @@ use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_manager::SpaceManager;
 use crate::engine::space::unfinished_file::UnfinishedFile;
 use crate::engine::storage::active_games::ActiveGames;
+use crate::engine::storage::cloud_builds::CloudBuilds;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
-use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
@@ -135,6 +132,7 @@ pub struct RecompScheduler {
     pub(super) storage_gate: Arc<StorageGate>,
     cloud_registry: Arc<CloudStorageRegistry>,
     cloud_deletions: Arc<CloudDeletions>,
+    cloud_builds: CloudBuilds,
     ai_provider: Arc<dyn AiProvider>,
     pub(super) discovery_service: Arc<DiscoveryService>,
     build_runner: Arc<dyn BuildRunner>,
@@ -213,7 +211,13 @@ impl RecompScheduler {
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
         let initial_cpu_total = cpu_count.available_cpus().max(1);
+        let cloud_builds = CloudBuilds::new(
+            Arc::clone(&cloud_registry),
+            Arc::clone(&cloud_deletions),
+            Arc::clone(&settings_repo),
+        );
         Self {
+            cloud_builds,
             config,
             game_repo,
             artifact_repo,
@@ -1496,7 +1500,9 @@ impl RecompScheduler {
                 )
                 .await;
 
-            let mut blocked: Vec<(BlockedTarget, String)> = Vec::new();
+            // With its next candidate, if there is one
+            let mut blocked: Vec<(BlockedTarget, String, Option<ProjectCandidate>)> = Vec::new();
+            let can_switch = attempts_made < MAX_CANDIDATE_FALLBACKS;
 
             for (target_idx, target_os) in target_oses.iter().copied().enumerate() {
                 if !pending.contains(&target_os) {
@@ -1532,7 +1538,11 @@ impl RecompScheduler {
                     full_log.write("warn", &note).await;
                     game.log("warn", note);
                     match BlockedTarget::new(target_os, target_repo, refusal) {
-                        Some(target) => blocked.push((target, failure)),
+                        Some(target) => {
+                            let next =
+                                self.save_refusal(&mut game, &target, &platforms, can_switch).await;
+                            blocked.push((target, failure, next));
+                        }
                         None => {
                             wrong_dumps.push((target_os, refusal.reason().to_string()));
                             target_failures.push(failure);
@@ -1723,7 +1733,12 @@ impl RecompScheduler {
                             continue;
                         };
                         match BlockedTarget::new(target_os, target_repo, &refusal) {
-                            Some(target) => blocked.push((target, failure)),
+                            Some(target) => {
+                                let next = self
+                                    .save_refusal(&mut game, &target, &platforms, can_switch)
+                                    .await;
+                                blocked.push((target, failure, next));
+                            }
                             None => {
                                 wrong_dumps.push((target_os, refusal.reason().to_string()));
                                 target_failures.push(failure);
@@ -1737,6 +1752,8 @@ impl RecompScheduler {
                 };
 
                 let cloud_provider = StorageScope::of(&game).cloud_provider();
+                let is_encrypted = cloud_provider.is_some() && settings.cloud.encrypts_files();
+                let artifact_id = format!("art-{}", Uuid::new_v4().simple());
 
                 let source = PackageSource {
                     game_id: game.id.clone(),
@@ -1752,15 +1769,10 @@ impl RecompScheduler {
                 let mut unregistered_file = None;
 
                 let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
-                    if let Some(provider_id) = cloud_provider {
-                        let Some(zip_pw) = settings
-                            .cloud
-                            .zip_password_raw
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                        else {
+                    if cloud_provider.is_some() {
+                        let zip_pw = settings.cloud.zip_password().map(String::from);
+                        let zip_pw = zip_pw.filter(|_| settings.cloud.encrypts_files());
+                        if settings.cloud.encrypts_files() && zip_pw.is_none() {
                             for f in &temp_rom_cleanup {
                                 let _ = std::fs::remove_file(f);
                             }
@@ -1771,7 +1783,7 @@ impl RecompScheduler {
                             )
                             .await;
                             return;
-                        };
+                        }
 
                         // The build has already run: do not write where it could have left a link
                         let tmp_pkg_dir = self
@@ -1783,7 +1795,7 @@ impl RecompScheduler {
                         let packaging = package_in_background(
                             source,
                             tmp_pkg_dir.clone(),
-                            Some(zip_pw),
+                            zip_pw,
                             remove_tmp,
                             file.progress().clone(),
                         );
@@ -1805,41 +1817,15 @@ impl RecompScheduler {
 
                         drop(file); // it stops growing, and goes away once it is uploaded
 
-                        let Some(provider) = self.cloud_registry.get(provider_id) else {
-                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                            for f in &temp_rom_cleanup {
-                                let _ = std::fs::remove_file(f);
-                            }
-                            self.mark_job_failed(
-                                &mut game,
-                                format!("cloud provider '{}' is not available", provider_id),
-                            )
-                            .await;
-                            return;
-                        };
-                        let creds =
-                            match self.cloud_registry.credentials_for(&settings.cloud) {
-                                Ok(c) => c,
-                                Err(err) => {
-                                    let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                                    for f in &temp_rom_cleanup {
-                                        let _ = std::fs::remove_file(f);
-                                    }
-                                    self.mark_job_failed(&mut game, err.message).await;
-                                    return;
-                                }
-                            };
-
-                        let upload = CloudFolder::Builds.publish(
-                            provider.as_ref(),
-                            &creds,
+                        let upload = self.cloud_builds.publish(
                             &settings.cloud,
-                            self.settings_repo.as_ref(),
+                            &game.id,
+                            &artifact_id,
                             &packaged.file_path,
                             &packaged.file_name,
                         );
-                        let uploaded = match upload.await {
-                            Ok(u) => u,
+                        let uploaded_uri = match upload.await {
+                            Ok(uri) => uri,
                             Err(err) => {
                                 let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
                                 for f in &temp_rom_cleanup {
@@ -1858,7 +1844,7 @@ impl RecompScheduler {
 
                         (
                             packaged.file_name,
-                            format_cloud_uri(provider_id, &uploaded.file_id),
+                            uploaded_uri,
                             packaged.size_bytes,
                             packaged.sha256,
                             packaged.skipped,
@@ -1906,7 +1892,7 @@ impl RecompScheduler {
 
                 let now_iso = Utc::now().to_rfc3339();
                 let artifact = BuildArtifact {
-                    id: format!("art-{}", Uuid::new_v4().simple()),
+                    id: artifact_id,
                     game_id: game.id.clone(),
                     version: version.clone(),
                     commit_hash: commit_hash.clone(),
@@ -1917,6 +1903,7 @@ impl RecompScheduler {
                     sha256: final_sha256.clone(),
                     is_current: true,
                     created_at: now_iso.clone(),
+                    encrypted: is_encrypted,
                     repo_name: target_repo.as_ref().map(|r| r.name.clone()),
                     repo_url: target_repo.as_ref().map(|r| r.url.clone()),
                 };
@@ -1968,10 +1955,10 @@ impl RecompScheduler {
                         target_os.short_label(),
                         final_file_name,
                         final_size_bytes,
-                        if cloud_provider.is_some() {
-                            ", AES-256 -> Cloud"
-                        } else {
-                            ""
+                        match (cloud_provider, is_encrypted) {
+                            (Some(_), true) => ", AES-256 -> Cloud",
+                            (Some(_), false) => " -> Cloud",
+                            (None, _) => "",
                         },
                         &final_sha256[..12.min(final_sha256.len())]
                     ),
@@ -1982,7 +1969,7 @@ impl RecompScheduler {
             if let Some(reason) = &stop_reason {
                 full_log.write("error", &format!("[Scheduler] {}", reason)).await;
                 game.log("error", format!("[Scheduler] {}", reason));
-                target_failures.extend(blocked.into_iter().map(|(_, failure)| failure));
+                target_failures.extend(blocked.into_iter().map(|(_, failure, _)| failure));
                 target_failures.push(reason.clone());
                 break;
             }
@@ -1992,8 +1979,7 @@ impl RecompScheduler {
 
             // Platforms that share the blocked project are told together
             let mut discarded_now: Vec<(DiscardedAttempt, Vec<TargetOs>)> = Vec::new();
-            for (target, _) in &blocked {
-                discard_blocked_project(&mut game, target, &platforms);
+            for (target, _, _) in &blocked {
                 let attempt = DiscardedAttempt::new(&game, target);
                 match discarded_now.iter_mut().find(|(known, _)| known.is_same_project(&attempt)) {
                     Some((known, targets)) => {
@@ -2003,7 +1989,6 @@ impl RecompScheduler {
                     None => discarded_now.push((attempt, vec![target.target_os])),
                 }
             }
-            game.mark_project_dirty();
             for (attempt, targets) in discarded_now {
                 let discard_log = format!(
                     "[Scheduler] Candidate {} ({}) for {} was discarded due to {}: {}",
@@ -2023,12 +2008,10 @@ impl RecompScheduler {
 
             // The new project has its own checkout, so the ones of platforms that are done can stay
             let is_all_blocked = succeeded_targets == 0 && target_failures.is_empty();
-            let mut switches: Vec<(TargetOs, ProjectCandidate)> = Vec::new();
-            for (target, failure) in blocked {
+            for (target, failure, next) in blocked {
                 let target_os = target.target_os;
-                let next = next_candidate_for(&game, &target);
                 let (level, note) = match next {
-                    Some(next) if attempts_made < MAX_CANDIDATE_FALLBACKS => {
+                    Some(next) if can_switch => {
                         let note = format!(
                             "[Scheduler] Falling back to next viable candidate for {} (attempt {}/{}): {} ({}).",
                             target_os.display_name(),
@@ -2037,7 +2020,7 @@ impl RecompScheduler {
                             next.repo.name,
                             next.repo.url
                         );
-                        switches.push((target_os, next));
+                        pending.push(target_os);
                         ("info", note)
                     }
                     next => {
@@ -2049,15 +2032,8 @@ impl RecompScheduler {
                         } else {
                             "no other viable candidate is available".to_string()
                         };
-                        match next {
-                            Some(next) if target.is_wrong_project => {
-                                why.push_str(&format!(". The next build tries {}", next.repo.name));
-                                switch_projects(&mut game, &[(target_os, next)], &platforms);
-                            }
-                            None if target.is_wrong_project => {
-                                remove_wrong_project(&mut game, &target, &platforms);
-                            }
-                            _ => {} // a blocked project stays
+                        if let Some(next) = next.filter(|_| target.is_wrong_project) {
+                            why.push_str(&format!(". The next build tries {}", next.repo.name));
                         }
                         let name = target_os.display_name();
                         ("warn", format!("[Scheduler] No fallback for {}: {}.", name, why))
@@ -2066,7 +2042,7 @@ impl RecompScheduler {
                 full_log.write(level, &note).await;
                 game.log(level, note);
             }
-            if switches.is_empty() {
+            if pending.is_empty() {
                 break;
             }
 
@@ -2084,14 +2060,11 @@ impl RecompScheduler {
                 }
             }
 
-            switch_projects(&mut game, &switches, &platforms);
-            pending.extend(switches.iter().map(|(target_os, _)| *target_os));
             let first_pending = target_oses.iter().position(|os| pending.contains(os)).unwrap_or(0);
             game.progress = (first_pending * 100 / total_targets).max(10) as u8;
             game.progress_label = Some("Switching to fallback candidate...".to_string());
             game.phase_index = 3;
             game.stalled_since = None;
-            game.mark_project_dirty();
             self.save_build_state(&mut game).await;
         }
 
@@ -2327,6 +2300,21 @@ impl RecompScheduler {
         show_as_failed(game, targets.as_deref(), diagnosis, &enabled);
 
         self.save_build_state(game).await;
+    }
+
+    /// Replaces a refused project and saves it at once: the other platforms can take hours, and a job
+    /// that is cancelled meanwhile saves nothing more. Returns the next candidate, if there is one.
+    async fn save_refusal(
+        &self,
+        game: &mut JobGame,
+        blocked: &BlockedTarget,
+        platforms: &[TargetOs],
+        can_switch: bool,
+    ) -> Option<ProjectCandidate> {
+        let next = replace_refused_project(game, blocked, platforms, can_switch);
+        game.mark_project_dirty();
+        self.save_build_state(game).await;
+        next
     }
 
     /// Saves a status change right away. A busy database is retried, because a lost change would
@@ -2584,6 +2572,7 @@ async fn register_artifact(
         .await
         .unwrap_or_else(|e| Err(RepoError::Database(e.to_string())));
     let Err(err) = inserted else {
+        cloud_deletions.keep(&artifact.file_path).await;
         return Ok(());
     };
     // No row points to the new file, so nothing else would ever remove it.

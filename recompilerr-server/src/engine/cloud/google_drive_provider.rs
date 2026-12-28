@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
+use reqwest::header::{CONTENT_RANGE, RANGE};
+use reqwest::{Client, Response, StatusCode};
 use serde::Deserialize;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,8 +19,8 @@ use crate::engine::cloud::cloud_oauth_provider::{
     BrokerOAuthTokens, BrokerPickerConfig, CloudOAuthProvider, OAuthTokens,
 };
 use crate::engine::cloud::cloud_storage_provider::{
-    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
-    CloudUploadedFile,
+    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudFilePart, CloudFileVersion,
+    CloudStorageProvider, CloudUploadedFile,
 };
 use crate::engine::cloud::google_drive_credentials::{GoogleDriveCredentials, GoogleOAuthClient};
 use crate::util::app_logger;
@@ -181,6 +182,40 @@ impl GoogleDriveProvider {
             expires_at: Instant::now() + Duration::from_secs(ttl),
         });
         Ok((access_token, ttl))
+    }
+
+    /// The content of a file, or a part of it if Drive accepts to send only that.
+    async fn open_media(
+        &self,
+        creds: &CloudCredentials,
+        file_id: &str,
+        part: Option<&CloudFilePart>,
+    ) -> Result<Response, CodedError> {
+        let token = self.get_access_token(creds).await.map_err(drive_error)?;
+        let mut request = self
+            .http
+            .get(format!("{}/files/{}", self.drive_api_base, file_id.trim()))
+            .bearer_auth(&token)
+            .query(&[("alt", "media"), ("supportsAllDrives", "true")]);
+        if let Some(CloudFilePart { bytes, .. }) = part {
+            request = request.header(RANGE, format!("bytes={}-{}", bytes.start, bytes.end - 1));
+        }
+        let resp = request
+            .send()
+            .await
+            .map_err(|e| drive_error(format!("failed to open Drive stream {}: {}", file_id, e)))?;
+
+        if !resp.status().is_success() {
+            let st = resp.status().as_u16();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(drive_error(format!(
+                "Google Drive returned HTTP {} while downloading {}: {}",
+                st,
+                file_id,
+                truncate_err(&err_body)
+            )));
+        }
+        Ok(resp)
     }
 
     async fn find_or_create_folder(
@@ -822,30 +857,54 @@ impl CloudStorageProvider for GoogleDriveProvider {
         Ok(total)
     }
 
-    async fn open_download_stream(
+    async fn file_version(
         &self,
         creds: &CloudCredentials,
         file_id: &str,
-    ) -> Result<CloudDownloadStream, CodedError> {
+    ) -> Result<Option<CloudFileVersion>, CodedError> {
         let token = self.get_access_token(creds).await.map_err(drive_error)?;
         let resp = self
             .http
             .get(format!("{}/files/{}", self.drive_api_base, file_id.trim()))
             .bearer_auth(&token)
-            .query(&[("alt", "media"), ("supportsAllDrives", "true")])
+            .query(&[("fields", "size,md5Checksum"), ("supportsAllDrives", "true")])
             .send()
             .await
-            .map_err(|e| drive_error(format!("failed to open Drive stream {}: {}", file_id, e)))?;
-
-        if !resp.status().is_success() {
-            let st = resp.status().as_u16();
-            let err_body = resp.text().await.unwrap_or_default();
+            .map_err(|e| drive_error(format!("failed to look at Drive file {}: {}", file_id, e)))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
             return Err(drive_error(format!(
-                "Google Drive returned HTTP {} while downloading {}: {}",
-                st,
+                "Google Drive returned HTTP {} while looking at {}: {}",
+                status.as_u16(),
                 file_id,
-                truncate_err(&err_body)
+                truncate_err(&text)
             )));
+        }
+        let content: DriveFileContent = serde_json::from_str(&text)
+            .map_err(|e| drive_error(format!("invalid description of a Drive file: {}", e)))?;
+        let size = content.size.and_then(|size| size.parse().ok());
+        Ok(size.zip(content.md5_checksum).map(|(size_bytes, tag)| CloudFileVersion { size_bytes, tag }))
+    }
+
+    async fn open_download_stream(
+        &self,
+        creds: &CloudCredentials,
+        file_id: &str,
+        part: Option<&CloudFilePart>,
+    ) -> Result<CloudDownloadStream, CodedError> {
+        let resp = self.open_media(creds, file_id, part).await?;
+        let mut is_part = false;
+        if let Some(part) = part.filter(|_| resp.status() == StatusCode::PARTIAL_CONTENT) {
+            let CloudFilePart { bytes, version } = part;
+            let expected = format!("bytes {}-{}/{}", bytes.start, bytes.end - 1, version.size_bytes);
+            let sent = resp.headers().get(CONTENT_RANGE).and_then(|range| range.to_str().ok());
+            // The answer does not say which content it has. It is the expected one if the file still
+            // has it now, after the answer started
+            if sent != Some(&expected) || self.file_version(creds, file_id).await?.as_ref() != Some(version) {
+                return Err(drive_error("The file changed in Google Drive while it was being read."));
+            }
+            is_part = true;
         }
 
         let content_length = resp.content_length();
@@ -856,6 +915,7 @@ impl CloudStorageProvider for GoogleDriveProvider {
         Ok(CloudDownloadStream {
             stream: Box::new(mapped),
             content_length,
+            is_part,
         })
     }
 
@@ -1071,6 +1131,14 @@ struct DriveFileItem {
 #[derive(Debug, Deserialize)]
 struct DriveIdOnly {
     id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DriveFileContent {
+    size: Option<String>,
+    /// Google Docs have none, and they cannot be builds
+    #[serde(rename = "md5Checksum")]
+    md5_checksum: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

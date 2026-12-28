@@ -8,8 +8,8 @@ use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::cloud_storage_provider::{
-    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
-    CloudUploadedFile,
+    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudFilePart,
+    CloudStorageProvider, CloudUploadedFile,
 };
 
 pub struct FutureCloudProvider {
@@ -121,6 +121,7 @@ impl CloudStorageProvider for FutureCloudProvider {
         &self,
         _creds: &CloudCredentials,
         _file_id: &str,
+        _part: Option<&CloudFilePart>,
     ) -> Result<CloudDownloadStream, CodedError> {
         Err(self.not_available())
     }

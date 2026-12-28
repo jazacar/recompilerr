@@ -18,7 +18,7 @@ use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 
 /// How the URI of a file in any WebDAV storage starts
-const WEBDAV_FILES: &str = "cloud://webdav/";
+pub const WEBDAV_FILES: &str = "cloud://webdav/";
 
 /// Saves the settings that can change the storage mode, and rejects the change while something is
 /// working in the current one. It also protects the ZIP password that the files of WebDAV need.
@@ -58,7 +58,8 @@ impl StorageSwitch {
     ) -> Result<AppSettings, E> {
         let closed = self.gate.close().await;
         let busy = self.work_in_progress().await;
-        let encrypted_roms = self.game_repo.count_encrypted_roms(WEBDAV_FILES).await?;
+        let is_building = self.scheduler.pending_jobs().await > 0;
+        let encrypted_games = self.game_repo.count_encrypted_games(WEBDAV_FILES).await?;
 
         let mut change = Some(change);
         let mut rejected = None;
@@ -79,8 +80,10 @@ impl StorageSwitch {
                 if let Some(reason) = busy.as_ref().filter(|_| switched) {
                     rejected = Some(reason.clone().into());
                 } else if settings.cloud.zip_password() != password.as_deref() {
-                    let is_storing = before.webdav_storage().is_some() && self.gate.has_work();
-                    rejected = password_in_use(encrypted_roms, is_storing).map(E::from);
+                    // A build uses the password that there was when it started
+                    let is_used = self.gate.has_work() || (is_building && password.is_some());
+                    let is_storing = before.webdav_storage().is_some() && is_used;
+                    rejected = password_in_use(encrypted_games, is_storing).map(E::from);
                 }
                 rejected.is_none()
             })
@@ -158,19 +161,19 @@ impl StorageSwitch {
     }
 }
 
-/// Why the ZIP password cannot change now. `is_storing` is about a ROM that can still get it.
-fn password_in_use(encrypted_roms: u64, is_storing: bool) -> Option<CodedError> {
-    if encrypted_roms > 0 {
+/// Why the ZIP password cannot change now. `is_storing` is about a ROM or a build that can still get it.
+fn password_in_use(encrypted_games: u64, is_storing: bool) -> Option<CodedError> {
+    if encrypted_games > 0 {
         let message = format!(
-            "The ZIP password cannot change while WebDAV has games encrypted with it ({encrypted_roms}). \
+            "The ZIP password cannot change while WebDAV has games encrypted with it ({encrypted_games}). \
              Delete them first."
         );
-        return Some(CodedError::new(ErrorCode::ZipPasswordInUse, message).with("count", encrypted_roms));
+        return Some(CodedError::new(ErrorCode::ZipPasswordInUse, message).with("count", encrypted_games));
     }
     is_storing.then(|| {
         CodedError::new(
             ErrorCode::StorageBusyWork,
-            "The ZIP password cannot change while a game is being stored in WebDAV. Try again when it ends.",
+            "The ZIP password cannot change while a game is being built or stored in WebDAV. Try again when it ends.",
         )
     })
 }

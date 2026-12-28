@@ -112,18 +112,32 @@ pub fn hash_api_token(raw: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-pub fn mask_secret(raw: Option<&str>) -> Option<String> {
-    let s = raw?.trim();
-    if s.is_empty() {
-        return None;
+const DOTS: &str = "••••••••";
+/// Every version uses at least this in the text of a saved secret
+const FEWEST_DOTS: &str = "••••";
+const KEY_HINT_CHARS: usize = 4;
+/// Shorter keys have no hint
+const MIN_CHARS_WITH_HINT: usize = 20;
+
+/// Text for a saved password: always the same. `None` if there is none.
+pub fn mask_password(raw: Option<&str>) -> Option<String> {
+    raw.filter(|s| !s.trim().is_empty()).map(|_| DOTS.to_string())
+}
+
+/// Text for a saved key or token of another service, with a short hint of which one it is. For what a
+/// person chooses, use `mask_password`.
+pub fn mask_key(raw: Option<&str>) -> Option<String> {
+    let mut text = mask_password(raw)?;
+    let key: Vec<char> = raw?.trim().chars().collect();
+    if key.len() >= MIN_CHARS_WITH_HINT {
+        text.extend(&key[key.len() - KEY_HINT_CHARS..]);
     }
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= 10 {
-        return Some("••••••••".to_string());
-    }
-    let prefix: String = chars.iter().take(8).collect();
-    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
-    Some(format!("{}••••{}", prefix, suffix))
+    Some(text)
+}
+
+/// Whether a text is the one of a saved secret, and not a new secret.
+pub fn is_masked(text: &str) -> bool {
+    text.contains(FEWEST_DOTS)
 }
 
 pub fn load_or_create_jwt_secret(

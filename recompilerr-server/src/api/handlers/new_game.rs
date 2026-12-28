@@ -1,3 +1,5 @@
+use serde::Serialize;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::data::model::game::Game;
@@ -5,7 +7,23 @@ use crate::data::model::sse_event::SseEvent;
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::di::app_state::AppState;
+use crate::engine::console::rom_intake::RomIntake;
 use crate::util::app_logger;
+
+/// The answer to a request that adds a ROM
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NewGameResponse {
+    #[serde(flatten)]
+    pub game: Game,
+    /// Why the console of the game can be wrong. `PATCH /api/v1/games/{id}` changes it
+    pub console_warning: Option<String>,
+}
+
+impl From<Game> for NewGameResponse {
+    fn from(game: Game) -> Self {
+        Self { console_warning: RomIntake::warning_in(&game.logs), game }
+    }
+}
 
 /// The first advice of a game that comes from the cloud
 pub(super) const CLOUD_HINT: &str =

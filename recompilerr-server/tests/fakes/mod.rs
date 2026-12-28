@@ -1,3 +1,5 @@
+#[allow(dead_code)]
+pub mod download_lab;
 pub mod fake_ai_provider;
 pub mod fake_artifact_repository;
 pub mod fake_build_runner;

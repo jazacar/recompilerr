@@ -54,7 +54,7 @@ pub async fn list_build_logs(
 )]
 pub async fn download_build_log(
     State(state): State<AppState>,
-    DownloadAccess { user: admin, link_target }: DownloadAccess,
+    DownloadAccess { user: admin, link_target, .. }: DownloadAccess,
     Path((id, log_id)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     require_admin(&admin)?;

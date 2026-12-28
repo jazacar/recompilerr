@@ -608,6 +608,7 @@ async fn test_mcp_delete_game_cleans_artifacts_and_strict_validation() {
         size_bytes: 14,
         sha256: "0".repeat(64),
         is_current: true,
+        encrypted: false,
         repo_name: None,
         repo_url: None,
         created_at: Utc::now().to_rfc3339(),

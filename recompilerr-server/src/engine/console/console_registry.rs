@@ -124,6 +124,19 @@ impl ConsoleRegistry {
         self.adapters.iter().find(|a| a.id() == id).cloned()
     }
 
+    /// The adapter of a console that games can be for.
+    pub fn enabled(&self, id: ConsoleId) -> Result<Arc<dyn ConsoleAdapter>, CodedError> {
+        let adapter = self.get(id).ok_or_else(|| {
+            CodedError::new(ErrorCode::ConsoleUnsupported, format!("unsupported console {id}"))
+        })?;
+        if !adapter.enabled() {
+            let message = format!("{} is not enabled yet", adapter.name());
+            return Err(CodedError::new(ErrorCode::ConsoleNotEnabled, message)
+                .with("console", adapter.name()));
+        }
+        Ok(adapter)
+    }
+
     /// The consoles that a game can be for.
     pub fn enabled_ids(&self) -> Vec<ConsoleId> {
         self.adapters.iter().filter(|a| a.enabled()).map(|a| a.id()).collect()

@@ -11,6 +11,8 @@ pub enum RefusalReason {
     InUse,
     /// It would fit, but a build waits for that space. With its game.
     BuildWaiting(String),
+    /// Other work changes what it needs all the time, so nobody knows if it fits
+    DiskBusy,
 }
 
 /// Why a request did not get its space.
@@ -19,6 +21,7 @@ pub struct SpaceRefusal {
     pub reason: RefusalReason,
     pub place: DiskPlace,
     pub needed_bytes: u64,
+    /// 0 if it is not known (`DiskBusy`)
     pub missing_bytes: u64,
     /// Who uses the disk, and how much
     pub holders: Vec<(String, u64)>,
@@ -31,6 +34,9 @@ impl SpaceRefusal {
 
     /// Why a build fails.
     pub fn build_failure(&self) -> String {
+        if self.reason == RefusalReason::DiskBusy {
+            return format!("Other work is using the disk of the {} now. Try again.", self.place.name());
+        }
         format!(
             "Not enough disk space to build: it needs at least {} in the {}, and {} are missing even \
              without build caches and other work. Free up space and try again.",
@@ -42,6 +48,13 @@ impl SpaceRefusal {
 
     /// Why a build waits.
     pub fn waiting_note(&self) -> String {
+        if self.reason == RefusalReason::DiskBusy {
+            return format!(
+                "Waiting for disk space: other work is using the disk of the {} now. The build starts \
+                 when there is enough.",
+                self.place.name()
+            );
+        }
         let holders: Vec<String> = self
             .holders
             .iter()
@@ -60,6 +73,16 @@ impl SpaceRefusal {
     pub fn file_error(&self) -> CodedError {
         let missing = gigabytes_rounded_up(self.missing_bytes);
         let error = match &self.reason {
+            RefusalReason::DiskBusy => {
+                return CodedError::new(
+                    ErrorCode::DiskBusy,
+                    format!(
+                        "Other work is using the disk of the {} now, so the space for this file cannot \
+                         be reserved. Try again in a moment.",
+                        self.place.name()
+                    ),
+                );
+            }
             RefusalReason::NeverFits => CodedError::new(
                 ErrorCode::DiskSpaceInsufficient,
                 format!(

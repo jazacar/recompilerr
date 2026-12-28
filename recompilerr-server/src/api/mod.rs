@@ -6,4 +6,6 @@ pub mod error_responses;
 pub mod handlers;
 pub mod login;
 pub mod mcp;
+pub mod optional_json;
 pub mod router;
+pub mod typed_secret;

@@ -169,6 +169,7 @@ fn windows_build() -> BuildArtifact {
         size_bytes: 10,
         sha256: "0".repeat(64),
         is_current: true,
+        encrypted: false,
         repo_name: Some("owner/project".to_string()),
         repo_url: Some(PROJECT.to_string()),
         created_at: Utc::now().to_rfc3339(),
