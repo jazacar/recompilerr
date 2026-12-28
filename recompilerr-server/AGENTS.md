@@ -60,6 +60,7 @@ recompilerr-server/
 │   │   └── app_state.rs              # Single dependency container
 │   ├── data/
 │   │   ├── local/database.rs         # SQLite pool with WAL, busy_timeout and sqlx::migrate!
+│   │   ├── local/old_content.rs      # Erases removed and replaced secrets from the database files
 │   │   ├── model/                    # 1 struct/enum per file (snake_case, serde + utoipa); build_metrics.rs: live CPU use, never stored
 │   │   └── repo/                     # Traits (*_repository.rs) + SQLx implementations (*_repository_impl.rs)
 │   ├── api/
@@ -202,6 +203,7 @@ recompilerr-server/
 - **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
 - **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
 - **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.
+- **Removed secrets (`data/local/old_content.rs`):** they must not stay in the database files. A write that removes or replaces a secret calls `SecretChange::begin` before it and `finish` after it, and a new table with such secrets is added to `REWRITE_SECRET_TABLES`.
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
 
 ### 4.2 AI Engine and OpenCode (`src/engine/ai/`)

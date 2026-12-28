@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use sqlx::{Row, SqlitePool};
 
+use crate::data::local::old_content::SecretChange;
 use crate::data::model::user::User;
 use crate::data::model::user_role::UserRole;
 use crate::data::repo::repo_error::RepoError;
@@ -104,6 +105,7 @@ impl UserRepository for UserRepositoryImpl {
             "UserRepositoryImpl::update",
             &format!("updating user id={}", user.id),
         );
+        let change = SecretChange::begin(&self.pool); // the password hash
         let result = sqlx::query(
             "UPDATE users
              SET display_name = ?, initials = ?, role = ?, active = ?, password_hash = ?, last_login_at = ?
@@ -118,6 +120,7 @@ impl UserRepository for UserRepositoryImpl {
         .bind(&user.id)
         .execute(&self.pool)
         .await?;
+        change.finish().await;
 
         if result.rows_affected() == 0 {
             return Err(RepoError::NotFound(format!("user {}", user.id)));
@@ -136,10 +139,13 @@ impl UserRepository for UserRepositoryImpl {
 
     async fn delete(&self, id: &str) -> Result<bool, RepoError> {
         app_logger::debug("UserRepositoryImpl::delete", &format!("deleting user id={}", id));
+        // Their API keys and tokens go with them
+        let change = SecretChange::begin(&self.pool);
         let result = sqlx::query("DELETE FROM users WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
             .await?;
+        change.finish().await;
         Ok(result.rows_affected() > 0)
     }
 }
