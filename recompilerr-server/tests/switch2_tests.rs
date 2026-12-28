@@ -451,7 +451,7 @@ fn a_switch2_dump_added_as_switch_gets_a_warning() {
     for (entry, is_warned) in [("Sample.nup", true), ("Sample [0100111122220000].nsp", false)] {
         std::fs::write(&archive, build_synthetic_zip(entry, b"synthetic")).unwrap();
         let summary = SwitchAdapter.inspect_rom_archive(&archive, "sample.zip").unwrap().summary;
-        assert_eq!(summary.contains("WARNING: this looks like"), is_warned, "{summary}");
+        assert_eq!(summary.contains("WARNING: this looks like"), is_warned, "{entry}");
     }
 }
 
