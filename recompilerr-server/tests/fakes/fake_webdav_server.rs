@@ -43,6 +43,10 @@ pub enum Fault {
     WorkLater(Duration),
     /// Takes this long to do the work, and then answers
     AnswerLate(Duration),
+    /// Does the work and answers, and this time later another client replaces the destination with
+    /// this text. Apache looks at the destination and then moves the file, so two moves at once can
+    /// both work, also with `Overwrite: F`.
+    ReplaceLater(Duration, &'static str),
     /// Closes the connection after these bytes
     Cut(usize),
     /// Stops after these bytes, with the connection open
@@ -300,6 +304,13 @@ impl FakeWebdavServer {
                 Some(Fault::List(text)) => answer = Answer::with_text(207, text.to_string()),
                 Some(Fault::AnswerAfterWork(status)) => answer = Answer::new(status),
                 Some(Fault::LoseAnswer) => return Ok(()),
+                Some(Fault::ReplaceLater(delay, text)) => {
+                    let (server, target) = (self.clone(), self.destination_of(&request).unwrap());
+                    tokio::spawn(async move {
+                        sleep(delay).await;
+                        server.write(&target, text.as_bytes());
+                    });
+                }
                 _ => {}
             }
             if !self.send(&mut stream, &request, answer, fault).await? {
@@ -335,7 +346,7 @@ impl FakeWebdavServer {
     }
 
     fn path_of(&self, target: &str) -> String {
-        let path = target.strip_prefix(self.account()).unwrap_or_else(|| panic!("{target} is outside"));
+        let path = target.strip_prefix(self.account()).expect("a path outside the account");
         let path = percent_decode_str(path).decode_utf8().unwrap();
         path.trim_matches('/').to_string()
     }
@@ -485,13 +496,16 @@ impl FakeWebdavServer {
         Answer::new(201)
     }
 
+    /// `None` if it is not a complete address of this server.
+    fn destination_of(&self, request: &Request) -> Option<String> {
+        let target = request.headers["destination"].strip_prefix(self.url.as_str())?;
+        Some(self.path_of(&format!("{}/{target}", self.account())))
+    }
+
     fn transfer(&self, request: &Request) -> Answer {
-        let destination = &request.headers["destination"];
-        // Only a complete address of this server
-        let Some(target) = destination.strip_prefix(self.url.as_str()) else {
+        let Some(target) = self.destination_of(request) else {
             return Answer::new(502);
         };
-        let target = self.path_of(&format!("{}/{target}", self.account()));
         let is_move = request.method == "MOVE";
         let disk = self.disk();
         let mut disk = disk.lock().unwrap();

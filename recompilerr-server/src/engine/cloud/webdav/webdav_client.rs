@@ -216,12 +216,12 @@ impl WebdavClient {
 
     /// What is in a path, or `None` if nothing is.
     pub async fn stat(&self, path: &AccountPath) -> Result<Option<RemoteEntry>, CodedError> {
-        let account = self.credentials.url();
-        let answer = match self.propfind(path.file_url(account), "0").await {
+        let base_url = self.credentials.url();
+        let answer = match self.propfind(path.file_url(base_url), "0").await {
             // Apache does this for a folder without its final slash. The address is ours, not the
             // one of the redirect.
             Err(e) if e.code == ErrorCode::CloudRedirectRefused => {
-                self.propfind(path.folder_url(account), "0").await?
+                self.propfind(path.folder_url(base_url), "0").await?
             }
             answer => answer?,
         };
@@ -240,12 +240,12 @@ impl WebdavClient {
         &self,
         folder: &AccountPath,
     ) -> Result<Option<(Vec<RemoteEntry>, Option<DateTime<Utc>>)>, CodedError> {
-        let account = self.credentials.url();
-        let Some((entries, date)) = self.propfind(folder.folder_url(account), "1").await? else {
+        let base_url = self.credentials.url();
+        let Some((entries, date)) = self.propfind(folder.folder_url(base_url), "1").await? else {
             return Ok(None);
         };
         // Compared by their depth, because a server can write the same names in another way
-        let depth = account.path().split('/').filter(|name| !name.is_empty()).count() + folder.depth();
+        let depth = base_url.path().split('/').filter(|name| !name.is_empty()).count() + folder.depth();
         if !entries.iter().any(|(names, entry)| names.len() == depth && entry.is_folder) {
             return Err(unsupported("PROPFIND", "The WebDAV server does not describe the folder that it was asked for."));
         }
@@ -393,11 +393,11 @@ impl WebdavClient {
         to: &StoragePath,
         size_bytes: u64,
     ) -> Result<Outcome, CodedError> {
-        let account = self.credentials.url();
+        let base_url = self.credentials.url();
         let request = self
-            .request(webdav_method(method), from.file_url(account))
+            .request(webdav_method(method), from.file_url(base_url))
             // Some servers reject a destination without the host
-            .header("Destination", to.account_path().file_url(account).as_str())
+            .header("Destination", to.account_path().file_url(base_url).as_str())
             // Without this, the standard says to delete what is in the destination
             .header("Overwrite", "F")
             .timeout(self.timeouts.finish(size_bytes));

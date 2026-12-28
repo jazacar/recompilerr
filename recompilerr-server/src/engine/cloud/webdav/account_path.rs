@@ -48,17 +48,17 @@ impl AccountPath {
         Self([self.0.as_slice(), names].concat())
     }
 
-    pub(super) fn file_url(&self, account: &Url) -> Url {
-        self.url(account, false)
+    pub(super) fn file_url(&self, base_url: &Url) -> Url {
+        self.url(base_url, false)
     }
 
     /// With the final slash that some servers require, and answer with a redirect without it.
-    pub(super) fn folder_url(&self, account: &Url) -> Url {
-        self.url(account, true)
+    pub(super) fn folder_url(&self, base_url: &Url) -> Url {
+        self.url(base_url, true)
     }
 
-    fn url(&self, account: &Url, is_folder: bool) -> Url {
-        let mut url = account.clone();
+    fn url(&self, base_url: &Url, is_folder: bool) -> Url {
+        let mut url = base_url.clone();
         // `WebdavCredentials` only accepts http and https, whose addresses always have a path
         if let Ok(mut names) = url.path_segments_mut() {
             names.pop_if_empty().extend(&self.0);

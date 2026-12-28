@@ -242,7 +242,7 @@ recompilerr-server/
 - **WebDAV (`src/engine/cloud/webdav/`):** the account also has files of the user, and a disk that is not mounted looks like an empty folder.
   - Only a `StoragePath`, which is always inside the folder of Recompilerr, can be written or deleted. An `AccountPath` is only read, also as the source of a `COPY`. Never add a way to make a `StoragePath` from an address or a path of the account.
   - `.recompilerr/storage-id` identifies the storage. `WebdavStorage` checks it before it writes, and before it takes a missing file for a deleted one. Never create it again by itself in a storage that was used.
-  - A file gets its final name with `MOVE` and `Overwrite: F`, once its size is right on the server. Without that header, the server deletes what is in the destination. A name in use gives the new file another name.
+  - A file gets its final name with `MOVE` and `Overwrite: F`, once its size is right on the server. Without that header, the server deletes what is in the destination. A name in use gives the new file another name. Apache checks the destination and then moves, so two moves at once can both work: never give the same name to two uploads.
   - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated.
   - Do not follow redirects, and keep the address, the user and the answer of the server out of the errors.
   - Each request can take half a second on Nextcloud: a test counts those of an upload.

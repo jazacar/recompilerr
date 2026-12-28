@@ -14,7 +14,7 @@ pub struct WebdavTimeouts {
     pub finish_bytes_per_sec: u64,
     /// Before looking again at a file whose answer was lost
     pub poll: Duration,
-    /// Before repeating a read that failed
+    /// Before repeating a request that is harmless to repeat, and before reading a new `storage-id` back
     pub retry: Duration,
 }
 

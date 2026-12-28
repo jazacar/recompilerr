@@ -82,7 +82,7 @@ async fn test_a_real_server() {
     let root = StorageRoot::new(path("Backups/Recompilerr"));
 
     println!("- sign in");
-    let wrong = self::client("wrong-password", ca_certificate.clone());
+    let wrong = self::client(&password[1..], ca_certificate.clone());
     let result = WebdavStorage::connect(wrong, root.clone(), UNUSED).await;
     assert_eq!(code_of(result), ErrorCode::CloudCredentialsRejected);
     if ca_certificate.is_some() {

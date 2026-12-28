@@ -337,7 +337,6 @@ impl WebdavStorage {
         };
         self.client.create_root(&self.root).await?;
         self.client.create_folder(&self.root.temporary_folder()).await?;
-        // A move never replaces a file, so two servers that start at once get the same ID
         let temporary = self.root.new_temporary_file();
         let content = id.to_string();
         let size = content.len() as u64;
@@ -349,6 +348,9 @@ impl WebdavStorage {
         if !matches!(moved, Ok(Outcome::Done)) {
             self.discard(&temporary).await;
         }
+        // Two servers that start at once must use the same ID. Most of them keep the first one, but
+        // Apache looks at the destination before it moves a file, so the last one can stay.
+        sleep(self.client.timeouts().retry).await;
         match (self.read_id().await?, moved) {
             (Some(stored), _) => Ok(stored),
             (None, Err(e) | Ok(Outcome::Unclear(e))) => Err(e),

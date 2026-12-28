@@ -358,6 +358,20 @@ async fn test_servers_that_start_at_once_get_the_same_id() {
     }
 }
 
+/// On Apache, the ID of another server that starts at the same moment can replace the one just
+/// created. The one to use is the one that stays.
+#[tokio::test]
+async fn test_an_id_that_another_server_replaces_at_once_is_not_used() {
+    const OTHER: &str = "6f2c1b0e-8d5a-4c3b-9e7f-1a2b3c4d5e6f";
+    let server = FakeWebdavServer::start(Flavor::ModDav).await;
+    server.fail_next("MOVE", Fault::ReplaceLater(Duration::from_millis(100), OTHER));
+    let credentials = WebdavCredentials::new(&server.url, USERNAME, Secret::new(PASSWORD), None);
+    let slow = WebdavTimeouts { retry: Duration::from_millis(500), ..timeouts() };
+    let client = WebdavClient::new(credentials.unwrap(), slow).unwrap();
+    let storage = WebdavStorage::connect(client, root(), UNUSED).await.unwrap();
+    assert_eq!(storage.id().to_string(), OTHER);
+}
+
 #[tokio::test]
 async fn test_a_lost_id_is_never_replaced_without_asking() {
     for folder in ["roms", "builds", "downloads"] {
