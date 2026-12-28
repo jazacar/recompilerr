@@ -5,7 +5,6 @@
 #[allow(dead_code)]
 mod fakes;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,6 +35,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use fakes::fake_ai_provider::FakeAiProvider;
 use fakes::fake_game_repository::FakeGameRepository;
+use fakes::fake_script::write_fake_script;
 use fakes::fake_settings_repository::FakeSettingsRepository;
 use fakes::sample_game::sample_game;
 
@@ -63,8 +63,7 @@ fn write_fake_opencode_script(dir: &Path, calls_file: &Path, body: &str) -> Path
         calls_file.display(),
         body,
     );
-    std::fs::write(&script_path, script).unwrap();
-    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_fake_script(&script_path, &script);
     script_path
 }
 

@@ -10,6 +10,9 @@ pub mod fake_cpu_count;
 pub mod fake_disk_meter;
 pub mod fake_game_repository;
 pub mod fake_isolated_runner;
+#[cfg(unix)]
+#[allow(dead_code)]
+pub mod fake_script;
 #[allow(dead_code)]
 pub mod fake_host_resolver;
 pub mod fake_settings_repository;

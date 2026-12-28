@@ -1,7 +1,9 @@
 //! CPU telemetry of the Docker runner (#120), with a `docker` that is a shell script.
 #![cfg(target_os = "linux")]
 
-use std::os::unix::fs::PermissionsExt;
+#[allow(dead_code)]
+mod fakes;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,9 +18,11 @@ use recompilerr_server::engine::builder::build_runner::{
     BuildRequest, BuildRunner, DockerRunner, BUILD_CANCELLED,
 };
 
-/// One test at a time writes and runs its `docker`. A process started meanwhile by another test
-/// would inherit the file open for writing, and running it would fail with "text file busy".
-static FAKE_DOCKER: Mutex<()> = Mutex::const_new(());
+use fakes::fake_script::write_fake_script;
+
+/// One test at a time runs a build: `test_sampler_is_stopped_when_the_build_times_out` sets an
+/// environment variable that every build of this file reads.
+static BUILD_ENV: Mutex<()> = Mutex::const_new(());
 
 /// Writes a valid Windows build in the output folder of the job.
 const BUILD_OK: &str = r#"mkdir -p "$dir/work/game/staged-windows"
@@ -38,8 +42,7 @@ fn fake_docker(dir: &Path, run: &str, stats: &str) -> PathBuf {
         "#!/bin/sh\ndir='{}'\necho \"$@\" >> \"$dir/$1.calls\"\ncase \"$1\" in\nrun)\n{run}\n;;\nstats)\n{stats}\n;;\nesac\n",
         dir.display()
     );
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_fake_script(&path, &script);
     path
 }
 
@@ -120,7 +123,7 @@ fn process_exists(pid: u32) -> bool {
 
 #[tokio::test]
 async fn test_docker_runner_reports_the_cpu_of_its_container() {
-    let _one = FAKE_DOCKER.lock().await;
+    let _one = BUILD_ENV.lock().await;
     let tmp = TempDir::new().unwrap();
     // Half a core first, then more than the one core assigned
     let stats = r#"if [ $(cat "$dir/stats.calls" | wc -l) -eq 1 ]; then echo 50.00%; else echo 250.00%; fi"#;
@@ -146,7 +149,7 @@ async fn test_docker_runner_reports_the_cpu_of_its_container() {
 
 #[tokio::test]
 async fn test_build_goes_on_when_the_container_cannot_be_sampled() {
-    let _one = FAKE_DOCKER.lock().await;
+    let _one = BUILD_ENV.lock().await;
     for stats in ["echo 'No such container' >&2; exit 1", "echo --", "echo 90%; exit 1"] {
         let tmp = TempDir::new().unwrap();
         let run = format!("{}\n{BUILD_OK}", wait_for_stats(2));
@@ -161,7 +164,7 @@ async fn test_build_goes_on_when_the_container_cannot_be_sampled() {
 
 #[tokio::test]
 async fn test_sampler_is_stopped_when_the_build_ends() {
-    let _one = FAKE_DOCKER.lock().await;
+    let _one = BUILD_ENV.lock().await;
     for (end, works) in [(BUILD_OK, true), ("exit 1", false)] {
         let tmp = TempDir::new().unwrap();
         let run = format!("{}\n{end}", wait_for_stats(1));
@@ -177,7 +180,7 @@ async fn test_sampler_is_stopped_when_the_build_ends() {
 
 #[tokio::test]
 async fn test_sampler_is_stopped_when_the_build_is_cancelled_or_dropped() {
-    let _one = FAKE_DOCKER.lock().await;
+    let _one = BUILD_ENV.lock().await;
     for dropped in [false, true] {
         let tmp = TempDir::new().unwrap();
         let docker = fake_docker(tmp.path(), "exec sleep 30", STATS_HANGS);
@@ -206,7 +209,7 @@ async fn test_sampler_is_stopped_when_the_build_is_cancelled_or_dropped() {
     }
 }
 
-/// Sets the build timeout while it lives. Only for a test that holds `FAKE_DOCKER`, as every build
+/// Sets the build timeout while it lives. Only for a test that holds `BUILD_ENV`, as every build
 /// of this file reads it.
 struct BuildTimeout;
 
@@ -225,7 +228,7 @@ impl Drop for BuildTimeout {
 
 #[tokio::test]
 async fn test_sampler_is_stopped_when_the_build_times_out() {
-    let _one = FAKE_DOCKER.lock().await;
+    let _one = BUILD_ENV.lock().await;
     let _timeout = BuildTimeout::seconds(2);
     let tmp = TempDir::new().unwrap();
     let docker = fake_docker(tmp.path(), "exec sleep 30", STATS_HANGS);
