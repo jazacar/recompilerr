@@ -1,0 +1,384 @@
+use std::io::Cursor;
+use std::path::Path;
+
+use chrono::TimeDelta;
+use tokio::time::{sleep, Instant};
+use uuid::Uuid;
+
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
+use crate::engine::cloud::webdav::account_path::AccountPath;
+use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
+use crate::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot, CONTENT_FOLDERS};
+use crate::engine::cloud::webdav::webdav_client::{Outcome, WebdavClient};
+use crate::engine::cloud::webdav::webdav_download::WebdavDownload;
+use crate::engine::cloud::webdav::webdav_errors::provider_error;
+use crate::util::app_logger;
+
+/// An ID has 36 characters. Anything much longer is another file.
+const MAX_STORAGE_ID_BYTES: usize = 256;
+/// A move without an answer that changed nothing
+const MAX_MOVES: u32 = 3;
+const LEFTOVER_AGE: TimeDelta = TimeDelta::hours(24);
+
+/// The folder of Recompilerr in a WebDAV account, identified by the `storage-id` file in it. The ID
+/// stays the same if the address, the password or the server change, so the files are still known.
+pub struct WebdavStorage {
+    client: WebdavClient,
+    root: StorageRoot,
+    id: Uuid,
+}
+
+/// What to do if the folder has no `storage-id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingStorageId {
+    /// Creates one only in a folder that was never used. `known` is the ID that this connection had
+    /// before. In a storage in use, the file is lost or the disk is not mounted, and with a new ID
+    /// all its games would disappear.
+    CreateIfUnused { known: Option<Uuid> },
+    /// The administrator says that it is this storage.
+    Restore(Uuid),
+    /// The administrator wants a new storage in this folder. The files in it are not used.
+    StartNew,
+}
+
+/// A file that is complete on the server and has its final name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFile {
+    pub path: StoragePath,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Local(&'a Path),
+    Remote(&'a AccountPath),
+}
+
+impl WebdavStorage {
+    /// Reads the ID of the storage, or creates it as `if_missing` says.
+    pub async fn connect(
+        client: WebdavClient,
+        root: StorageRoot,
+        if_missing: MissingStorageId,
+    ) -> Result<Self, CodedError> {
+        let mut storage = Self { client, root, id: Uuid::nil() };
+        storage.id = match storage.read_id().await? {
+            Some(id) => id,
+            None => storage.create_id(if_missing).await?,
+        };
+        Ok(storage)
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn root(&self) -> &StorageRoot {
+        &self.root
+    }
+
+    /// The part of `cloud://webdav/<reference>` that identifies a file.
+    pub fn reference(&self, file: &StoragePath) -> String {
+        format!("{}/{}", self.id, file.relative())
+    }
+
+    /// The file of a reference, which must be of this storage: another one can have the same path.
+    pub fn resolve(&self, reference: &str) -> Result<StoragePath, CodedError> {
+        let (id, path) = reference.split_once('/').unwrap_or_default();
+        if Uuid::parse_str(id) != Ok(self.id) {
+            return Err(storage_mismatch("The file is in another WebDAV storage."));
+        }
+        self.root.resolve(path)
+    }
+
+    /// Checks that the server still has this storage. Without it, an empty folder where a disk is
+    /// not mounted looks like a storage whose files were deleted.
+    pub async fn verify(&self) -> Result<(), CodedError> {
+        match self.read_id().await? {
+            Some(id) if id == self.id => Ok(()),
+            Some(_) => Err(storage_mismatch("The WebDAV folder now has another storage.")),
+            None => Err(storage_id_missing()),
+        }
+    }
+
+    /// Uploads a local file, which gets its final name only when it is complete.
+    pub async fn publish(&self, local: &Path, target: &StoragePath) -> Result<StoredFile, CodedError> {
+        let metadata = tokio::fs::metadata(local).await.map_err(|e| unreadable(local, &e))?;
+        self.publish_from(Source::Local(local), metadata.len(), target).await
+    }
+
+    /// Copies a file of the account into the storage, without downloading it. The source is only read.
+    pub async fn publish_copy(
+        &self,
+        source: &AccountPath,
+        target: &StoragePath,
+    ) -> Result<StoredFile, CodedError> {
+        let size = match self.client.stat(source).await? {
+            Some(RemoteEntry { is_folder: false, size_bytes: Some(size), .. }) => size,
+            Some(RemoteEntry { is_folder: true, .. }) => {
+                return Err(provider_error("Only a file can be copied, not a folder."))
+            }
+            Some(_) => return Err(provider_error("The WebDAV server does not say the size of the file.")),
+            None => return Err(file_not_found()),
+        };
+        self.publish_from(Source::Remote(source), size, target).await
+    }
+
+    /// Starts to read a file. It goes on after a cut, if the file is still the same.
+    pub async fn download(&self, file: &StoragePath) -> Result<WebdavDownload, CodedError> {
+        match WebdavDownload::open(self.client.clone(), file.account_path()).await {
+            Err(e) if e.code == ErrorCode::CloudFileNotFound => {
+                self.verify().await?;
+                Err(e)
+            }
+            result => result,
+        }
+    }
+
+    /// Deletes a file. It is not an error if it does not exist, but it is if it is a folder.
+    pub async fn delete_file(&self, file: &StoragePath) -> Result<(), CodedError> {
+        match self.client.stat(&file.account_path()).await? {
+            Some(entry) if entry.is_folder => {
+                return Err(provider_error("A folder cannot be deleted as if it were a file."))
+            }
+            Some(_) => {}
+            None => return self.verify().await,
+        }
+        let result = self.client.delete_unchecked(file).await;
+        if matches!(result, Ok(Outcome::Done)) {
+            return Ok(());
+        }
+        if self.client.stat(&file.account_path()).await?.is_none() {
+            return Ok(());
+        }
+        Err(match result {
+            Err(e) | Ok(Outcome::Unclear(e)) => e,
+            Ok(_) => provider_error("The WebDAV server did not delete the file."),
+        })
+    }
+
+    async fn publish_from(
+        &self,
+        source: Source<'_>,
+        size: u64,
+        target: &StoragePath,
+    ) -> Result<StoredFile, CodedError> {
+        if size == 0 {
+            return Err(provider_error("An empty file cannot be stored."));
+        }
+        // It also finds a wrong password or a server that is off before sending gigabytes
+        self.verify().await?;
+        // A move into a missing folder has a different error on each server
+        if let Some(folder) = self.root.parent_of(target) {
+            self.client.create_folder(&folder).await?;
+        }
+        let temporary = self.root.new_temporary_file();
+        if let Err(e) = self.fill(&temporary, source, size).await {
+            self.discard(&temporary).await;
+            return Err(e);
+        }
+        let path = self.place(&temporary, size, target).await?;
+        app_logger::info(
+            "WebdavStorage::publish_from",
+            &format!("stored {} ({size} bytes)", path.relative()),
+        );
+        Ok(StoredFile { path, size_bytes: size })
+    }
+
+    /// Writes the content of `source` in a new file and checks its size.
+    async fn fill(&self, temporary: &StoragePath, source: Source<'_>, size: u64) -> Result<(), CodedError> {
+        let deadline = Instant::now() + self.client.timeouts().finish(size);
+        let mut outcome = self.fill_once(temporary, source, size).await?;
+        if matches!(outcome, Outcome::FolderMissing) {
+            self.client.create_folder(&self.root.temporary_folder()).await?;
+            outcome = self.fill_once(temporary, source, size).await?;
+        }
+        match outcome {
+            Outcome::Done if self.size_of(temporary).await? == Some(size) => Ok(()),
+            Outcome::Done => Err(provider_error("The WebDAV server did not store the whole file.")),
+            // A proxy can stop waiting for the answer while the server still works on a large file
+            Outcome::Unclear(e) => {
+                while self.size_of(temporary).await? != Some(size) {
+                    if Instant::now() >= deadline {
+                        return Err(e);
+                    }
+                    sleep(self.client.timeouts().poll).await;
+                }
+                Ok(())
+            }
+            Outcome::FolderMissing | Outcome::NameTaken => {
+                Err(provider_error("The WebDAV server does not accept new files in the folder of Recompilerr."))
+            }
+        }
+    }
+
+    async fn fill_once(
+        &self,
+        temporary: &StoragePath,
+        source: Source<'_>,
+        size: u64,
+    ) -> Result<Outcome, CodedError> {
+        match source {
+            Source::Local(path) => {
+                let file = tokio::fs::File::open(path).await.map_err(|e| unreadable(path, &e))?;
+                self.client.put(file, size, temporary).await
+            }
+            Source::Remote(path) => self.client.copy_from(path, temporary, size).await,
+        }
+    }
+
+    /// Gives a complete file its final name, or another one if it is taken. When it is not clear
+    /// what the server did, the temporary file stays: deleting it could cut a move in progress.
+    async fn place(
+        &self,
+        temporary: &StoragePath,
+        size: u64,
+        target: &StoragePath,
+    ) -> Result<StoragePath, CodedError> {
+        let timeouts = self.client.timeouts();
+        let deadline = Instant::now() + timeouts.finish(size);
+        let mut target = target.clone();
+        let mut has_new_name = false;
+        let mut unclear_moves = 0;
+        loop {
+            let error = match self.client.rename(temporary, &target, size).await {
+                Ok(Outcome::Done) => break,
+                Ok(Outcome::NameTaken) => None,
+                Ok(Outcome::Unclear(e)) => {
+                    unclear_moves += 1;
+                    Some(e)
+                }
+                // It can be about an earlier move, which holds the file or has already moved it
+                Err(e) if unclear_moves > 0 => Some(e),
+                Err(e) => {
+                    self.discard(temporary).await;
+                    return Err(e);
+                }
+                Ok(Outcome::FolderMissing) => {
+                    self.discard(temporary).await;
+                    return Err(provider_error("The WebDAV server could not find the folder of the file."));
+                }
+            };
+            let is_waiting = self.size_of(temporary).await?.is_some();
+            if !is_waiting && self.size_of(&target).await? == Some(size) {
+                return Ok(target);
+            }
+            let Some(error) = error else {
+                if !is_waiting || has_new_name {
+                    return Err(provider_error("Another file on the WebDAV server has the same name."));
+                }
+                target = target.with_new_name();
+                has_new_name = true;
+                continue;
+            };
+            let is_locked = error.code == ErrorCode::CloudFileLocked;
+            if (unclear_moves >= MAX_MOVES && !is_locked) || Instant::now() >= deadline {
+                return Err(error);
+            }
+            sleep(timeouts.poll).await;
+        }
+        if self.size_of(&target).await? != Some(size) {
+            return Err(provider_error("The WebDAV server did not keep the whole file."));
+        }
+        Ok(target)
+    }
+
+    /// Deletes the temporary files of uploads that ended a day ago or more without deleting theirs.
+    pub async fn remove_leftovers(&self) -> Result<(), CodedError> {
+        let folder = self.root.temporary_folder();
+        let listing = self.client.list_with_date(&folder.account_path()).await?;
+        // The clock of the server, which is the one that dated the files
+        let Some((entries, Some(now))) = listing else { return Ok(()) };
+        for entry in entries.iter().filter(|entry| !entry.is_folder) {
+            let is_old = entry.modified_at.is_some_and(|date| now - date > LEFTOVER_AGE);
+            if let (true, Some(name)) = (is_old, entry.path.name()) {
+                self.discard(&folder.child(name)).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Leftovers are not an error: they never have the name of a file in use.
+    async fn discard(&self, temporary: &StoragePath) {
+        let _ = self.client.delete_unchecked(temporary).await;
+    }
+
+    async fn size_of(&self, file: &StoragePath) -> Result<Option<u64>, CodedError> {
+        let entry = self.client.stat(&file.account_path()).await?;
+        Ok(entry.filter(|entry| !entry.is_folder).and_then(|entry| entry.size_bytes))
+    }
+
+    async fn read_id(&self) -> Result<Option<Uuid>, CodedError> {
+        let file = self.root.storage_id().account_path();
+        let Some(content) = self.client.read_small(&file, MAX_STORAGE_ID_BYTES).await? else {
+            return Ok(None);
+        };
+        let text = std::str::from_utf8(&content).unwrap_or_default();
+        match Uuid::parse_str(text.trim()) {
+            Ok(id) if !id.is_nil() => Ok(Some(id)),
+            _ => Err(CodedError::new(
+                ErrorCode::CloudStorageIdInvalid,
+                "The .recompilerr/storage-id file of the WebDAV storage has no valid ID. Restore it from a copy.",
+            )),
+        }
+    }
+
+    async fn create_id(&self, if_missing: MissingStorageId) -> Result<Uuid, CodedError> {
+        let id = match if_missing {
+            MissingStorageId::Restore(id) => id,
+            MissingStorageId::StartNew => Uuid::new_v4(),
+            MissingStorageId::CreateIfUnused { known } => {
+                if known.is_some() || self.has_content().await? {
+                    return Err(storage_id_missing());
+                }
+                Uuid::new_v4()
+            }
+        };
+        self.client.create_root(&self.root).await?;
+        self.client.create_folder(&self.root.temporary_folder()).await?;
+        // A move never replaces a file, so two servers that start at once get the same ID
+        let temporary = self.root.new_temporary_file();
+        let content = id.to_string();
+        let size = content.len() as u64;
+        let written = self.client.put(Cursor::new(content), size, &temporary).await;
+        let moved = match written {
+            Ok(_) => self.client.rename(&temporary, &self.root.storage_id(), size).await,
+            Err(e) => Err(e),
+        };
+        if !matches!(moved, Ok(Outcome::Done)) {
+            self.discard(&temporary).await;
+        }
+        match (self.read_id().await?, moved) {
+            (Some(stored), _) => Ok(stored),
+            (None, Err(e) | Ok(Outcome::Unclear(e))) => Err(e),
+            (None, Ok(_)) => Err(provider_error("The WebDAV server did not keep the ID of the storage.")),
+        }
+    }
+
+    async fn has_content(&self) -> Result<bool, CodedError> {
+        let entries = self.client.list(self.root.account_path()).await?.unwrap_or_default();
+        Ok(entries.iter().any(|entry| {
+            entry.is_folder && entry.path.name().is_some_and(|name| CONTENT_FOLDERS.contains(&name))
+        }))
+    }
+}
+
+fn storage_id_missing() -> CodedError {
+    CodedError::new(
+        ErrorCode::CloudStorageIdMissing,
+        "The WebDAV storage is in use, but its .recompilerr/storage-id file is missing. Check that its disk is mounted.",
+    )
+}
+
+fn storage_mismatch(message: &str) -> CodedError {
+    CodedError::new(ErrorCode::CloudStorageMismatch, message)
+}
+
+fn file_not_found() -> CodedError {
+    CodedError::new(ErrorCode::CloudFileNotFound, "The file does not exist on the WebDAV server.")
+}
+
+fn unreadable(local: &Path, error: &std::io::Error) -> CodedError {
+    CodedError::internal(format!("could not read {local:?}: {error}"))
+}

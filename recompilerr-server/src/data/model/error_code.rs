@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 /// - `check_frequency_invalid`, `retention_invalid`: `allowed` (list separated by commas)
 /// - `api_token_name_too_long`: `max` (characters)
 /// - `cloud_provider_not_enabled`: `provider` (name)
+/// - `cloud_server_unsupported`: `step` (HTTP method that the storage server does not accept)
 /// - `storage_busy_builds`: `count`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -129,6 +130,27 @@ pub enum ErrorCode {
     CloudNotConnected,
     /// Files are stored in the cloud only with this password, which is not configured
     CloudZipPasswordMissing,
+    /// The storage server rejects the user or the password
+    CloudCredentialsRejected,
+    /// The user of the storage server cannot do this there
+    CloudPermissionDenied,
+    CloudFileNotFound,
+    /// The storage server limits the size of an upload
+    CloudFileTooLarge,
+    CloudFileLocked,
+    CloudStorageFull,
+    /// No answer, or one that says to try later
+    CloudUnreachable,
+    /// The address leads to another one, which is never followed
+    CloudRedirectRefused,
+    CloudUrlInvalid,
+    CloudServerUnsupported,
+    /// A file belongs to another storage, or the server now has another one
+    CloudStorageMismatch,
+    /// A storage in use has lost its `storage-id` file, or its disk is not mounted
+    CloudStorageIdMissing,
+    /// The `storage-id` file has other content
+    CloudStorageIdInvalid,
     CloudStorageInactive,
     BuildInOtherCloud,
     StorageBusyBuilds,

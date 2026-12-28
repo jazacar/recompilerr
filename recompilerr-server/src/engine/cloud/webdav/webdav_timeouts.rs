@@ -1,0 +1,39 @@
+use std::time::Duration;
+
+/// How long to wait for a WebDAV server. The tests use shorter times.
+#[derive(Debug, Clone)]
+pub struct WebdavTimeouts {
+    pub connect: Duration,
+    /// For a request that moves no file
+    pub metadata: Duration,
+    /// Without a single byte sent or received during a transfer
+    pub idle: Duration,
+    /// For the server to finish with a file: the answer after the last byte of an upload, a copy or
+    /// a move. It grows with the size of the file, see `finish`.
+    pub finish_base: Duration,
+    pub finish_bytes_per_sec: u64,
+    /// Before looking again at a file whose answer was lost
+    pub poll: Duration,
+    /// Before repeating a read that failed
+    pub retry: Duration,
+}
+
+impl WebdavTimeouts {
+    pub fn finish(&self, size_bytes: u64) -> Duration {
+        self.finish_base + Duration::from_secs(size_bytes / self.finish_bytes_per_sec.max(1))
+    }
+}
+
+impl Default for WebdavTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            metadata: Duration::from_secs(60),
+            idle: Duration::from_secs(60),
+            finish_base: Duration::from_secs(120),
+            finish_bytes_per_sec: 10_000_000,
+            poll: Duration::from_secs(5),
+            retry: Duration::from_secs(1),
+        }
+    }
+}

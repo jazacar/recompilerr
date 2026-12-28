@@ -59,6 +59,9 @@ cargo test
 
 # Attack the real docker-compose.yml with harmless projects (needs Docker; CI runs it too)
 docker build -t recompilerr-server:isolation . && python3 tests/isolation/run.py recompilerr-server:isolation
+
+# Try the WebDAV client with real Nextcloud, Apache and rclone servers (needs Docker; CI does not run it)
+python3 tests/webdav/run.py
 ```
 
 ## Docker (End-user guide)

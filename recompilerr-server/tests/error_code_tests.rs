@@ -19,6 +19,7 @@ use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::coded_error::CodedError;
+use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
@@ -380,6 +381,19 @@ async fn test_errors_of_the_engine_services() {
         (RepoError::Busy(text.clone()).into(), 503, "database_busy", Some("5")),
         (RepoError::GameNotFound(text.clone()).into(), 404, "game_not_found", None),
         (RepoError::Database(text.clone()).into(), 500, "internal_error", None),
+        // Not 401: for a client, that status ends its own session
+        (
+            CodedError::new(ErrorCode::CloudCredentialsRejected, text.clone()),
+            400,
+            "cloud_credentials_rejected",
+            None,
+        ),
+        (
+            CodedError::new(ErrorCode::CloudStorageIdMissing, text.clone()),
+            409,
+            "cloud_storage_id_missing",
+            None,
+        ),
         // The text does not decide the code
         (CodedError::internal(text), 500, "internal_error", None),
     ] {

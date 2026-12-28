@@ -1,0 +1,778 @@
+//! The WebDAV client and its safety rules, against a local server that also fails on purpose.
+
+#[allow(dead_code)]
+mod fakes;
+
+use std::io::{Cursor, Write};
+use std::time::Duration;
+
+use futures::StreamExt;
+use recompilerr_server::data::model::coded_error::CodedError;
+use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::engine::cloud::webdav::account_path::AccountPath;
+use recompilerr_server::engine::cloud::webdav::remote_zip::inspect_remote_zip;
+use recompilerr_server::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
+use recompilerr_server::engine::cloud::webdav::webdav_client::WebdavClient;
+use recompilerr_server::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
+use recompilerr_server::engine::cloud::webdav::webdav_storage::{MissingStorageId, WebdavStorage};
+use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
+use recompilerr_server::util::secret::Secret;
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{AesMode, CompressionMethod, ZipWriter};
+
+use fakes::fake_webdav_server::{hours_ago, FakeWebdavServer, Fault, Flavor, PASSWORD, USERNAME};
+
+const ID_FILE: &str = "Recompilerr/.recompilerr/storage-id";
+const ROM: &str = "Recompilerr/roms/game-1_My_Game.zip";
+const UNUSED: MissingStorageId = MissingStorageId::CreateIfUnused { known: None };
+
+fn timeouts() -> WebdavTimeouts {
+    WebdavTimeouts {
+        connect: Duration::from_secs(5),
+        metadata: Duration::from_secs(5),
+        idle: Duration::from_secs(1),
+        finish_base: Duration::from_secs(4),
+        finish_bytes_per_sec: 1 << 30,
+        poll: Duration::from_millis(50),
+        retry: Duration::from_millis(10),
+    }
+}
+
+fn client(server: &FakeWebdavServer) -> WebdavClient {
+    let credentials = WebdavCredentials::new(&server.url, USERNAME, Secret::new(PASSWORD), None);
+    WebdavClient::new(credentials.unwrap(), timeouts()).unwrap()
+}
+
+fn root() -> StorageRoot {
+    StorageRoot::new(path("/Recompilerr"))
+}
+
+fn path(raw: &str) -> AccountPath {
+    AccountPath::parse(raw).unwrap()
+}
+
+fn rom() -> StoragePath {
+    root().rom("game-1", "My Game.zip")
+}
+
+async fn connect(
+    server: &FakeWebdavServer,
+    if_missing: MissingStorageId,
+) -> Result<WebdavStorage, CodedError> {
+    WebdavStorage::connect(client(server), root(), if_missing).await
+}
+
+/// A server with a new storage, and the requests since then.
+async fn new_storage(flavor: Flavor) -> (FakeWebdavServer, WebdavStorage) {
+    let server = FakeWebdavServer::start(flavor).await;
+    let storage = connect(&server, UNUSED).await.unwrap();
+    server.take_requests();
+    (server, storage)
+}
+
+/// Larger than what the sockets keep in memory, so that a cut always finds the client sending.
+fn sample_content() -> Vec<u8> {
+    (0..12_000_000_u32).map(|i| (i / 7 % 251) as u8).collect()
+}
+
+fn local_file(content: &[u8]) -> NamedTempFile {
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(content).unwrap();
+    file
+}
+
+fn stored_files(server: &FakeWebdavServer) -> Vec<String> {
+    server.files().into_iter().filter(|file| file != ID_FILE).collect()
+}
+
+async fn read_all(storage: &WebdavStorage, file: &StoragePath) -> std::io::Result<Vec<u8>> {
+    let download = storage.download(file).await.map_err(std::io::Error::other)?;
+    let size = download.size_bytes();
+    let mut stream = download.into_stream();
+    let mut content = Vec::new();
+    while let Some(block) = stream.next().await {
+        content.extend_from_slice(&block?);
+    }
+    assert_eq!(content.len() as u64, size);
+    Ok(content)
+}
+
+fn error_of<T>(result: Result<T, CodedError>) -> ErrorCode {
+    let error = result.err().expect("it should fail");
+    for secret in [PASSWORD, USERNAME, "127.0.0.1"] {
+        assert!(!error.message.contains(secret), "{}", error.message);
+    }
+    error.code
+}
+
+// Upload
+
+#[tokio::test]
+async fn test_publish_gives_the_final_name_only_to_a_complete_file() {
+    let content = sample_content();
+    let file = local_file(&content);
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        let stored = storage.publish(file.path(), &rom()).await.unwrap();
+        assert_eq!(stored.path, rom());
+        assert_eq!(stored.size_bytes, content.len() as u64);
+        assert!(server.read(ROM).unwrap() == content, "{flavor:?}");
+        assert_eq!(stored_files(&server), [ROM], "{flavor:?}");
+        assert_eq!(storage.reference(&stored.path), format!("{}/roms/game-1_My_Game.zip", storage.id()));
+
+        // Nextcloud can take half a second for each one
+        let requests = server.take_requests();
+        let methods: Vec<_> = requests.iter().map(|r| r.split(' ').next().unwrap()).collect();
+        assert_eq!(methods, ["GET", "MKCOL", "PUT", "PROPFIND", "MOVE", "PROPFIND"], "{flavor:?}");
+        assert!(requests[2].starts_with("PUT Recompilerr/.recompilerr/tmp/"), "{requests:?}");
+    }
+}
+
+/// The folder of a build never exists, and a missing one has a different error on each server.
+#[tokio::test]
+async fn test_publish_creates_the_folders_that_are_missing() {
+    let file = local_file(b"synthetic build");
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        server.remove("Recompilerr/.recompilerr/tmp");
+        let target = root().build("game-1", "build-1", "My Game (v1.0).zip");
+        storage.publish(file.path(), &target).await.unwrap();
+        let expected = "Recompilerr/builds/game-1/build-1/My_Game_v1.0.zip";
+        assert_eq!(stored_files(&server), [expected], "{flavor:?}");
+    }
+}
+
+/// Two uploads at once can create `roms/`. The second one gets 423 on Nextcloud and rclone, and 403 on
+/// Apache.
+#[tokio::test]
+async fn test_a_folder_that_another_upload_creates_is_not_an_error() {
+    let file = local_file(b"synthetic rom");
+    let refused = [Fault::Refuse(423), Fault::Refuse(503), Fault::LoseAnswer];
+    for fault in [403, 423, 500].map(Fault::AnswerAfterWork).into_iter().chain(refused) {
+        let (server, storage) = new_storage(Flavor::Nextcloud).await;
+        server.fail_next("MKCOL", fault);
+        let stored = storage.publish(file.path(), &rom()).await;
+        assert_eq!(stored.map(|stored| stored.path), Ok(rom()), "{fault:?}");
+    }
+
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    for _ in 0..3 {
+        server.fail_next("MKCOL", Fault::Refuse(403));
+    }
+    assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudPermissionDenied);
+    assert!(!server.take_requests().iter().any(|request| request.starts_with("PUT")));
+}
+
+#[tokio::test]
+async fn test_a_failed_upload_leaves_nothing() {
+    let file = local_file(&sample_content());
+    for (fault, code) in [
+        (Fault::Cut(1_000_000), ErrorCode::CloudUnreachable),
+        (Fault::Freeze(1_000_000), ErrorCode::CloudUnreachable),
+        (Fault::Truncate(1_000_000), ErrorCode::CloudProviderError),
+        (Fault::Refuse(401), ErrorCode::CloudCredentialsRejected),
+        (Fault::Refuse(403), ErrorCode::CloudPermissionDenied),
+        (Fault::Refuse(413), ErrorCode::CloudFileTooLarge),
+        (Fault::Refuse(423), ErrorCode::CloudFileLocked),
+        (Fault::Refuse(507), ErrorCode::CloudStorageFull),
+        (Fault::Refuse(302), ErrorCode::CloudRedirectRefused),
+    ] {
+        let (server, storage) = new_storage(Flavor::ModDav).await;
+        server.fail_next("PUT", fault);
+        assert_eq!(error_of(storage.publish(file.path(), &rom()).await), code, "{fault:?}");
+        assert_eq!(stored_files(&server), [""; 0], "{fault:?}");
+        let puts = server.take_requests().iter().filter(|r| r.starts_with("PUT")).count();
+        assert_eq!(puts, 1, "{fault:?}: an upload is never repeated by itself");
+    }
+}
+
+/// The server has the file, but its answer says otherwise or never comes. Sending gigabytes again
+/// would end in the same way.
+#[tokio::test]
+async fn test_a_lost_answer_does_not_lose_the_upload() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let later = Fault::WorkLater(Duration::from_millis(300));
+    // Longer than a transfer can be stopped, because the server still works on the file
+    let late = Fault::AnswerLate(Duration::from_millis(1500));
+    for method in ["PUT", "MOVE"] {
+        for fault in [Fault::LoseAnswer, Fault::AnswerAfterWork(500), Fault::AnswerAfterWork(504), later, late] {
+            let (server, storage) = new_storage(Flavor::Nextcloud).await;
+            server.fail_next(method, fault);
+            let stored = storage.publish(file.path(), &rom()).await;
+            assert_eq!(stored.unwrap().path, rom(), "{method} {fault:?}");
+            assert!(server.read(ROM).unwrap() == content, "{method} {fault:?}");
+            assert_eq!(stored_files(&server), [ROM], "{method} {fault:?}");
+            // It waits for the answer, instead of taking it for lost
+            if matches!(fault, Fault::AnswerLate(_)) {
+                let requests = server.take_requests();
+                assert_eq!(requests.iter().filter(|r| r.starts_with("PROPFIND")).count(), 2);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_a_move_that_did_nothing_is_tried_again() {
+    let file = local_file(b"synthetic rom");
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.fail_next("MOVE", Fault::Refuse(503));
+    // The first one still holds the file
+    server.fail_next("MOVE", Fault::Refuse(423));
+    storage.publish(file.path(), &rom()).await.unwrap();
+    assert_eq!(stored_files(&server), [ROM]);
+
+    // Not forever, and without the final name
+    for _ in 0..3 {
+        server.fail_next("MOVE", Fault::Refuse(503));
+    }
+    let other = root().rom("game-2", "Other.zip");
+    assert_eq!(error_of(storage.publish(file.path(), &other).await), ErrorCode::CloudUnreachable);
+    assert!(!stored_files(&server).iter().any(|file| file.contains("game-2")));
+
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.fail_next("MOVE", Fault::Refuse(403));
+    assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudPermissionDenied);
+    assert_eq!(stored_files(&server), [""; 0]);
+}
+
+#[tokio::test]
+async fn test_publish_never_replaces_what_has_its_name() {
+    let file = local_file(b"new content");
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        server.write(ROM, b"other file");
+        let stored = storage.publish(file.path(), &rom()).await.unwrap();
+        assert_eq!(server.read(ROM).unwrap(), b"other file", "{flavor:?}");
+        let name = format!("Recompilerr/{}", stored.path.relative());
+        assert!(name.starts_with("Recompilerr/roms/game-1_My_Game-") && name.ends_with(".zip"), "{name}");
+        assert_eq!(server.read(&name).unwrap(), b"new content", "{flavor:?}");
+
+        server.remove(ROM);
+        server.write(&format!("{ROM}/inside.zip"), b"inside a folder");
+        storage.publish(file.path(), &rom()).await.unwrap();
+        assert!(server.read(&format!("{ROM}/inside.zip")).is_some(), "{flavor:?}");
+    }
+}
+
+#[tokio::test]
+async fn test_an_empty_or_missing_local_file_is_not_sent() {
+    let (server, storage) = new_storage(Flavor::Rclone).await;
+    let file = local_file(b"");
+    assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudProviderError);
+    let missing = file.path().with_extension("missing");
+    assert_eq!(storage.publish(&missing, &rom()).await.unwrap_err().code, ErrorCode::InternalError);
+    assert_eq!(server.take_requests(), [""; 0]);
+}
+
+#[tokio::test]
+async fn test_leftovers_are_removed_after_a_day() {
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.write_dated("Recompilerr/.recompilerr/tmp/old", b"partial", hours_ago(25));
+    server.write_dated("Recompilerr/.recompilerr/tmp/recent", b"partial", hours_ago(23));
+    server.write_dated(ROM, b"rom", hours_ago(1000));
+    storage.remove_leftovers().await.unwrap();
+    assert_eq!(stored_files(&server), ["Recompilerr/.recompilerr/tmp/recent", ROM]);
+}
+
+// Copy inside the server
+
+#[tokio::test]
+async fn test_a_copy_of_a_file_of_the_user_only_reads_it() {
+    let content = sample_content();
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        let source = "My ROMs/Pokémon & más [0100] 100%.zip";
+        server.write(source, &content);
+        let stored = storage.publish_copy(&path(source), &rom()).await.unwrap();
+        assert_eq!(stored.size_bytes, content.len() as u64);
+        assert!(server.read(source).unwrap() == content && server.read(ROM).unwrap() == content);
+        assert_eq!(stored_files(&server).len(), 2, "{flavor:?}");
+        let requests = server.take_requests();
+        assert!(!requests.iter().any(|r| r.starts_with("PUT")), "{requests:?}");
+        let changes: Vec<_> = requests.iter().filter(|r| r.contains("My ROMs")).collect();
+        assert_eq!(changes, [&format!("PROPFIND {source}"), &format!("COPY {source}")]);
+    }
+}
+
+#[tokio::test]
+async fn test_a_copy_that_ends_after_the_answer_of_a_proxy_is_used() {
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.write("own.zip", b"own file");
+    for fault in [Fault::WorkLater(Duration::from_millis(300)), Fault::LoseAnswer] {
+        server.fail_next("COPY", fault);
+        let stored = storage.publish_copy(&path("own.zip"), &rom()).await.unwrap();
+        assert_eq!(server.read(&format!("Recompilerr/{}", stored.path.relative())).unwrap(), b"own file");
+    }
+}
+
+#[tokio::test]
+async fn test_a_copy_that_the_server_refuses_leaves_nothing() {
+    let (server, storage) = new_storage(Flavor::ModDav).await;
+    server.write("folder/own.zip", b"own file");
+    for (status, code) in [
+        (403, ErrorCode::CloudPermissionDenied),
+        (501, ErrorCode::CloudServerUnsupported),
+        (507, ErrorCode::CloudStorageFull),
+    ] {
+        server.fail_next("COPY", Fault::Refuse(status));
+        assert_eq!(error_of(storage.publish_copy(&path("folder/own.zip"), &rom()).await), code);
+    }
+    let folder = storage.publish_copy(&path("folder"), &rom()).await;
+    assert_eq!(error_of(folder), ErrorCode::CloudProviderError);
+    let missing = storage.publish_copy(&path("folder/none.zip"), &rom()).await;
+    assert_eq!(error_of(missing), ErrorCode::CloudFileNotFound);
+    assert_eq!(stored_files(&server), ["folder/own.zip"]);
+}
+
+// Identity of the storage
+
+#[tokio::test]
+async fn test_the_storage_keeps_its_id() {
+    for flavor in Flavor::ALL {
+        let server = FakeWebdavServer::start(flavor).await;
+        // The files of the user do not make it a storage in use
+        server.write("Recompilerr/notes.txt", b"notes");
+        let id = connect(&server, UNUSED).await.unwrap().id();
+        assert_eq!(server.read(ID_FILE).unwrap(), id.to_string().as_bytes(), "{flavor:?}");
+        assert_eq!(server.files().len(), 2, "{flavor:?}");
+
+        // Another address, and what the options say does not matter if there is an ID
+        let moved = server.start_for_same_files().await;
+        for option in [UNUSED, MissingStorageId::StartNew, MissingStorageId::Restore(Uuid::new_v4())] {
+            assert_eq!(connect(&moved, option).await.unwrap().id(), id, "{flavor:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_servers_that_start_at_once_get_the_same_id() {
+    for flavor in Flavor::ALL {
+        let server = FakeWebdavServer::start(flavor).await;
+        let storages = futures::future::join_all((0..8).map(|_| connect(&server, UNUSED))).await;
+        let ids: Vec<_> = storages.into_iter().map(|storage| storage.unwrap().id()).collect();
+        assert!(ids.iter().all(|id| *id == ids[0]), "{flavor:?}: {ids:?}");
+        assert_eq!(server.files(), [ID_FILE], "{flavor:?}");
+    }
+}
+
+#[tokio::test]
+async fn test_a_lost_id_is_never_replaced_without_asking() {
+    for folder in ["roms", "builds", "downloads"] {
+        let server = FakeWebdavServer::start(Flavor::ModDav).await;
+        server.create_folder("Recompilerr");
+        server.create_folder(&format!("Recompilerr/{folder}"));
+        assert_eq!(error_of(connect(&server, UNUSED).await), ErrorCode::CloudStorageIdMissing, "{folder}");
+        assert_eq!(server.files(), [""; 0]);
+    }
+
+    // A disk that is not mounted leaves an empty folder
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    let known = storage.id();
+    server.unmount();
+    let result = connect(&server, MissingStorageId::CreateIfUnused { known: Some(known) }).await;
+    assert_eq!(error_of(result), ErrorCode::CloudStorageIdMissing);
+    assert_eq!(server.files(), [""; 0]);
+
+    let restored = connect(&server, MissingStorageId::Restore(known)).await.unwrap();
+    assert_eq!(restored.id(), known);
+    server.remove(ID_FILE);
+    let new = connect(&server, MissingStorageId::StartNew).await.unwrap();
+    assert_ne!(new.id(), known);
+}
+
+#[tokio::test]
+async fn test_an_id_that_is_not_valid_is_never_replaced() {
+    let long = "x".repeat(100_000);
+    for content in ["", "not an id", "00000000-0000-0000-0000-000000000000", &long] {
+        let server = FakeWebdavServer::start(Flavor::Rclone).await;
+        server.write(ID_FILE, content.as_bytes());
+        let result = connect(&server, MissingStorageId::StartNew).await;
+        assert_eq!(error_of(result), ErrorCode::CloudStorageIdInvalid);
+        assert_eq!(server.read(ID_FILE).unwrap(), content.as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn test_an_unavailable_server_is_not_a_storage_without_id() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    server.write(ROM, b"rom");
+    // One more than the times that a read is repeated
+    for _ in 0..3 {
+        server.fail_next("GET", Fault::Refuse(503));
+    }
+    assert_eq!(error_of(connect(&server, UNUSED).await), ErrorCode::CloudUnreachable);
+    server.reject_everyone();
+    assert_eq!(error_of(connect(&server, UNUSED).await), ErrorCode::CloudCredentialsRejected);
+    assert_eq!(server.files(), [ROM]);
+}
+
+#[tokio::test]
+async fn test_nothing_is_written_or_forgotten_without_the_storage() {
+    let file = local_file(b"synthetic rom");
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    storage.publish(file.path(), &rom()).await.unwrap();
+    server.unmount();
+    let missing = ErrorCode::CloudStorageIdMissing;
+    let other = root().rom("game-2", "Other.zip");
+    assert_eq!(error_of(storage.publish(file.path(), &other).await), missing);
+    // The file is not deleted: its disk is not there
+    assert_eq!(error_of(storage.delete_file(&rom()).await), missing);
+    assert_eq!(error_of(storage.download(&rom()).await), missing);
+    assert!(server.files().is_empty() && !server.has_folder("Recompilerr"));
+
+    // The same address with another storage
+    connect(&server, UNUSED).await.unwrap();
+    let mismatch = ErrorCode::CloudStorageMismatch;
+    assert_eq!(error_of(storage.publish(file.path(), &other).await), mismatch);
+    assert_eq!(error_of(storage.delete_file(&rom()).await), mismatch);
+    assert_eq!(server.files(), [ID_FILE]);
+}
+
+#[tokio::test]
+async fn test_a_reference_is_only_good_for_its_storage() {
+    let (_server, storage) = new_storage(Flavor::Nextcloud).await;
+    let reference = storage.reference(&rom());
+    assert_eq!(storage.resolve(&reference).unwrap(), rom());
+
+    let (_other_server, other) = new_storage(Flavor::Nextcloud).await;
+    assert_eq!(error_of(other.resolve(&reference)), ErrorCode::CloudStorageMismatch);
+    for reference in ["", "roms/file.zip", "/roms/file.zip"] {
+        assert_eq!(error_of(storage.resolve(reference)), ErrorCode::CloudStorageMismatch, "{reference}");
+    }
+    // Nothing outside the folders for files, not even the ID
+    let id = storage.id();
+    for path in ["", "/", "roms", "roms/", ".recompilerr/storage-id", "own.zip", "../own.zip", "roms/../../own.zip"] {
+        let result = storage.resolve(&format!("{id}/{path}"));
+        assert_eq!(error_of(result), ErrorCode::InvalidRequest, "{path}");
+    }
+}
+
+// Deletion
+
+#[tokio::test]
+async fn test_delete_only_accepts_a_file() {
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        server.write("Recompilerr/builds/game-1/build-1/build.zip", b"build");
+        let folder = storage.resolve(&format!("{}/builds/game-1", storage.id())).unwrap();
+        assert_eq!(error_of(storage.delete_file(&folder).await), ErrorCode::CloudProviderError);
+        assert!(!server.take_requests().iter().any(|request| request.starts_with("DELETE")));
+        assert_eq!(stored_files(&server).len(), 1, "{flavor:?}");
+
+        let build = root().build("game-1", "build-1", "build.zip");
+        storage.delete_file(&build).await.unwrap();
+        assert_eq!(stored_files(&server), [""; 0], "{flavor:?}");
+        // Already done
+        storage.delete_file(&build).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_a_deletion_without_an_answer_looks_at_the_file() {
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    for fault in [Fault::LoseAnswer, Fault::AnswerAfterWork(500)] {
+        server.write(ROM, b"rom");
+        server.fail_next("DELETE", fault);
+        storage.delete_file(&rom()).await.unwrap();
+    }
+    for (status, code) in [(503, ErrorCode::CloudUnreachable), (423, ErrorCode::CloudFileLocked)] {
+        server.write(ROM, b"rom");
+        server.fail_next("DELETE", Fault::Refuse(status));
+        assert_eq!(error_of(storage.delete_file(&rom()).await), code);
+        assert!(server.read(ROM).is_some());
+    }
+}
+
+// Redirects, secrets and errors
+
+/// A redirect could take the password, a file or a deletion to another server.
+#[tokio::test]
+async fn test_no_request_follows_a_redirect() {
+    let file = local_file(b"synthetic rom");
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.write(ROM, b"rom");
+    server.write("own.zip", b"own file");
+    let refused = ErrorCode::CloudRedirectRefused;
+    for status in [301, 302, 307, 308] {
+        for method in ["PUT", "MOVE", "MKCOL"] {
+            server.fail_next(method, Fault::Refuse(status));
+            assert_eq!(error_of(storage.publish(file.path(), &rom()).await), refused, "{method}");
+        }
+        server.fail_next("COPY", Fault::Refuse(status));
+        assert_eq!(error_of(storage.publish_copy(&path("own.zip"), &rom()).await), refused);
+        server.fail_next("DELETE", Fault::Refuse(status));
+        assert_eq!(error_of(storage.delete_file(&rom()).await), refused);
+        server.fail_next("GET", Fault::Refuse(status));
+        assert_eq!(error_of(storage.download(&rom()).await), refused);
+        server.fail_next("PROPFIND", Fault::Refuse(status));
+        assert_eq!(error_of(client(&server).list(&path("/")).await), refused);
+    }
+    // The answers sent it to the address of the account
+    let requests = server.take_requests();
+    assert!(requests.iter().all(|r| !r.ends_with(' ') || r.starts_with("PROPFIND")), "{requests:?}");
+    assert_eq!(server.read(ROM).unwrap(), b"rom");
+}
+
+#[test]
+fn test_the_address_must_be_plain_http() {
+    let new = |url: &str| WebdavCredentials::new(url, USERNAME, Secret::new(PASSWORD), None);
+    for url in [
+        "", "cloud.example.com", "ftp://cloud.example.com", "file:///etc/passwd",
+        "https://user@cloud.example.com/dav", "https://user:sample-webdav-password@cloud.example.com/dav",
+        "https://cloud.example.com/dav?token=sample-webdav-password", "https://cloud.example.com/#files",
+    ] {
+        assert_eq!(error_of(new(url)), ErrorCode::CloudUrlInvalid, "{url}");
+    }
+    for url in ["https://cloud.example.com/remote.php/dav/files/user/", " http://192.0.2.10:8080 "] {
+        let text = format!("{:?}", new(url).unwrap());
+        assert!(!text.contains(PASSWORD) && text.contains("[REDACTED]"), "{text}");
+    }
+}
+
+#[test]
+fn test_a_certificate_must_be_pem() {
+    for text in ["", "not a certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"] {
+        let credentials = WebdavCredentials::new(
+            "https://cloud.example.com", USERNAME, Secret::new(PASSWORD), Some(text.to_string()),
+        );
+        let result = WebdavClient::new(credentials.unwrap(), timeouts());
+        assert_eq!(error_of(result), ErrorCode::InvalidRequest, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn test_a_server_that_is_off_is_unreachable() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/{USERNAME}/", listener.local_addr().unwrap());
+    drop(listener);
+    let credentials = WebdavCredentials::new(&url, USERNAME, Secret::new(PASSWORD), None).unwrap();
+    let client = WebdavClient::new(credentials, timeouts()).unwrap();
+    let result = WebdavStorage::connect(client, root(), UNUSED).await;
+    assert_eq!(error_of(result), ErrorCode::CloudUnreachable);
+}
+
+// Listing
+
+#[tokio::test]
+async fn test_list_and_stat_describe_the_files_of_the_account() {
+    for flavor in Flavor::ALL {
+        let server = FakeWebdavServer::start(flavor).await;
+        let date = hours_ago(48);
+        server.write_dated("ROMs/Pokémon & más [0100] 100%25 #1+2.zip", b"12345", date);
+        server.write("ROMs/ROMs/ROMs.zip", b"nested");
+        let client = client(&server);
+
+        let mut entries = client.list(&path("/ROMs")).await.unwrap().unwrap();
+        entries.sort_by_key(|entry| entry.is_folder);
+        let [file, folder] = entries.as_slice() else { panic!("{flavor:?}: {entries:?}") };
+        assert_eq!(file.path.to_string(), "/ROMs/Pokémon & más [0100] 100%25 #1+2.zip", "{flavor:?}");
+        assert_eq!((file.is_folder, file.size_bytes), (false, Some(5)));
+        assert_eq!(file.modified_at.unwrap().timestamp(), date.timestamp());
+        assert_eq!((folder.path.to_string().as_str(), folder.size_bytes), ("/ROMs/ROMs", None));
+        assert!(folder.is_folder);
+        // What a list says is good for the next request
+        assert_eq!(client.stat(&file.path).await.unwrap().as_ref(), Some(file), "{flavor:?}");
+        assert!(client.stat(&folder.path).await.unwrap().unwrap().is_folder, "{flavor:?}");
+
+        assert_eq!(client.list(&path("/")).await.unwrap().unwrap().len(), 1, "{flavor:?}");
+        assert_eq!(client.list(&path("/none")).await.unwrap(), None);
+        assert_eq!(client.stat(&path("/none")).await.unwrap(), None);
+    }
+}
+
+/// The answer comes from outside, so it cannot break the server or name a file of another folder.
+#[tokio::test]
+async fn test_a_list_that_is_not_valid_is_an_error() {
+    let server = FakeWebdavServer::start(Flavor::Rclone).await;
+    server.create_folder("ROMs");
+    let client = client(&server);
+    let deep = format!(r#"<multistatus xmlns="DAV:">{}"#, "<a>".repeat(300_000));
+    let deep_and_closed = format!("{deep}{}</multistatus>", "</a>".repeat(300_000));
+    for text in [
+        "",
+        "<html><body>Sign in</body></html>",
+        r#"<multistatus xmlns="other:"></multistatus>"#,
+        r#"<multistatus xmlns="DAV:"></multistatus>"#,
+        r#"<!DOCTYPE m [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]><multistatus xmlns="DAV:">&b;</multistatus>"#,
+        r#"<!DOCTYPE m [<!ENTITY a SYSTEM "file:///etc/passwd">]><multistatus xmlns="DAV:">&a;</multistatus>"#,
+        deep.leak(),
+        deep_and_closed.leak(),
+    ] {
+        server.fail_next("PROPFIND", Fault::List(text));
+        let result = client.list(&path("ROMs")).await;
+        assert_eq!(error_of(result), ErrorCode::CloudServerUnsupported, "{:.80}", text);
+    }
+
+    let entry = |href: &str| {
+        format!(
+            "<response><href>{href}</href><propstat><prop><resourcetype/></prop>\
+             <status>HTTP/1.1 200 OK</status></propstat></response>"
+        )
+    };
+    let entries: String = [
+        "http://other-name.example.com/ROMs/a.zip", "/ROMs/..", "/ROMs/%2e%2e", "/ROMs/..%2Fb.zip", "/ROMs/%ff.zip",
+        "/ROMs/deeper/c.zip", "/ROMs/d%252e.zip",
+    ]
+    .map(entry)
+    .concat();
+    let folder = entry("/ROMs/").replace("<resourcetype/>", "<resourcetype><collection/></resourcetype>");
+    let text = format!(r#"<multistatus xmlns="DAV:">{folder}{entries}</multistatus>"#);
+    server.fail_next("PROPFIND", Fault::List(text.leak()));
+    let entries = client.list(&path("ROMs")).await.unwrap().unwrap();
+    let paths: Vec<_> = entries.iter().map(|entry| entry.path.to_string()).collect();
+    assert_eq!(paths, ["/ROMs/a.zip", "/ROMs/d%2e.zip"]);
+
+    // The page of a web server that does not know WebDAV
+    server.fail_next("PROPFIND", Fault::AnswerAfterWork(200));
+    let error = client.list(&path("ROMs")).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::CloudServerUnsupported);
+    assert_eq!(serde_json::to_value(&error.params).unwrap()["step"], "PROPFIND");
+}
+
+#[tokio::test]
+async fn test_a_read_is_repeated_after_a_failure() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    server.write("own.zip", b"own file");
+    for fault in [Fault::LoseAnswer, Fault::Refuse(502), Fault::Cut(20), Fault::Refuse(429)] {
+        server.fail_next("PROPFIND", fault);
+        assert!(client(&server).stat(&path("own.zip")).await.unwrap().is_some(), "{fault:?}");
+    }
+}
+
+#[test]
+fn test_a_path_cannot_leave_its_folder() {
+    for raw in ["..", "/ROMs/../..", "/ROMs/./file.zip", "/ROMs/a\nb.zip", "/ROMs/\0"] {
+        assert_eq!(error_of(AccountPath::parse(raw)), ErrorCode::InvalidRequest, "{raw:?}");
+    }
+    assert_eq!(path("//ROMs///My game.zip/"), path("ROMs/My game.zip"));
+    assert_eq!(path("/").to_string(), "/");
+}
+
+#[test]
+fn test_the_names_of_the_storage_are_good_for_every_server() {
+    let long = "x".repeat(500);
+    for (name, expected) in [
+        ("Mario Kart: 8/Deluxe?.ZIP", "Mario_Kart_8_Deluxe.zip"),
+        ("Pokémon.zip.part", "Pok_mon.zip.part.zip"),
+        ("ポケモン.zip", "file.zip"),
+        ("..", "file.zip"),
+        (".htaccess", "htaccess.zip"),
+        ("", "file.zip"),
+        (long.as_str(), &format!("{}.zip", "x".repeat(120))),
+    ] {
+        let export = root().export("export-1", name);
+        assert_eq!(export.relative(), format!("downloads/export-1/{expected}"), "{name}");
+    }
+    assert_eq!(root().rom("../id", "../../a.zip").relative(), "roms/id_a.zip");
+}
+
+// Download
+
+#[tokio::test]
+async fn test_a_download_goes_on_after_a_cut() {
+    let content = sample_content();
+    for flavor in Flavor::ALL {
+        let (server, storage) = new_storage(flavor).await;
+        server.write(ROM, &content);
+        for fault in [Fault::Cut(5_000_000), Fault::Freeze(100_000), Fault::Cut(0), Fault::Refuse(503)] {
+            server.fail_next("GET", fault);
+        }
+        assert!(read_all(&storage, &rom()).await.unwrap() == content, "{flavor:?}");
+    }
+}
+
+/// The parts of two files are never joined, and a part is never taken for the whole file.
+#[tokio::test]
+async fn test_a_download_that_cannot_go_on_ends_with_an_error() {
+    let content = sample_content();
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.write(ROM, &content);
+    server.fail_next("GET", Fault::Cut(5_000_000));
+    let mut stream = storage.download(&rom()).await.unwrap().into_stream();
+    stream.next().await.unwrap().unwrap();
+    server.write(ROM, &content);
+    let error = loop {
+        match stream.next().await.expect("it ended as if it were complete") {
+            Ok(_) => {}
+            Err(e) => break e,
+        }
+    };
+    assert!(error.to_string().contains("changed"), "{error}");
+
+    server.disable_ranges();
+    server.fail_next("GET", Fault::Cut(5_000_000));
+    assert!(read_all(&storage, &rom()).await.is_err());
+    assert!(read_all(&storage, &rom()).await.unwrap() == content);
+}
+
+// ZIP
+
+fn zip(files: usize, size: usize, password: Option<&str>) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    if let Some(password) = password {
+        options = options.with_aes_encryption(AesMode::Aes256, password);
+    }
+    for i in 0..files {
+        zip.start_file(format!("folder/Sample Game [0100000000010000] {i:05}.bin"), options).unwrap();
+        zip.write_all(&vec![7; size]).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+async fn test_a_zip_is_inspected_with_a_few_small_reads() {
+    const ZIP_PASSWORD: &str = "SampleZip99!";
+    for flavor in Flavor::ALL {
+        let server = FakeWebdavServer::start(flavor).await;
+        let client = client(&server);
+        for (files, size, password, max_requests) in [
+            (1, 20 << 20, None, 1),
+            (3000, 1000, None, 3),
+            (1, 20 << 20, Some(ZIP_PASSWORD), 3),
+        ] {
+            server.write("own.zip", &zip(files, size, password));
+            let entry = client.stat(&path("own.zip")).await.unwrap().unwrap();
+            server.take_requests();
+            let secret = password.map(Secret::new);
+            let summary = inspect_remote_zip(&client, &entry, secret).await.unwrap();
+            assert_eq!(summary.entry_count, files);
+            assert_eq!(summary.total_uncompressed_bytes, (files * size) as u64);
+            assert_eq!(summary.encrypted, password.is_some());
+            assert_eq!(summary.entry_names[0], "folder/Sample Game [0100000000010000] 00000.bin");
+            let requests = server.take_requests().len();
+            assert!(requests <= max_requests, "{flavor:?}: {requests} requests for {files} files");
+        }
+        let entry = client.stat(&path("own.zip")).await.unwrap().unwrap();
+        for (password, code) in [
+            (None, ErrorCode::ZipPasswordRequired),
+            (Some("OtherZip99!"), ErrorCode::ZipPasswordIncorrect),
+        ] {
+            let result = inspect_remote_zip(&client, &entry, password.map(Secret::new)).await;
+            assert_eq!(error_of(result), code);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_a_zip_that_cannot_be_read_is_not_an_invalid_zip() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let client = client(&server);
+    server.write("own.zip", &zip(1, 2 << 20, None));
+    let entry = client.stat(&path("own.zip")).await.unwrap().unwrap();
+    server.fail_next("GET", Fault::Refuse(403));
+    assert_eq!(error_of(inspect_remote_zip(&client, &entry, None).await), ErrorCode::CloudPermissionDenied);
+    // It changed after the list
+    server.write("own.zip", &zip(1, 3 << 20, None));
+    assert_eq!(error_of(inspect_remote_zip(&client, &entry, None).await), ErrorCode::CloudProviderError);
+
+    server.write("other.zip", &sample_content());
+    let entry = client.stat(&path("other.zip")).await.unwrap().unwrap();
+    assert_eq!(error_of(inspect_remote_zip(&client, &entry, None).await), ErrorCode::ZipInvalid);
+    // Without parts, it would have to download it all
+    server.disable_ranges();
+    assert_eq!(error_of(inspect_remote_zip(&client, &entry, None).await), ErrorCode::CloudServerUnsupported);
+}
