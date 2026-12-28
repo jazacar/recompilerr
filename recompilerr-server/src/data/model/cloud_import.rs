@@ -27,8 +27,8 @@ pub struct CloudImport {
     /// Of a `failed` import, as the body of any other error
     pub error: Option<CodedError>,
     /// An import without a game left a file in the storage, which waits to be deleted. After a restart
-    /// it can also be one that does not exist: the server could still be copying it, so this stays for
-    /// 12 hours
+    /// or a copy without an answer it can also be one that does not exist: the server could still be
+    /// copying it, so this stays for 12 hours
     pub cleanup_pending: bool,
     /// The file of the game, since it starts to exist
     #[serde(skip)]

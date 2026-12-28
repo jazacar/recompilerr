@@ -77,8 +77,13 @@ impl WebdavRoms {
     pub async fn copy(&self, source: &RemoteEntry, rom: &NewRom) -> Result<CopyResult, CodedError> {
         self.deletions.expect(&rom.uri).await?;
         let result = self.storage.publish_copy(source, &rom.target).await;
-        if !matches!(result, Ok(CopyResult::Stored(_))) {
-            self.delete(rom).await;
+        match &result {
+            Ok(CopyResult::Stored(_)) => {}
+            // The server can go on with the copy, and says until its end that the file does not exist
+            Err(error) if error.code == ErrorCode::CloudUnreachable => {
+                self.deletions.delete_unfinished(&rom.uri, &self.cloud).await;
+            }
+            _ => self.delete(rom).await,
         }
         result
     }

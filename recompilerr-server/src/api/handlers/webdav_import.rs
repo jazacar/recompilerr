@@ -183,9 +183,9 @@ impl WebdavImport {
         };
         let game_repo = self.state.game_repo.as_ref();
         let saved = async {
-            // Now, because another game can have taken the ID during the copy
+            // Now, because another game can have taken the ID during the copy. The ROM does not have it
             let id = new_game::free_id(game_repo, &title).await?;
-            let game = Game {
+            let mut game = Game {
                 title_id: inspection.title_id,
                 rom_path: Some(rom.uri.clone()),
                 rom_file_name: Some(self.file_name.clone()),
@@ -198,7 +198,7 @@ impl WebdavImport {
                 ],
                 ..Game::new(id, self.adapter.id(), title)
             };
-            game_repo.upsert(&game).await
+            new_game::save(game_repo, &mut game).await
         }
         .await;
         match &saved {

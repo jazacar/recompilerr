@@ -107,6 +107,24 @@ impl CloudDeletions {
         }
     }
 
+    /// `delete` for a file that the server can still be creating, because its answer did not come. It is
+    /// looked at again as after a restart, also if it does not exist now.
+    pub async fn delete_unfinished(&self, uri: &str, cloud: &CloudConfig) {
+        let now = Utc::now();
+        let file = new_deletion(uri.to_string(), TrashUse::Skip, now, now + NEXT_LOOK);
+        match self.try_delete(uri, TrashUse::Skip, cloud).await {
+            Ok(true) => {
+                // The next start looks for it, because of `expect`
+                if let Err(err) = self.deletion_repo.save(&file).await {
+                    let what = format!("{uri} is not looked at again before a restart: {err}");
+                    app_logger::warn("CloudDeletions::delete_unfinished", &what);
+                }
+            }
+            Ok(false) => self.forget(uri).await,
+            Err(error) => self.retry_later(file, Some(error), now).await,
+        }
+    }
+
     /// Tries the deletions whose time has come, only in the storage that is connected now. The first
     /// failure ends the round: the server is probably off, and each attempt can take half a minute.
     pub async fn retry_due(&self, now: DateTime<Utc>) -> Result<(), CodedError> {

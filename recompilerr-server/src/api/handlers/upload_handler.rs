@@ -781,18 +781,7 @@ async fn finalize_upload_task(
         .collect();
     let console_roms_dir = state.config.roms_dir.join(snapshot.console_id.as_str());
 
-    // IDs are unique among the games of every storage mode. A ROM without a game can belong to an
-    // upload with an unconfirmed commit, whose rollback would take the file of this one.
-    let base_slug = Game::slugify(&title);
-    let base_rom_path = console_roms_dir.join(format!("{}_{}", base_slug, safe_name));
-    let is_taken = state.game_repo.find_by_id(&base_slug).await?.is_some()
-        || (snapshot.storage_scope == StorageScope::Local
-            && tokio::fs::try_exists(&base_rom_path).await.unwrap_or(true));
-    let game_id = if is_taken {
-        format!("{}-{}", base_slug, &Uuid::new_v4().simple().to_string()[..6])
-    } else {
-        base_slug
-    };
+    let mut game_id = new_game::free_id(state.game_repo.as_ref(), &title).await?;
 
     let mut local_rollback: Option<(PathBuf, LocalMoveOutcome)> = None;
     let mut cloud_rollback: Option<CloudRollbackTarget> = None;
@@ -866,12 +855,22 @@ async fn finalize_upload_task(
                 ),
             )
         } else {
-            let final_rom_path = console_roms_dir.join(format!("{}_{}", game_id, safe_name));
-            let outcome = tokio::task::spawn_blocking({
+            let slug = Game::slugify(&title);
+            let (final_rom_path, outcome);
+            (game_id, final_rom_path, outcome) = tokio::task::spawn_blocking({
                 let temp_path = snapshot.temp_path.clone();
-                let final_rom_path = final_rom_path.clone();
                 let work = work.clone();
-                move || move_rom_atomically(&console_roms_dir, &temp_path, &final_rom_path, work)
+                move || {
+                    let (game_id, final_rom_path) =
+                        claim_rom_path(&console_roms_dir, game_id, &slug, &safe_name)?;
+                    match move_rom_atomically(&console_roms_dir, &temp_path, &final_rom_path, work) {
+                        Ok(outcome) => Ok((game_id, final_rom_path, outcome)),
+                        Err(err) => {
+                            remove_file_if_present(&final_rom_path, "claimed ROM path");
+                            Err(err)
+                        }
+                    }
+                }
             })
             .await
             .map_err(|e| ApiError::internal(format!("ROM move task failed: {}", e)))?
@@ -889,7 +888,7 @@ async fn finalize_upload_task(
             )
         };
 
-    let game = Game {
+    let mut game = Game {
         title_id: inspection.title_id,
         rom_path: Some(stored_rom_path),
         rom_file_name: Some(snapshot.file_name),
@@ -905,20 +904,21 @@ async fn finalize_upload_task(
         ..Game::new(game_id, snapshot.console_id, title)
     };
 
-    let created = match state.game_repo.upsert(&game).await {
+    let created = match new_game::save(state.game_repo.as_ref(), &mut game).await {
         Ok(created) => created,
         Err(err) => match find_game_with_retries(state.game_repo.as_ref(), &game.id).await {
-            Ok(Some(persisted)) => {
+            // One with another ROM is the game of somebody else that took the ID
+            Ok(Some(persisted)) if persisted.rom_path == game.rom_path => {
                 app_logger::warn(
                     "upload_handler::complete_upload",
                     &format!(
-                        "upsert returned error for game={} ({}), but row is persisted; completing normally",
+                        "the save returned an error for game={} ({}), but row is persisted; completing normally",
                         game.id, err
                     ),
                 );
                 persisted
             }
-            Ok(None) => {
+            Ok(_) => {
                 if let Some(rollback) = local_rollback {
                     rollback_local_rom_async(rollback, &snapshot.temp_path, &work).await;
                 }
@@ -931,7 +931,7 @@ async fn finalize_upload_task(
                 app_logger::warn(
                     "upload_handler::complete_upload",
                     &format!(
-                        "upsert failed ({}) and follow-up lookup failed ({}) for game={}; preserving staged ROM for recovery",
+                        "the save failed ({}) and follow-up lookup failed ({}) for game={}; preserving staged ROM for recovery",
                         err, lookup_err, game.id
                     ),
                 );
@@ -1152,15 +1152,33 @@ async fn remove_temp_upload_async(temp_path: PathBuf, work: StorageWork) {
     .await;
 }
 
+/// Takes the path of a new local ROM with an empty file, so that no other upload can take it too. A
+/// file without a game can belong to an upload with an unconfirmed commit, whose rollback would take
+/// the file of this one: then the game gets another ID.
+fn claim_rom_path(
+    console_roms_dir: &Path,
+    mut game_id: String,
+    slug: &str,
+    safe_name: &str,
+) -> Result<(String, PathBuf), String> {
+    std::fs::create_dir_all(console_roms_dir)
+        .map_err(|e| format!("failed to create roms dir: {}", e))?;
+    loop {
+        let path = console_roms_dir.join(format!("{}_{}", game_id, safe_name));
+        match std::fs::File::create_new(&path) {
+            Ok(_) => return Ok((game_id, path)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => game_id = new_game::another_id(slug),
+            Err(err) => return Err(format!("failed to create the ROM file: {}", err)),
+        }
+    }
+}
+
 fn move_rom_atomically(
     console_roms_dir: &Path,
     temp_path: &Path,
     final_rom_path: &Path,
     work: StorageWork,
 ) -> Result<LocalMoveOutcome, String> {
-    std::fs::create_dir_all(console_roms_dir)
-        .map_err(|e| format!("failed to create roms dir: {}", e))?;
-
     match std::fs::rename(temp_path, final_rom_path) {
         Ok(()) => Ok(LocalMoveOutcome::MovedByRename),
         Err(err) if is_cross_device_error(&err) => {

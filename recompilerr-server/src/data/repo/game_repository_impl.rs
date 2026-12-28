@@ -335,6 +335,19 @@ impl GameRepository for GameRepositoryImpl {
         }
     }
 
+    async fn create(&self, game: &Game) -> Result<Option<Game>, RepoError> {
+        // Take the write lock before reading, so that nothing takes the ID in between
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let taken = sqlx::query("SELECT 1 FROM games WHERE id = ?").bind(&game.id);
+        if taken.fetch_optional(&mut *tx).await?.is_some() {
+            return Ok(None);
+        }
+        Self::write_game(&mut tx, game).await?;
+        tx.commit().await?;
+        let cover_url = Self::cover_url(&game.id, game.cover_path.as_deref());
+        Ok(Some(Game { cover_url, ..game.clone() }))
+    }
+
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError> {
         app_logger::debug(
             "GameRepositoryImpl::upsert",

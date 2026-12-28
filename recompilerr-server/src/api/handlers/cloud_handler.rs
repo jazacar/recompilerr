@@ -872,7 +872,7 @@ pub async fn import_rom_from_cloud(
         settings.cloud.roms_folder_name
     );
 
-    let game = Game {
+    let mut game = Game {
         title_id: inspection.title_id,
         rom_path: Some(stored_rom_path),
         rom_file_name: Some(file_name),
@@ -886,7 +886,7 @@ pub async fn import_rom_from_cloud(
         ..Game::new(game_id, req.console_id, title)
     };
 
-    let created = state.game_repo.upsert(&game).await?;
+    let created = new_game::save(state.game_repo.as_ref(), &mut game).await?;
     let created = new_game::announce(&state, created, req.auto_recompile.unwrap_or(false)).await;
 
     app_logger::info(

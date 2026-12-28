@@ -18,6 +18,7 @@ use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::repo::cloud_import_repository::{CloudImportRepository, KEPT_IMPORTS};
 use recompilerr_server::data::repo::cloud_import_repository_impl::CloudImportRepositoryImpl;
 use recompilerr_server::data::repo::in_memory_cloud_import_repository::InMemoryCloudImportRepository;
+use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -26,7 +27,7 @@ use uuid::Uuid;
 use fakes::fake_webdav_server::{hours_ago, FakeWebdavServer, Fault, Flavor};
 use fakes::sample_rom::{payload_of, sample_rom};
 use fakes::webdav_lab::{
-    assert_logged, first_connection, import_of, rom_of, wait_until, WebdavLab, ZIP_PASSWORD,
+    assert_logged, first_connection, import_of, rom_of, timeouts, wait_until, WebdavLab, ZIP_PASSWORD,
 };
 
 /// In a folder of the user, outside the one of Recompilerr
@@ -299,6 +300,47 @@ async fn test_a_game_that_cannot_be_saved_leaves_no_file() {
     sqlx::query(full_disk).execute(&lab.pool).await.unwrap();
     lab.refused_import(FILE_ID).await;
     assert_eq!(outcomes(&lab).await, [outcome("failed", "copying")]);
+    assert_nothing_left(&lab, &server).await;
+    assert_source_intact(&server, &rom);
+}
+
+/// Two files with the same title that end together: none replaces the game of the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_imports_that_end_at_once_get_their_own_game() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let files: Vec<String> = (0..8).map(|n| format!("My ROMs/{n}.zip")).collect();
+    for file in &files {
+        server.write(file, &sample_rom(file, None));
+    }
+    let lab = WebdavLab::with_storage(&server).await;
+    let ids: Vec<String> = files.iter().map(|file| format!("/{file}")).collect();
+    let games = futures::future::join_all(ids.iter().map(|id| lab.import_well(id, "Sample"))).await;
+    for (file, game) in files.iter().zip(&games) {
+        assert!(server.read(&rom_of(game)) == server.read(file), "{file}");
+    }
+    assert_eq!(lab.games().await.len(), files.len());
+    assert_eq!(server.stored_files().len(), files.len());
+    assert_eq!(lab.waiting_files().await, [""; 0]);
+}
+
+/// The answer of the copy does not come in time, and the server goes on with it.
+#[tokio::test]
+async fn test_a_copy_that_ends_after_its_import_failed_is_deleted() {
+    let rom = sample_rom("synthetic rom", None);
+    let server = start(Flavor::Nextcloud, &rom).await;
+    let limits = WebdavTimeouts { finish_base: Duration::from_millis(500), ..timeouts() };
+    let lab = WebdavLab::with_storage_and_timeouts(&server, limits).await;
+    server.fail_next("COPY", late(2500));
+    assert_eq!(lab.refused_import(FILE_ID).await, "cloud_unreachable");
+    assert_eq!(server.stored_files(), [""; 0], "the copy was too fast for this test");
+    assert_eq!(lab.imports().await[0]["cleanup_pending"], true);
+    wait_until("the end of the copy", async || !server.stored_files().is_empty()).await;
+
+    lab.round(11).await;
+    assert_eq!(server.stored_files(), [""; 0]);
+    assert_eq!(lab.imports().await[0]["cleanup_pending"], true);
+    lab.round(13 * 60).await;
+    assert_eq!(lab.imports().await[0]["cleanup_pending"], false);
     assert_nothing_left(&lab, &server).await;
     assert_source_intact(&server, &rom);
 }

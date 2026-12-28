@@ -11,13 +11,29 @@ use crate::util::app_logger;
 pub(super) const CLOUD_HINT: &str =
     "File verified from the cloud. Start an OpenCode scan to find a recompilation project.";
 
-/// The ID of a new game. IDs are unique among the games of every storage mode.
+/// The ID that a new game can have now. IDs are unique among the games of every storage mode. Another
+/// game can still take it before `save`, so use it only for names that stay right with another ID.
 pub(super) async fn free_id(game_repo: &dyn GameRepository, title: &str) -> Result<String, RepoError> {
     let slug = Game::slugify(title);
     if game_repo.find_by_id(&slug).await?.is_none() {
         return Ok(slug);
     }
-    Ok(format!("{slug}-{}", &Uuid::new_v4().simple().to_string()[..6]))
+    Ok(another_id(&slug))
+}
+
+pub(super) fn another_id(slug: &str) -> String {
+    format!("{slug}-{}", &Uuid::new_v4().simple().to_string()[..6])
+}
+
+/// Stores a new game, and never over another one: if its ID was taken meanwhile, it gets another.
+/// After an error, `game` has the ID of the last attempt.
+pub(super) async fn save(game_repo: &dyn GameRepository, game: &mut Game) -> Result<Game, RepoError> {
+    loop {
+        if let Some(created) = game_repo.create(game).await? {
+            return Ok(created);
+        }
+        game.id = another_id(&Game::slugify(&game.title));
+    }
 }
 
 /// Tells the clients about a game that is already in the database, and starts what comes next. It

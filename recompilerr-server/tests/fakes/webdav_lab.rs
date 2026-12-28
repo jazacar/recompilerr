@@ -83,7 +83,11 @@ impl WebdavLab {
 
     /// `with_storage`, where the request of an import only waits this long.
     pub async fn with_storage_and_wait(server: &FakeWebdavServer, client_wait: Duration) -> Self {
-        let lab = Self::with_registry(registry_with(WebdavTimeouts { client_wait, ..timeouts() })).await;
+        Self::with_storage_and_timeouts(server, WebdavTimeouts { client_wait, ..timeouts() }).await
+    }
+
+    pub async fn with_storage_and_timeouts(server: &FakeWebdavServer, timeouts: WebdavTimeouts) -> Self {
+        let lab = Self::with_registry(registry_with(timeouts)).await;
         lab.connect(first_connection(server)).await;
         lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
         lab
