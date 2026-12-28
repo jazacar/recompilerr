@@ -93,10 +93,11 @@ async fn test_a_real_server() {
     }
 
     println!("- storage-id, also when several start at once");
-    for i in 0..10 {
+    // With 4 at once, Apache almost never shows the problem that this looks for
+    for i in 0..3 {
         let root = StorageRoot::new(path(&format!("Backups/Several {i}")));
         let connect = || WebdavStorage::connect(client.clone(), root.clone(), UNUSED);
-        let storages = futures::future::join_all((0..4).map(|_| connect())).await;
+        let storages = futures::future::join_all((0..24).map(|_| connect())).await;
         let ids: Vec<_> = storages.into_iter().map(|storage| storage.unwrap().id()).collect();
         let last = connect().await.unwrap().id();
         assert!(ids.iter().all(|id| *id == last), "{i}: {ids:?}, and then {last}");
