@@ -6,6 +6,7 @@ import { RequestActivity } from '../../src/data/remote/RequestActivity';
 import { AppContainerContext } from '../../src/di/AppContainerContext';
 import type { AppContainerType } from '../../src/di/AppContainerType';
 import { I18nProvider } from '../../src/i18n/I18nContext';
+import { CloudImportsProvider } from '../../src/ui/app/CloudImportsProvider';
 import { SessionProvider } from '../../src/ui/app/SessionProvider';
 import { UploadProvider } from '../../src/ui/app/UploadProvider';
 import { ToastProvider } from '../../src/ui/components/ToastProvider';
@@ -41,10 +42,12 @@ export function renderWithProviders({
           <ToastProvider>
             <SessionProvider>
               <UploadProvider>
-                <MemoryRouter initialEntries={initialEntries}>
-                  {ui ?? <AppRouter />}
-                  <ToastRegion />
-                </MemoryRouter>
+                <CloudImportsProvider>
+                  <MemoryRouter initialEntries={initialEntries}>
+                    {ui ?? <AppRouter />}
+                    <ToastRegion />
+                  </MemoryRouter>
+                </CloudImportsProvider>
               </UploadProvider>
             </SessionProvider>
           </ToastProvider>

@@ -1,4 +1,5 @@
 import type { CloudExportResult } from '../../src/data/model/CloudExportResult';
+import type { CloudImport } from '../../src/data/model/CloudImport';
 import type { CloudImportRomRequest } from '../../src/data/model/CloudImportRomRequest';
 import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
 import type { BuildLogInfo } from '../../src/data/model/BuildLogInfo';
@@ -21,6 +22,9 @@ export class FakeGameRepository implements GameRepository {
   importedCloudRequests: CloudImportRomRequest[] = [];
   /** Error of the next imports from the cloud. */
   importError: Error | null = null;
+  /** What a WebDAV storage does with an import in the background. */
+  importsInBackground = false;
+  cloudImports: CloudImport[] = [];
   recompileCalls: ({ id: string } & RecompileRequest)[] = [];
   refreshProjectCalls: string[] = [];
   updateRequests: UpdateGameRequest[] = [];
@@ -249,9 +253,26 @@ export class FakeGameRepository implements GameRepository {
     this.uploads.delete(uploadId);
   }
 
-  async importRomFromCloud(req: CloudImportRomRequest): Promise<Game> {
+  async listCloudImports(): Promise<CloudImport[]> {
+    return this.cloudImports.map((item) => ({ ...item }));
+  }
+
+  async importRomFromCloud(req: CloudImportRomRequest): Promise<Game | CloudImport> {
     if (this.importError) throw this.importError;
     this.importedCloudRequests.push(req);
+    if (this.importsInBackground && req.background) {
+      const started: CloudImport = {
+        id: `import-${this.cloudImports.length + 1}`,
+        file_id: req.file_id,
+        file_name: req.file_name,
+        status: 'running',
+        step: 'inspecting',
+        cleanup_pending: false,
+        started_at: new Date().toISOString(),
+      };
+      this.cloudImports = [started, ...this.cloudImports];
+      return { ...started };
+    }
     const game: Game = {
       id: `cloud-game-${Date.now()}`,
       console_id: req.console_id,

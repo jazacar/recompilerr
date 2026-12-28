@@ -61,7 +61,7 @@ recompilerr-web/
 │   │   └── app.css                   # Screen layouts (auth, shell, library, detail, settings)
 │   ├── ui/
 │   │   ├── theme/                    # Theme system in 5 files (Palette, Colors, Dimens, ThemeTokens, Theme + hook)
-│   │   ├── app/                      # Global session state (SessionProvider, SessionState, useSession, useStorageMode) and request hooks (usePendingActions, useRequestOrder, useRequestActivity)
+│   │   ├── app/                      # Global session state (SessionProvider, SessionState, useSession, useStorageMode), uploads and cloud imports (UploadProvider, CloudImportsProvider) and request hooks (usePendingActions, useRequestOrder, useRequestActivity)
 │   │   ├── components/               # Reusable UI components (AppButton, AppDialog, AppIcon, CoverVisual, StatusBadge, OsBadge, ProgressBar, LoadingRegion, SkeletonBlock, ConfirmDialog, Toast...)
 │   │   ├── auth/
 │   │   │   ├── route/AuthRoute.ts    # /setup and /login routes
@@ -124,6 +124,7 @@ recompilerr-web/
 - `build_metrics` (`BuildMetrics`) is the live CPU use of a running build, sent only to `ADMIN` and never stored: it is not part of `Game`. The game page keeps the last sample of the open game, also while it reloads that game, and drops it when the game changes or stops being `recompiling`.
 - The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
 - The web has no switch for the cloud providers: offer only what `/api/v1/cloud/providers` marks as `enabled` and not `future`, so a server that does not offer WebDAV looks the same as before. Only WebDAV can store files without encryption: say "AES-256" or ask for the ZIP password only when `encryptsFiles` of `useStorageMode` (or `encrypt_files` of the settings) says so.
+- Imports from a WebDAV storage go on in the server without events or percentage: `CloudImportsProvider` asks for `/api/v1/cloud/imports` and `useCloudImports` gives them to any screen. `cloud_import_running` is not an error: the import goes on.
 - `QueuedBanner` explains why a queued game does not start. It knows a wait for disk space and the quiet hours by the `progress_label` of the server. What a build waits for names other games and files, so it comes from the log, which only `ADMIN` gets.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.

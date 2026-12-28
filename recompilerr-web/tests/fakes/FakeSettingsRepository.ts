@@ -58,6 +58,7 @@ export class FakeSettingsRepository implements SettingsRepository {
   /** Null if the server does not offer WebDAV yet, as a normal one. */
   webdavServer: FakeWebdavServer | null;
   webdavConnectCalls: WebdavConnectRequest[] = [];
+  listFilesCalls: { folderId?: string; query?: string }[] = [];
   /** The connections of the providers, which are kept while another one is active. */
   private googleConnected: boolean;
   private webdavPassword: string | null = null;
@@ -1036,7 +1037,8 @@ export class FakeSettingsRepository implements SettingsRepository {
     return this.getSettings();
   }
 
-  async listCloudFiles(_folderId?: string, query?: string): Promise<CloudFileEntry[]> {
+  async listCloudFiles(folderId?: string, query?: string): Promise<CloudFileEntry[]> {
+    this.listFilesCalls.push({ folderId, query });
     if (!query?.trim()) {
       return [...this.cloudFiles];
     }

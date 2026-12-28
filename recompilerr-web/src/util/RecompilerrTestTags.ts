@@ -38,6 +38,9 @@ export const RecompilerrTestTags = {
   MAIN_SHELL_ACCOUNT_TRIGGER: 'main_shell_account_trigger',
   MAIN_SHELL_TOP_LOADING_BAR: 'main_shell_top_loading_bar',
   MAIN_SHELL_UPLOAD_WIDGET: 'main_shell_upload_widget',
+  MAIN_SHELL_IMPORTS_WIDGET: 'main_shell_imports_widget',
+  MAIN_SHELL_IMPORT_PREFIX: 'main_shell_import_',
+  MAIN_SHELL_IMPORT_HIDE_PREFIX: 'main_shell_hide_import_',
 
   // Route: main.library
   MAIN_LIBRARY_SCREEN: 'main_library_screen',
@@ -159,6 +162,7 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_CLOUD_FOLDERS_SAVE: 'main_settings_cloud_folders_save',
   MAIN_SETTINGS_CLOUD_PROVIDER_PREFIX: 'main_settings_cloud_provider_',
   MAIN_SETTINGS_CLOUD_USE_BTN: 'main_settings_cloud_use_btn',
+  MAIN_SETTINGS_STORAGE_IMPORT_BANNER: 'main_settings_storage_import_banner',
   MAIN_SETTINGS_WEBDAV_CARD: 'main_settings_webdav_card',
   MAIN_SETTINGS_WEBDAV_FORM: 'main_settings_webdav_form',
   MAIN_SETTINGS_WEBDAV_URL: 'main_settings_webdav_url',
@@ -239,6 +243,8 @@ export const RecompilerrTestTags = {
   MODAL_UPLOAD_CLOUD_SKELETON: 'modal_upload_cloud_skeleton',
   MODAL_UPLOAD_CLOUD_FILE_PREFIX: 'modal_upload_cloud_file_',
   MODAL_UPLOAD_CLOUD_IMPORT_BTN: 'modal_upload_cloud_import_btn',
+  MODAL_UPLOAD_CLOUD_IMPORTS: 'modal_upload_cloud_imports',
+  MODAL_UPLOAD_LIMIT_HINT: 'modal_upload_limit_hint',
   MODAL_NEW_USER_DIALOG: 'modal_new_user_dialog',
   MODAL_NEW_USER_USERNAME: 'modal_new_user_username',
   MODAL_NEW_USER_DISPLAY_NAME: 'modal_new_user_display_name',
