@@ -30,7 +30,7 @@ use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_imports::{ImportRun, ImportStart};
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
-use crate::engine::storage::webdav_roms::{NewRom, WebdavRoms};
+use crate::engine::storage::webdav_files::{NewFile, WebdavFiles};
 use crate::util::app_logger;
 use crate::util::secret::Secret;
 
@@ -38,7 +38,7 @@ use crate::util::secret::Secret;
 struct WebdavImport {
     state: AppState,
     run: ImportRun,
-    roms: WebdavRoms,
+    roms: WebdavFiles,
     adapter: Arc<dyn ConsoleAdapter>,
     source: AccountPath,
     file_name: String,
@@ -78,7 +78,7 @@ pub(super) async fn import_from_webdav(
     cloud: CloudConfig,
     work: StorageWork,
 ) -> Result<Response, ApiError> {
-    let roms = WebdavRoms::new(&state.cloud_registry, &state.cloud_deletions, &cloud)?;
+    let roms = WebdavFiles::new(&state.cloud_registry, &state.cloud_deletions, &cloud)?;
     let source = AccountPath::parse(&req.file_id)?;
     let client_wait = roms.storage().client_wait();
     let is_background = req.background.unwrap_or(false);
@@ -215,7 +215,7 @@ impl WebdavImport {
     }
 
     /// `None` if the server does not copy files.
-    async fn copy(&self, entry: &RemoteEntry, slug: &str) -> Result<Option<NewRom>, CodedError> {
+    async fn copy(&self, entry: &RemoteEntry, slug: &str) -> Result<Option<NewFile>, CodedError> {
         let rom = self.new_rom(slug, CloudImportStep::Copying).await;
         match self.roms.copy(entry, &rom).await? {
             CopyResult::Stored(_) => Ok(Some(rom)),
@@ -234,7 +234,7 @@ impl WebdavImport {
         size_bytes: u64,
         needs_password: bool,
         slug: &str,
-    ) -> Result<NewRom, CodedError> {
+    ) -> Result<NewFile, CodedError> {
         // Before the download, which can take hours
         self.roms.storage().check_upload_size(size_bytes).await?;
         let target = if needs_password { UploadTarget::Cloud } else { UploadTarget::PlainCloud };
@@ -268,7 +268,7 @@ impl WebdavImport {
         uploaded.map(|()| rom)
     }
 
-    async fn new_rom(&self, slug: &str, step: CloudImportStep) -> NewRom {
+    async fn new_rom(&self, slug: &str, step: CloudImportStep) -> NewFile {
         let rom = self.roms.new_rom(slug, &self.file_name);
         self.run
             .update(|import| {

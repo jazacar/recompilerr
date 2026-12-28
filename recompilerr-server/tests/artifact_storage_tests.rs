@@ -202,6 +202,7 @@ fn old_artifact(id: &str, path: &Path, is_current: bool, created_at: &str) -> Bu
         sha256: "irrelevant".to_string(),
         is_current,
         created_at: created_at.to_string(),
+        encrypted: false,
         repo_name: None,
         repo_url: None,
     }
@@ -360,6 +361,7 @@ async fn test_cloud_rebuilds_keep_every_recorded_file() {
         let history = h.history().await;
         assert_eq!(history.len(), n.min(2));
         for build in &history {
+            assert!(build.encrypted);
             let (_, file_id) = parse_cloud_uri(&build.file_path).unwrap();
             let copy = h.tmp.path().join("copy.zip");
             std::fs::write(&copy, h.drive.get_bytes(&file_id).unwrap()).unwrap();

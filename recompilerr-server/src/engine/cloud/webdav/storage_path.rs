@@ -79,6 +79,12 @@ impl StorageRoot {
         self.path(&["builds", &safe_name(game_id), &safe_name(build_id), &zip_name(file_name)])
     }
 
+    /// The folder that only this build has, or `None` if the file is not a build.
+    pub(super) fn build_folder_of(&self, file: &StoragePath) -> Option<StoragePath> {
+        let is_build = file.names.len() == 4 && file.names[0] == "builds";
+        self.parent_of(file).filter(|_| is_build)
+    }
+
     pub fn export(&self, export_id: &str, file_name: &str) -> StoragePath {
         self.path(&["downloads", &safe_name(export_id), &zip_name(file_name)])
     }

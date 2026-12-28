@@ -204,7 +204,7 @@ impl CloudStorageProvider for WebdavProvider {
         _creds: &CloudCredentials,
         _folder_path: &str,
     ) -> Result<String, CodedError> {
-        Err(cannot_store_yet())
+        Err(cannot_export_yet())
     }
 
     async fn upload_file_streaming(
@@ -214,24 +214,33 @@ impl CloudStorageProvider for WebdavProvider {
         _file_name: &str,
         _folder_id: &str,
     ) -> Result<CloudUploadedFile, CodedError> {
-        Err(cannot_store_yet())
+        Err(cannot_export_yet())
     }
 
     async fn download_file_to_path(
         &self,
-        _creds: &CloudCredentials,
-        _file_id: &str,
-        _dest_path: &Path,
+        creds: &CloudCredentials,
+        file_id: &str,
+        dest_path: &Path,
     ) -> Result<u64, CodedError> {
-        Err(cannot_store_yet())
+        let storage = self.storage(creds)?;
+        let download = storage.download(&storage.resolve(file_id)?).await?;
+        let size = download.size_bytes();
+        download.save(dest_path, |_| {}).await?;
+        Ok(size)
     }
 
     async fn open_download_stream(
         &self,
-        _creds: &CloudCredentials,
-        _file_id: &str,
+        creds: &CloudCredentials,
+        file_id: &str,
     ) -> Result<CloudDownloadStream, CodedError> {
-        Err(cannot_store_yet())
+        let storage = self.storage(creds)?;
+        let download = storage.download(&storage.resolve(file_id)?).await?;
+        Ok(CloudDownloadStream {
+            content_length: Some(download.size_bytes()),
+            stream: Box::new(download.into_stream()),
+        })
     }
 
     async fn copy_file(
@@ -241,7 +250,7 @@ impl CloudStorageProvider for WebdavProvider {
         _new_name: &str,
         _dest_folder_id: &str,
     ) -> Result<CloudUploadedFile, CodedError> {
-        Err(cannot_store_yet())
+        Err(cannot_export_yet())
     }
 
     async fn delete_file(
@@ -264,11 +273,12 @@ fn webdav_connection(creds: &CloudCredentials) -> Result<&WebdavConnection, Code
     }
 }
 
-/// Of the operations with files that are not ready.
-pub fn cannot_store_yet() -> CodedError {
+/// Of the exports, which are not ready, and of the operations that only have a meaning in Google Drive:
+/// new files get into WebDAV through `WebdavFiles`.
+pub fn cannot_export_yet() -> CodedError {
     CodedError::new(
         ErrorCode::CloudProviderNotEnabled,
-        "This version of the server cannot build or export games in WebDAV yet.",
+        "This version of the server cannot export games to WebDAV yet.",
     )
     .with("provider", NAME)
 }

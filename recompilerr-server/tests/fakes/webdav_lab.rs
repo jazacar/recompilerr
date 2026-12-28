@@ -94,10 +94,22 @@ impl WebdavLab {
     }
 
     pub async fn with_registry(registry: CloudStorageRegistry) -> Self {
+        Self::with_registry_and_runner(registry, FakeBuildRunner::succeeding()).await
+    }
+
+    /// `with_storage`, with this builder of games.
+    pub async fn with_storage_and_runner(server: &FakeWebdavServer, runner: FakeBuildRunner) -> Self {
+        let lab = Self::with_registry_and_runner(registry(), runner).await;
+        lab.connect(first_connection(server)).await;
+        lab.show(json!({ "cloud_storage_backend": "cloud" })).await;
+        lab
+    }
+
+    async fn with_registry_and_runner(registry: CloudStorageRegistry, runner: FakeBuildRunner) -> Self {
         let tmp = TempDir::new().unwrap();
         let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
         let pool = init_database(&config.db_path()).await.unwrap();
-        let runner = Arc::new(FakeBuildRunner::succeeding());
+        let runner = Arc::new(runner);
         let state = Self::state_of(config, &pool, registry, &runner);
         let app = build_router(state.clone());
         let (admin, user) = (String::new(), String::new());
@@ -378,7 +390,11 @@ pub fn import_of(file_id: &str, title: &str) -> Value {
 
 /// The path in the account of the ROM of a game.
 pub fn rom_of(game: &Game) -> String {
-    let uri = game.rom_path.as_deref().unwrap();
+    path_of(game.rom_path.as_deref().unwrap())
+}
+
+/// The path in the account of a file of the storage.
+pub fn path_of(uri: &str) -> String {
     let file = uri.strip_prefix("cloud://webdav/").unwrap_or_else(|| panic!("{uri}"));
     let (_, path) = file.split_once('/').unwrap();
     format!("Recompilerr/{path}")

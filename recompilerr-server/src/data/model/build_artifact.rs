@@ -18,6 +18,9 @@ pub struct BuildArtifact {
     pub sha256: String,
     pub is_current: bool,
     pub created_at: String,
+    /// Whether the file has the ZIP password
+    #[serde(default)]
+    pub encrypted: bool,
     #[serde(default)]
     pub repo_name: Option<String>,
     #[serde(default)]

@@ -77,7 +77,7 @@ impl CloudDeletions {
         Ok(GameFilesDeletion { owner: Arc::clone(self), files })
     }
 
-    /// Writes down a file before it exists. If the server stops before `keep_rom` or `delete`, it
+    /// Writes down a file before it exists. If the server stops before `keep` or `delete`, it
     /// deletes the file, or what there is of it, when it starts again.
     pub async fn expect(&self, uri: &str) -> Result<(), RepoError> {
         let now = Utc::now();
@@ -86,12 +86,16 @@ impl CloudDeletions {
             .await
     }
 
-    /// The ROM of a game that is now in the database is no longer one to delete. Only for the ones of
-    /// `expect`, which are all in WebDAV.
+    /// The ROM of a game that is now in the database is no longer one to delete.
     pub async fn keep_rom(&self, game: &Game) {
-        let rom = game.rom_path.as_deref().unwrap_or_default();
-        if StorageScope::of_file(rom).webdav_storage().is_some() {
-            self.forget(rom).await;
+        self.keep(game.rom_path.as_deref().unwrap_or_default()).await;
+    }
+
+    /// The file of a ROM or a build that is now in the database is no longer one to delete. Only for the
+    /// ones of `expect`, which are all in WebDAV.
+    pub async fn keep(&self, file_path: &str) {
+        if StorageScope::of_file(file_path).webdav_storage().is_some() {
+            self.forget(file_path).await;
         }
     }
 

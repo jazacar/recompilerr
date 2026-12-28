@@ -294,6 +294,7 @@ fn make_ready_game(id: &str, repo_name: &str, repo_commit: &str, build_commit: &
         sha256: "deadbeef".to_string(),
         is_current: true,
         created_at: now,
+        encrypted: false,
         repo_name: Some(repo_name.to_string()),
         repo_url: Some(url),
     }];

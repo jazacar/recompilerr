@@ -252,7 +252,22 @@ impl WebdavStorage {
             let entry = self.client.stat(&file.account_path()).await?;
             self.delete_entry(file, entry, trash).await?;
         }
+        self.remove_build_folder(file).await;
         Ok(())
+    }
+
+    /// Deletes the folder of a build that has no file now, unless somebody put something in it. Never
+    /// the one of the game: a new build could be getting into it, and the server would delete that too.
+    async fn remove_build_folder(&self, build: &StoragePath) {
+        let Some(folder) = self.root.build_folder_of(build) else { return };
+        let removed = match self.client.list(&folder.account_path()).await {
+            Ok(Some(files)) if files.is_empty() => self.client.delete_folder(&folder).await.map(|_| ()),
+            other => other.map(|_| ()),
+        };
+        if let Err(error) = removed {
+            let what = format!("the empty folder {} stays: {error}", folder.relative());
+            app_logger::warn("WebdavStorage::remove_build_folder", &what);
+        }
     }
 
     /// `entry` is what the server has in the path of `file`.

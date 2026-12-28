@@ -64,6 +64,7 @@ async fn server() -> Server {
                 file_path: file.to_string_lossy().into_owned(),
                 sha256: "00".to_string(),
                 is_current: true,
+                encrypted: false,
                 created_at: "2026-01-01T10:00:00Z".to_string(),
                 repo_name: None,
                 repo_url: None,

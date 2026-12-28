@@ -39,7 +39,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` | — | Optional stateless Google Drive OAuth broker base URL (`tools/gdrive-oauth-broker/`) enabling one-click `drive.file` sign-in. Set to `""` to explicitly disable broker mode and enforce BYOC-only credentials |
 | `RECOMPILERR_GDRIVE_PICKER_API_KEY` | — | Optional Google Picker browser API key override (when unset in broker mode, fetched from `<broker>/google/picker-config`) |
 | `RECOMPILERR_GDRIVE_PICKER_APP_ID` | — | Optional Google Picker numeric Cloud project App ID override |
-| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores uploaded and imported ROMs, with the ZIP password only if `encrypt_files` is on. Deleted ROMs go to the trash of Nextcloud. Builds and exports do not work yet. It will be removed |
+| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores ROMs and builds, with the ZIP password only if `encrypt_files` is on. Deleted files go to the trash of Nextcloud. Exports do not work yet, and a build whose package cannot be uploaded has to be repeated. It will be removed |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |
@@ -64,9 +64,13 @@ It is not ready yet (see `RECOMPILERR_WEBDAV_PREVIEW`).
 
 A large file can take minutes. After 50 seconds the request answers 409 `cloud_import_running`, before a proxy closes it, and the import goes on. It also goes on if the client leaves. The same request again waits for it, and does not start another one. With `"background": true`, the answer is 202 from the start. `GET /api/v1/cloud/imports` lists the last imports, with their step and how they ended. After a restart, an import that was running is either `completed` or `interrupted`. What an interrupted one stored is deleted. The WebDAV server can go on with a copy after Recompilerr stopped or gave up waiting for its answer, so Recompilerr looks for its file every 10 minutes for 12 hours, and `cleanup_pending` is `true` meanwhile.
 
+### Builds
+
+The server downloads the ROM to its own disk for each build, and uploads the packages to `builds/<game>/<build>/`. Nothing of it stays on the disk of the server, except the build cache. A package only has the ZIP password if `encrypt_files` was on when the build started, and `encrypted` says it in each build. Downloads go through Recompilerr, so users do not need the WebDAV account.
+
 ### Deletions
 
-The ROM of a deleted game goes to the trash of Nextcloud. Other servers delete it for good. Nextcloud copies the file to its trash, which takes minutes for a large one, if the folder of Recompilerr is in an external storage or shared by another account. In that second case, both accounts get a copy. The game disappears at once, and the storage cannot be changed until the deletion ends.
+The ROM and the builds of a deleted game, and the old builds that `retention` removes, go to the trash of Nextcloud. Other servers delete them for good. The empty folder of the game stays in `builds/`. Nextcloud copies the file to its trash, which takes minutes for a large one, if the folder of Recompilerr is in an external storage or shared by another account. In that second case, both accounts get a copy. The game disappears at once, and the storage cannot be changed until the deletion ends.
 
 If a file cannot be deleted, the server tries again later, up to once an hour, also after a restart.
 
