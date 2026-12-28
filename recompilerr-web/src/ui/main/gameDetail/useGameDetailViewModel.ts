@@ -393,7 +393,12 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
       try {
         const updated = await gameRepository.deletePendingUpload(state.game.id, uploadId);
         setState((prev) => ({ ...prev, game: updated }));
-        showToast(t('main_pending_upload_toast_deleted'), 'warning');
+        // It has the ID of its build, which is kept if the upload ended before the deletion
+        if (updated.builds?.some(({ id }) => id === uploadId)) {
+          showToast(t('main_pending_upload_toast_stored'), 'info');
+        } else {
+          showToast(t('main_pending_upload_toast_deleted'), 'warning');
+        }
       } catch (err) {
         AppLogger.error(TAG, 'deleteUpload - failed', err);
         showToast(errorMessage(err), 'error');

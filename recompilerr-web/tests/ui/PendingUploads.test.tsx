@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { Game } from '../../src/data/model/Game';
+import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { PendingUpload } from '../../src/data/model/PendingUpload';
 import type { User } from '../../src/data/model/User';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
@@ -27,7 +28,7 @@ const upload = (patch: Partial<PendingUpload> = {}): PendingUpload => ({
 });
 
 async function open(
-  options: { patch?: Partial<Game>; uploads?: PendingUpload[]; role?: User['role']; path?: string } = {},
+  options: { patch?: Partial<Game>; uploads?: PendingUpload[]; lang?: LanguageCode; role?: User['role']; path?: string } = {},
 ) {
   const currentUser: User = {
     id: 'u1',
@@ -63,6 +64,7 @@ async function open(
       userRepository: new FakeUserRepository([currentUser]),
     },
     initialEntries: [options.path ?? '/games/sample'],
+    lang: options.lang,
   });
   return { gameRepository, ui: userEvent.setup() };
 }
@@ -123,14 +125,38 @@ describe('Builds that wait for their upload', () => {
     expect(gameRepository.games[0].pending_uploads).toEqual([]);
   });
 
-  it('tells it if the build was uploaded meanwhile, and shows the game of now', async () => {
-    const { gameRepository, ui } = await open({ uploads: [upload()] });
+  it.each<[LanguageCode, string]>([
+    ['en', 'No finished build of this game waits for its upload.'],
+    ['es', 'Ninguna compilación terminada de este juego espera su subida.'],
+  ])('tells it if the build was uploaded meanwhile, and shows the game of now (%s)', async (lang, text) => {
+    const { gameRepository, ui } = await open({ uploads: [upload()], lang });
     const retry = await screen.findByTestId(T.MAIN_GAME_DETAIL_PENDING_RETRY);
     gameRepository.games = [{ ...gameRepository.games[0], pending_uploads: [] }];
     await ui.click(retry);
+    expect(await screen.findByText(text)).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.queryByTestId(T.MAIN_GAME_DETAIL_PENDING_UPLOADS)).not.toBeInTheDocument(),
     );
+  });
+
+  it('does not say that a build was deleted if its upload ended before', async () => {
+    const { gameRepository, ui } = await open({ uploads: [upload()] });
+    await ui.click(await screen.findByTestId(`${T.MAIN_GAME_DETAIL_PENDING_DELETE_PREFIX}art-1`));
+    const { id, target_os, version, commit_hash } = upload();
+    gameRepository.games = [
+      {
+        ...gameRepository.games[0],
+        status: 'ready',
+        has_build: true,
+        builds: [{ id, target_os, version, commit_hash, is_current: true }],
+      },
+    ];
+    const dialog = screen
+      .getAllByTestId(T.MODAL_CONFIRM_DIALOG)
+      .find((one) => one.textContent?.includes('Delete this finished build?'))!;
+    await ui.click(within(dialog).getByText('Delete'));
+    expect(await screen.findByText(/It was already in the cloud/)).toBeInTheDocument();
+    expect(screen.queryByText('The finished build was deleted.')).not.toBeInTheDocument();
   });
 
   it('only informs users who are not administrators', async () => {
