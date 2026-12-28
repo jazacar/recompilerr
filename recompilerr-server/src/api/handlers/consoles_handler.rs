@@ -1,4 +1,5 @@
 use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Multipart, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::Json;
@@ -7,15 +8,33 @@ use utoipa::ToSchema;
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::data::model::console_detection::ConsoleDetection;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
 use crate::data::model::error_code::ErrorCode;
 use crate::di::app_state::AppState;
+use crate::engine::console::console_detector::detect_console;
 use crate::util::app_logger;
+
+/// Limit of the body of a detection
+pub const MAX_DETECTION_BODY: usize = 2 * 1024 * 1024;
+const MAX_DETECTION_NAMES: usize = 5000;
+const MAX_DETECTION_NAME_BYTES: usize = 1024;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct VerifyKeysJsonRequest {
     pub file_name: String,
+}
+
+/// Names have at most 1024 bytes, and the whole body 2 MiB
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DetectConsoleRequest {
+    /// Name of the `.zip`
+    pub file_name: String,
+    /// Paths inside the `.zip`, at most 5000. Leave out the deepest ones first: they say nothing
+    /// about the console
+    #[serde(default)]
+    pub entry_names: Vec<String>,
 }
 
 #[utoipa::path(
@@ -33,6 +52,33 @@ pub async fn list_consoles(
         .list_console_infos(&state.active_games, state.settings_repo.as_ref())
         .await?;
     Ok(Json(infos))
+}
+
+/// Deduces the console of a `.zip` before it is uploaded. It stores nothing, and the names are not
+/// written to the log.
+#[utoipa::path(
+    post,
+    path = "/api/v1/consoles/detect",
+    tag = "Consoles",
+    request_body = DetectConsoleRequest,
+    responses((status = 200, description = "Console of the archive, or why it is not known", body = ConsoleDetection))
+)]
+pub async fn detect_archive_console(
+    AdminUser(_admin): AdminUser,
+    body: Result<Json<DetectConsoleRequest>, JsonRejection>,
+) -> Result<Json<ConsoleDetection>, ApiError> {
+    let Json(req) = body?;
+    if req.entry_names.len() > MAX_DETECTION_NAMES {
+        let message = format!("entry_names has more than {} names", MAX_DETECTION_NAMES);
+        return Err(ApiError::invalid_request(message));
+    }
+    let mut names = req.entry_names.iter().chain([&req.file_name]);
+    if names.any(|name| name.len() > MAX_DETECTION_NAME_BYTES) {
+        let message = format!("a name has more than {} bytes", MAX_DETECTION_NAME_BYTES);
+        return Err(ApiError::invalid_request(message));
+    }
+    let entry_names = req.entry_names.iter().map(String::as_str);
+    Ok(Json(detect_console(&req.file_name, entry_names)))
 }
 
 #[utoipa::path(

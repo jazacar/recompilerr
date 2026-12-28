@@ -18,4 +18,7 @@ export type SettingsTarget =
   | 'cloud-oauth-start'
   | 'cloud-oauth-exchange'
   | 'cloud-disconnect'
+  | 'cloud-provider'
+  | 'webdav-connect'
+  | 'webdav-encryption'
   | 'api-auth-policy';

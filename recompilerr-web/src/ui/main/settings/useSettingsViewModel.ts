@@ -5,6 +5,7 @@ import type { ApiToken } from '../../../data/model/ApiToken';
 import type { CloudOAuthExchangeRequest } from '../../../data/model/CloudOAuthExchangeRequest';
 import type { CloudOAuthStartRequest } from '../../../data/model/CloudOAuthStartRequest';
 import type { CloudOAuthStartResponse } from '../../../data/model/CloudOAuthStartResponse';
+import type { CloudProviderId } from '../../../data/model/CloudProviderId';
 import type { AppSettings } from '../../../data/model/AppSettings';
 import type { CreateApiTokenRequest } from '../../../data/model/CreateApiTokenRequest';
 import type { CreateUserRequest } from '../../../data/model/CreateUserRequest';
@@ -12,6 +13,8 @@ import type { StorageBackendMode } from '../../../data/model/StorageBackendMode'
 import type { UpdateSettingsRequest } from '../../../data/model/UpdateSettingsRequest';
 import type { UpdateUserAiRequest } from '../../../data/model/UpdateUserAiRequest';
 import type { User } from '../../../data/model/User';
+import type { WebdavConnectRequest } from '../../../data/model/WebdavConnectRequest';
+import { ApiError } from '../../../data/remote/ApiError';
 import { useAppContainer } from '../../../di/useAppContainer';
 import { useErrorMessage } from '../../../i18n/useErrorMessage';
 import { useI18n } from '../../../i18n/useI18n';
@@ -24,6 +27,7 @@ import type { SettingsDraft } from './SettingsDraft';
 import type { SettingsState } from './SettingsState';
 import type { SettingsTarget } from './SettingsTarget';
 import type { UserAction } from './UserAction';
+import type { WebdavTestOutcome } from './WebdavTestOutcome';
 
 const TAG = 'useSettingsViewModel';
 
@@ -73,6 +77,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
     cloudStatus: null,
     cloudTestLoading: false,
     cloudTestResult: null,
+    webdavOutcome: null,
     storageSwitchLoading: false,
     storageSwitchError: null,
     newUserModalOpen: false,
@@ -525,32 +530,131 @@ export function useSettingsViewModel(isAdmin: boolean) {
     [errorMessage, reloadStatus, settingsRepository, showToast, t, writeSettings],
   );
 
+  const loadedCloudRef = useRef(state.settings?.cloud);
+  loadedCloudRef.current = state.settings?.cloud;
+
+  const webdavFailure = useCallback(
+    (err: unknown): WebdavTestOutcome => {
+      const code = err instanceof ApiError ? err.code : undefined;
+      const params: ApiError['params'] = err instanceof ApiError ? err.params : {};
+      return {
+        ok: false,
+        message: errorMessage(err),
+        code,
+        step: params.step === undefined ? undefined : String(params.step),
+        folder: params.folder === undefined ? undefined : String(params.folder),
+        canRestore: params.storage_id !== undefined,
+      };
+    },
+    [errorMessage],
+  );
+
+  const webdavAbortRef = useRef<AbortController | null>(null);
+  /** Gives whether it was connected. A failure stays on the screen, next to the form. */
+  const connectWebdav = useCallback(
+    async (req: WebdavConnectRequest): Promise<boolean> => {
+      AppLogger.debug(TAG, 'connectWebdav - testing the connection');
+      const controller = new AbortController();
+      webdavAbortRef.current = controller;
+      startRequest('cloud-test'); // a test that has not answered yet was for the earlier connection
+      setState((prev) => ({ ...prev, webdavOutcome: null }));
+      try {
+        const res = await settingsRepository.connectWebdav(req, controller.signal);
+        startRequest('settings');
+        const webdavOutcome = {
+          ok: true,
+          message: t(
+            res.is_new_storage
+              ? 'main_settings_webdav_connected_new'
+              : 'main_settings_webdav_connected_known',
+          ),
+          usedBytes: res.storage_used_bytes,
+          limitBytes: res.storage_limit_bytes,
+        };
+        setState((prev) => ({ ...prev, settings: res.settings, cloudTestResult: null, webdavOutcome }));
+        void reloadStatus();
+        showToast(t('main_settings_webdav_toast_connected'), 'success');
+        return true;
+      } catch (err) {
+        if (controller.signal.aborted) {
+          AppLogger.debug(TAG, 'connectWebdav - canceled');
+          // It can have been saved at the last moment
+          void reloadSettings();
+          void reloadStatus();
+          showToast(t('main_settings_webdav_toast_canceled'), 'info');
+          return false;
+        }
+        AppLogger.error(TAG, 'connectWebdav - failed', err);
+        const webdavOutcome = webdavFailure(err);
+        setState((prev) => ({ ...prev, webdavOutcome }));
+        return false;
+      } finally {
+        webdavAbortRef.current = null;
+      }
+    },
+    [reloadSettings, reloadStatus, settingsRepository, showToast, startRequest, t, webdavFailure],
+  );
+
+  /** Of a new connection or of the saved one. */
+  const cancelWebdavTest = useCallback(() => webdavAbortRef.current?.abort(), []);
+
+  const dismissWebdavOutcome = useCallback(() => {
+    setState((prev) => (prev.webdavOutcome ? { ...prev, webdavOutcome: null } : prev));
+  }, []);
+
   const testCloudConnection = useCallback(async () => {
     AppLogger.debug(TAG, 'testCloudConnection - testing active provider');
     const isCurrent = startRequest('cloud-test');
+    const isWebdav = loadedCloudRef.current?.active_provider === 'webdav';
+    const controller = new AbortController();
+    if (isWebdav) webdavAbortRef.current = controller;
     setState((prev) => ({ ...prev, cloudTestLoading: true }));
     try {
-      const result = await settingsRepository.testCloudConnection();
+      const result = await settingsRepository.testCloudConnection(controller.signal);
+      // A failed test has the same fields as an error
+      const failure = new ApiError(400, result.message, result.code, undefined, result.params);
       setState((prev) => ({ ...prev, cloudTestLoading: false }));
       if (!isCurrent()) return;
-      setState((prev) => ({ ...prev, cloudTestResult: result }));
-      showToast(result.message, result.ok ? 'success' : 'error');
+      if (isWebdav) {
+        const webdavOutcome = result.ok
+          ? {
+              ok: true,
+              message: t('main_settings_webdav_test_ok'),
+              usedBytes: result.storage_used_bytes,
+              limitBytes: result.storage_limit_bytes,
+            }
+          : webdavFailure(failure);
+        setState((prev) => ({ ...prev, webdavOutcome }));
+        return;
+      }
+      const message = result.ok ? result.message : errorMessage(failure);
+      setState((prev) => ({ ...prev, cloudTestResult: { ...result, message } }));
+      showToast(message, result.ok ? 'success' : 'error');
     } catch (err) {
+      if (controller.signal.aborted) {
+        setState((prev) => ({ ...prev, cloudTestLoading: false }));
+        showToast(t('main_settings_webdav_toast_canceled'), 'info');
+        return;
+      }
       AppLogger.error(TAG, 'testCloudConnection - failed', err);
       setState((prev) => ({ ...prev, cloudTestLoading: false }));
       if (!isCurrent()) return;
       showToast(errorMessage(err), 'error');
     }
-  }, [errorMessage, settingsRepository, showToast, startRequest]);
+  }, [errorMessage, settingsRepository, showToast, startRequest, t, webdavFailure]);
 
   const disconnectCloud = useCallback(async () => {
     AppLogger.debug(TAG, 'disconnectCloud - disconnecting cloud provider');
+    const isWebdav = loadedCloudRef.current?.active_provider === 'webdav';
     try {
       await writeSettings(() => settingsRepository.disconnectCloud());
       startRequest('cloud-test'); // a test that has not answered yet was for this connection
-      setState((prev) => ({ ...prev, cloudTestResult: null }));
+      setState((prev) => ({ ...prev, cloudTestResult: null, webdavOutcome: null }));
       void reloadStatus();
-      showToast(t('main_settings_cloud_toast_disconnected'), 'warning');
+      showToast(
+        t(isWebdav ? 'main_settings_webdav_toast_disconnected' : 'main_settings_cloud_toast_disconnected'),
+        'warning',
+      );
     } catch (err) {
       AppLogger.error(TAG, 'disconnectCloud - failed', err);
       showToast(errorMessage(err), 'error');
@@ -558,15 +662,18 @@ export function useSettingsViewModel(isAdmin: boolean) {
   }, [errorMessage, reloadStatus, settingsRepository, showToast, startRequest, t, writeSettings]);
 
   const switchStorageMode = useCallback(
-    async (mode: StorageBackendMode) => {
+    async (mode: StorageBackendMode, provider?: CloudProviderId) => {
       AppLogger.debug(TAG, `switchStorageMode - mode=${mode}`);
       setState((prev) => ({ ...prev, storageSwitchLoading: true, storageSwitchError: null }));
       try {
         await writeSettings(() =>
-          settingsRepository.updateSettings({ cloud_storage_backend: mode }),
+          settingsRepository.updateSettings({
+            cloud_storage_backend: mode,
+            ...(provider ? { cloud_active_provider: provider } : {}),
+          }),
         );
         setState((prev) => ({ ...prev, storageSwitchLoading: false }));
-        void refreshServerStatus();
+        void (provider ? reloadStatus() : refreshServerStatus());
         showToast(t(`main_settings_storage_toast_${mode}`), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'switchStorageMode - failed', err);
@@ -577,7 +684,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
         }));
       }
     },
-    [errorMessage, refreshServerStatus, settingsRepository, showToast, t, writeSettings],
+    [errorMessage, refreshServerStatus, reloadStatus, settingsRepository, showToast, t, writeSettings],
   );
 
   const dismissStorageSwitchError = useCallback(() => {
@@ -628,12 +735,21 @@ export function useSettingsViewModel(isAdmin: boolean) {
   // Another administrator can change the storage while this screen is open
   const storageBackend = sessionState.serverStatus?.storage_backend;
   const cloudConnected = sessionState.serverStatus?.cloud_connected;
-  const loadedCloudRef = useRef(state.settings?.cloud);
-  loadedCloudRef.current = state.settings?.cloud;
+  const activeProvider = sessionState.serverStatus?.active_cloud_provider;
+  const storageId = sessionState.serverStatus?.storage_id;
   useEffect(() => {
     const loaded = loadedCloudRef.current;
     if (!loaded || !storageBackend) return;
-    if (loaded.storage_backend === storageBackend && loaded.connected === cloudConnected) return;
+    const isSameProvider = !activeProvider || loaded.active_provider === activeProvider;
+    const isSameStorage = !storageId || loaded.webdav?.storage_id === storageId;
+    if (
+      loaded.storage_backend === storageBackend &&
+      loaded.connected === cloudConnected &&
+      isSameProvider &&
+      isSameStorage
+    ) {
+      return;
+    }
     const isCurrent = startRequest('settings');
     void Promise.all([
       settingsRepository.getSettings({ background: true }),
@@ -643,7 +759,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
         if (isCurrent()) setState((prev) => ({ ...prev, settings, cloudStatus }));
       })
       .catch((err) => AppLogger.warn(TAG, `storage change - reload failed: ${String(err)}`));
-  }, [cloudConnected, settingsRepository, startRequest, storageBackend]);
+  }, [activeProvider, cloudConnected, settingsRepository, startRequest, storageBackend, storageId]);
 
   const uploadConsoleKeys = useCallback(
     async (consoleId: string, file: File) => {
@@ -934,8 +1050,12 @@ export function useSettingsViewModel(isAdmin: boolean) {
       (await run('cloud-oauth-exchange', 'exchange', () => exchangeCloudOAuth(params))) ?? false,
     testCloudConnection: () => run('cloud-test', 'test', testCloudConnection),
     disconnectCloud: () => run('cloud-disconnect', 'disconnect', disconnectCloud),
-    switchStorageMode: (mode: StorageBackendMode) =>
-      run('storage-mode', 'switch', () => switchStorageMode(mode)),
+    connectWebdav: async (req: WebdavConnectRequest) =>
+      (await run('webdav-connect', 'connect', () => connectWebdav(req))) ?? false,
+    cancelWebdavTest,
+    dismissWebdavOutcome,
+    switchStorageMode: (mode: StorageBackendMode, provider?: CloudProviderId) =>
+      run('storage-mode', 'switch', () => switchStorageMode(mode, provider)),
     dismissStorageSwitchError,
     uploadConsoleKeys: (consoleId: string, file: File) =>
       run(`keys:${consoleId}`, 'upload', () => uploadConsoleKeys(consoleId, file)),

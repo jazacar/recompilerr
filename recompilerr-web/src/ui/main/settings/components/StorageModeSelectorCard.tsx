@@ -16,11 +16,14 @@ export function StorageModeSelectorCard({
   activeMode,
   shownMode,
   cloudReady,
+  cloudEncrypted,
   onShowMode,
 }: {
   activeMode: StorageBackendMode;
   shownMode: StorageBackendMode;
   cloudReady: boolean;
+  /** Whether all that is stored in the cloud gets the ZIP password. */
+  cloudEncrypted: boolean;
   onShowMode: (mode: StorageBackendMode) => void;
 }) {
   const { t } = useI18n();
@@ -77,7 +80,13 @@ export function StorageModeSelectorCard({
                   </span>
                 ) : null}
               </span>
-              <span className="t-caption">{t(`main_settings_storage_mode_${mode.id}_desc`)}</span>
+              <span className="t-caption">
+                {t(
+                  mode.id === 'cloud' && !cloudEncrypted
+                    ? 'main_settings_storage_mode_cloud_desc_plain'
+                    : `main_settings_storage_mode_${mode.id}_desc`,
+                )}
+              </span>
             </button>
           );
         })}

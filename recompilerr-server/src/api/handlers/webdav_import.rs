@@ -10,13 +10,14 @@ use uuid::Uuid;
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::CloudImportRomRequest;
-use crate::api::handlers::new_game;
+use crate::api::handlers::new_game::{self, NewGameResponse};
 use crate::api::handlers::upload_handler::{encrypt_upload, UploadRemoveOnDrop};
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_import::CloudImport;
 use crate::data::model::cloud_import_status::CloudImportStatus;
 use crate::data::model::cloud_import_step::CloudImportStep;
 use crate::data::model::coded_error::CodedError;
+use crate::data::model::console_choice::ConsoleChoice;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
@@ -24,7 +25,7 @@ use crate::di::app_state::AppState;
 use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
 use crate::engine::cloud::webdav::webdav_storage::CopyResult;
-use crate::engine::console::console_adapter::ConsoleAdapter;
+use crate::engine::console::rom_intake::RomIntake;
 use crate::engine::space::space_holder::SpaceHolder;
 use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_imports::{ImportRun, ImportStart};
@@ -39,7 +40,7 @@ struct WebdavImport {
     state: AppState,
     run: ImportRun,
     roms: WebdavFiles,
-    adapter: Arc<dyn ConsoleAdapter>,
+    console: ConsoleChoice,
     source: AccountPath,
     file_name: String,
     game_name: Option<String>,
@@ -72,7 +73,6 @@ pub async fn list_cloud_imports(
 /// answers with the game, if it is ready before a proxy would close the request.
 pub(super) async fn import_from_webdav(
     state: AppState,
-    adapter: Arc<dyn ConsoleAdapter>,
     file_name: String,
     req: CloudImportRomRequest,
     cloud: CloudConfig,
@@ -91,9 +91,9 @@ pub(super) async fn import_from_webdav(
         ImportStart::New(run) => {
             let import = run.watch();
             let auto_recompile = req.auto_recompile.unwrap_or(false);
-            let (state, game_name) = (state.clone(), req.game_name);
+            let (state, console, game_name) = (state.clone(), req.console_id, req.game_name);
             tokio::spawn(run_to_the_end(WebdavImport {
-                state, run, roms, adapter, source, file_name, game_name, auto_recompile, cloud, work,
+                state, run, roms, console, source, file_name, game_name, auto_recompile, cloud, work,
             }));
             import
         }
@@ -122,7 +122,7 @@ pub(super) async fn import_from_webdav(
         ApiError::new(ErrorCode::GameNotFound, "The file was imported, but its game was deleted.")
     })?;
     state.cloud_imports.set_delivered(import).await;
-    Ok((StatusCode::CREATED, Json(game)).into_response())
+    Ok((StatusCode::CREATED, Json(NewGameResponse::from(game))).into_response())
 }
 
 fn still_running(import: &CloudImport) -> ApiError {
@@ -155,7 +155,8 @@ impl WebdavImport {
         let (entry, zip) = self.roms.storage().inspect(&self.source, password).await?;
         let size_bytes = entry.size_bytes.unwrap_or(0);
         self.run.update(|import| import.size_bytes = Some(size_bytes)).await;
-        let inspection = self.adapter.describe_rom_archive(&zip, &self.file_name)?;
+        let RomIntake { adapter, inspection, mut logs } =
+            RomIntake::new(&self.state.console_registry, self.console, &self.file_name, &zip)?;
         let given_name = self.game_name.as_deref().map(str::trim).filter(|name| !name.is_empty());
         let title = given_name
             .map(String::from)
@@ -181,6 +182,7 @@ impl WebdavImport {
                 "Downloaded and uploaded to WebDAV {encryption} ({size_bytes} bytes) — no permanent copy on local disk."
             )
         };
+        logs.push(JobLog::now("info", format!("[Cloud] {how}")));
         let game_repo = self.state.game_repo.as_ref();
         let saved = async {
             // Now, because another game can have taken the ID during the copy. The ROM does not have it
@@ -192,11 +194,8 @@ impl WebdavImport {
                 rom_size_bytes: size_bytes,
                 rom_encrypted: is_encrypted,
                 improvements: vec![new_game::CLOUD_HINT.to_string()],
-                logs: vec![
-                    JobLog::now("ok", format!("[Ingest] {}", inspection.summary)),
-                    JobLog::now("info", format!("[Cloud] {how}")),
-                ],
-                ..Game::new(id, self.adapter.id(), title)
+                logs,
+                ..Game::new(id, adapter.id(), title)
             };
             new_game::save(game_repo, &mut game).await
         }

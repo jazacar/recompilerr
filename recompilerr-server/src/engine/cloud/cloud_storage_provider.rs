@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -43,7 +44,24 @@ pub type CloudByteStream =
 
 pub struct CloudDownloadStream {
     pub stream: CloudByteStream,
+    /// Of what is sent, which can be only a part
     pub content_length: Option<u64>,
+    pub is_part: bool,
+}
+
+/// Which content a file has now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudFileVersion {
+    pub size_bytes: u64,
+    /// Another content of the file always has another one
+    pub tag: String,
+}
+
+/// Some bytes of a file, which must still have this content.
+#[derive(Debug, Clone)]
+pub struct CloudFilePart {
+    pub bytes: Range<u64>,
+    pub version: CloudFileVersion,
 }
 
 /// Files of a storage provider. It says nothing about how the user signs in: see `oauth`.
@@ -99,10 +117,23 @@ pub trait CloudStorageProvider: Send + Sync {
         dest_path: &Path,
     ) -> Result<u64, CodedError>;
 
+    /// Without downloading the file. `None` if the storage cannot tell it for sure: then the file is
+    /// only sent whole.
+    async fn file_version(
+        &self,
+        _creds: &CloudCredentials,
+        _file_id: &str,
+    ) -> Result<Option<CloudFileVersion>, CodedError> {
+        Ok(None)
+    }
+
+    /// A storage that does not send only `part` gives the whole file, with `is_part` false. It is an
+    /// error if the file has another content than the one of `part`.
     async fn open_download_stream(
         &self,
         creds: &CloudCredentials,
         file_id: &str,
+        part: Option<&CloudFilePart>,
     ) -> Result<CloudDownloadStream, CodedError>;
 
     async fn copy_file(

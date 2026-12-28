@@ -7,129 +7,19 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::{HeaderMap, Method, Request, StatusCode};
-use axum::Router;
+use axum::http::{Method, StatusCode};
 use http_body_util::BodyExt;
 use recompilerr_server::api::downloads::download_links::{DownloadLinks, LINK_LIFETIME};
 use recompilerr_server::api::downloads::download_target::DownloadTarget;
-use recompilerr_server::api::router::build_router;
-use recompilerr_server::config::ServerConfig;
-use recompilerr_server::data::model::build_artifact::BuildArtifact;
-use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::model::user_role::UserRole;
-use recompilerr_server::di::app_state::AppState;
 use serde_json::{json, Value};
-use tempfile::TempDir;
-use tower::ServiceExt;
 
+use fakes::download_lab::{DownloadLab, LOG};
 use fakes::fake_clock::FakeClock;
-use fakes::sample_game::sample_game;
-
-const PASSWORD: &str = "SamplePassword123!";
-const LOG_ID: &str = "20260101T100000000Z";
-const LOG: &str = "/api/v1/games/game/build-logs/20260101T100000000Z";
-
-struct Server {
-    app: Router,
-    state: AppState,
-    clock: Arc<FakeClock>,
-    admin: String,
-    player: String,
-    _tmp: TempDir,
-}
-
-/// With an administrator, a user called `player`, and two games with a Windows and a Linux build.
-/// The content of each build is its ID.
-async fn server() -> Server {
-    let tmp = TempDir::new().unwrap();
-    let config = ServerConfig::for_temp_dir(tmp.path(), true).unwrap();
-    let clock = Arc::new(FakeClock::new());
-    let mut state = AppState::from_config(config).await.unwrap();
-    state.download_links = Arc::new(DownloadLinks::new(clock.clone()));
-    for game_id in ["game", "other"] {
-        state.game_repo.upsert(&sample_game(game_id)).await.unwrap();
-        for target_os in [TargetOs::Windows, TargetOs::Linux] {
-            let id = format!("{}-{}", game_id, target_os.as_str());
-            let file = tmp.path().join(&id);
-            std::fs::write(&file, &id).unwrap();
-            let build = BuildArtifact {
-                file_name: format!("{}.zip", id),
-                size_bytes: id.len() as u64,
-                id,
-                game_id: game_id.to_string(),
-                version: "v1.0.0".to_string(),
-                commit_hash: "abc1234".to_string(),
-                target_os,
-                file_path: file.to_string_lossy().into_owned(),
-                sha256: "00".to_string(),
-                is_current: true,
-                encrypted: false,
-                created_at: "2026-01-01T10:00:00Z".to_string(),
-                repo_name: None,
-                repo_url: None,
-            };
-            state.artifact_repo.insert_and_mark_current(&build).await.unwrap();
-        }
-    }
-    let log = state.config.data_dir.join("logs/builds/game").join(LOG_ID);
-    std::fs::create_dir_all(&log).unwrap();
-    std::fs::write(log.join("1-start.log"), "sample log").unwrap();
-
-    let mut server = Server {
-        app: build_router(state.clone()),
-        state,
-        clock,
-        admin: String::new(),
-        player: String::new(),
-        _tmp: tmp,
-    };
-    let account = json!({ "username": "admin", "password": PASSWORD });
-    server.admin = server.json(Method::POST, "/api/v1/auth/setup", "", account).await["token"].as_str().unwrap().into();
-    let account = json!({ "username": "player", "display_name": "Player", "password": PASSWORD, "role": "USER" });
-    server.json(Method::POST, "/api/v1/users", &server.admin, account.clone()).await;
-    server.player = server.json(Method::POST, "/api/v1/auth/login", "", account).await["token"].as_str().unwrap().into();
-    server
-}
-
-impl Server {
-    async fn send(&self, method: Method, uri: &str, token: &str, body: Value) -> (StatusCode, HeaderMap, String) {
-        let mut request = Request::builder().method(method).uri(uri).header("content-type", "application/json");
-        if !token.is_empty() {
-            request = request.header("authorization", format!("Bearer {}", token));
-        }
-        let response = self.app.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
-        let (parts, body) = response.into_parts();
-        let bytes = body.collect().await.unwrap().to_bytes();
-        (parts.status, parts.headers, String::from_utf8(bytes.to_vec()).unwrap())
-    }
-
-    async fn json(&self, method: Method, uri: &str, token: &str, body: Value) -> Value {
-        let (status, _, text) = self.send(method, uri, token, body).await;
-        assert!(status.is_success(), "{}: {}", uri, text);
-        serde_json::from_str(&text).unwrap()
-    }
-
-    async fn link(&self, uri: &str, token: &str) -> String {
-        self.json(Method::POST, uri, token, Value::Null).await["url"].as_str().unwrap().to_string()
-    }
-
-    /// Opens an address without a session, as the browser does.
-    async fn open(&self, uri: &str) -> (StatusCode, String) {
-        let (status, _, text) = self.send(Method::GET, uri, "", Value::Null).await;
-        (status, text)
-    }
-
-    async fn assert_refused(&self, uri: &str) {
-        let (status, text) = self.open(uri).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{}: {}", uri, text);
-        assert!(text.contains("\"download_link_invalid\""), "{}", text);
-    }
-}
 
 #[tokio::test]
 async fn test_a_link_downloads_its_build_as_many_times_as_needed() {
-    let server = server().await;
+    let server = DownloadLab::new().await;
     let (status, headers, text) =
         server.send(Method::POST, "/api/v1/games/game/download?os=linux", &server.player, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
@@ -153,7 +43,7 @@ async fn test_a_link_downloads_its_build_as_many_times_as_needed() {
 
 #[tokio::test]
 async fn test_a_link_is_only_for_its_file() {
-    let server = server().await;
+    let server = DownloadLab::new().await;
     let build = server.link("/api/v1/games/game/download?os=linux", &server.admin).await;
     let log = server.link(LOG, &server.admin).await;
     let (_, build_ticket) = build.split_once("ticket=").unwrap();
@@ -176,21 +66,29 @@ async fn test_a_link_is_only_for_its_file() {
 }
 
 #[tokio::test]
-async fn test_a_download_that_started_outlives_its_link() {
-    let server = server().await;
+async fn test_a_link_that_did_not_start_ends_in_minutes() {
+    let server = DownloadLab::new().await;
     let url = server.link("/api/v1/games/game/download?os=linux", &server.player).await;
-    server.clock.advance(LINK_LIFETIME - Duration::from_secs(1));
-    let request = Request::get(&url).body(Body::empty()).unwrap();
-    let started = server.app.clone().oneshot(request).await.unwrap();
-    server.clock.advance(Duration::from_secs(1));
+    let log = server.link(LOG, &server.admin).await;
+    // None of these sends the file
+    let outside = [("range", "bytes=500-")];
+    assert_eq!(server.ask(Method::HEAD, &url, &[]).await.status(), StatusCode::OK);
+    assert_eq!(server.get(&url, &outside).await.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(server.get(&url, &[("if-match", "\"other\"")]).await.status(), StatusCode::PRECONDITION_FAILED);
+    // A log is small, so its link never lasts more
+    let open_log = server.get(&log, &[]).await;
 
+    server.clock.advance(LINK_LIFETIME - Duration::from_secs(1));
+    assert_eq!(server.ask(Method::HEAD, &url, &[]).await.status(), StatusCode::OK);
+    server.clock.advance(Duration::from_secs(1));
     server.assert_refused(&url).await;
-    assert_eq!(started.into_body().collect().await.unwrap().to_bytes(), "game-linux");
+    server.assert_refused(&log).await;
+    assert_eq!(open_log.into_body().collect().await.unwrap().to_bytes(), "sample log");
 }
 
 #[tokio::test]
 async fn test_the_user_is_checked_again_when_the_link_is_used() {
-    let server = server().await;
+    let server = DownloadLab::new().await;
     let player = server.state.user_repo.find_by_username("player").await.unwrap().unwrap();
     let uri = format!("/api/v1/users/{}", player.id);
 
@@ -213,7 +111,7 @@ async fn test_the_user_is_checked_again_when_the_link_is_used() {
 
 #[tokio::test]
 async fn test_only_who_can_download_a_file_gets_its_link() {
-    let server = server().await;
+    let server = DownloadLab::new().await;
     let build = "/api/v1/games/game/download";
     for (uri, token, status) in [
         (build, "", StatusCode::UNAUTHORIZED),
@@ -263,7 +161,7 @@ impl Write for Output {
 
 #[tokio::test]
 async fn test_the_log_has_the_path_of_a_request_without_its_query() {
-    let server = server().await;
+    let server = DownloadLab::new().await;
     let url = server.link("/api/v1/games/game/download?os=linux", &server.player).await;
     let (path, ticket) = url.split_once("?ticket=").unwrap();
     let output = Output::default();

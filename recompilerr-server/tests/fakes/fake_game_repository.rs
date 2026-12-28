@@ -217,7 +217,10 @@ impl GameRepository for FakeGameRepository {
     async fn count_encrypted_games(&self, uri_prefix: &str) -> Result<u64, RepoError> {
         let games = self.games.lock().unwrap();
         let is_counted = |game: &&Game| {
-            game.rom_encrypted && game.rom_path.as_deref().is_some_and(|rom| rom.starts_with(uri_prefix))
+            let has_rom = game.rom_path.as_deref().is_some_and(|rom| rom.starts_with(uri_prefix));
+            let mut builds = game.builds.iter();
+            (game.rom_encrypted && has_rom)
+                || builds.any(|build| build.encrypted && build.file_path.starts_with(uri_prefix))
         };
         Ok(games.values().filter(is_counted).count() as u64)
     }
