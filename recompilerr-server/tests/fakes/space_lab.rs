@@ -17,6 +17,7 @@ use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use recompilerr_server::data::repo::in_memory_cloud_deletion_repository::InMemoryCloudDeletionRepository;
+use recompilerr_server::data::repo::in_memory_cloud_import_repository::InMemoryCloudImportRepository;
 use recompilerr_server::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
 use recompilerr_server::data::repo::upstream_metadata_repository_impl::InMemoryUpstreamMetadataRepository;
 use recompilerr_server::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
@@ -210,6 +211,7 @@ impl SpaceLab {
             Arc::new(SystemCpuCount),
             Arc::clone(&usage) as Arc<dyn DiskUsageRepository>,
             Arc::new(InMemoryCloudDeletionRepository::default()),
+            Arc::new(InMemoryCloudImportRepository::default()),
             Arc::clone(&meter) as Arc<dyn DiskMeter>,
         );
         Self { tmp, state, meter, runner, games, settings, usage, drive }

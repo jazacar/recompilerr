@@ -127,7 +127,7 @@ pub enum UploadFinalizationState {
     },
 }
 
-/// Recorded when `game_repo.upsert` failed and follow-up lookups could not determine whether the
+/// Recorded when `game_repo.create` failed and follow-up lookups could not determine whether the
 /// row was persisted. A `/complete` retry, a cancellation or the periodic cleanup reconciles it.
 #[derive(Debug, Clone)]
 pub enum PendingUploadCommit {

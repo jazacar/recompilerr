@@ -7,7 +7,7 @@ use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
 use crate::engine::console::dump_match::DumpMatch;
-use crate::util::zip_crypto::inspect_zip_archive;
+use crate::util::zip_crypto::ZipInspectSummary;
 
 pub struct Switch2Adapter;
 
@@ -187,23 +187,20 @@ impl ConsoleAdapter for Switch2Adapter {
         "switch2.keys / prod.keys not uploaded"
     }
 
-    fn inspect_rom_archive_with_password(
+    fn describe_rom_archive(
         &self,
-        zip_path: &Path,
+        zip: &ZipInspectSummary,
         original_file_name: &str,
-        password: Option<&str>,
     ) -> Result<RomInspection, CodedError> {
-        let zip_summary = inspect_zip_archive(zip_path, password)?;
-
         let mut detected_files = Vec::new();
-        for entry_name in &zip_summary.entry_names {
+        for entry_name in &zip.entry_names {
             if detected_files.len() < 12 && !entry_name.ends_with('/') {
                 detected_files.push(entry_name.clone());
             }
         }
 
         let names = std::iter::once(original_file_name)
-            .chain(zip_summary.entry_names.iter().map(String::as_str));
+            .chain(zip.entry_names.iter().map(String::as_str));
         let title_id = Self::detect_title_id(names)
             .unwrap_or_else(|| Self::fallback_title_id(original_file_name));
         let inferred_title = {
@@ -215,23 +212,23 @@ impl ConsoleAdapter for Switch2Adapter {
             }
         };
 
-        let enc_tag = if zip_summary.encrypted {
+        let enc_tag = if zip.encrypted {
             ", password-encrypted"
         } else {
             ""
         };
         let summary = format!(
             "Verified Switch 2 archive ({} entries, {} bytes uncompressed{}, TitleID {})",
-            zip_summary.entry_count, zip_summary.total_uncompressed_bytes, enc_tag, title_id
+            zip.entry_count, zip.total_uncompressed_bytes, enc_tag, title_id
         );
 
         Ok(RomInspection {
             title_id,
             inferred_title,
-            entry_count: zip_summary.entry_count,
-            total_uncompressed_bytes: zip_summary.total_uncompressed_bytes,
+            entry_count: zip.entry_count,
+            total_uncompressed_bytes: zip.total_uncompressed_bytes,
             detected_files,
-            encrypted: zip_summary.encrypted,
+            encrypted: zip.encrypted,
             summary,
         })
     }

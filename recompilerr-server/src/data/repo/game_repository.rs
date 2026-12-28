@@ -21,8 +21,12 @@ pub trait GameRepository: Send + Sync {
         sort: Option<&str>,
     ) -> Result<Vec<Game>, RepoError>;
     async fn find_by_id(&self, id: &str) -> Result<Option<Game>, RepoError>;
-    /// Stores a whole game. Only for new ones: use `update` to change a game, or this would undo
-    /// what others changed since it was read, or bring it back after its deletion.
+    /// Stores a new game in one atomic step. Returns `None`, and changes nothing, if another game has
+    /// its ID.
+    async fn create(&self, game: &Game) -> Result<Option<Game>, RepoError>;
+    /// Stores a whole game, also over the one that has its ID. Only for sample data: use `create` for
+    /// a new game, and `update` to change one, or this would undo what others changed since it was
+    /// read, or bring it back after its deletion.
     async fn upsert(&self, game: &Game) -> Result<Game, RepoError>;
     /// Runs `change` on the stored game and saves the result (and `updated_at`) in one atomic step.
     /// Returns the stored game, or `None` if it does not exist.

@@ -89,7 +89,7 @@ impl FileVersion {
     }
 
     /// `None` if only the size can be compared, which another content can have too.
-    fn is_same(&self, other: &Self) -> Option<bool> {
+    pub(super) fn is_same(&self, other: &Self) -> Option<bool> {
         if self.size_bytes != other.size_bytes {
             return Some(false);
         }
@@ -620,7 +620,7 @@ fn webdav_method(name: &'static str) -> Method {
     Method::from_bytes(name.as_bytes()).unwrap_or_default()
 }
 
-fn changed_while_read() -> CodedError {
+pub(super) fn changed_while_read() -> CodedError {
     provider_error("The file changed on the WebDAV server while it was being read.")
 }
 

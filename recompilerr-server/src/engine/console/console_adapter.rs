@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::engine::console::dump_match::DumpMatch;
+use crate::util::zip_crypto::{inspect_zip_archive, ZipInspectSummary};
 
 #[derive(Debug, Clone)]
 pub struct RomInspection {
@@ -44,6 +45,15 @@ pub trait ConsoleAdapter: Send + Sync {
         zip_path: &Path,
         original_file_name: &str,
         password: Option<&str>,
+    ) -> Result<RomInspection, CodedError> {
+        self.describe_rom_archive(&inspect_zip_archive(zip_path, password)?, original_file_name)
+    }
+    /// What a `.zip` is, from its list of files. It does not need the file itself, which can be in
+    /// another server.
+    fn describe_rom_archive(
+        &self,
+        zip: &ZipInspectSummary,
+        original_file_name: &str,
     ) -> Result<RomInspection, CodedError>;
     fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError>;
 }
