@@ -12,6 +12,8 @@ export class FakeWebdavServer {
   failure: ApiError | null = null;
   usedBytes: number | null = 3 * 1024 ** 3;
   limitBytes: number | null = null;
+  /** The folders that have games of each storage, with or without its ID. */
+  games = new Map<string, string>();
   private nextId = 1;
 
   /** Gives the ID of the storage, or fails as the server does. */
@@ -35,13 +37,15 @@ export class FakeWebdavServer {
     }
     const id = this.folders.get(folder);
     if (id) return id;
-    if (!req.missing_id_action) {
+    // As the server: only the games in the folder say that it is the same storage
+    const isSame = knownId !== null && this.games.get(folder) === knownId;
+    if (!req.missing_id_action || (req.missing_id_action === 'restore' && !isSame)) {
       throw new ApiError(409, 'raw', 'cloud_storage_id_missing', undefined, {
         step: 'storage_id',
-        ...(knownId ? { storage_id: knownId } : {}),
+        ...(isSame ? { storage_id: knownId } : {}),
       });
     }
-    const chosen = req.missing_id_action === 'restore' && knownId ? knownId : this.newId();
+    const chosen = req.missing_id_action === 'restore' && isSame ? knownId : this.newId();
     this.folders.set(folder, chosen);
     return chosen;
   }

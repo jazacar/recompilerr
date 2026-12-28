@@ -1,7 +1,5 @@
-use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Bytes;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::HeaderValue;
@@ -14,6 +12,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::api::optional_json::OptionalJson;
 use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
@@ -169,22 +168,6 @@ fn keep_main_project_where_infeasible(
     }
 }
 
-fn enabled_console(
-    state: &AppState,
-    console_id: ConsoleId,
-) -> Result<Arc<dyn ConsoleAdapter>, ApiError> {
-    let adapter = state.console_registry.get(console_id).ok_or_else(|| {
-        let message = format!("console '{}' not registered", console_id);
-        ApiError::new(ErrorCode::ConsoleUnsupported, message)
-    })?;
-    if !adapter.enabled() {
-        let message = format!("{} is not enabled yet", adapter.name());
-        return Err(ApiError::new(ErrorCode::ConsoleNotEnabled, message)
-            .with("console", adapter.name()));
-    }
-    Ok(adapter)
-}
-
 fn move_to_console(
     state: &AppState,
     game: &mut Game,
@@ -235,7 +218,7 @@ pub async fn perform_update_game(
             "selected_candidate_url cannot be empty",
         ));
     }
-    let new_console = console_id.map(|id| enabled_console(state, id)).transpose()?;
+    let new_console = console_id.map(|id| state.console_registry.enabled(id)).transpose()?;
     if new_console.is_some() && selected_candidate_url.is_some() {
         return Err(ApiError::invalid_request(
             "console_id and selected_candidate_url cannot be changed together",
@@ -291,6 +274,7 @@ pub async fn perform_update_game(
                     assignment.strategy = verdict.strategy;
                     assignment.status = PlatformRepoStatus::Found;
                     assignment.upstream = None;
+                    assignment.search_pending = false;
                 }
                 game.error_diagnosis = None;
                 if game.status == GameStatus::Failed {
@@ -680,7 +664,7 @@ pub async fn recompile_game(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
-    body: Bytes,
+    body: Result<OptionalJson<RecompileRequest>, ApiError>,
 ) -> Result<Json<Game>, ApiError> {
     let settings = state.settings_repo.get_settings().await?;
     if settings.ai_config_mode == AiConfigMode::Global && user.role != UserRole::Admin {
@@ -690,12 +674,7 @@ pub async fn recompile_game(
         ));
     }
 
-    let req: RecompileRequest = if body.is_empty() {
-        RecompileRequest::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::invalid_request(format!("invalid JSON body: {}", e)))?
-    };
+    let OptionalJson(req) = body?;
 
     AiRuntimeConfig::resolve_for_job(
         &settings,

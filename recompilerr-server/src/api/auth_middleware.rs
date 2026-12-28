@@ -199,12 +199,14 @@ impl FromRequestParts<AppState> for AdminUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
-        if user.role != UserRole::Admin {
-            return Err(ApiError::new(
-                ErrorCode::AdminRequired,
-                "administrator privileges required",
-            ));
-        }
+        require_admin(&user)?;
         Ok(AdminUser(user))
     }
+}
+
+pub fn require_admin(user: &User) -> Result<(), ApiError> {
+    if user.role == UserRole::Admin {
+        return Ok(());
+    }
+    Err(ApiError::new(ErrorCode::AdminRequired, "administrator privileges required"))
 }

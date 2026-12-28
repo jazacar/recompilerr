@@ -95,10 +95,18 @@ export function WebdavOutcomeNotice({
         data-testid={RecompilerrTestTags.MAIN_SETTINGS_WEBDAV_QUESTION}
       >
         <h3 id="webdav-question-title" className="t-title">
-          {t('main_settings_webdav_id_missing_title')}
+          {t(
+            outcome.canRestore
+              ? 'main_settings_webdav_id_missing_title'
+              : 'main_settings_webdav_id_unknown_title',
+          )}
         </h3>
         <p id="webdav-question-desc" className="t-caption">
-          {t('main_settings_webdav_id_missing_desc')}
+          {t(
+            outcome.canRestore
+              ? 'main_settings_webdav_id_missing_desc'
+              : 'main_settings_webdav_id_unknown_desc',
+          )}
         </p>
         <div className="webdav-choices">
           {outcome.canRestore ? (

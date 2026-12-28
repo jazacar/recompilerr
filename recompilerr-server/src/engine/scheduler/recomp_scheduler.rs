@@ -46,10 +46,7 @@ use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, is_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
-use crate::engine::scheduler::candidate_fallback::{
-    discard_blocked_project, next_candidate_for, remove_wrong_project, switch_projects,
-    BlockedTarget,
-};
+use crate::engine::scheduler::candidate_fallback::{replace_refused_project, BlockedTarget};
 use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::running_job::RunningJob;
 use crate::engine::scheduler::work_locks::{WorkLock, WorkLocks};
@@ -98,6 +95,11 @@ impl QueuedJob {
         requested_by_user_id: Option<String>,
     ) -> Self {
         Self { game_id, force, targets, requested_by_user_id, revision: 0 }
+    }
+
+    /// False for the ones that the periodic check queues.
+    fn is_requested_by_user(&self) -> bool {
+        self.force || self.requested_by_user_id.is_some()
     }
 
     fn merge(&mut self, other: &QueuedJob) {
@@ -1249,11 +1251,18 @@ impl RecompScheduler {
         let targets = job_targets(&settings.target_os, requested.as_deref());
         let has_no_project =
             !targets.is_empty() && targets.iter().all(|os| game.repo_for_target(*os).is_none());
-        if !game.has_any_project()
-            || has_no_project
+        let needs_full_search = !game.has_any_project()
             || (game.platform_repos.is_empty() && game.strategy.is_none())
-            || (game.strategy.is_none() && has_no_viable_candidates)
-        {
+            || (game.strategy.is_none() && has_no_viable_candidates);
+        let mut pending_search = game.platforms_pending_search();
+        pending_search.retain(|os| targets.contains(os));
+        if !needs_full_search && !pending_search.is_empty() && job.request.is_requested_by_user() {
+            // A job without any project searches for all its platforms, also the ones without the mark
+            let searched = if has_no_project { targets.clone() } else { pending_search };
+            if !self.search_for_platforms(&mut game, searched, &targets, requested_by).await {
+                return;
+            }
+        } else if needs_full_search || has_no_project {
             match self
                 .discovery_service
                 .run_discovery_for_user(
@@ -1484,7 +1493,9 @@ impl RecompScheduler {
                 )
                 .await;
 
-            let mut blocked: Vec<(BlockedTarget, String)> = Vec::new();
+            // With its next candidate, if there is one
+            let mut blocked: Vec<(BlockedTarget, String, Option<ProjectCandidate>)> = Vec::new();
+            let can_switch = attempts_made < MAX_CANDIDATE_FALLBACKS;
 
             for (target_idx, target_os) in target_oses.iter().copied().enumerate() {
                 if !pending.contains(&target_os) {
@@ -1520,7 +1531,11 @@ impl RecompScheduler {
                     full_log.write("warn", &note).await;
                     game.log("warn", note);
                     match BlockedTarget::new(target_os, target_repo, refusal) {
-                        Some(target) => blocked.push((target, failure)),
+                        Some(target) => {
+                            let next =
+                                self.save_refusal(&mut game, &target, &platforms, can_switch).await;
+                            blocked.push((target, failure, next));
+                        }
                         None => {
                             wrong_dumps.push((target_os, refusal.reason().to_string()));
                             target_failures.push(failure);
@@ -1711,7 +1726,12 @@ impl RecompScheduler {
                             continue;
                         };
                         match BlockedTarget::new(target_os, target_repo, &refusal) {
-                            Some(target) => blocked.push((target, failure)),
+                            Some(target) => {
+                                let next = self
+                                    .save_refusal(&mut game, &target, &platforms, can_switch)
+                                    .await;
+                                blocked.push((target, failure, next));
+                            }
                             None => {
                                 wrong_dumps.push((target_os, refusal.reason().to_string()));
                                 target_failures.push(failure);
@@ -1970,7 +1990,7 @@ impl RecompScheduler {
             if let Some(reason) = &stop_reason {
                 full_log.write("error", &format!("[Scheduler] {}", reason)).await;
                 game.log("error", format!("[Scheduler] {}", reason));
-                target_failures.extend(blocked.into_iter().map(|(_, failure)| failure));
+                target_failures.extend(blocked.into_iter().map(|(_, failure, _)| failure));
                 target_failures.push(reason.clone());
                 break;
             }
@@ -1980,8 +2000,7 @@ impl RecompScheduler {
 
             // Platforms that share the blocked project are told together
             let mut discarded_now: Vec<(DiscardedAttempt, Vec<TargetOs>)> = Vec::new();
-            for (target, _) in &blocked {
-                discard_blocked_project(&mut game, target, &platforms);
+            for (target, _, _) in &blocked {
                 let attempt = DiscardedAttempt::new(&game, target);
                 match discarded_now.iter_mut().find(|(known, _)| known.is_same_project(&attempt)) {
                     Some((known, targets)) => {
@@ -1991,7 +2010,6 @@ impl RecompScheduler {
                     None => discarded_now.push((attempt, vec![target.target_os])),
                 }
             }
-            game.mark_project_dirty();
             for (attempt, targets) in discarded_now {
                 let discard_log = format!(
                     "[Scheduler] Candidate {} ({}) for {} was discarded due to {}: {}",
@@ -2011,12 +2029,10 @@ impl RecompScheduler {
 
             // The new project has its own checkout, so the ones of platforms that are done can stay
             let is_all_blocked = succeeded_targets == 0 && target_failures.is_empty();
-            let mut switches: Vec<(TargetOs, ProjectCandidate)> = Vec::new();
-            for (target, failure) in blocked {
+            for (target, failure, next) in blocked {
                 let target_os = target.target_os;
-                let next = next_candidate_for(&game, &target);
                 let (level, note) = match next {
-                    Some(next) if attempts_made < MAX_CANDIDATE_FALLBACKS => {
+                    Some(next) if can_switch => {
                         let note = format!(
                             "[Scheduler] Falling back to next viable candidate for {} (attempt {}/{}): {} ({}).",
                             target_os.display_name(),
@@ -2025,21 +2041,21 @@ impl RecompScheduler {
                             next.repo.name,
                             next.repo.url
                         );
-                        switches.push((target_os, next));
+                        pending.push(target_os);
                         ("info", note)
                     }
                     next => {
-                        if target.is_wrong_project {
-                            remove_wrong_project(&mut game, &target, &platforms);
-                        }
                         hit_limit |= next.is_some();
                         blocked_targets.push(target_os);
                         target_failures.push(failure);
-                        let why = if next.is_some() {
+                        let mut why = if next.is_some() {
                             format!("the limit of {} candidates was reached", MAX_CANDIDATE_FALLBACKS)
                         } else {
                             "no other viable candidate is available".to_string()
                         };
+                        if let Some(next) = next.filter(|_| target.is_wrong_project) {
+                            why.push_str(&format!(". The next build tries {}", next.repo.name));
+                        }
                         let name = target_os.display_name();
                         ("warn", format!("[Scheduler] No fallback for {}: {}.", name, why))
                     }
@@ -2047,7 +2063,7 @@ impl RecompScheduler {
                 full_log.write(level, &note).await;
                 game.log(level, note);
             }
-            if switches.is_empty() {
+            if pending.is_empty() {
                 break;
             }
 
@@ -2065,14 +2081,11 @@ impl RecompScheduler {
                 }
             }
 
-            switch_projects(&mut game, &switches, &platforms);
-            pending.extend(switches.iter().map(|(target_os, _)| *target_os));
             let first_pending = target_oses.iter().position(|os| pending.contains(os)).unwrap_or(0);
             game.progress = (first_pending * 100 / total_targets).max(10) as u8;
             game.progress_label = Some("Switching to fallback candidate...".to_string());
             game.phase_index = 3;
             game.stalled_since = None;
-            game.mark_project_dirty();
             self.save_build_state(&mut game).await;
         }
 
@@ -2161,6 +2174,47 @@ impl RecompScheduler {
             "RecompScheduler::execute_build_job",
             &format!("build completed cleanly for game={}", game.id),
         );
+    }
+
+    /// Searches only for `platforms`, which have no project. Returns false if the job ends here,
+    /// because none of its platforms (`targets`) has a project.
+    async fn search_for_platforms(
+        &self,
+        game: &mut JobGame,
+        platforms: Vec<TargetOs>,
+        targets: &[TargetOs],
+        requested_by: Option<String>,
+    ) -> bool {
+        let names = platform_names(&platforms);
+        let result = self
+            .discovery_service
+            .run_discovery_for_platforms(&game.id, platforms, requested_by)
+            .await;
+        let error = match result {
+            Ok(outcome) => {
+                game.reload(outcome.game);
+                None
+            }
+            Err(err) => Some(err),
+        };
+        if targets.iter().any(|os| game.repo_for_target(*os).is_some()) {
+            if error.is_some() {
+                let note = format!(
+                    "[Scheduler] The search for {} failed. The next build tries again, and this one goes on with the other platforms.",
+                    names
+                );
+                game.log("warn", note);
+            }
+            return true;
+        }
+        match error {
+            Some(err) => self.mark_job_failed(game, err).await,
+            None => {
+                game.settle_status(&self.enabled_platforms().await);
+                self.save_build_state(game).await;
+            }
+        }
+        false
     }
 
     fn mark_target_built(&self, game_id: &str, target_os: TargetOs) {
@@ -2267,6 +2321,21 @@ impl RecompScheduler {
         show_as_failed(game, targets.as_deref(), diagnosis, &enabled);
 
         self.save_build_state(game).await;
+    }
+
+    /// Replaces a refused project and saves it at once: the other platforms can take hours, and a job
+    /// that is cancelled meanwhile saves nothing more. Returns the next candidate, if there is one.
+    async fn save_refusal(
+        &self,
+        game: &mut JobGame,
+        blocked: &BlockedTarget,
+        platforms: &[TargetOs],
+        can_switch: bool,
+    ) -> Option<ProjectCandidate> {
+        let next = replace_refused_project(game, blocked, platforms, can_switch);
+        game.mark_project_dirty();
+        self.save_build_state(game).await;
+        next
     }
 
     /// Saves a status change right away. A busy database is retried, because a lost change would

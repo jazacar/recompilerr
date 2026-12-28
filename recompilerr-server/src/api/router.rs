@@ -1,9 +1,11 @@
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::RETRY_AFTER;
+use axum::http::Request;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
+use tracing::Span;
 use utoipa::OpenApi;
 
 use crate::api::error::ErrorBody;
@@ -13,6 +15,7 @@ use crate::api::handlers::{
     downloads_handler, events_handler, games_handler, i18n_handler, settings_handler,
     upload_handler, user_ai_handler, users_handler, webdav_handler, webdav_import,
 };
+use crate::api::handlers::new_game::NewGameResponse;
 use crate::api::mcp::mcp_handler;
 use crate::config::APP_VERSION;
 use crate::data::model::ai_config::AiConfig;
@@ -41,10 +44,15 @@ use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::coded_error::CodedError;
+use crate::data::model::console_detection::ConsoleDetection;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
 use crate::data::model::create_api_token_request::CreateApiTokenRequest;
 use crate::data::model::create_api_token_response::CreateApiTokenResponse;
+use crate::data::model::detection_confidence::DetectionConfidence;
+use crate::data::model::detection_signal::DetectionSignal;
+use crate::data::model::detection_signal_kind::DetectionSignalKind;
+use crate::data::model::download_link::DownloadLink;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
@@ -107,6 +115,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         mcp_handler::mcp_get,
         mcp_handler::mcp_delete,
         consoles_handler::list_consoles,
+        consoles_handler::detect_archive_console,
         consoles_handler::upload_console_keys,
         games_handler::list_games,
         games_handler::get_game,
@@ -121,8 +130,11 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         games_handler::cancel_game_build,
         build_logs_handler::list_build_logs,
         build_logs_handler::download_build_log,
+        build_logs_handler::create_build_log_link,
         downloads_handler::download_build,
+        downloads_handler::create_download_link,
         upload_handler::create_upload,
+        upload_handler::list_uploads,
         upload_handler::upload_chunk,
         upload_handler::complete_upload,
         upload_handler::cancel_upload,
@@ -183,6 +195,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         LanguageInfo,
         LanguageBundle,
         BuildLogInfo,
+        DownloadLink,
         BuildMetrics,
         Game,
         BlackoutWindow,
@@ -227,10 +240,17 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         users_handler::UpdateUserRequest,
         users_handler::DeletedResponse,
         consoles_handler::VerifyKeysJsonRequest,
+        consoles_handler::DetectConsoleRequest,
+        ConsoleDetection,
+        DetectionConfidence,
+        DetectionSignal,
+        DetectionSignalKind,
         games_handler::UpdateGameRequest,
         games_handler::RecompileRequest,
         games_handler::GameDeletedResponse,
         upload_handler::CreateUploadRequest,
+        upload_handler::CompleteUploadRequest,
+        NewGameResponse,
         upload_handler::CancelUploadResponse,
         settings_handler::UpdateSettingsRequest,
         settings_handler::TestOpenCodeRequest,
@@ -347,6 +367,11 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Consoles
         .route("/api/v1/consoles", get(consoles_handler::list_consoles))
+        .route(
+            "/api/v1/consoles/detect",
+            post(consoles_handler::detect_archive_console)
+                .layer(DefaultBodyLimit::max(consoles_handler::MAX_DETECTION_BODY)),
+        )
         // Games
         .route("/api/v1/games", get(games_handler::list_games))
         .route(
@@ -382,11 +407,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/games/{id}/build-logs/{log_id}",
-            get(build_logs_handler::download_build_log),
+            get(build_logs_handler::download_build_log)
+                .post(build_logs_handler::create_build_log_link),
         )
         .route(
             "/api/v1/games/{id}/download",
-            get(downloads_handler::download_build),
+            get(downloads_handler::download_build).post(downloads_handler::create_download_link),
         )
         .route(
             "/api/v1/games/{id}/export-cloud",
@@ -404,7 +430,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cloud/import-rom", post(cloud_handler::import_rom_from_cloud))
         .route("/api/v1/cloud/imports", get(webdav_import::list_cloud_imports))
         // Chunked uploads
-        .route("/api/v1/uploads", post(upload_handler::create_upload))
+        .route("/api/v1/uploads", get(upload_handler::list_uploads).post(upload_handler::create_upload))
         .route(
             "/api/v1/uploads/{id}/complete",
             post(upload_handler::complete_upload),
@@ -472,6 +498,11 @@ pub fn build_router(state: AppState) -> Router {
         .merge(chunk_upload_route)
         .merge(media_upload_routes)
         .layer(cors)
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
         .with_state(state)
+}
+
+/// Without the query of the request, which can have the ticket of a download.
+fn request_span<B>(request: &Request<B>) -> Span {
+    tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
 }

@@ -74,7 +74,17 @@ impl WebdavProvider {
 
     pub fn storage(&self, creds: &CloudCredentials) -> Result<WebdavStorage, CodedError> {
         let WebdavConnection { credentials, root, storage_id } = webdav_connection(creds)?;
-        Ok(WebdavStorage::open(self.client(credentials)?, root.clone(), *storage_id))
+        self.open(credentials, root, *storage_id)
+    }
+
+    /// The folder of a storage, without any request.
+    pub fn open(
+        &self,
+        credentials: &WebdavCredentials,
+        root: &StorageRoot,
+        storage_id: Uuid,
+    ) -> Result<WebdavStorage, CodedError> {
+        Ok(WebdavStorage::open(self.client(credentials)?, root.clone(), storage_id))
     }
 }
 

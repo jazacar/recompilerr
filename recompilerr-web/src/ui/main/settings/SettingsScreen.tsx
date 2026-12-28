@@ -362,7 +362,7 @@ export function SettingsScreen() {
               onTestConnection={() => void vm.testCloudConnection()}
               onDisconnect={() => void vm.disconnectCloud()}
               onConnectWebdav={vm.connectWebdav}
-              onCancelWebdavConnect={vm.cancelWebdavConnect}
+              onCancelWebdavTest={vm.cancelWebdavTest}
               onDismissWebdavOutcome={vm.dismissWebdavOutcome}
             />
           ) : activeTab === 'perf' ? (

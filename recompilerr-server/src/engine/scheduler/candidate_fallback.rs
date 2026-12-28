@@ -41,9 +41,30 @@ impl BlockedTarget {
     }
 }
 
+/// Everything that a refusal changes in the game. Returns the next candidate of the platform, if there
+/// is one. `can_switch` is false if this job does not try more projects: then only a wrong one is
+/// replaced, and a blocked one stays.
+pub fn replace_refused_project(
+    game: &mut Game,
+    blocked: &BlockedTarget,
+    platforms: &[TargetOs],
+    can_switch: bool,
+) -> Option<ProjectCandidate> {
+    discard_blocked_project(game, blocked, platforms);
+    let next = next_candidate_for(game, blocked);
+    match &next {
+        Some(next) if can_switch || blocked.is_wrong_project => {
+            switch_project(game, blocked.target_os, next, platforms);
+        }
+        None if blocked.is_wrong_project => remove_wrong_project(game, blocked, platforms),
+        _ => {}
+    }
+    next
+}
+
 /// Marks the project of a blocked platform, so that this platform does not get it again.
 /// `platforms` are the ones that use the projects of the game.
-pub fn discard_blocked_project(game: &mut Game, blocked: &BlockedTarget, platforms: &[TargetOs]) {
+fn discard_blocked_project(game: &mut Game, blocked: &BlockedTarget, platforms: &[TargetOs]) {
     let is_known = game.candidates.iter().any(|c| c.matches_url(blocked.url()));
     if blocked.is_wrong_project && !is_known {
         // Older games do not have it as a candidate. Without it, a search could choose it again.
@@ -61,42 +82,40 @@ pub fn discard_blocked_project(game: &mut Game, blocked: &BlockedTarget, platfor
     }
 }
 
-/// Leaves a platform without the wrong project that it had, so that no other build uses it. If that
+/// Leaves a platform without the wrong project that it had, so that no other build uses it. Only if
+/// there is no other candidate: the next build searches for one. If that
 /// was the last project of the game, searches look for one again.
-pub fn remove_wrong_project(game: &mut Game, blocked: &BlockedTarget, platforms: &[TargetOs]) {
+fn remove_wrong_project(game: &mut Game, blocked: &BlockedTarget, platforms: &[TargetOs]) {
     assign_main_project(game, platforms);
     let mut empty = PlatformRepoAssignment::without_project(blocked.target_os);
     empty.selection_reason = Some(blocked.reason.clone());
+    empty.search_pending = true;
     set_assignment(game, empty);
     update_main_project(game, platforms);
 }
 
 /// The best candidate left for a blocked platform. Never one judged infeasible for it.
-pub fn next_candidate_for(game: &Game, blocked: &BlockedTarget) -> Option<ProjectCandidate> {
+fn next_candidate_for(game: &Game, blocked: &BlockedTarget) -> Option<ProjectCandidate> {
     game.candidates
         .iter()
         .find(|c| c.verdict_for(blocked.target_os).is_viable() && !c.matches_url(blocked.url()))
         .cloned()
 }
 
-/// Gives each platform its new project. The main project of the game only changes when none of
+/// Gives a platform its new project. The main project of the game only changes when none of
 /// `platforms` uses it anymore.
-pub fn switch_projects(
+fn switch_project(
     game: &mut Game,
-    switches: &[(TargetOs, ProjectCandidate)],
+    target_os: TargetOs,
+    candidate: &ProjectCandidate,
     platforms: &[TargetOs],
 ) {
-    if switches.is_empty() {
-        return;
-    }
     assign_main_project(game, platforms);
-    for (target_os, candidate) in switches {
-        let verdict = candidate.verdict_for(*target_os);
-        let mut assignment = assign(*target_os, candidate.repo.clone());
-        assignment.strategy = verdict.strategy;
-        assignment.selection_reason = verdict.feasibility_reason;
-        set_assignment(game, assignment);
-    }
+    let verdict = candidate.verdict_for(target_os);
+    let mut assignment = assign(target_os, candidate.repo.clone());
+    assignment.strategy = verdict.strategy;
+    assignment.selection_reason = verdict.feasibility_reason;
+    set_assignment(game, assignment);
     update_main_project(game, platforms);
 }
 
@@ -165,5 +184,6 @@ fn assign(target_os: TargetOs, repo: GameRepoInfo) -> PlatformRepoAssignment {
         compatibility_note: None,
         improvements: Vec::new(),
         upstream: None,
+        search_pending: false,
     }
 }

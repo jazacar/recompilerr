@@ -163,6 +163,9 @@ impl CoverFetcher {
         console_id: ConsoleId,
         title: &str,
     ) -> Option<(Vec<u8>, &'static str, &'static str)> {
+        if !self.config.online_lookups {
+            return None;
+        }
         if matches!(console_id, ConsoleId::Switch | ConsoleId::Switch2) {
             // 1. Official Nintendo Europe Search API (prefer vertical 500x809 PEGI packshots, then 500x500 official art)
             if let Some((url, is_packshot)) = self.search_nintendo_eu_cover_url(title).await {

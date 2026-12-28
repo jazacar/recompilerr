@@ -69,7 +69,8 @@ impl ConsoleAdapter for FutureConsoleAdapter {
     }
 }
 
-/// A warning if a dump that was added as `selected` is, or could be, for another console.
+/// A warning if a dump that was added as `selected` is, or could be, for another console. Only for a
+/// Switch 2 dump added as Switch: no sign tells a dump of the first Switch from a Switch 2 one.
 pub fn other_console_warning(
     selected: ConsoleId,
     title_id: &str,
@@ -121,6 +122,19 @@ impl ConsoleRegistry {
 
     pub fn get(&self, id: ConsoleId) -> Option<Arc<dyn ConsoleAdapter>> {
         self.adapters.iter().find(|a| a.id() == id).cloned()
+    }
+
+    /// The adapter of a console that games can be for.
+    pub fn enabled(&self, id: ConsoleId) -> Result<Arc<dyn ConsoleAdapter>, CodedError> {
+        let adapter = self.get(id).ok_or_else(|| {
+            CodedError::new(ErrorCode::ConsoleUnsupported, format!("unsupported console {id}"))
+        })?;
+        if !adapter.enabled() {
+            let message = format!("{} is not enabled yet", adapter.name());
+            return Err(CodedError::new(ErrorCode::ConsoleNotEnabled, message)
+                .with("console", adapter.name()));
+        }
+        Ok(adapter)
     }
 
     /// The consoles that a game can be for.

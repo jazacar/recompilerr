@@ -534,7 +534,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
   loadedCloudRef.current = state.settings?.cloud;
 
   const webdavFailure = useCallback(
-    (err: unknown, isSavedConnection: boolean): WebdavTestOutcome => {
+    (err: unknown): WebdavTestOutcome => {
       const code = err instanceof ApiError ? err.code : undefined;
       const params: ApiError['params'] = err instanceof ApiError ? err.params : {};
       return {
@@ -543,7 +543,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
         code,
         step: params.step === undefined ? undefined : String(params.step),
         folder: params.folder === undefined ? undefined : String(params.folder),
-        canRestore: isSavedConnection || params.storage_id !== undefined,
+        canRestore: params.storage_id !== undefined,
       };
     },
     [errorMessage],
@@ -585,7 +585,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
           return false;
         }
         AppLogger.error(TAG, 'connectWebdav - failed', err);
-        const webdavOutcome = webdavFailure(err, false);
+        const webdavOutcome = webdavFailure(err);
         setState((prev) => ({ ...prev, webdavOutcome }));
         return false;
       } finally {
@@ -595,7 +595,8 @@ export function useSettingsViewModel(isAdmin: boolean) {
     [reloadSettings, reloadStatus, settingsRepository, showToast, startRequest, t, webdavFailure],
   );
 
-  const cancelWebdavConnect = useCallback(() => webdavAbortRef.current?.abort(), []);
+  /** Of a new connection or of the saved one. */
+  const cancelWebdavTest = useCallback(() => webdavAbortRef.current?.abort(), []);
 
   const dismissWebdavOutcome = useCallback(() => {
     setState((prev) => (prev.webdavOutcome ? { ...prev, webdavOutcome: null } : prev));
@@ -605,9 +606,11 @@ export function useSettingsViewModel(isAdmin: boolean) {
     AppLogger.debug(TAG, 'testCloudConnection - testing active provider');
     const isCurrent = startRequest('cloud-test');
     const isWebdav = loadedCloudRef.current?.active_provider === 'webdav';
+    const controller = new AbortController();
+    if (isWebdav) webdavAbortRef.current = controller;
     setState((prev) => ({ ...prev, cloudTestLoading: true }));
     try {
-      const result = await settingsRepository.testCloudConnection();
+      const result = await settingsRepository.testCloudConnection(controller.signal);
       // A failed test has the same fields as an error
       const failure = new ApiError(400, result.message, result.code, undefined, result.params);
       setState((prev) => ({ ...prev, cloudTestLoading: false }));
@@ -620,7 +623,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
               usedBytes: result.storage_used_bytes,
               limitBytes: result.storage_limit_bytes,
             }
-          : webdavFailure(failure, true);
+          : webdavFailure(failure);
         setState((prev) => ({ ...prev, webdavOutcome }));
         return;
       }
@@ -628,6 +631,11 @@ export function useSettingsViewModel(isAdmin: boolean) {
       setState((prev) => ({ ...prev, cloudTestResult: { ...result, message } }));
       showToast(message, result.ok ? 'success' : 'error');
     } catch (err) {
+      if (controller.signal.aborted) {
+        setState((prev) => ({ ...prev, cloudTestLoading: false }));
+        showToast(t('main_settings_webdav_toast_canceled'), 'info');
+        return;
+      }
       AppLogger.error(TAG, 'testCloudConnection - failed', err);
       setState((prev) => ({ ...prev, cloudTestLoading: false }));
       if (!isCurrent()) return;
@@ -1044,7 +1052,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
     disconnectCloud: () => run('cloud-disconnect', 'disconnect', disconnectCloud),
     connectWebdav: async (req: WebdavConnectRequest) =>
       (await run('webdav-connect', 'connect', () => connectWebdav(req))) ?? false,
-    cancelWebdavConnect,
+    cancelWebdavTest,
     dismissWebdavOutcome,
     switchStorageMode: (mode: StorageBackendMode, provider?: CloudProviderId) =>
       run('storage-mode', 'switch', () => switchStorageMode(mode, provider)),

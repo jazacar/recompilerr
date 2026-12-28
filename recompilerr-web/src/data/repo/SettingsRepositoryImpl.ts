@@ -191,10 +191,11 @@ export class SettingsRepositoryImpl implements SettingsRepository {
     });
   }
 
-  async testCloudConnection(): Promise<CloudTestResponse> {
+  async testCloudConnection(signal?: AbortSignal): Promise<CloudTestResponse> {
     AppLogger.debug(TAG, 'testCloudConnection - testing cloud provider connection');
     return this.apiClient.requestJson<CloudTestResponse>('/api/v1/cloud/test', {
       method: 'POST',
+      signal,
       body: {},
     });
   }

@@ -7,8 +7,9 @@ use tokio::sync::mpsc;
 use crate::data::model::job_log::JobLog;
 use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_phase::BuildPhase;
-use crate::engine::builder::build_runner::{strip_ansi_codes, BuildProgress};
+use crate::engine::builder::build_runner::BuildProgress;
 use crate::engine::builder::output_level::output_level;
+use crate::util::terminal_text::strip_ansi_codes;
 
 const MAX_CAPTURED_LINES: usize = 400;
 /// The agent prints it when it does not follow the build flags of the project (see its prompt)

@@ -154,7 +154,7 @@ export function GameDetailScreen() {
         onSelectOs={handleSelectOs}
         onScrollToShowcase={scrollToShowcase}
         onBack={handleBackToLibrary}
-        onDownload={(targetOs) => vm.downloadBuild(undefined, targetOs)}
+        onDownload={(targetOs) => void vm.downloadBuild(undefined, targetOs)}
         onExportCloud={(targetOs) => void vm.exportToCloud(undefined, targetOs)}
         onRecompile={() => void vm.triggerRecompile()}
         onCompileTarget={(targetOs) => void vm.triggerRecompile({ targets: [targetOs] })}
@@ -205,7 +205,7 @@ export function GameDetailScreen() {
           builds={game.builds ?? []}
           canExportCloud={isCloud}
           isExportingArtifact={vm.isExportingArtifact}
-          onDownloadArtifact={(artifactId) => vm.downloadBuild(artifactId)}
+          onDownloadArtifact={(artifactId) => void vm.downloadBuild(artifactId)}
           onExportArtifactToCloud={(artifactId) => void vm.exportToCloud(artifactId)}
         />
       </div>

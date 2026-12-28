@@ -7,6 +7,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api::client::system_host_resolver::SystemHostResolver;
 use crate::api::client::trusted_proxies::TrustedProxies;
+use crate::api::downloads::download_links::DownloadLinks;
 use crate::api::handlers::upload_handler::reap_uploads;
 use crate::api::login::login_throttle::LoginThrottle;
 use crate::config::ServerConfig;
@@ -108,6 +109,7 @@ pub struct AppState {
     pub last_login_slot: Arc<Semaphore>,
     pub login_throttle: Arc<LoginThrottle>,
     pub trusted_proxies: Arc<TrustedProxies>,
+    pub download_links: Arc<DownloadLinks>,
     pub password_worker: PasswordWorker,
     /// Stops the upload reaper when the last `AppState` that holds it drops.
     upload_reaper_guard: Option<Arc<DropGuard>>,
@@ -427,7 +429,7 @@ impl AppState {
             Arc::clone(&settings_repo),
         ));
 
-        let enrichment = Arc::new(UpstreamEnrichmentService::new(upstream_repo));
+        let enrichment = Arc::new(UpstreamEnrichmentService::new(upstream_repo, config.online_lookups));
         let discovery_service = Arc::new(DiscoveryService::new(
             Arc::clone(&config),
             Arc::clone(&game_repo),
@@ -530,6 +532,7 @@ impl AppState {
             last_login_slot: Arc::new(Semaphore::new(1)),
             login_throttle,
             trusted_proxies,
+            download_links: Arc::new(DownloadLinks::new(Arc::new(SystemClock))),
             password_worker: PasswordWorker::new(),
             upload_reaper_guard: None,
             cloud_deletions_guard: None,

@@ -249,10 +249,12 @@ impl WebdavLab {
         let (status, session) = self.create_upload(title, zip.len() as u64).await;
         assert_eq!(status, StatusCode::CREATED, "{session}");
         let uri = format!("/api/v1/uploads/{}", session["id"].as_str().unwrap());
-        let (status, answer) =
-            self.send_body(&self.admin, Method::PATCH, &uri, Body::from(zip.to_vec())).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(self.send_chunk(&uri, zip).await, StatusCode::OK);
         uri
+    }
+
+    pub async fn send_chunk(&self, upload: &str, chunk: &[u8]) -> StatusCode {
+        self.send_body(&self.admin, Method::PATCH, upload, Body::from(chunk.to_vec())).await.0
     }
 
     pub async fn complete(&self, upload: &str) -> (StatusCode, Value) {

@@ -1,4 +1,5 @@
 import { AppLogger } from '../../util/AppLogger';
+import type { DownloadLink } from '../model/DownloadLink';
 import { ApiError } from './ApiError';
 import { HttpError } from './HttpError';
 import { NetworkError } from './NetworkError';
@@ -47,18 +48,10 @@ export class ApiClient {
     return `${this.baseUrl}${path}`;
   }
 
-  buildDownloadUrl(gameId: string, os = 'windows', artifactId?: string): string {
-    const token = this.tokenStore.getToken() || '';
-    const params = new URLSearchParams({ os, token });
-    if (artifactId) {
-      params.set('artifact_id', artifactId);
-    }
-    return `${this.baseUrl}/api/v1/games/${encodeURIComponent(gameId)}/download?${params.toString()}`;
-  }
-
-  buildLogUrl(gameId: string, logId: string): string {
-    const params = new URLSearchParams({ token: this.tokenStore.getToken() || '' });
-    return `${this.baseUrl}/api/v1/games/${encodeURIComponent(gameId)}/build-logs/${encodeURIComponent(logId)}?${params.toString()}`;
+  /** Address to download the file of `path` without the session, for a short time. */
+  async createDownloadUrl(path: string): Promise<string> {
+    const link = await this.requestJson<DownloadLink>(path, { method: 'POST' });
+    return this.buildUrl(link.url);
   }
 
   async requestJson<T>(

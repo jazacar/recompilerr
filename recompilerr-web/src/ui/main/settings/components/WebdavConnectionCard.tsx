@@ -142,9 +142,19 @@ export function WebdavConnectionCard({
               </AppButton>
             </div>
             {testLoading || isConnecting ? (
-              <p className="t-caption" role="status">
-                {t('main_settings_webdav_testing')}
-              </p>
+              <div className="od-cluster" style={{ '--od-gap': '10px' } as React.CSSProperties}>
+                <p className="t-caption od-fill" role="status">
+                  {t('main_settings_webdav_testing')}
+                </p>
+                <AppButton
+                  variant="ghost"
+                  size="sm"
+                  data-testid={RecompilerrTestTags.MAIN_SETTINGS_WEBDAV_CANCEL_BTN}
+                  onClick={onCancelTest}
+                >
+                  <span>{t('common_cancel')}</span>
+                </AppButton>
+              </div>
             ) : null}
           </>
         ) : null}

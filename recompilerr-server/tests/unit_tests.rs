@@ -45,9 +45,7 @@ use recompilerr_server::engine::ai::opencode_provider::{
     parse_opencode_stats_json, rank_candidates, text_matches_game, CandidateDossier, CandidateMeta,
 };
 use recompilerr_server::engine::builder::build_refusal::BuildRefusal;
-use recompilerr_server::engine::builder::build_runner::{
-    is_same_git_repo, strip_ansi_codes, BUILD_CANCELLED,
-};
+use recompilerr_server::engine::builder::build_runner::{is_same_git_repo, BUILD_CANCELLED};
 use recompilerr_server::engine::builder::work_cleaner::{
     parse_git_origin_url, read_safe_git_origin_url, reset_for_candidate_switch_in, WorkRoot,
 };
@@ -72,6 +70,7 @@ use recompilerr_server::util::zip_crypto::{
     decrypt_zip_to_plain_streaming, encrypt_zip_aes256_streaming, inspect_zip_archive,
     is_zip_encrypted,
 };
+use recompilerr_server::util::terminal_text::{command_text, strip_ansi_codes};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -516,6 +515,14 @@ fn test_opencode_discovery_helpers_and_strict_packager() {
         strip_ansi_codes("\x1b[90mwaiting for 1 background job\x1b[0m"),
         "waiting for 1 background job"
     );
+    for (raw, text) in [
+        ("\x1b[0m\n> build\r\n\n\x1b[91m\x1b[1mError: \x1b[0mno key\n", "> build\n\nError: no key"),
+        ("\x1b]8;;https://a.example\x1b\\link\x1b]8;;\x07 end", "link end"),
+        ("\x1b]0;title\x07a\x1b(Bb\x1b[?25l\x1b7c\td\x08", "abc\td"),
+        ("ends in the middle \x1b[9", "ends in the middle"),
+    ] {
+        assert_eq!(command_text(raw.as_bytes()), text);
+    }
 
     // CoverFetcher helpers: magic bytes, Nintendo EU ranking
     assert_eq!(detect_cover_bytes_extension(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
@@ -2702,7 +2709,8 @@ fn test_upload_session_is_in_progress_states() {
         id: "up-test".to_string(),
         file_name: "rom.zip".to_string(),
         game_name: None,
-        console_id: ConsoleId::Switch,
+        console_id: ConsoleId::Switch.into(),
+        awaits_console: false,
         uploaded_bytes: 10,
         total_bytes: 10,
         chunk_size: 16,

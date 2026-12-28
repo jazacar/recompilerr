@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { LanguageCode } from '../../src/data/model/LanguageCode';
+import type { CloudTestResponse } from '../../src/data/model/CloudTestResponse';
 import type { StorageBackendMode } from '../../src/data/model/StorageBackendMode';
 import type { User } from '../../src/data/model/User';
 import type { WebdavConnectRequest } from '../../src/data/model/WebdavConnectRequest';
@@ -41,6 +42,14 @@ class HangingSettingsRepository extends FakeSettingsRepository {
   }
 }
 
+class HangingTestSettingsRepository extends FakeSettingsRepository {
+  async testCloudConnection(signal?: AbortSignal): Promise<CloudTestResponse> {
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason as Error));
+    });
+  }
+}
+
 async function open(
   options: {
     offered?: boolean;
@@ -50,13 +59,19 @@ async function open(
     mode?: StorageBackendMode;
     zipPassword?: boolean;
     lang?: LanguageCode;
-    hangs?: boolean;
+    hangs?: 'connect' | 'test';
     path?: string;
   } = {},
 ) {
   const server = new FakeWebdavServer();
   server.folders.set('/Recompilerr', 'storage-known');
-  const Repository = options.hangs ? HangingSettingsRepository : FakeSettingsRepository;
+  server.games.set('/Recompilerr', 'storage-known');
+  const Repository =
+    options.hangs === 'connect'
+      ? HangingSettingsRepository
+      : options.hangs === 'test'
+        ? HangingTestSettingsRepository
+        : FakeSettingsRepository;
   const settingsRepository = new Repository({
     cloudConnected: options.googleConnected,
     webdavServer: options.offered === false ? undefined : server,
@@ -278,7 +293,7 @@ describe('Connecting WebDAV', () => {
     });
   });
 
-  it('only offers a new storage if the server does not know which one lost its ID', async () => {
+  it('only offers a new storage if the server never had one', async () => {
     const { server, ui } = await open();
     server.folders.set('/Recompilerr', null);
     await showWebdav(ui);
@@ -292,7 +307,7 @@ describe('Connecting WebDAV', () => {
   });
 
   it('can cancel the test and keeps what was typed', async () => {
-    const { server, settingsRepository, ui } = await open({ hangs: true });
+    const { server, settingsRepository, ui } = await open({ hangs: 'connect' });
     await showWebdav(ui);
     await fillAccount(ui, server);
     await connect(ui);
@@ -338,13 +353,57 @@ describe('A saved WebDAV connection', () => {
     await ui.click(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_TEST_BTN));
 
     expect(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_QUESTION)).toHaveTextContent(
-      'comprueba que el disco del servidor esté encendido',
+      'parece el mismo almacenamiento',
     );
     await ui.click(screen.getByTestId(T.MAIN_SETTINGS_WEBDAV_RESTORE_BTN));
     await waitFor(() => expect(server.folders.get('/Recompilerr')).toBe('storage-known'));
     expect(settingsRepository.webdavConnectCalls).toHaveLength(1);
     expect(settingsRepository.webdavConnectCalls[0].missing_id_action).toBe('restore');
     expect(await screen.findByText(/Mantienen|mantienen/)).toBeInTheDocument();
+  });
+
+  it('does not offer to keep the games in a folder that has none of them', async () => {
+    const { server, ui } = await open({ saved: {} });
+    server.folders.set('/Other', null);
+    await ui.click(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_CHANGE_BTN));
+    await fill(ui, T.MAIN_SETTINGS_WEBDAV_FOLDER, 'Other');
+    await connect(ui);
+
+    expect(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_QUESTION)).toHaveTextContent(
+      'stay hidden until',
+    );
+    expect(screen.queryByTestId(T.MAIN_SETTINGS_WEBDAV_RESTORE_BTN)).not.toBeInTheDocument();
+    expect(server.folders.get('/Other')).toBeNull();
+  });
+
+  it('says that the test worked, with the used space', async () => {
+    const { server, ui } = await open({ saved: {} });
+    server.limitBytes = 10 * 1024 ** 3;
+    await ui.click(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_TEST_BTN));
+    expect(await screen.findByText('The connection works.')).toBeInTheDocument();
+    expect(screen.getByTestId(T.MAIN_SETTINGS_WEBDAV_USED)).toHaveTextContent(
+      'Limit of the account: 10.00 GB',
+    );
+  });
+
+  it('shows the step of a test that failed', async () => {
+    const { server, ui } = await open({ saved: {} });
+    server.failure = new ApiError(400, 'raw', 'cloud_storage_full', undefined, { step: 'upload' });
+    await ui.click(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_TEST_BTN));
+    expect(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_ERROR)).toHaveTextContent('no space left');
+    const steps = within(screen.getByTestId(T.MAIN_SETTINGS_WEBDAV_STEPS)).getAllByRole('listitem');
+    expect(steps[3]).toHaveTextContent(/Upload a test file.*Failed/);
+    // The connection is still saved
+    expect(screen.getByTestId(T.MAIN_SETTINGS_WEBDAV_SUMMARY)).toBeInTheDocument();
+  });
+
+  it('can cancel the test', async () => {
+    const { ui } = await open({ saved: {}, hangs: 'test' });
+    await ui.click(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_TEST_BTN));
+    await ui.click(await screen.findByTestId(T.MAIN_SETTINGS_WEBDAV_CANCEL_BTN));
+    expect(await screen.findByText('Connection test canceled')).toBeInTheDocument();
+    expect(screen.getByTestId(T.MAIN_SETTINGS_WEBDAV_TEST_BTN)).toBeEnabled();
+    expect(screen.queryByTestId(T.MAIN_SETTINGS_WEBDAV_ERROR)).not.toBeInTheDocument();
   });
 
   it('is disconnected after a confirmation, and only needs the password to come back', async () => {

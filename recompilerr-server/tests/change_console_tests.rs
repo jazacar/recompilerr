@@ -109,7 +109,7 @@ fn has_line(game: &Game, level: &str, text: &str) -> bool {
     game.logs.iter().any(|line| line.level == level && line.msg.contains(text))
 }
 
-/// A game that knows a project for Windows and another one that a build refused.
+/// A game that knows a project for Windows, which a build refused, and waits for a search for Linux.
 fn game_with_projects() -> Game {
     let repo = GameRepoInfo {
         name: "owner/project".to_string(),
@@ -137,11 +137,17 @@ fn game_with_projects() -> Game {
         rom_path: Some("/roms/switch/sample.zip".to_string()),
         rom_file_name: Some("sample.zip".to_string()),
         repo: Some(repo.clone()),
-        platform_repos: vec![PlatformRepoAssignment {
-            status: PlatformRepoStatus::Found,
-            repo: Some(repo),
-            ..PlatformRepoAssignment::without_project(TargetOs::Windows)
-        }],
+        platform_repos: vec![
+            PlatformRepoAssignment {
+                status: PlatformRepoStatus::Found,
+                repo: Some(repo),
+                ..PlatformRepoAssignment::without_project(TargetOs::Windows)
+            },
+            PlatformRepoAssignment {
+                search_pending: true,
+                ..PlatformRepoAssignment::without_project(TargetOs::Linux)
+            },
+        ],
         candidates: vec![candidate],
         improvements: vec!["60 FPS".to_string()],
         update_summary: Some("Windows: project".to_string()),
@@ -177,9 +183,13 @@ async fn a_new_console_clears_the_projects_and_keeps_the_builds() {
     game.os_ready.windows = true;
     game.builds = vec![windows_build()];
     let lab = Lab::new(game).await;
+    let before = lab.stored().await;
+    assert!(before.candidates[0].is_only_refused());
+    assert_eq!(before.platforms_pending_search(), [TargetOs::Linux]);
 
     let game = lab.moved_to("switch2").await;
     assert!(!game.has_any_project() && game.candidates.is_empty());
+    assert!(game.platforms_pending_search().is_empty());
     assert!(game.strategy.is_none() && game.improvements.is_empty());
     assert_eq!((&game.update_summary, &game.error_diagnosis, &game.last_search_at), (&None, &None, &None));
 
