@@ -1260,7 +1260,9 @@ impl RecompScheduler {
         let mut pending_search = game.platforms_pending_search();
         pending_search.retain(|os| targets.contains(os));
         if !needs_full_search && !pending_search.is_empty() && job.request.is_requested_by_user() {
-            if !self.search_for_platforms(&mut game, pending_search, &targets, requested_by).await {
+            // A job without any project searches for all its platforms, also the ones without the mark
+            let searched = if has_no_project { targets.clone() } else { pending_search };
+            if !self.search_for_platforms(&mut game, searched, &targets, requested_by).await {
                 return;
             }
         } else if needs_full_search || has_no_project {
@@ -2039,17 +2041,24 @@ impl RecompScheduler {
                         ("info", note)
                     }
                     next => {
-                        if target.is_wrong_project {
-                            remove_wrong_project(&mut game, &target, &platforms);
-                        }
                         hit_limit |= next.is_some();
                         blocked_targets.push(target_os);
                         target_failures.push(failure);
-                        let why = if next.is_some() {
+                        let mut why = if next.is_some() {
                             format!("the limit of {} candidates was reached", MAX_CANDIDATE_FALLBACKS)
                         } else {
                             "no other viable candidate is available".to_string()
                         };
+                        match next {
+                            Some(next) if target.is_wrong_project => {
+                                why.push_str(&format!(". The next build tries {}", next.repo.name));
+                                switch_projects(&mut game, &[(target_os, next)], &platforms);
+                            }
+                            None if target.is_wrong_project => {
+                                remove_wrong_project(&mut game, &target, &platforms);
+                            }
+                            _ => {} // a blocked project stays
+                        }
                         let name = target_os.display_name();
                         ("warn", format!("[Scheduler] No fallback for {}: {}.", name, why))
                     }
@@ -2173,7 +2182,7 @@ impl RecompScheduler {
         );
     }
 
-    /// Searches for the platforms whose project a build refused. Returns false if the job ends here,
+    /// Searches only for `platforms`, which have no project. Returns false if the job ends here,
     /// because none of its platforms (`targets`) has a project.
     async fn search_for_platforms(
         &self,

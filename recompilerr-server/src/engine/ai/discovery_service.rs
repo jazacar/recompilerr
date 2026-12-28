@@ -826,10 +826,9 @@ fn apply_to_platforms(
                 game.platform_repos.push(found.clone());
                 ("ok", format!("{} has a new project.", name))
             }
-            None if discovery.inconclusive => (
-                "warn",
-                format!("The search for {} could not be completed. The next build tries again.", name),
-            ),
+            None if discovery.inconclusive => {
+                ("warn", format!("The search for {} could not be completed.", name))
+            }
             None => ("warn", format!("No other project was found for {}.", name)),
         };
         let note = format!("[Discovery] {} The other platforms keep theirs.", note);

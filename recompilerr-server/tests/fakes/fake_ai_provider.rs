@@ -26,6 +26,8 @@ pub struct FakeAiProvider {
     pub should_fail: bool,
     /// The searches could not look everywhere.
     pub is_inconclusive: bool,
+    /// When set, the searches find nothing for the other platforms.
+    pub finds_only_for: Option<TargetOs>,
     /// The platforms of each search.
     pub searches: Mutex<Vec<Vec<TargetOs>>>,
     /// When set, each discovery waits for one permit.
@@ -199,9 +201,9 @@ impl AiProvider for FakeAiProvider {
         } else {
             enabled_targets.to_vec()
         };
-        let platform_repos = targets
-            .into_iter()
-            .map(|target_os| PlatformRepoAssignment {
+        let mut platform_repos: Vec<_> = targets
+            .iter()
+            .map(|&target_os| PlatformRepoAssignment {
                 target_os,
                 status: PlatformRepoStatus::Found,
                 repo: Some(repo.clone()),
@@ -213,7 +215,7 @@ impl AiProvider for FakeAiProvider {
                 search_pending: false,
             })
             .collect();
-        let candidate = ProjectCandidate {
+        let mut candidate = ProjectCandidate {
             platform_verdicts: Vec::new(),
             releases_url: ProjectCandidate::default_releases_url(&repo.url),
             repo: repo.clone(),
@@ -223,6 +225,13 @@ impl AiProvider for FakeAiProvider {
             feasibility_source: None,
             discarded_reason: None,
         };
+        if let Some(only) = self.finds_only_for {
+            for assignment in platform_repos.iter_mut().filter(|p| p.target_os != only) {
+                *assignment = PlatformRepoAssignment::without_project(assignment.target_os);
+            }
+            candidate = candidate.evaluated_for(only);
+            candidate.mark_unlisted_platforms(&targets);
+        }
         logs.push(JobLog::now("ok", "[FakeAI] Project matched"));
         Ok(DiscoveryResult {
             inconclusive: self.is_inconclusive,

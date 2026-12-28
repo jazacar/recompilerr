@@ -61,7 +61,8 @@ pub fn discard_blocked_project(game: &mut Game, blocked: &BlockedTarget, platfor
     }
 }
 
-/// Leaves a platform without the wrong project that it had, so that no other build uses it. If that
+/// Leaves a platform without the wrong project that it had, so that no other build uses it. Only if
+/// there is no other candidate: the next build searches for one. If that
 /// was the last project of the game, searches look for one again.
 pub fn remove_wrong_project(game: &mut Game, blocked: &BlockedTarget, platforms: &[TargetOs]) {
     assign_main_project(game, platforms);
