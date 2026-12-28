@@ -21,6 +21,7 @@ const COMPILE_LABEL_KEYS = {
 export function GameDownloadBox({
   game,
   isAdmin,
+  canTriggerJobs,
   canExportCloud,
   isExportingCloud,
   buildAction,
@@ -36,6 +37,7 @@ export function GameDownloadBox({
 }: {
   game: Game;
   isAdmin: boolean;
+  canTriggerJobs?: boolean;
   canExportCloud: boolean;
   isExportingCloud: boolean;
   buildAction?: GameBuildAction;
@@ -50,7 +52,8 @@ export function GameDownloadBox({
   onCompileMissing: () => void;
 }) {
   const { t, lang } = useI18n();
-  const missingOs = isAdmin
+  const allowJobActions = isAdmin || Boolean(canTriggerJobs);
+  const missingOs = allowJobActions
     ? BUILDABLE_OS.filter((os) => enabledOs?.[os] && !game.os_ready?.[os])
     : [];
   const isOsSelectable = (os: (typeof BUILDABLE_OS)[number]) =>
@@ -63,20 +66,33 @@ export function GameDownloadBox({
   } | null>(null);
 
   const isControlled = controlledOs !== undefined;
-  const preferredOs = ClientOsHelper.resolvePreferredOs(game, undefined, BUILDABLE_OS);
+  const preferredOs = (() => {
+    if (!game.has_build && missingOs.length > 0) {
+      const clientOrder = ClientOsHelper.getOsPreferenceOrder(ClientOsHelper.detectClientOs());
+      const preferredMissing = clientOrder.find((os) =>
+        missingOs.includes(os as (typeof BUILDABLE_OS)[number]),
+      );
+      if (preferredMissing) {
+        return preferredMissing as (typeof BUILDABLE_OS)[number];
+      }
+      return missingOs[0];
+    }
+    return ClientOsHelper.resolvePreferredOs(game, undefined, BUILDABLE_OS);
+  })();
   const controlledBuildable =
     controlledOs && BUILDABLE_OS.includes(controlledOs as (typeof BUILDABLE_OS)[number])
       ? (controlledOs as (typeof BUILDABLE_OS)[number])
       : undefined;
+  const enforceSelectable = game.has_build || missingOs.length > 0;
 
   const selectedOs: (typeof BUILDABLE_OS)[number] = isControlled
-    ? controlledBuildable && (!game.has_build || isOsSelectable(controlledBuildable))
+    ? controlledBuildable && (!enforceSelectable || isOsSelectable(controlledBuildable))
       ? controlledBuildable
       : preferredOs
     : uncontrolledSelection &&
         uncontrolledSelection.gameId === game.id &&
         (uncontrolledSelection.hadBuild || !game.has_build) &&
-        (!game.has_build || isOsSelectable(uncontrolledSelection.os))
+        (!enforceSelectable || isOsSelectable(uncontrolledSelection.os))
       ? uncontrolledSelection.os
       : preferredOs;
 
@@ -116,18 +132,83 @@ export function GameDownloadBox({
             <span className="t-title">{t('main_game_detail_no_builds')}</span>
             <span className="t-caption">{t(`common_status_${game.status}`)}</span>
           </div>
-          {isAdmin ? (
+          {allowJobActions && missingOs.length === 0 ? (
             <AppButton
               variant="primary"
               icon="sparkles"
               loading={buildAction === 'recompile'}
-              disabled={buildAction !== undefined}
+              disabled={isWorking || buildAction !== undefined}
               onClick={onRecompile}
             >
               <span>{t('main_game_detail_recompile_now')}</span>
             </AppButton>
           ) : null}
         </div>
+        {allowJobActions && missingOs.length > 0 ? (
+          <div className="download-hero-box__row">
+            <AppButton
+              variant="primary"
+              size="lg"
+              icon="sparkles"
+              iconSize="18px"
+              loading={buildAction === 'target'}
+              disabled={isWorking || buildAction !== undefined}
+              data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_COMPILE_TARGET}
+              onClick={() => onCompileTarget(selectedOs)}
+            >
+              <span>{t(COMPILE_LABEL_KEYS[selectedOs])}</span>
+            </AppButton>
+
+            {missingOs.length > 1 ? (
+              <AppButton
+                variant="secondary"
+                size="lg"
+                icon="refresh"
+                iconSize="18px"
+                loading={buildAction === 'recompile'}
+                disabled={isWorking || buildAction !== undefined}
+                onClick={onRecompile}
+              >
+                <span>{t('main_game_detail_recompile_now')}</span>
+              </AppButton>
+            ) : null}
+
+            <div
+              className="segmented"
+              role="group"
+              aria-label={t('main_game_detail_target_os_aria')}
+            >
+              {BUILDABLE_OS.map((os) => {
+                const enabled = missingOs.includes(os);
+                return (
+                  <button
+                    key={os}
+                    type="button"
+                    className={`segmented__btn ${enabled ? 'segmented__btn--pending' : ''}`}
+                    aria-pressed={selectedOs === os}
+                    disabled={!enabled}
+                    title={enabled ? t('main_game_detail_os_pending') : undefined}
+                    data-testid={`${RecompilerrTestTags.MAIN_GAME_DETAIL_OS_PREFIX}${os}`}
+                    onClick={() => setSelectedOs(os)}
+                  >
+                    <AppIcon name={os} size="13px" />
+                    <span>{t(`common_os_${os}`)}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="segmented__btn"
+                aria-pressed="false"
+                disabled
+                title={t('common_coming_soon')}
+              >
+                <AppIcon name="macos" size="13px" />
+                <span>{t('common_os_macos')}</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
         {creditRepo ? (
           <button
             type="button"

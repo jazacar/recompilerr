@@ -170,6 +170,7 @@ export function GameDetailHero({
             <GameDownloadBox
               game={game}
               isAdmin={isAdmin}
+              canTriggerJobs={allowJobActions}
               canExportCloud={canExportCloud}
               isExportingCloud={isExportingCloud}
               buildAction={buildAction}
