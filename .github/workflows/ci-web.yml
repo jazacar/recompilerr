@@ -75,6 +75,10 @@ jobs:
       - name: Google Drive OAuth Broker Tests
         run: node --test ../tools/gdrive-oauth-broker/tests/worker.test.mjs
 
+      - name: Nginx Configuration Tests
+        timeout-minutes: 3
+        run: node --test tests/nginx/logs.mjs
+
       - name: Production Build
         run: npm run build
 
