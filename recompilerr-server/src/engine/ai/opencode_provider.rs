@@ -40,6 +40,9 @@ use crate::util::app_logger;
 
 const DEFAULT_AWESOME_SWITCH_RECOMP_URL: &str =
     "https://raw.githubusercontent.com/AIshihzong/awesome-switch-recomp/main/README.md";
+/// The CLI is a large binary. The first run after a start has to read more than 100 MB of it, which
+/// can take several seconds on a slow or busy disk.
+const CLI_DETECTION_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 const DEFAULT_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
 const OPENCODE_GO_USAGE_URLS: [&str; 2] = [
@@ -110,15 +113,25 @@ impl OpenCodeProvider {
         Self::detect_opencode_cli_at("opencode").await
     }
 
+    /// A missing binary is known at once. One that does not answer in `CLI_DETECTION_TIMEOUT` counts
+    /// as missing, with a warning in the server log.
     pub async fn detect_opencode_cli_at(bin: &str) -> bool {
-        match tokio::time::timeout(
-            Duration::from_secs(3),
-            Command::new(bin).arg("--version").output(),
-        )
-        .await
-        {
+        let mut cmd = Command::new(bin);
+        cmd.arg("--version").kill_on_drop(true);
+        match tokio::time::timeout(CLI_DETECTION_TIMEOUT, cmd.output()).await {
             Ok(Ok(out)) => out.status.success(),
-            _ => false,
+            Ok(Err(_)) => false,
+            Err(_) => {
+                app_logger::warn(
+                    "OpenCodeProvider::detect_opencode_cli_at",
+                    &format!(
+                        "`{} --version` did not answer in {} s; it is treated as not installed",
+                        bin,
+                        CLI_DETECTION_TIMEOUT.as_secs()
+                    ),
+                );
+                false
+            }
         }
     }
 

@@ -625,3 +625,14 @@ fn opencode_model_id_and_fallback_require_provider_slash_format() {
     assert_eq!(normalize_fallback_setting("AUTO").unwrap(), "auto");
     assert_eq!(normalize_fallback_setting("NONE").unwrap(), "none");
 }
+
+#[tokio::test]
+async fn a_cli_that_is_slow_to_start_is_not_taken_for_a_missing_one() {
+    let tmp = TempDir::new().unwrap();
+    let slow = tmp.path().join("slow-opencode.sh");
+    write_fake_script(&slow, "#!/bin/sh\nsleep 4\necho 'opencode 2.0.0-test'\n");
+    assert!(OpenCodeProvider::detect_opencode_cli_at(&slow.to_string_lossy()).await);
+
+    let missing = tmp.path().join("missing-opencode");
+    assert!(!OpenCodeProvider::detect_opencode_cli_at(&missing.to_string_lossy()).await);
+}
