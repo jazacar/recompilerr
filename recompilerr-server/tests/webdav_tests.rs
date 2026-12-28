@@ -207,6 +207,13 @@ async fn test_a_failed_upload_leaves_nothing() {
         (Fault::Refuse(423), ErrorCode::CloudFileLocked, 1),
         (Fault::Refuse(507), ErrorCode::CloudStorageFull, 1),
         (Fault::Refuse(302), ErrorCode::CloudRedirectRefused, 1),
+        // They have the code of a cut, but they are answers
+        (Fault::Refuse(408), ErrorCode::CloudUnreachable, 1),
+        (Fault::Refuse(429), ErrorCode::CloudUnreachable, 1),
+        (Fault::Refuse(502), ErrorCode::CloudUnreachable, 1),
+        (Fault::Refuse(503), ErrorCode::CloudUnreachable, 1),
+        (Fault::Refuse(504), ErrorCode::CloudUnreachable, 1),
+        (Fault::Refuse(500), ErrorCode::CloudProviderError, 1),
     ] {
         let (server, storage) = new_storage(Flavor::ModDav).await;
         for _ in 0..attempts {
@@ -216,6 +223,21 @@ async fn test_a_failed_upload_leaves_nothing() {
         assert_eq!(stored_files(&server), [""; 0], "{fault:?}");
         assert_eq!(uploads(&server).len(), attempts, "{fault:?}");
     }
+}
+
+/// The temporary folder is missing, and the server cannot create it.
+#[tokio::test]
+async fn test_an_upload_does_not_start_again_because_of_its_folder() {
+    let file = local_file(&sample_content());
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.fail_next("PUT", Fault::Refuse(409));
+    // `roms/` is created before the upload
+    server.fail_next("MKCOL", Fault::AnswerLate(Duration::ZERO));
+    for _ in 0..3 {
+        server.fail_next("MKCOL", Fault::Refuse(503));
+    }
+    assert_eq!(error_of(storage.publish(file.path(), &rom()).await), ErrorCode::CloudUnreachable);
+    assert_eq!(uploads(&server).len(), 1);
 }
 
 /// The server can still have the first file open, so the second one has another name.
@@ -300,10 +322,11 @@ async fn test_a_pause_of_the_server_does_not_cut_an_upload() {
 #[test]
 fn test_a_busy_disk_has_minutes() {
     let limits = WebdavTimeouts::default();
-    let minutes = Duration::from_secs(5 * 60);
-    assert!(limits.idle >= minutes && limits.finish(0) >= minutes, "{limits:?}");
-    // For one request that moves no file, and for its three tries
-    assert!(limits.metadata >= Duration::from_secs(2 * 46) && limits.metadata * 3 > limits.idle, "{limits:?}");
+    let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+    assert_eq!((limits.idle, limits.finish(0)), (minutes(5), minutes(5)));
+    // The slowest `PROPFIND` that was measured, on a server with a busy disk, took 46 seconds
+    assert_eq!(limits.metadata, minutes(2));
+    assert!(limits.metadata * 3 > limits.idle, "its three tries end before the upload does");
 }
 
 /// The server has the whole file, but is too busy to say it.

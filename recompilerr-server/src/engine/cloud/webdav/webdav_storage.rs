@@ -260,7 +260,8 @@ impl WebdavStorage {
 
     /// Writes the content of `source` in a temporary file of `target`, which it returns. After an error
     /// there is no file. An upload that is cut in the middle is repeated once, if the storage is still
-    /// there, with another name: the server can still have the first file open.
+    /// there, with another name: the server can still have the first file open. One that got an answer,
+    /// whatever it says, is not: it can have several GB, and the next answer would often be the same.
     async fn fill(
         &self,
         target: &StoragePath,
@@ -269,16 +270,14 @@ impl WebdavStorage {
     ) -> Result<StoragePath, CodedError> {
         let [mut temporary, second] = self.root.temporaries_of(target);
         let mut outcome = self.fill_once(&temporary, source, size).await;
-        if let Err(cut) = &outcome {
-            if cut.code == ErrorCode::CloudUnreachable {
-                let what = format!("the upload of {} did not end and starts again: {cut}", target.relative());
-                app_logger::warn("WebdavStorage::fill", &what);
-                sleep(self.client.timeouts().poll).await;
-                self.discard(&temporary).await;
-                self.verify().await?;
-                temporary = second;
-                outcome = self.fill_once(&temporary, source, size).await;
-            }
+        if let Ok(Outcome::Cut(cut)) = &outcome {
+            let what = format!("the upload of {} did not end and starts again: {cut}", target.relative());
+            app_logger::warn("WebdavStorage::fill", &what);
+            sleep(self.client.timeouts().poll).await;
+            self.discard(&temporary).await;
+            self.verify().await?;
+            temporary = second;
+            outcome = self.fill_once(&temporary, source, size).await;
         }
         let filled = match outcome {
             Ok(outcome) => self.check_filled(&temporary, outcome, size).await,
@@ -312,6 +311,7 @@ impl WebdavStorage {
                 }
                 Ok(())
             }
+            Outcome::Cut(e) => Err(e),
             Outcome::FolderMissing | Outcome::NameTaken => {
                 Err(provider_error("The WebDAV server does not accept new files in the folder of Recompilerr."))
             }
