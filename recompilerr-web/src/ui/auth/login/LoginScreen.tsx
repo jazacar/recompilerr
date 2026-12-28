@@ -1,6 +1,7 @@
 import { AppLogger } from '../../../util/AppLogger';
 import { RecompilerrTestTags } from '../../../util/RecompilerrTestTags';
 import { useSession } from '../../app/useSession';
+import { LanguageSelector } from '../../components/LanguageSelector';
 import { LoginBrandPane } from './components/LoginBrandPane';
 import { LoginFormCard } from './components/LoginFormCard';
 import { useLoginViewModel } from './useLoginViewModel';
@@ -14,6 +15,9 @@ export function LoginScreen({ onLoginSuccess }: { onLoginSuccess: () => void }) 
 
   return (
     <main className="auth-screen" data-testid={RecompilerrTestTags.AUTH_LOGIN_SCREEN}>
+      <div className="auth-lang-switcher">
+        <LanguageSelector />
+      </div>
       <LoginBrandPane version={sessionState.version} />
       <LoginFormCard
         version={sessionState.version}

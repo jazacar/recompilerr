@@ -4,6 +4,7 @@ import { useI18n } from '../../../../i18n/useI18n';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppIcon } from '../../../components/AppIcon';
 import { BrandLogo } from '../../../components/BrandLogo';
+import { LanguageSelector } from '../../../components/LanguageSelector';
 import { PopoverMenu } from '../../../components/PopoverMenu';
 import type { PopoverMenuItem } from '../../../components/PopoverMenuItem';
 import { ServerStatusPill } from './ServerStatusPill';
@@ -100,6 +101,9 @@ export function AppSidebar({
       </nav>
 
       <div className="sidebar-footer">
+        <div className="sidebar-lang-row">
+          <LanguageSelector />
+        </div>
         <ServerStatusPill serverStatus={serverStatus} isAdmin={isAdmin} />
 
         <div style={{ position: 'relative' }}>

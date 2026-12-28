@@ -2,6 +2,10 @@ export const RecompilerrTestTags = {
   // Startup
   APP_BOOT_PROGRESS: 'app_boot_progress',
 
+  // Shared i18n selector
+  LANGUAGE_SELECTOR_TRIGGER: 'language_selector_trigger',
+  LANGUAGE_SELECTOR_OPTION_PREFIX: 'language_selector_option_',
+
   // Route: auth.setup
   AUTH_SETUP_SCREEN: 'auth_setup_screen',
   AUTH_SETUP_USERNAME_INPUT: 'auth_setup_username_input',

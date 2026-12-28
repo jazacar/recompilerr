@@ -1,7 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { User } from '../../src/data/model/User';
 import { ApiError } from '../../src/data/remote/ApiError';
 import { NetworkError } from '../../src/data/remote/NetworkError';
@@ -30,7 +29,7 @@ const TEXTS = {
 const databaseBusy = () => new ApiError(503, 'raw', 'database_busy');
 
 /** An upload with all its data sent, whose completion failed. */
-async function openFailedUpload(lang: LanguageCode = 'en') {
+async function openFailedUpload(lang: 'en' | 'es' = 'en') {
   const user = userEvent.setup();
   const gameRepository = new FakeGameRepository();
   gameRepository.completeError = databaseBusy();

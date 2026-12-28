@@ -83,6 +83,10 @@
   flex-direction: column;
   gap: var(--space-3);
 }
+.sidebar-lang-row {
+  display: flex;
+  justify-content: flex-end;
+}
 
 .profile-btn {
   display: flex;
@@ -875,6 +879,7 @@
 
 /* Auth Screens (Login & Initial Setup) */
 .auth-screen {
+  position: relative;
   min-height: 100dvh;
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
@@ -883,10 +888,16 @@
     radial-gradient(circle at 82% 84%, rgba(255, 46, 76, 0.08), transparent 42%),
     var(--bg-canvas);
 }
+.auth-lang-switcher {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  z-index: 20;
+}
 .auth-screen--centered {
   grid-template-columns: 1fr;
   place-items: center;
-  padding: var(--space-6);
+  padding: var(--space-12) var(--space-6) var(--space-6);
 }
 .auth-brand-pane {
   display: flex;
@@ -1002,6 +1013,9 @@
   }
   .auth-brand-pane {
     display: none;
+  }
+  .auth-form-pane {
+    padding-top: var(--space-12);
   }
 }
 
