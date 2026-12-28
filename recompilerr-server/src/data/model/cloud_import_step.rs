@@ -1,16 +1,16 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 
-/// What an import does. After `inspecting`, it is either `copying` until the end, or the others.
+/// What an import or an export does. After `inspecting`, it is either `copying` until the end, or the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudImportStep {
-    /// Reads the list of files of the `.zip` and checks its password
+    /// Looks at the source file. An import also reads the files of its `.zip` and checks its password
     Inspecting,
     /// The WebDAV server copies the file. It needs no download, no upload and no local disk
     Copying,
     Downloading,
-    /// Only if new files get the ZIP password
+    /// Only if the new file gets the ZIP password and the source does not have it
     Encrypting,
     Uploading,
 }

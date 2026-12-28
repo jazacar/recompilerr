@@ -125,7 +125,7 @@ recompilerr-server/
 │   │   │   ├── cloud_storage_registry.rs # The providers, and the credentials of the active one
 │   │   │   ├── cloud_path.rs         # `cloud://<provider>/<file>` references
 │   │   │   ├── google_drive_*.rs     # Google Drive and its credentials
-│   │   │   └── webdav/               # WebDAV: connects, tests and lists an account, and stores, reads and deletes ROMs and builds. It has no exports yet, and only `RECOMPILERR_WEBDAV_PREVIEW` enables it
+│   │   │   └── webdav/               # WebDAV: connects, tests and lists an account, and stores, reads and deletes ROMs, builds and exports. Only `RECOMPILERR_WEBDAV_PREVIEW` enables it
 │   │   │       ├── webdav_provider.rs    # WebdavProvider: what the API can ask for
 │   │   │       ├── connection_test.rs    # Tries all that a storage needs, in a folder that it always deletes
 │   │   │       ├── webdav_storage.rs     # WebdavStorage: files of Recompilerr in an account, with their safety rules
@@ -141,9 +141,10 @@ recompilerr-server/
 │   │   │   ├── storage_gate.rs       # Keeps the storage mode unchanged while something works in it
 │   │   │   ├── storage_switch.rs     # Saves the settings that can change the storage mode
 │   │   │   ├── cloud_folder.rs       # Folders of the server in the cloud provider
-│   │   │   ├── webdav_files.rs      # WebdavFiles: stores new ROMs and builds in WebDAV
+│   │   │   ├── webdav_files.rs      # WebdavFiles: stores new ROMs, builds and exports in WebDAV
 │   │   │   ├── cloud_builds.rs       # CloudBuilds: stores the packages of the builds in any cloud
 │   │   │   ├── cloud_imports.rs      # CloudImports: the running imports, and how the last ones ended
+│   │   │   ├── cloud_exports.rs      # CloudExports: the exports to WebDAV that run and the last ones that ended, in memory
 │   │   │   └── cloud_deletions.rs    # CloudDeletions: deletes files of the cloud, and tries again what failed
 │   │   ├── space/                    # Disk space of builds, uploads and imports
 │   │   │   ├── space_manager.rs      # Reserves space, and deletes idle caches to make room
@@ -192,6 +193,7 @@ recompilerr-server/
     ├── webdav_rom_tests.rs           # ROMs in WebDAV over HTTP: uploads, encryption, ZIP password, and what a failure or a restart leaves
     ├── webdav_build_tests.rs         # Builds of games in WebDAV: ROM, packages, downloads, old builds and restarts
     ├── webdav_import_tests.rs        # Imports from WebDAV over HTTP: copy or download, long ones, and what a failure or a restart leaves
+    ├── webdav_export_tests.rs        # Exports of builds to WebDAV over HTTP: copy or upload, long ones, and what a failure or a restart leaves
     ├── webdav_tests.rs               # WebDAV client and storage, against a local server that also fails on purpose
     ├── webdav_memory_tests.rs        # A large upload and download never are in memory (Linux)
     ├── unit_tests.rs                 # Pure unit tests and scheduler tests with Fakes
@@ -300,9 +302,12 @@ recompilerr-server/
   - A `DELETE` can take as long as a copy: Nextcloud copies the file to its trash if that is on another disk, or if another account shares the folder. It goes on when the client leaves, and answers 423 to another deletion meanwhile. The limit of any request that can move the content of a file must be `WebdavTimeouts::finish`, which has a margin of 5 times over the slowest copy that was measured. `LONGEST_WORK` in `cloud_deletions.rs` must stay longer than it.
   - **Imports (`webdav_import.rs`):** the source is only read. `FakeWebdavServer::protect` finds any request that could change it. A `COPY` is only right if the source is still the same afterwards. Without encryption, never download the file unless the server refuses the `COPY`, and reserve disk space only for a download.
   - An import runs in its own task, because it can take longer than what a proxy waits. `CloudImports` joins two requests for the same file of the same storage, and keeps the game of an import whose client left for the next request (1 hour). `cloud_imports` has the last 50, and `CloudImports::recover` says after a restart how each one ended.
+  - **Exports (`webdav_export.rs`):** a build goes to `downloads/<new ID>/<name>`, with the same code as an import (`webdav_transfer.rs`): a `COPY`, or a download only to add the ZIP password or if the server refuses the `COPY`. An export never takes the password away. Any user can export, and sees only their own exports in `GET /api/v1/cloud/exports`; an administrator sees all.
+  - `CloudExports` is only in memory: after a restart the list is empty, and `CloudDeletions` deletes what an export left. Two requests for the same build join while it runs; after its end, another request makes a second file, as in Google Drive.
+  - An export belongs to nobody: it stays when its build or its game is deleted, as in Google Drive. So it must leave `cloud_deletions` with `release`, whose error is the error of the export: no game or build in the database would protect the file.
   - The temporary name of a file comes from its final one, so that a deletion after a restart finds both. In Nextcloud and rclone a copy has the date of its source: before you delete an old temporary file, look whether something in `cloud_deletions` uses it.
   - Files have no password unless `WebdavConfig::encrypt_files` is on, and changing it only affects new ones. `Game::rom_encrypted` and `BuildArtifact::encrypted` say what each file has: never guess it from the setting. `StorageSwitch` refuses to change the ZIP password while a ROM or a build of any WebDAV storage needs it, also one that is not connected now, or while a build runs.
-  - A build has its own folder, `builds/<game>/<build>/`, which is deleted with it if it is empty. Never delete the one of the game: a `DELETE` of a folder takes all that it has, and a new build could be getting into it.
+  - A build has its own folder, `builds/<game>/<build>/`, which is deleted with it if it is empty. So has an export that failed. Never delete the one of the game: a `DELETE` of a folder takes all that it has, and a new build could be getting into it.
   - Many servers limit the size of an upload (1 GiB in Nextcloud and Apache by default), but not of a `COPY`. `check_upload_size` asks before the client sends its file. Some proxies hide the answer, so the upload must still accept that error.
   - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated.
   - Join two parts of a file only if `FileVersion` says that they are of the same content: by the ETag, or else by the date. The same size is not enough.

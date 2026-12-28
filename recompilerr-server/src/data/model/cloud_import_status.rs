@@ -1,14 +1,16 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 
+/// Of an import or an export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudImportStatus {
     Running,
-    /// The game is in the library
+    /// The game is in the library, or the export is in the storage
     Completed,
     Failed,
-    /// The server stopped before the end. It can be started again
+    /// The server stopped before the end. It can be started again. Never of an export: the server forgets
+    /// those when it stops
     Interrupted,
 }
 

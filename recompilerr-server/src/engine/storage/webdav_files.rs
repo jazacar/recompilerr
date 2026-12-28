@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use uuid::Uuid;
+
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
@@ -13,16 +15,16 @@ use crate::engine::cloud::webdav::storage_path::StoragePath;
 use crate::engine::cloud::webdav::webdav_storage::{CopyResult, WebdavStorage};
 use crate::engine::storage::cloud_deletions::CloudDeletions;
 
-/// Stores new ROMs and builds in the connected WebDAV storage. Each file is in `CloudDeletions` before
-/// it exists, and until `CloudDeletions::keep` it is one to delete: so a failure or a restart never
-/// leave a file that nobody uses.
+/// Stores new ROMs, builds and exports in the connected WebDAV storage. Each file is in `CloudDeletions`
+/// before it exists, and until `CloudDeletions::keep` or `release` it is one to delete: so a failure or
+/// a restart never leave a file that nobody uses.
 pub struct WebdavFiles {
     storage: WebdavStorage,
     deletions: Arc<CloudDeletions>,
     cloud: CloudConfig,
 }
 
-/// The file that a ROM or a build will have in the storage.
+/// The file that a ROM, a build or an export will have in the storage.
 #[derive(Debug, Clone)]
 pub struct NewFile {
     target: StoragePath,
@@ -63,6 +65,11 @@ impl WebdavFiles {
     /// The file of a build that does not exist yet. `build_id` must be a new one.
     pub fn new_build(&self, game_id: &str, build_id: &str, file_name: &str) -> NewFile {
         self.new_file(self.storage.root().build(game_id, build_id, file_name))
+    }
+
+    /// The file of an export that does not exist yet, in a folder that nobody has used.
+    pub fn new_export(&self, file_name: &str) -> NewFile {
+        self.new_file(self.storage.root().export(&Uuid::new_v4().to_string(), file_name))
     }
 
     fn new_file(&self, target: StoragePath) -> NewFile {

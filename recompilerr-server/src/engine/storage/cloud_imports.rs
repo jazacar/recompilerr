@@ -14,9 +14,9 @@ use crate::data::repo::repo_error::RepoError;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
 use crate::util::app_logger;
 
-/// How long a game waits for a client that repeats its request, because the first one was closed
-/// before the import ended
-const RESULT_WAITS: TimeDelta = TimeDelta::hours(1);
+/// How long a game or an exported file waits for a client that repeats its request, because the first
+/// one was closed before the end
+pub(super) const RESULT_WAITS: TimeDelta = TimeDelta::hours(1);
 
 /// The storage and the path of the source file in the account
 type ImportSource = (Uuid, String);

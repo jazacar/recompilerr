@@ -27,8 +27,7 @@ use crate::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 const NAME: &str = "WebDAV";
 
 /// A WebDAV server as a provider. It connects, tests the connection and lists the files of the
-/// account. Games are stored with `WebdavStorage`, which knows more than a provider. The server
-/// cannot store or read builds yet.
+/// account. Games are stored with `WebdavStorage`, which knows more than a provider.
 pub struct WebdavProvider {
     timeouts: WebdavTimeouts,
 }
@@ -204,7 +203,7 @@ impl CloudStorageProvider for WebdavProvider {
         _creds: &CloudCredentials,
         _folder_path: &str,
     ) -> Result<String, CodedError> {
-        Err(cannot_export_yet())
+        Err(only_in_google_drive())
     }
 
     async fn upload_file_streaming(
@@ -214,7 +213,7 @@ impl CloudStorageProvider for WebdavProvider {
         _file_name: &str,
         _folder_id: &str,
     ) -> Result<CloudUploadedFile, CodedError> {
-        Err(cannot_export_yet())
+        Err(only_in_google_drive())
     }
 
     async fn download_file_to_path(
@@ -250,7 +249,7 @@ impl CloudStorageProvider for WebdavProvider {
         _new_name: &str,
         _dest_folder_id: &str,
     ) -> Result<CloudUploadedFile, CodedError> {
-        Err(cannot_export_yet())
+        Err(only_in_google_drive())
     }
 
     async fn delete_file(
@@ -273,12 +272,8 @@ fn webdav_connection(creds: &CloudCredentials) -> Result<&WebdavConnection, Code
     }
 }
 
-/// Of the exports, which are not ready, and of the operations that only have a meaning in Google Drive:
-/// new files get into WebDAV through `WebdavFiles`.
-pub fn cannot_export_yet() -> CodedError {
-    CodedError::new(
-        ErrorCode::CloudProviderNotEnabled,
-        "This version of the server cannot export games to WebDAV yet.",
-    )
-    .with("provider", NAME)
+/// Of the operations that only have a meaning in Google Drive: new files get into WebDAV through
+/// `WebdavFiles`.
+fn only_in_google_drive() -> CodedError {
+    CodedError::internal("WebDAV files are stored with WebdavFiles, not with the provider.")
 }

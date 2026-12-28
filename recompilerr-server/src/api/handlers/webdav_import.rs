@@ -1,17 +1,18 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use tokio::time::timeout;
-use uuid::Uuid;
 
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::CloudImportRomRequest;
 use crate::api::handlers::new_game;
-use crate::api::handlers::upload_handler::{encrypt_upload, UploadRemoveOnDrop};
+use crate::api::handlers::webdav_transfer::{
+    run_in_task, wait_for_end, TransferTarget, Transferred, WebdavTransfer,
+};
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_import::CloudImport;
 use crate::data::model::cloud_import_status::CloudImportStatus;
@@ -22,11 +23,8 @@ use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::webdav::account_path::AccountPath;
-use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
-use crate::engine::cloud::webdav::webdav_storage::CopyResult;
 use crate::engine::console::console_adapter::ConsoleAdapter;
 use crate::engine::space::space_holder::SpaceHolder;
-use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_imports::{ImportRun, ImportStart};
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
@@ -36,17 +34,19 @@ use crate::util::secret::Secret;
 
 /// An import from the WebDAV account, with all that it needs to go on without its request.
 struct WebdavImport {
-    state: AppState,
+    transfer: WebdavTransfer,
     run: ImportRun,
-    roms: WebdavFiles,
     adapter: Arc<dyn ConsoleAdapter>,
     source: AccountPath,
     file_name: String,
     game_name: Option<String>,
     auto_recompile: bool,
-    cloud: CloudConfig,
-    /// The storage cannot change until the import ends
-    work: StorageWork,
+}
+
+/// The ROM of an import, once the name of its game is known.
+struct NewRom<'a> {
+    import: &'a WebdavImport,
+    slug: String,
 }
 
 #[utoipa::path(
@@ -86,14 +86,16 @@ pub(super) async fn import_from_webdav(
         is_delivered: is_background,
         ..CloudImport::new(roms.storage().id(), source.to_string(), file_name.clone())
     };
-    let mut import = match state.cloud_imports.start(import).await? {
+    let import = match state.cloud_imports.start(import).await? {
         ImportStart::Known(import) => import,
         ImportStart::New(run) => {
             let import = run.watch();
             let auto_recompile = req.auto_recompile.unwrap_or(false);
-            let (state, game_name) = (state.clone(), req.game_name);
+            let holder = SpaceHolder::Import { file_name: file_name.clone() };
+            let transfer = WebdavTransfer { state: state.clone(), files: roms, cloud, holder, work };
+            let game_name = req.game_name;
             tokio::spawn(run_to_the_end(WebdavImport {
-                state, run, roms, adapter, source, file_name, game_name, auto_recompile, cloud, work,
+                transfer, run, adapter, source, file_name, game_name, auto_recompile,
             }));
             import
         }
@@ -106,11 +108,11 @@ pub(super) async fn import_from_webdav(
         }
         return Ok((StatusCode::ACCEPTED, Json(import)).into_response());
     }
-    let ended = import.wait_for(|import| import.status != CloudImportStatus::Running);
-    if timeout(client_wait, ended).await.is_err() {
-        return Err(still_running(&import.borrow()));
-    }
-    let import = import.borrow().clone();
+    let running = import.borrow().clone();
+    let has_ended = |import: &CloudImport| import.status != CloudImportStatus::Running;
+    let Some(import) = wait_for_end(import, client_wait, has_ended).await else {
+        return Err(still_running(&running));
+    };
     if let Some(error) = import.error {
         return Err(error.into());
     }
@@ -136,23 +138,21 @@ fn still_running(import: &CloudImport) -> ApiError {
 
 async fn run_to_the_end(import: WebdavImport) {
     let import = Arc::new(import);
-    // In another task, so that one that panics does not stay as running
-    let running = tokio::spawn({
+    let result = run_in_task({
         let import = Arc::clone(&import);
         async move { import.run().await }
-    });
-    let result = running
-        .await
-        .unwrap_or_else(|e| Err(CodedError::internal(format!("the import task failed: {e}"))));
+    })
+    .await;
     import.run.finish(result).await;
 }
 
 impl WebdavImport {
     /// Returns the ID of the game.
     async fn run(&self) -> Result<String, CodedError> {
+        let WebdavTransfer { state, files, cloud, .. } = &self.transfer;
         // First, because a wrong password or another kind of file need no copy
-        let password = self.cloud.zip_password().map(Secret::new);
-        let (entry, zip) = self.roms.storage().inspect(&self.source, password).await?;
+        let password = cloud.zip_password().map(Secret::new);
+        let (entry, zip) = files.storage().inspect(&self.source, password).await?;
         let size_bytes = entry.size_bytes.unwrap_or(0);
         self.run.update(|import| import.size_bytes = Some(size_bytes)).await;
         let inspection = self.adapter.describe_rom_archive(&zip, &self.file_name)?;
@@ -161,16 +161,12 @@ impl WebdavImport {
             .map(String::from)
             .or(inspection.inferred_title)
             .unwrap_or_else(|| self.file_name.clone());
-        let slug = Game::slugify(&title);
 
         // A file that has the ZIP password already is stored as it is
-        let needs_password = self.cloud.encrypts_files() && !inspection.encrypted;
-        let copied = if needs_password { None } else { self.copy(&entry, &slug).await? };
-        let was_copied = copied.is_some();
-        let rom = match copied {
-            Some(rom) => rom,
-            None => self.transfer(&entry, size_bytes, needs_password, &slug).await?,
-        };
+        let needs_password = cloud.encrypts_files() && !inspection.encrypted;
+        let new_rom = NewRom { import: self, slug: Game::slugify(&title) };
+        let Transferred { file: rom, was_copied, .. } =
+            self.transfer.store(&entry, needs_password, &new_rom).await?;
 
         let is_encrypted = needs_password || inspection.encrypted;
         let encryption = if is_encrypted { "with the ZIP password" } else { "without encryption" };
@@ -181,7 +177,7 @@ impl WebdavImport {
                 "Downloaded and uploaded to WebDAV {encryption} ({size_bytes} bytes) — no permanent copy on local disk."
             )
         };
-        let game_repo = self.state.game_repo.as_ref();
+        let game_repo = state.game_repo.as_ref();
         let saved = async {
             // Now, because another game can have taken the ID during the copy. The ROM does not have it
             let id = new_game::free_id(game_repo, &title).await?;
@@ -202,75 +198,29 @@ impl WebdavImport {
         }
         .await;
         match &saved {
-            Ok(game) => self.state.cloud_deletions.keep_rom(game).await,
+            Ok(game) => state.cloud_deletions.keep_rom(game).await,
             // It keeps the file if the game was saved in spite of the error
-            Err(_) => self.roms.delete(&rom).await,
+            Err(_) => files.delete(&rom).await,
         }
-        let game = new_game::announce(&self.state, saved?, self.auto_recompile).await;
+        let game = new_game::announce(state, saved?, self.auto_recompile).await;
         app_logger::info(
             "webdav_import::run",
             &format!("imported {} -> game={} title_id={}. {how}", self.source, game.id, game.title_id),
         );
         Ok(game.id)
     }
+}
 
-    /// `None` if the server does not copy files.
-    async fn copy(&self, entry: &RemoteEntry, slug: &str) -> Result<Option<NewFile>, CodedError> {
-        let rom = self.new_rom(slug, CloudImportStep::Copying).await;
-        match self.roms.copy(entry, &rom).await? {
-            CopyResult::Stored(_) => Ok(Some(rom)),
-            CopyResult::Refused(reason) => {
-                let what = format!("{} is downloaded, because it cannot be copied: {reason}", self.source);
-                app_logger::warn("webdav_import::copy", &what);
-                Ok(None)
-            }
-        }
+#[async_trait]
+impl TransferTarget for NewRom<'_> {
+    async fn set_step(&self, step: CloudImportStep) {
+        self.import.run.update(|import| import.step = step).await;
     }
 
-    /// Downloads the file, encrypts it if `needs_password`, and uploads it.
-    async fn transfer(
-        &self,
-        entry: &RemoteEntry,
-        size_bytes: u64,
-        needs_password: bool,
-        slug: &str,
-    ) -> Result<NewFile, CodedError> {
-        // Before the download, which can take hours
-        self.roms.storage().check_upload_size(size_bytes).await?;
-        let target = if needs_password { UploadTarget::Cloud } else { UploadTarget::PlainCloud };
-        let holder = SpaceHolder::Import { file_name: self.file_name.clone() };
-        let space = UploadSpace::reserve(&self.state.space, holder, target, size_bytes)
-            .await
-            .map_err(|refusal| refusal.file_error())?;
-
-        self.run.update(|import| import.step = CloudImportStep::Downloading).await;
-        let folder = self.state.config.uploads_dir();
-        tokio::fs::create_dir_all(&folder)
-            .await
-            .map_err(|e| CodedError::internal(format!("could not create {folder:?}: {e}")))?;
-        let local = folder.join(format!("cloud_import_{}.zip", Uuid::new_v4().simple()));
-        let mut zip = UploadRemoveOnDrop::new(local.clone(), self.work.clone());
-        self.roms
-            .storage()
-            .download_source(entry, &local, |bytes| space.set_written(bytes))
-            .await?;
-
-        if let Some(password) = self.cloud.zip_password().filter(|_| needs_password) {
-            self.run.update(|import| import.step = CloudImportStep::Encrypting).await;
-            let encrypted =
-                encrypt_upload(&self.state, &local, password.to_string(), &self.work).await?;
-            std::mem::replace(&mut zip, encrypted).remove().await;
-        }
-
-        let rom = self.new_rom(slug, CloudImportStep::Uploading).await;
-        let uploaded = self.roms.upload(zip.path.as_deref().unwrap_or(&local), &rom).await;
-        zip.remove().await;
-        uploaded.map(|()| rom)
-    }
-
-    async fn new_rom(&self, slug: &str, step: CloudImportStep) -> NewFile {
-        let rom = self.roms.new_rom(slug, &self.file_name);
-        self.run
+    async fn new_file(&self, step: CloudImportStep) -> NewFile {
+        let rom = self.import.transfer.files.new_rom(&self.slug, &self.import.file_name);
+        self.import
+            .run
             .update(|import| {
                 import.step = step;
                 import.rom_path = Some(rom.uri.clone());

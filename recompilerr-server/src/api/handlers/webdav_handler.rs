@@ -17,7 +17,7 @@ use crate::di::app_state::AppState;
 use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::storage_path::StorageRoot;
 use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
-use crate::engine::cloud::webdav::webdav_provider::{cannot_export_yet, WebdavTarget};
+use crate::engine::cloud::webdav::webdav_provider::WebdavTarget;
 use crate::engine::cloud::webdav::webdav_storage::MissingStorageId;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
@@ -147,14 +147,6 @@ pub async fn connect_webdav(
         storage_used_bytes: report.used_bytes,
         storage_limit_bytes: report.limit_bytes,
     }))
-}
-
-/// For the exports, until the server can do them in WebDAV (#163).
-pub(super) fn refuse_games_in_webdav(scope: StorageScope) -> Result<(), CodedError> {
-    match scope.webdav_storage() {
-        Some(_) => Err(cannot_export_yet()),
-        None => Ok(()),
-    }
 }
 
 /// What to connect, and what to save if it works. The ID in the second one is still the old one.

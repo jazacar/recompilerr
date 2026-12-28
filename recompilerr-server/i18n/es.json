@@ -129,6 +129,7 @@
   "common_error_cloud_not_connected": "El proveedor de nube no está conectado. Un administrador puede conectarlo en Ajustes → Almacenamiento.",
   "common_error_cloud_zip_password_missing": "Falta la contraseña ZIP (AES-256). Un administrador puede configurarla en Ajustes → Almacenamiento.",
   "common_error_cloud_storage_inactive": "El almacenamiento en la nube no está activo. Un administrador puede activarlo en Ajustes → Almacenamiento.",
+  "common_error_cloud_export_running": "La exportación tarda, así que sigue en el servidor. Vuelve a exportar más tarde para saber cómo terminó: mientras está en curso, eso no inicia otra.",
   "common_error_build_in_other_cloud": "Esta compilación está en un proveedor de nube que no es el activo.",
   "common_error_storage_busy_builds": "El modo de almacenamiento no puede cambiar mientras hay compilaciones en cola o en curso ({{count}}). Espera a que terminen o cancélalas.",
   "common_error_storage_busy_upload": "El modo de almacenamiento no puede cambiar mientras se sube una ROM. Espera a que termine la subida o cancélala.",

@@ -184,6 +184,17 @@ impl WebdavStorage {
         Ok((entry, zip))
     }
 
+    /// What the server says about a file of the storage, which must exist.
+    pub async fn entry(&self, file: &StoragePath) -> Result<RemoteEntry, CodedError> {
+        match self.client.stat(&file.account_path()).await? {
+            Some(entry) => Ok(entry),
+            None => {
+                self.verify().await?;
+                Err(file_not_found())
+            }
+        }
+    }
+
     /// Copies a file of the account into the storage, without downloading it. The source is only read.
     /// It is an error if it is no longer the one of the entry.
     pub async fn publish_copy(
@@ -252,21 +263,22 @@ impl WebdavStorage {
             let entry = self.client.stat(&file.account_path()).await?;
             self.delete_entry(file, entry, trash).await?;
         }
-        self.remove_build_folder(file).await;
+        self.remove_own_folder(file).await;
         Ok(())
     }
 
-    /// Deletes the folder of a build that has no file now, unless somebody put something in it. Never
-    /// the one of the game: a new build could be getting into it, and the server would delete that too.
-    async fn remove_build_folder(&self, build: &StoragePath) {
-        let Some(folder) = self.root.build_folder_of(build) else { return };
+    /// Deletes the folder of a build or an export that has no file now, unless somebody put something in
+    /// it. Never the one of the game: a new build could be getting into it, and the server would delete
+    /// that too.
+    async fn remove_own_folder(&self, file: &StoragePath) {
+        let Some(folder) = self.root.own_folder_of(file) else { return };
         let removed = match self.client.list(&folder.account_path()).await {
             Ok(Some(files)) if files.is_empty() => self.client.delete_folder(&folder).await.map(|_| ()),
             other => other.map(|_| ()),
         };
         if let Err(error) = removed {
             let what = format!("the empty folder {} stays: {error}", folder.relative());
-            app_logger::warn("WebdavStorage::remove_build_folder", &what);
+            app_logger::warn("WebdavStorage::remove_own_folder", &what);
         }
     }
 

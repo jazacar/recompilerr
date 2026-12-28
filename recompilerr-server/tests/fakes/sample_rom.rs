@@ -27,3 +27,13 @@ pub fn payload_of(rom: &[u8], password: Option<&str>) -> Option<String> {
     file.read_to_string(&mut payload).unwrap();
     Some(payload)
 }
+
+/// Whether the first file of a package can be read with this password, or without one.
+pub fn opens(package: &[u8], password: Option<&str>) -> bool {
+    let mut zip = ZipArchive::new(Cursor::new(package)).unwrap();
+    let entry = match password {
+        Some(password) => zip.by_index_decrypt(0, password.as_bytes()),
+        None => zip.by_index(0),
+    };
+    entry.is_ok_and(|mut entry| entry.read_to_end(&mut Vec::new()).is_ok())
+}

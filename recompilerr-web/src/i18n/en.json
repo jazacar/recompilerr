@@ -129,6 +129,7 @@
   "common_error_cloud_not_connected": "The cloud provider is not connected. An administrator can connect it in Settings → Storage.",
   "common_error_cloud_zip_password_missing": "The ZIP password (AES-256) is missing. An administrator can set it in Settings → Storage.",
   "common_error_cloud_storage_inactive": "Cloud storage is not active. An administrator can activate it in Settings → Storage.",
+  "common_error_cloud_export_running": "The export takes long, so it goes on in the server. Export it again later to know how it ended: while it runs, that does not start another one.",
   "common_error_build_in_other_cloud": "This build is in a cloud provider that is not the active one.",
   "common_error_storage_busy_builds": "The storage mode cannot change while builds are queued or running ({{count}}). Wait for them to end, or cancel them.",
   "common_error_storage_busy_upload": "The storage mode cannot change while a ROM is being uploaded. Wait for the upload to end, or cancel it.",
