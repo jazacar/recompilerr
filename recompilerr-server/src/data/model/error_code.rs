@@ -21,7 +21,8 @@ use utoipa::ToSchema;
 /// - `cloud_provider_not_enabled`: `provider` (name)
 /// - `cloud_server_unsupported`: `step` (what the storage server does not do)
 /// - `cloud_root_folder_missing`: `folder` (path in the account)
-/// - `cloud_storage_id_missing`: `storage_id` (the one of the last connected storage, if there was one)
+/// - `cloud_storage_id_missing`: `storage_id` (the one of the last connected storage,
+///   only if the folder has some of its ROMs, so it can be restored)
 /// - All the errors of a WebDAV connection test: `step` (see `WebdavTestStep`)
 /// - `cloud_import_running`: `import_id` (see `GET /api/v1/cloud/imports`)
 /// - `storage_busy_builds`, `zip_password_in_use`: `count`

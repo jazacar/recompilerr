@@ -53,6 +53,10 @@ impl StorageRoot {
         self.path(&[OWN_FOLDER, "storage-id"])
     }
 
+    pub(super) fn roms_folder(&self) -> StoragePath {
+        self.path(&["roms"])
+    }
+
     pub(super) fn temporary_folder(&self) -> StoragePath {
         self.path(&[OWN_FOLDER, "tmp"])
     }

@@ -2,6 +2,7 @@ use axum::extract::State;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
@@ -18,7 +19,7 @@ use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::storage_path::StorageRoot;
 use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
 use crate::engine::cloud::webdav::webdav_provider::{cannot_store_yet, WebdavTarget};
-use crate::engine::cloud::webdav::webdav_storage::MissingStorageId;
+use crate::engine::cloud::webdav::webdav_storage::{KnownRom, MissingStorageId, WebdavStorage};
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
 use crate::util::secret::Secret;
@@ -52,7 +53,8 @@ pub struct WebdavConnectRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WebdavMissingIdAction {
-    /// It is the storage of the `storage_id` parameter of the error: its games are shown again
+    /// It is the storage of the `storage_id` parameter of the error: its games are shown again. Without
+    /// that parameter, the answer is the same error
     Restore,
     /// Use it as a new storage. The files in it stay, but their games are not shown
     StartNew,
@@ -95,6 +97,7 @@ pub async fn connect_webdav(
     let cloud = state.settings_repo.get_settings().await?.cloud;
     let scope = StorageScope::active(&cloud);
     let known_id = cloud.webdav.as_ref().map(|saved| saved.storage_id);
+    let restores = req.missing_id_action == Some(WebdavMissingIdAction::Restore);
     let (target, config) = target_of(req, cloud.webdav.clone())?;
     // Before the test. Again when it is saved, because the settings can change meanwhile
     let active_provider = CloudProviderId::Webdav;
@@ -108,12 +111,18 @@ pub async fn connect_webdav(
     }
 
     let password = config.password.clone();
-    let report = provider.connect(target).await.map_err(|error| match known_id {
-        Some(id) if error.code == ErrorCode::CloudStorageIdMissing => {
-            error.with("storage_id", id.to_string().as_str())
+    let report = match (provider.connect(target.clone()).await, known_id) {
+        (Err(error), Some(id)) if error.code == ErrorCode::CloudStorageIdMissing => {
+            let storage = provider.open(&target.credentials, &target.root, id)?;
+            let is_same = is_last_storage(&state, &storage).await?;
+            if !(is_same && restores) {
+                return Err(missing_id_of(error, is_same.then_some(id)).into());
+            }
+            let if_missing = MissingStorageId::Restore(id);
+            provider.connect(WebdavTarget { if_missing, ..target }).await?
         }
-        _ => error,
-    })?;
+        (result, _) => result?,
+    };
 
     let is_new_storage = report.is_new_storage && known_id != Some(report.storage_id);
     let config = WebdavConfig { storage_id: report.storage_id, password, ..config };
@@ -147,6 +156,36 @@ pub async fn connect_webdav(
         storage_used_bytes: report.used_bytes,
         storage_limit_bytes: report.limit_bytes,
     }))
+}
+
+/// Whether the folder has files of the last storage. Its ID alone says nothing: the folder can be another
+/// one, or one where a disk is not mounted.
+pub(super) async fn is_last_storage(
+    state: &AppState,
+    storage: &WebdavStorage,
+) -> Result<bool, CodedError> {
+    let scope = StorageScope::Webdav(storage.id());
+    let prefix = scope.uri_prefix().unwrap_or_default();
+    let games = state.game_repo.list(None, None, None, None).await;
+    let games = games.map_err(|e| CodedError::internal(format!("could not read the games: {e}")))?;
+    let roms: Vec<_> = games
+        .iter()
+        .filter_map(|game| {
+            let relative_path = game.rom_path.as_deref()?.strip_prefix(&prefix)?.to_string();
+            let size_bytes = (!game.rom_encrypted).then_some(game.rom_size_bytes);
+            Some(KnownRom { relative_path, size_bytes })
+        })
+        .collect();
+    let step = |error: CodedError| error.with("step", WebdavTestStep::StorageId.as_str());
+    storage.has_any_rom(&roms).await.map_err(step)
+}
+
+/// `cloud_storage_id_missing` with the ID that can be restored, if there is one.
+pub(super) fn missing_id_of(error: CodedError, restorable: Option<Uuid>) -> CodedError {
+    match restorable {
+        Some(id) => error.with("storage_id", id.to_string().as_str()),
+        None => error,
+    }
 }
 
 /// For the exports, until the server can do them in WebDAV (#163).
@@ -203,7 +242,10 @@ fn target_of(
 
     let if_missing = match (req.missing_id_action, known_id) {
         (Some(WebdavMissingIdAction::StartNew), _) => MissingStorageId::StartNew,
-        (Some(WebdavMissingIdAction::Restore), Some(id)) => MissingStorageId::Restore(id),
+        // Only after looking for the files of that storage in the folder
+        (Some(WebdavMissingIdAction::Restore), Some(id)) => {
+            MissingStorageId::CreateIfUnused { known: Some(id) }
+        }
         (Some(WebdavMissingIdAction::Restore), None) => {
             return Err(CodedError::new(
                 ErrorCode::InvalidRequest,

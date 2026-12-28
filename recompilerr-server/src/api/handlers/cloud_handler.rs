@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
 use crate::api::handlers::new_game::{self, NewGameResponse};
-use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
+use crate::api::handlers::webdav_handler::{is_last_storage, missing_id_of, refuse_games_in_webdav};
 use crate::api::handlers::webdav_import::import_from_webdav;
 use crate::api::optional_json::OptionalJson;
 use crate::data::model::app_settings::AppSettings;
@@ -38,7 +38,7 @@ use crate::data::model::webdav_info::WebdavInfo;
 use crate::di::app_state::{AppState, PendingCloudOAuthState};
 use crate::engine::cloud::cloud_oauth_provider::CloudOAuthProvider;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
-use crate::engine::cloud::cloud_storage_provider::CloudStorageProvider;
+use crate::engine::cloud::cloud_storage_provider::{CloudCredentials, CloudStorageProvider};
 use crate::engine::console::rom_intake::RomIntake;
 use crate::engine::space::space_holder::SpaceHolder;
 use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
@@ -638,7 +638,27 @@ pub async fn test_cloud_connection(
                 params: BTreeMap::new(),
             }))
         }
-        Err(err) => Ok(Json(CloudTestResponse::failed(err))),
+        Err(err) => Ok(Json(CloudTestResponse::failed(with_restorable_id(&state, &creds, err).await))),
+    }
+}
+
+/// Whether the ID that a WebDAV storage lost can be restored, for the same question as when it is
+/// connected.
+async fn with_restorable_id(
+    state: &AppState,
+    creds: &CloudCredentials,
+    error: CodedError,
+) -> CodedError {
+    if error.code != ErrorCode::CloudStorageIdMissing {
+        return error;
+    }
+    let provider = state.cloud_registry.get(CloudProviderId::Webdav);
+    let Some(Ok(storage)) = provider.as_ref().and_then(|p| p.webdav()).map(|p| p.storage(creds)) else {
+        return error;
+    };
+    match is_last_storage(state, &storage).await {
+        Ok(is_same) => missing_id_of(error, is_same.then_some(storage.id())),
+        Err(e) => e,
     }
 }
 

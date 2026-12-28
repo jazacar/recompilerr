@@ -9,6 +9,8 @@ export interface StorageModeInfo {
   scope: string;
   providerName: string;
   providerShortName: string;
+  /** Whether new files get the ZIP password. Only WebDAV can store them without it. */
+  encryptsFiles: boolean;
 }
 
 /** Active storage mode of the server. In local mode nothing of the cloud is offered. */
@@ -25,5 +27,6 @@ export function useStorageMode(): StorageModeInfo {
     scope: isCloud ? `cloud:${providerId ?? ''}:${serverStatus?.storage_id ?? ''}` : 'local',
     providerName: provider?.name ?? 'Cloud',
     providerShortName: provider?.short_name ?? '',
+    encryptsFiles: providerId !== 'webdav' || Boolean(cloudStatus?.webdav?.encrypt_files),
   };
 }
