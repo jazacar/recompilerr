@@ -152,6 +152,18 @@ impl ConsoleAdapter for Switch2Adapter {
         false
     }
 
+    /// Not the `0100` title IDs, which games for both consoles use.
+    fn recognizes_dump(&self, title_id: &str, file_names: &[&str]) -> bool {
+        const EXTENSIONS: [&str; 3] = ["nup", "nsp2", "xci2"];
+        let is_switch2_id = |id: &str| id.starts_with("0400") || id.starts_with("0401");
+        (title_id.len() == 16 && is_switch2_id(title_id))
+            || file_names.iter().any(|name| {
+                let extension = Path::new(name).extension().and_then(|e| e.to_str());
+                extension.is_some_and(|e| EXTENSIONS.iter().any(|own| e.eq_ignore_ascii_case(own)))
+                    || Self::title_ids_in(name).any(|id| is_switch2_id(&id))
+            })
+    }
+
     fn default_aux_status(&self) -> &'static str {
         "missing"
     }

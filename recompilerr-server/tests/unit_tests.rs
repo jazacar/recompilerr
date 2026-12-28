@@ -44,8 +44,9 @@ use recompilerr_server::engine::ai::opencode_provider::{
     parse_ai_triage_decision, parse_opencode_go_usage_json, parse_opencode_models_output,
     parse_opencode_stats_json, rank_candidates, text_matches_game, CandidateDossier, CandidateMeta,
 };
+use recompilerr_server::engine::builder::build_refusal::BuildRefusal;
 use recompilerr_server::engine::builder::build_runner::{
-    extract_build_blocked_reason, is_same_git_repo, strip_ansi_codes, BUILD_CANCELLED,
+    is_same_git_repo, strip_ansi_codes, BUILD_CANCELLED,
 };
 use recompilerr_server::engine::builder::work_cleaner::{
     parse_git_origin_url, read_safe_git_origin_url, reset_for_candidate_switch_in, WorkRoot,
@@ -1467,6 +1468,7 @@ fn test_rank_candidates_always_prefers_feasible_then_releases_stars_and_activity
                 stars: 5000,
                 has_release: true,
                 pushed_at: Some("2026-04-01T00:00:00Z".to_string()),
+                unsure_console: false,
                 original_order: 0,
             },
         ),
@@ -1476,6 +1478,7 @@ fn test_rank_candidates_always_prefers_feasible_then_releases_stars_and_activity
                 stars: 80,
                 has_release: false,
                 pushed_at: Some("2025-01-01T00:00:00Z".to_string()),
+                unsure_console: false,
                 original_order: 1,
             },
         ),
@@ -1485,6 +1488,7 @@ fn test_rank_candidates_always_prefers_feasible_then_releases_stars_and_activity
                 stars: 120,
                 has_release: true,
                 pushed_at: Some("2026-03-20T00:00:00Z".to_string()),
+                unsure_console: false,
                 original_order: 2,
             },
         ),
@@ -1494,6 +1498,7 @@ fn test_rank_candidates_always_prefers_feasible_then_releases_stars_and_activity
                 stars: 120,
                 has_release: true,
                 pushed_at: Some("2026-04-10T00:00:00Z".to_string()),
+                unsure_console: false,
                 original_order: 3,
             },
         ),
@@ -1563,6 +1568,7 @@ fn test_parse_ai_triage_decision_ranked_list_and_legacy_single_object() {
             full_name: "owner/repo".to_string(),
             html_url: "https://github.com/owner/repo".to_string(),
             description: "Switch recomp".to_string(),
+            topics: Vec::new(),
             language: "Rust".to_string(),
             stars: 42,
             default_branch: "main".to_string(),
@@ -1582,24 +1588,31 @@ fn test_parse_ai_triage_decision_ranked_list_and_legacy_single_object() {
 }
 
 #[test]
-fn test_extract_build_blocked_reason_and_candidate_work_reset() {
+fn test_build_refusals_and_candidate_work_reset() {
+    let refusal = BuildRefusal::from_error;
     assert_eq!(
-        extract_build_blocked_reason("BUILD_BLOCKED: requires MSVC 2022"),
-        Some("requires MSVC 2022".to_string())
+        refusal("BUILD_BLOCKED: requires MSVC 2022"),
+        Some(BuildRefusal::Blocked("requires MSVC 2022".to_string()))
     );
     assert_eq!(
-        extract_build_blocked_reason("[OpenCode] BUILD_BLOCKED: missing WebView2 SDK"),
-        Some("missing WebView2 SDK".to_string())
-    );
-    assert_eq!(extract_build_blocked_reason(BUILD_CANCELLED), None);
-    assert_eq!(
-        extract_build_blocked_reason("INCOMPATIBLE: requires Switch 2 Edition"),
-        None
+        refusal("[OpenCode] BUILD_BLOCKED: missing WebView2 SDK"),
+        Some(BuildRefusal::Blocked("missing WebView2 SDK".to_string()))
     );
     assert_eq!(
-        extract_build_blocked_reason("simulated linker error code 2"),
-        None
+        refusal("INCOMPATIBLE: it is a Nintendo 3DS project"),
+        Some(BuildRefusal::WrongProject("it is a Nintendo 3DS project".to_string()))
     );
+    assert_eq!(
+        refusal("WRONG_DUMP: needs update 1.2.0"),
+        Some(BuildRefusal::WrongDump("needs update 1.2.0".to_string()))
+    );
+    for other in [
+        BUILD_CANCELLED,
+        "simulated linker error code 2",
+        "the script prints INCOMPATIBLE: for other games",
+    ] {
+        assert_eq!(refusal(other), None);
+    }
 
     // Work folder reset for candidate switch deletes old repo & staged files while keeping rom/ & cache/.
     let tmp = TempDir::new().unwrap();

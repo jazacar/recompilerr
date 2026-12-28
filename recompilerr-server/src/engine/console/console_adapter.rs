@@ -21,6 +21,11 @@ pub trait ConsoleAdapter: Send + Sync {
     fn short_name(&self) -> &'static str;
     fn enabled(&self) -> bool;
     fn future(&self) -> bool;
+    /// True if a dump can only be for this console, from its title ID and the names of its files.
+    /// False when it could also be for another one.
+    fn recognizes_dump(&self, _title_id: &str, _file_names: &[&str]) -> bool {
+        false
+    }
     fn default_aux_status(&self) -> &'static str;
     fn default_aux_summary(&self) -> &'static str;
     fn inspect_rom_archive(

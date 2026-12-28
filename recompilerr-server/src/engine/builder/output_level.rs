@@ -13,7 +13,7 @@ pub fn output_level(line: &str) -> &'static str {
 
 /// Messages without an `error:` label
 fn known_message(line: &str) -> Option<&'static str> {
-    const ERRORS: [&str; 9] = [
+    const ERRORS: [&str; 10] = [
         "CMake Error",
         "FAILED: ",
         "npm ERR!",
@@ -22,6 +22,7 @@ fn known_message(line: &str) -> Option<&'static str> {
         "Segmentation fault",
         "INCOMPATIBLE:",
         "BUILD_BLOCKED:",
+        "WRONG_DUMP:",
         "ninja: build stopped",
     ];
     const WARNINGS: [&str; 3] = ["CMake Warning", "CMake Deprecation Warning", "npm warn "];

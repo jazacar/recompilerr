@@ -553,3 +553,104 @@ fn verdicts_deserialize_without_their_optional_fields() {
     assert!(!candidate.verdict_for(Linux).feasible);
     assert!(candidate.verdict_for(Windows).is_viable());
 }
+
+const OTHER_CONSOLE: &str = "INCOMPATIBLE: it is a Nintendo 3DS project";
+
+#[tokio::test]
+async fn a_project_of_another_console_is_replaced_and_later_commits_do_not_bring_it_back() {
+    let both = [Windows, Linux];
+    let candidates = vec![candidate("a", &[Windows]), candidate("b", &both), candidate("c", &both)];
+    let runner = PlatformRunner::failing(&[(Linux, "b", OTHER_CONSOLE)]);
+    let lab = Lab::new(game_with("a", "b", candidates), runner).await;
+    let game = lab.build().await;
+
+    assert_eq!(lab.built(), builds(&[(Windows, "a"), (Linux, "b"), (Linux, "c")]));
+    assert_eq!(game.status, GameStatus::Ready);
+    assert_eq!(project_of(&game, Windows), "owner/a");
+    assert_eq!(project_of(&game, Linux), "owner/c");
+    let refused = verdict_of(&game, "b", Linux);
+    assert!(!refused.feasible);
+    assert_eq!(refused.feasibility_reason.as_deref(), Some("it is a Nintendo 3DS project"));
+    assert!(verdict_of(&game, "b", Windows).is_viable());
+
+    // Not even if the AI lists the project again
+    let earlier = game.candidates.iter().find(|c| c.matches_url(&url("b"))).unwrap();
+    let mut found_again = candidate("b", &both);
+    found_again.repo.commit_hash = "def5678".to_string();
+    found_again.carry_forward_from(earlier);
+    assert!(!found_again.verdict_for(Linux).feasible);
+    assert!(found_again.verdict_for(Windows).is_viable());
+
+    // Only an admin that selects it by hand
+    let game = perform_update_game(&lab.state, GAME_ID, None, false, Some(&url("b")))
+        .await
+        .unwrap();
+    assert_eq!(project_of(&game, Linux), "owner/b");
+    assert!(verdict_of(&game, "b", Linux).is_viable());
+}
+
+#[tokio::test]
+async fn a_wrong_project_without_a_replacement_is_not_built_again() {
+    let mut without_candidates = game_with("a", "a", Vec::new());
+    without_candidates.platform_repos.clear();
+    for game in [game_with("a", "a", vec![candidate("a", &[Windows, Linux])]), without_candidates] {
+        let runner = PlatformRunner::failing(&[
+            (Windows, "a", OTHER_CONSOLE),
+            (Linux, "a", OTHER_CONSOLE),
+        ]);
+        let lab = Lab::new(game, runner).await;
+        let game = lab.build().await;
+
+        // The answer for the first platform is enough
+        assert_eq!(lab.built(), builds(&[(Windows, "a")]));
+        assert_eq!(game.status, GameStatus::Failed);
+        let diagnosis = game.error_diagnosis.as_deref().unwrap();
+        assert!(diagnosis.contains("it is a Nintendo 3DS project"), "{diagnosis}");
+        assert!(!game.has_any_project() && game.is_failed_without_project());
+        assert!([Windows, Linux].iter().all(|os| !verdict_of(&game, "a", *os).feasible));
+
+        lab.build().await;
+        assert_eq!(lab.built().len(), 1, "the next build looks for another project first");
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_project_of_one_platform_does_not_change_the_one_that_works() {
+    let game = game_with(
+        "a",
+        "b",
+        vec![candidate("a", &[Windows]), candidate("b", &[Linux])],
+    );
+    let runner = PlatformRunner::failing(&[(Linux, "b", OTHER_CONSOLE)]);
+    let lab = Lab::new(game, runner).await;
+    let game = lab.build().await;
+
+    assert!(game.os_ready.windows && !game.os_ready.linux);
+    assert_eq!(project_of(&game, Windows), "owner/a");
+    assert!(game.repo_for_target(Linux).is_none());
+    assert_eq!(game.repo.as_ref().unwrap().name, "owner/a");
+    let linux = game.assignment_for_target(Linux).unwrap();
+    assert_eq!(linux.selection_reason.as_deref(), Some("it is a Nintendo 3DS project"));
+}
+
+/// Another project of the same game can need the same version, so trying them all would only spend
+/// the quota of the AI.
+#[tokio::test]
+async fn a_dump_of_the_wrong_version_is_explained_without_trying_other_projects() {
+    let both = [Windows, Linux];
+    let wrong_dump = "WRONG_DUMP: it needs update 1.2.0";
+    let runner =
+        PlatformRunner::failing(&[(Windows, "a", wrong_dump), (Linux, "a", wrong_dump)]);
+    let game = game_with("a", "a", vec![candidate("a", &both), candidate("b", &both)]);
+    let lab = Lab::new(game, runner).await;
+    let game = lab.build().await;
+
+    assert_eq!(lab.built(), builds(&[(Windows, "a")]));
+    assert_eq!(game.status, GameStatus::Failed);
+    let diagnosis = game.error_diagnosis.as_deref().unwrap();
+    assert!(diagnosis.contains("The uploaded dump is not the one"), "{diagnosis}");
+    assert!(diagnosis.contains("it needs update 1.2.0"), "{diagnosis}");
+    assert_eq!(project_of(&game, Windows), "owner/a");
+    assert_eq!(project_of(&game, Linux), "owner/a");
+    assert!(both.iter().all(|os| verdict_of(&game, "a", *os).is_viable()));
+}

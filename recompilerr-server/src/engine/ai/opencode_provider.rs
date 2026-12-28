@@ -36,6 +36,7 @@ use crate::engine::ai::opencode_fallback::{
     FALLBACK_NONE,
 };
 use crate::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
+use crate::engine::console::console_evidence::{console_evidence, ConsoleEvidence};
 use crate::util::app_logger;
 
 const DEFAULT_AWESOME_SWITCH_RECOMP_URL: &str =
@@ -595,6 +596,7 @@ impl OpenCodeProvider {
             full_name: repo.full_name,
             html_url: repo.html_url,
             description: repo.description.unwrap_or_default(),
+            topics: repo.topics,
             language: repo.language.unwrap_or_else(|| "Unknown".to_string()),
             stars: repo.stargazers_count.unwrap_or(0),
             default_branch: branch,
@@ -834,6 +836,7 @@ impl OpenCodeProvider {
                     // Prefer feasible version if a repo is feasible on at least one enabled target.
                     let becomes_feasible = cand.feasible && !existing_cand.feasible;
                     existing_cand.merge_verdicts_from(cand);
+                    existing_meta.unsure_console &= meta.unsure_console;
                     if becomes_feasible {
                         existing_meta.stars = existing_meta.stars.max(meta.stars);
                         existing_meta.has_release |= meta.has_release;
@@ -848,7 +851,9 @@ impl OpenCodeProvider {
             }
         };
 
-        // 2. Run an independent feasibility + ranking evaluation per enabled target platform
+        // 2. Ask the AI about every enabled target platform first: what it says about a project that
+        // does not depend on the platform also helps the ones for which it does not answer
+        let mut ai_results: Vec<Result<ParsedTriageDecision, String>> = Vec::new();
         for (idx, &target_os) in targets.iter().enumerate() {
             if let Some(ref tx) = progress_tx {
                 let _ = tx
@@ -860,9 +865,6 @@ impl OpenCodeProvider {
                     ))
                     .await;
             }
-
-            let mut evaluated_by_ai = false;
-            let mut assignment: Option<PlatformRepoAssignment> = None;
 
             if has_ai {
                 let ai_result = if let Some((cfg, registry)) = multi_provider {
@@ -890,7 +892,18 @@ impl OpenCodeProvider {
                 } else {
                     Err("AI provider unavailable".to_string())
                 };
+                ai_results.push(ai_result);
+            }
+        }
+        let siblings = SiblingEvaluations::new(ai_results.iter().flatten(), &candidates);
 
+        // 3. Run an independent feasibility + ranking evaluation per enabled target platform
+        let mut ai_results = ai_results.into_iter();
+        for (idx, &target_os) in targets.iter().enumerate() {
+            let mut evaluated_by_ai = false;
+            let mut assignment: Option<PlatformRepoAssignment> = None;
+
+            if let Some(ai_result) = ai_results.next() {
                 match ai_result {
                     Ok(decision) => {
                         evaluated_by_ai = true;
@@ -990,6 +1003,7 @@ impl OpenCodeProvider {
                                 stars: matched_cand.map(|c| c.stars).unwrap_or(0),
                                 has_release: matched_cand.is_some_and(|c| c.release_tag.is_some()),
                                 pushed_at: matched_cand.and_then(|c| c.pushed_at.clone()),
+                                unsure_console: false,
                                 original_order: cand_idx,
                             };
                             let mut proj_cand = ProjectCandidate {
@@ -1181,12 +1195,22 @@ impl OpenCodeProvider {
             }
 
             if !evaluated_by_ai {
-                let matching =
-                    deterministic_matching_candidates_for_target(game, target_os, &candidates);
+                let (matching, skipped) = deterministic_matching_candidates_for_target(
+                    game,
+                    target_os,
+                    &candidates,
+                    &catalog_repos,
+                    &siblings,
+                );
+                for note in skipped {
+                    let platform = target_os.short_label();
+                    logs.push(JobLog::now("info", format!("[Discovery/{}] {}", platform, note)));
+                }
                 if !matching.is_empty() {
                     let mut descriptions: HashMap<String, String> = HashMap::new();
+                    let mut unsure_urls: HashSet<String> = HashSet::new();
                     let mut to_rank = Vec::new();
-                    for (cand_idx, cand) in matching.into_iter().enumerate() {
+                    for (cand_idx, (cand, unsure_console)) in matching.into_iter().enumerate() {
                         let version = cand
                             .release_tag
                             .clone()
@@ -1202,6 +1226,9 @@ impl OpenCodeProvider {
                         let strategy = infer_strategy_for_candidate_and_target(cand, target_os);
                         let (readme_feasible, readme_reason) =
                             assess_readme_feasibility(&cand.readme_excerpt, &cand.description);
+                        if unsure_console {
+                            unsure_urls.insert(ProjectCandidate::normalize_url(&cand.html_url));
+                        }
                         let (feasible, feasibility_reason) = assess_candidate_feasibility(
                             &repo_info,
                             Some(&strategy),
@@ -1217,6 +1244,7 @@ impl OpenCodeProvider {
                             stars: cand.stars,
                             has_release: cand.release_tag.is_some(),
                             pushed_at: cand.pushed_at.clone(),
+                            unsure_console,
                             original_order: cand_idx,
                         };
                         let mut proj_cand = ProjectCandidate {
@@ -1264,6 +1292,21 @@ impl OpenCodeProvider {
                                     )
                                 ),
                             ));
+                            let is_unsure = unsure_urls
+                                .contains(&ProjectCandidate::normalize_url(&best.repo.url));
+                            let compatibility_note = is_unsure.then(|| {
+                                format!(
+                                    "The texts of {} do not make clear that it is for {}. It was chosen because no better project was found.",
+                                    best.repo.name,
+                                    game.console_id.display_name()
+                                )
+                            });
+                            if let Some(note) = &compatibility_note {
+                                logs.push(JobLog::now(
+                                    "warn",
+                                    format!("[Discovery/{}] {}", target_os.short_label(), note),
+                                ));
+                            }
                             let imp = if !desc.trim().is_empty() {
                                 desc
                             } else {
@@ -1283,7 +1326,7 @@ impl OpenCodeProvider {
                                     best.repo.name,
                                     target_os.display_name()
                                 )),
-                                compatibility_note: None,
+                                compatibility_note,
                                 improvements: vec![imp],
                                 upstream: None,
                             });
@@ -1322,7 +1365,7 @@ impl OpenCodeProvider {
             }
         }
 
-        // 3. Rank merged candidates across targets (feasible first) and pick primary repo
+        // 4. Rank merged candidates across targets (feasible first) and pick primary repo
         let mut ranked_candidates =
             rank_candidates(all_candidates_map.into_values().collect());
         for candidate in &mut ranked_candidates {
@@ -1505,6 +1548,8 @@ struct GithubRepoItem {
     stargazers_count: Option<u64>,
     default_branch: Option<String>,
     pushed_at: Option<String>,
+    #[serde(default)]
+    topics: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1536,6 +1581,7 @@ pub struct CandidateDossier {
     pub full_name: String,
     pub html_url: String,
     pub description: String,
+    pub topics: Vec<String>,
     pub language: String,
     pub stars: u64,
     pub default_branch: String,
@@ -1579,7 +1625,7 @@ fn build_candidate_evaluation_prompt_inner(
     let mut candidate_summary = String::new();
     for (idx, c) in candidates.iter().enumerate() {
         candidate_summary.push_str(&format!(
-            "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Pushed: {} | Commit: {} | Latest Release: {:?}\nRelease Assets: {:?}\nDescription: {}\nREADME excerpt:\n{}\n",
+            "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Pushed: {} | Commit: {} | Latest Release: {:?}\nRelease Assets: {:?}\nDescription: {}\nTopics: {}\nREADME excerpt:\n{}\n",
             idx + 1,
             c.full_name,
             c.html_url,
@@ -1594,6 +1640,7 @@ fn build_candidate_evaluation_prompt_inner(
             c.release_tag,
             c.release_assets,
             c.description,
+            c.topics.join(", "),
             c.readme_excerpt.chars().take(1200).collect::<String>(),
         ));
     }
@@ -1641,8 +1688,9 @@ fn build_candidate_evaluation_prompt_inner(
          {console_rule}\n\
          6. Infer the REAL build system from the language and README (Rust Cargo, CMake/Ninja, Makefile, Python, or prebuilt launcher/recompiler). Never invent CMake if the repo is Rust. In \"command\", keep the project's own build flags: never raise its optimization level or add LTO.\n\
          7. Write feasibility_reason, selection_reason, improvements, and compatibility_note in concise English.\n\
-         8. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
-         {{\"found\":bool,\"selection_reason\":string|null,\"candidates\":[{{\"repo_full_name\":string,\"repo_url\":string,\"version\":string|null,\"commit_hash\":string|null,\"feasible\":bool,\"feasibility_reason\":string,\"releases_url\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"selection_reason\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}],\"improvements\":[string]}}",
+         8. In \"rejected\", list the candidates above that are wrong on EVERY platform: another game, another console, or not a port or recompilation (for example, a decompilation that only rebuilds the original console binary). Give a short \"reason\" for each one. Never list there a project that you left out because of the Target OS or of this build environment.\n\
+         9. Reply ONLY with a single raw JSON object (no markdown, no explanation outside JSON) matching this schema:\n\
+         {{\"found\":bool,\"selection_reason\":string|null,\"candidates\":[{{\"repo_full_name\":string,\"repo_url\":string,\"version\":string|null,\"commit_hash\":string|null,\"feasible\":bool,\"feasibility_reason\":string,\"releases_url\":string|null,\"deps\":string|null,\"command\":string|null,\"packaging\":string|null,\"selection_reason\":string|null,\"compatibility_note\":string|null,\"improvements\":[string]}}],\"rejected\":[{{\"repo_full_name\":string,\"reason\":string}}],\"improvements\":[string]}}",
         console_name = console_name,
         console_id = game.console_id.as_str(),
         console_rule = console_rule,
@@ -1688,6 +1736,9 @@ struct RawAiTriageDecision {
     found: bool,
     #[serde(default)]
     candidates: Vec<AiTriageCandidate>,
+    /// Free-form, so that a mistake of the model here does not lose its whole answer
+    #[serde(default)]
+    rejected: serde_json::Value,
     // Legacy single-object response fields for backward compatibility:
     repo_full_name: Option<String>,
     repo_url: Option<String>,
@@ -1709,6 +1760,8 @@ struct RawAiTriageDecision {
 pub struct ParsedTriageDecision {
     pub found: bool,
     pub candidates: Vec<AiTriageCandidate>,
+    /// Name and reason of the projects that no platform can use, for example of another console
+    pub rejected: Vec<(String, String)>,
     pub selection_reason: Option<String>,
     pub improvements: Vec<String>,
 }
@@ -1718,6 +1771,8 @@ pub struct CandidateMeta {
     pub stars: u64,
     pub has_release: bool,
     pub pushed_at: Option<String>,
+    /// Its texts do not tell for sure that it is for the console of the game
+    pub unsure_console: bool,
     /// Preserves caller/model ordering when feasibility and repository signals tie.
     pub original_order: usize,
 }
@@ -1791,14 +1846,30 @@ pub fn parse_ai_triage_decision(raw: &str) -> Result<ParsedTriageDecision, Strin
         candidates.push(cand);
     }
 
+    let rejected = parsed
+        .rejected
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let text = |key: &str| entry[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+            Some((text("repo_full_name")?.to_string(), text("reason")?.to_string()))
+        })
+        .collect();
+
     let found = !candidates.is_empty();
     Ok(ParsedTriageDecision {
         found,
         candidates,
+        rejected,
         selection_reason: parsed.selection_reason,
         improvements: parsed.improvements,
     })
 }
+
+/// Only sold with console SDKs. Projects that need it rebuild the original console binary.
+const CONSOLE_COMPILER_BLOCKER: (&[&str], &str) =
+    (&["armcc", "rvct"], "the ARM compiler of a console SDK (armcc / RVCT)");
 
 const CONTAINER_BLOCKER_PATTERNS: &[(&[&str], &str)] = &[
     (
@@ -1833,6 +1904,7 @@ const CONTAINER_BLOCKER_PATTERNS: &[(&[&str], &str)] = &[
     ),
     (&["xbox gdk", "microsoft gdk"], "Xbox GDK"),
     (&["directx sdk", "dxsdk"], "DirectX SDK"),
+    CONSOLE_COMPILER_BLOCKER,
     (
         &[
             "windows only",
@@ -1840,6 +1912,7 @@ const CONTAINER_BLOCKER_PATTERNS: &[(&[&str], &str)] = &[
             "requires windows",
             "native windows",
             "windows host",
+            "windows development environment",
         ],
         "a native Windows host",
     ),
@@ -1865,9 +1938,16 @@ const HARD_README_BLOCKER_PATTERNS: &[(&[&str], &str)] = &[
     ),
     (&["xbox gdk", "microsoft gdk"], "Xbox GDK"),
     (
-        &["windows only", "windows-only", "requires windows"],
+        &[
+            "windows only",
+            "windows-only",
+            "requires windows",
+            "assume a windows development environment",
+            "assumes a windows development environment",
+        ],
         "a native Windows host",
     ),
+    CONSOLE_COMPILER_BLOCKER,
     (
         &[
             "xcode only",
@@ -2046,6 +2126,48 @@ pub fn assess_candidate_feasibility(
     (true, cleaned_model_reason)
 }
 
+/// True for a decompilation whose goal is to get the original console binary again. False if its
+/// texts say that it can also be played on a PC, or if they do not make the goal clear.
+fn is_matching_decompilation(text_low: &str) -> bool {
+    const PORT_SIGNS: &[&str] = &[
+        "recomp",
+        "recompilation",
+        "recompiled",
+        "recompiler",
+        "pc port",
+        "pc version",
+        "native port",
+        "native pc",
+        "ported to",
+        "playable",
+        "runs on windows",
+        "runs on linux",
+        "runs natively",
+    ];
+    const MATCHING_SIGNS: &[&str] = &[
+        "matching",
+        "non-matching",
+        "baserom",
+        "byte-perfect",
+        "byte-for-byte",
+        "objdiff",
+        "not playable",
+        "cannot be played",
+        "not produce a playable",
+        "not a port",
+        "wip decompilation",
+        "work-in-progress decompilation",
+        "recreate a source code",
+        "recreate source code",
+        // Only counts below if it is negated: "It does not produce a PC port"
+        "pc port",
+    ];
+    let text = text_low.replace('*', ""); // Markdown emphasis in the middle of a phrase
+    text.contains("decomp")
+        && MATCHING_SIGNS.iter().any(|sign| has_non_negated_token(&text, sign, false))
+        && !PORT_SIGNS.iter().any(|sign| has_non_negated_token(&text, sign, true))
+}
+
 /// Deterministic README/description feasibility check used when AI evaluation is unavailable.
 pub fn assess_readme_feasibility(readme: &str, description: &str) -> (bool, Option<String>) {
     let combined = format!("{} {}", description, readme);
@@ -2089,8 +2211,8 @@ pub fn assess_readme_feasibility(readme: &str, description: &str) -> (bool, Opti
 }
 
 /// Deterministically ranks candidates: viable candidates (`feasible && discarded_reason.is_none()`)
-/// ALWAYS sort ahead of non-viable ones; within each tier, candidates with releases, more stars,
-/// and more recent activity sort first, preserving original order as a deterministic tiebreaker.
+/// ALWAYS sort ahead of non-viable ones, and then the ones that are known to be for the console of
+/// the game; within each tier, candidates with releases, more stars, and more recent activity sort first, preserving original order as a deterministic tiebreaker.
 pub fn rank_candidates(
     mut candidates: Vec<(ProjectCandidate, CandidateMeta)>,
 ) -> Vec<ProjectCandidate> {
@@ -2099,6 +2221,7 @@ pub fn rank_candidates(
             .is_viable()
             .cmp(&a_cand.is_viable())
             .then_with(|| b_cand.feasible.cmp(&a_cand.feasible))
+            .then_with(|| a_meta.unsure_console.cmp(&b_meta.unsure_console))
             .then_with(|| b_meta.has_release.cmp(&a_meta.has_release))
             .then_with(|| b_meta.stars.cmp(&a_meta.stars))
             .then_with(|| b_meta.pushed_at.cmp(&a_meta.pushed_at))
@@ -2199,7 +2322,7 @@ pub fn build_search_queries_for_targets(game: &Game, targets: &[TargetOs]) -> Ve
     ];
 
     if targets.iter().any(|t| t.is_linux_based()) {
-        queries.push(format!("{} linux OR steamdeck OR vulkan port OR recomp", clean));
+        queries.push(format!("{} switch linux OR steamdeck OR vulkan port OR recomp", clean));
     }
 
     if lower.contains("mario kart 8") {
@@ -2358,37 +2481,14 @@ fn line_mentions_switch2(hay_low: &str) -> bool {
             .any(|tok| matches!(tok, "ns2" | "sw2" | "nx2"))
 }
 
-/// Checks that a candidate repository matches the game's console generation, preventing
-/// cross-generation false positives between Nintendo Switch (Switch 1) and Nintendo Switch 2.
-pub fn candidate_matches_console(console_id: ConsoleId, title_id: &str, hay_low: &str) -> bool {
-    let tid_low = title_id.trim().to_ascii_lowercase();
-    let mentions_tid = tid_low.len() >= 8 && hay_low.contains(&tid_low);
-    let mentions_sw2 = line_mentions_switch2(hay_low);
-
-    match console_id {
-        ConsoleId::Switch2 => mentions_sw2 || mentions_tid,
-        ConsoleId::Switch => {
-            if !mentions_sw2 {
-                return true;
-            }
-            // Allow multi-gen repos that explicitly support Switch 1 or match the Switch 1 TitleID.
-            mentions_tid
-                || hay_low.contains("switch 1")
-                || hay_low.contains("switch1")
-                || hay_low.contains("original switch")
-                || hay_low.contains("switch 1 & 2")
-                || hay_low.contains("switch 1/2")
-        }
-        _ => true,
-    }
-}
-
 fn candidate_matches_target(c: &CandidateDossier, target_os: TargetOs) -> bool {
     let full_hay_low = format!(
         "{} {} {} {:?}",
         c.full_name, c.description, c.readme_excerpt, c.release_assets
     )
-    .to_ascii_lowercase();
+    .to_ascii_lowercase()
+    // The compiler of N64 decompilations, not a platform
+    .replace("mips-linux", "mips");
 
     let is_windows_only = full_hay_low.contains("windows only")
         || full_hay_low.contains("windows-only")
@@ -2408,7 +2508,6 @@ fn candidate_matches_target(c: &CandidateDossier, target_os: TargetOs) -> bool {
             full_hay_low.contains("linux")
                 || full_hay_low.contains("vulkan")
                 || full_hay_low.contains("sdl")
-                || full_hay_low.contains("cmake")
                 || full_hay_low.contains("cargo")
                 || full_hay_low.contains("cross-platform")
         }
@@ -2461,30 +2560,111 @@ fn candidate_platform_score(c: &CandidateDossier, target_os: TargetOs) -> u64 {
     bonus + c.stars
 }
 
+/// What the AI said about the candidates while it evaluated the platforms, without what depends on
+/// the platform. For the platforms for which it did not answer.
+struct SiblingEvaluations {
+    /// Projects that it listed for at least one platform, even if it cannot be built there: they are
+    /// ports of this game for this console.
+    genuine: HashSet<String>,
+    /// Reason for each project that no platform can use
+    rejected: HashMap<String, String>,
+}
+
+impl SiblingEvaluations {
+    fn new<'a>(
+        decisions: impl Iterator<Item = &'a ParsedTriageDecision>,
+        candidates: &[CandidateDossier],
+    ) -> Self {
+        let mut genuine = HashSet::new();
+        let mut rejected = HashMap::new();
+        for decision in decisions {
+            for listed in &decision.candidates {
+                let url = ProjectCandidate::normalize_url(listed.repo_url.as_deref().unwrap_or(""));
+                let name = listed.repo_full_name.as_deref().unwrap_or("");
+                let known = candidates.iter().find(|c| {
+                    c.full_name.eq_ignore_ascii_case(name)
+                        || ProjectCandidate::normalize_url(&c.html_url) == url
+                });
+                genuine.extend(known.map(|c| c.full_name.to_ascii_lowercase()));
+            }
+            for (name, reason) in &decision.rejected {
+                rejected.entry(name.to_ascii_lowercase()).or_insert_with(|| reason.clone());
+            }
+        }
+        rejected.retain(|name, _| !genuine.contains(name));
+        Self { genuine, rejected }
+    }
+}
+
+/// Candidates that can be for this game and platform, each with whether its console is unsure, and
+/// a note for each project of this game that was left out.
 fn deterministic_matching_candidates_for_target<'a>(
     game: &Game,
     target_os: TargetOs,
     candidates: &'a [CandidateDossier],
-) -> Vec<&'a CandidateDossier> {
-    let mut matched: Vec<&'a CandidateDossier> = candidates
-        .iter()
-        .filter(|c| {
-            let readme_head: String = c.readme_excerpt.lines().take(5).collect::<Vec<_>>().join(" ");
-            let identity_hay = format!("{} {} {}", c.full_name, c.description, readme_head);
-            let full_hay_low = format!("{} {}", identity_hay, c.readme_excerpt).to_ascii_lowercase();
-            let is_recomp = full_hay_low.contains("recomp")
-                || full_hay_low.contains("decomp")
-                || full_hay_low.contains("native pc")
-                || full_hay_low.contains("native port")
-                || full_hay_low.contains("static recompilation");
-            let matches_game = text_matches_game(&game.title, &game.title_id, &identity_hay);
-            let matches_console =
-                candidate_matches_console(game.console_id, &game.title_id, &full_hay_low);
-            is_recomp && matches_game && matches_console && candidate_matches_target(c, target_os)
-        })
-        .collect();
-    matched.sort_by_key(|c| std::cmp::Reverse(candidate_platform_score(c, target_os)));
-    matched
+    catalog_repos: &[String],
+    siblings: &SiblingEvaluations,
+) -> (Vec<(&'a CandidateDossier, bool)>, Vec<String>) {
+    let mut matched: Vec<(&'a CandidateDossier, bool)> = Vec::new();
+    let mut skipped = Vec::new();
+    for c in candidates {
+        let name = c.full_name.to_ascii_lowercase();
+        let is_genuine = siblings.genuine.contains(&name);
+        let readme_head: String = c.readme_excerpt.lines().take(5).collect::<Vec<_>>().join(" ");
+        let topics = c.topics.join(" ");
+        let identity_hay = format!("{} {} {} {}", c.full_name, c.description, topics, readme_head);
+        let full_hay_low = format!("{} {}", identity_hay, c.readme_excerpt).to_ascii_lowercase();
+        let is_recomp = full_hay_low.contains("recomp")
+            || full_hay_low.contains("decomp")
+            || full_hay_low.contains("native pc")
+            || full_hay_low.contains("native port")
+            || full_hay_low.contains("static recompilation");
+        let matches_game = text_matches_game(&game.title, &game.title_id, &identity_hay);
+        if !is_genuine && !(is_recomp && matches_game) {
+            continue;
+        }
+
+        let is_in_catalog = catalog_repos.iter().any(|slug| slug.eq_ignore_ascii_case(&c.full_name));
+        let evidence =
+            console_evidence(game.console_id, &game.title_id, &identity_hay, &c.readme_excerpt);
+        let mut unsure_console = false;
+        let problem = if is_genuine {
+            None
+        } else if let Some(reason) = siblings.rejected.get(&name) {
+            Some(format!("the AI rejected it for every platform: {}", reason))
+        } else if is_matching_decompilation(&full_hay_low) {
+            // Not listed as infeasible: a game whose only project is infeasible is not searched again
+            Some("it is a decompilation that rebuilds the console binary, not a port".to_string())
+        } else {
+            match evidence {
+                ConsoleEvidence::Right => None,
+                ConsoleEvidence::Other(console) => Some(format!("it is for {}", console)),
+                // Almost always a project for the first Switch
+                ConsoleEvidence::Unknown
+                    if game.console_id == ConsoleId::Switch2 && !is_in_catalog =>
+                {
+                    Some("it does not mention Nintendo Switch 2".to_string())
+                }
+                ConsoleEvidence::Conflicting | ConsoleEvidence::Unknown => {
+                    unsure_console = !is_in_catalog;
+                    None
+                }
+            }
+        };
+        let problem = problem.or_else(|| {
+            (!candidate_matches_target(c, target_os))
+                .then(|| format!("it does not mention support for {}", target_os.display_name()))
+        });
+        match problem {
+            Some(problem) => {
+                let problem = problem.trim_end_matches('.');
+                skipped.push(format!("Skipped {}: {}.", c.full_name, problem));
+            }
+            None => matched.push((c, unsure_console)),
+        }
+    }
+    matched.sort_by_key(|(c, _)| std::cmp::Reverse(candidate_platform_score(c, target_os)));
+    (matched, skipped)
 }
 
 fn infer_strategy_for_candidate_and_target(

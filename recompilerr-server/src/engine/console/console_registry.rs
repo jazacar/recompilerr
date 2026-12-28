@@ -69,6 +69,26 @@ impl ConsoleAdapter for FutureConsoleAdapter {
     }
 }
 
+/// A warning if a dump that was added as `selected` can only be for another console.
+pub fn other_console_warning(
+    selected: ConsoleId,
+    title_id: &str,
+    file_names: &[&str],
+) -> Option<String> {
+    let adapters: [&dyn ConsoleAdapter; 2] = [&SwitchAdapter, &Switch2Adapter];
+    let own = adapters.iter().find(|a| a.id() == selected)?;
+    let other = adapters
+        .iter()
+        .find(|a| a.id() != selected && a.recognizes_dump(title_id, file_names))?;
+    Some(format!(
+        "this looks like a {} dump, but it was added as {}. Projects for {} cannot use it: delete the game and upload it again as {}.",
+        other.name(),
+        own.name(),
+        own.name(),
+        other.name()
+    ))
+}
+
 pub struct ConsoleRegistry {
     adapters: Vec<Arc<dyn ConsoleAdapter>>,
 }

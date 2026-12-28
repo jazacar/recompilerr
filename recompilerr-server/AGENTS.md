@@ -91,11 +91,13 @@ recompilerr-server/
 │   │   │   ├── build_runner.rs       # BuildRunner trait + LocalSubprocessRunner + DockerRunner + choice of the runner
 │   │   │   ├── container_cpu_sampler.rs # CPU use of a DockerRunner container, from `docker stats`
 │   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
+│   │   │   ├── build_refusal.rs      # Prefixes with which the build agent refuses a project, and their prompt rule
 │   │   │   ├── staged_files.rs       # Safe reading of the output folder of a build
 │   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
 │   │   ├── console/
 │   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
-│   │   │   ├── console_registry.rs   # Extensible console registry
+│   │   │   ├── console_registry.rs   # Extensible console registry, and the warning for a dump of another console
+│   │   │   ├── console_evidence.rs   # Which console the texts of a repository are about
 │   │   │   └── switch_adapter.rs     # Nintendo Switch implementation (TitleID, .zip, prod.keys)
 │   │   ├── cover/
 │   │   │   ├── cover_fetcher.rs      # Automatic cover art download without API keys (Nintendo EU -> Wikipedia)
@@ -149,7 +151,7 @@ recompilerr-server/
 │   │       ├── build_cancellation.rs # Cancellation of queued and running builds
 │   │       ├── running_job.rs        # A job taken from the queue, with its cancellation
 │   │       ├── build_progress_writer.rs # Sends every progress update over SSE, about one database write per second
-│   │       ├── candidate_fallback.rs # New project for each platform whose build ended in BUILD_BLOCKED
+│   │       ├── candidate_fallback.rs # New project for each platform whose project was refused by the build agent
 │   │       ├── job_space.rs          # Disk space that a job needs, and what is shown while it waits
 │   │       ├── job_game.rs           # A job's copy of its game, saved without undoing the changes of others
 │   │       └── recomp_scheduler.rs   # Build queue, CPU limits, quiet hours and periodic scanning
@@ -204,6 +206,8 @@ recompilerr-server/
 - Always invoke OpenCode CLI v2 with **`--standalone`** (avoids collisions with the managed service port `49374`) and with isolated `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` directories under `<WORK_DIR>/.opencode/`.
 - Pass both `OPENCODE_API_KEY` and `OPENCODE_GO_API_KEY` to transparently support OpenCode Zen and OpenCode Go accounts.
 - **Strict discovery:** combine `awesome-switch-recomp` + smart GitHub searches + OpenCode evaluation. The deterministic filter (`text_matches_game`) must never produce false positives from generic franchise words (e.g. do not confuse *Mario Kart World* with *Mario Kart 8 Deluxe* or *Super Mario Party Jamboree*).
+- **Console of a project (`console_evidence.rs`):** the deterministic filter rejects projects of another console, and decompilations that only rebuild the console binary, with a `Skipped` line in the log of the game. A port that does not name its console is not rejected: it ranks below the ones that do (`CandidateMeta::unsure_console`) and gets a `compatibility_note`. Add the signs of a new console to `SIGNS`.
+- **Reuse between platforms:** the AI evaluates every platform before the deterministic filter runs. For a platform without an answer, `SiblingEvaluations` reuses what does not depend on the platform: the projects that the AI listed for another one, and its `rejected` list. A project that the AI did not mention is not rejected.
 - **Verdicts per platform:** a project can be feasible for one platform and not for another. Decide with `ProjectCandidate::verdict_for(target_os)`; `feasible` and `discarded_reason` only summarize `platform_verdicts`.
 - **Incomplete searches:** if a source or the AI failed, the result is `inconclusive`. What it finds is used, but a platform for which it finds no buildable project keeps its earlier viable one. Mark every new source that can fail.
 - **Nothing found:** a complete search that finds nothing removes the earlier candidates. A game without builds also loses its project; one with builds keeps it, for its downloads and the next build. A job searches again if none of its platforms has a project.
@@ -231,7 +235,11 @@ recompilerr-server/
 - **Complete build log (`build_log.rs`, `build_log_store.rs`):** `<DATA_DIR>/logs/builds/<game>/<log>/`, one per job, at most 24 MiB (its start and its end are kept) and 10 per game. It is removed with the game and with the builds of its job. Only administrators can read it. All tool output goes through `BuildLog::write`, which removes the known tokens and keys; add any new secret to `start_full_log`.
 - **Cancellation:** `POST /api/v1/games/:id/cancel` drops the job future (`run_build_job`) at any `await`. It cancels the running build and the request that waits for it. The game leaves its working status first, then the processes stop, and then the work folder is cleaned and unlocked. Work that must reach its end runs in its own task with `RunningJob::hold()`. A `spawn_blocking` closure keeps running after the job is cancelled: give it the hold, and a `RemoveOnDrop` for the files it leaves, so that they are deleted before the hold is released. Run every build command through `execute_logged_command`, so that `ProcessTree` can stop all its processes. This works only on Linux: elsewhere, only the main process is stopped.
 - **Docker containers:** each server labels its build containers with the ID in `<DATA_DIR>/server.id` and removes the ones left over at startup, before any build resumes (`docker_containers.rs`). Never remove containers by name or image: other servers can share the same Docker.
-- **`BUILD_BLOCKED` fallback (`candidate_fallback.rs`):** each blocked platform moves to its next viable candidate, at most `MAX_CANDIDATE_FALLBACKS` projects per platform in a job, and only that platform is built again. The others keep their project.
+- **Refused projects (`build_refusal.rs`, `candidate_fallback.rs`):** the build agent refuses a project with a prefix. A job whose failures are all refusals does not ask the AI for a diagnosis.
+  - `BUILD_BLOCKED:` (this platform cannot build it here): the platform moves to its next viable candidate, at most `MAX_CANDIDATE_FALLBACKS` projects per platform in a job, and only that platform is built again. The others keep their project.
+  - `INCOMPATIBLE:` (another game or console): the same fallback, but the verdict gets the source `build`, which also holds for later commits and over a new verdict of the AI, until an admin selects the project. A platform without another candidate loses the project.
+  - `WRONG_DUMP:` (right project, but it needs another version of the dump): no fallback, because another project can need the same version. The game keeps its project and shows the reason.
+  - The last two hold for every platform, so a job does not run the agent again for the same project.
 - **Incremental cache:** when retrying the same repository, do not delete `repo_dir`; run `git fetch --depth 1` + `git reset --hard FETCH_HEAD`, keeping `.o` objects, `build/`, `target/` and downloaded toolchains.
 - **Work folder (`<WORK_DIR>/<game>/`, see `work_cleaner.rs`):** `repos/` (`repos/<owner--repo>/`) and `cache/` (`RECOMPILERR_CACHE_DIR`) survive a job; `tmp/` (`RECOMPILERR_TMP_DIR`), `rom/` (temporary ROM copies), `staged-*` and anything else are deleted when it ends, however it ends, and on startup if the server stopped halfway. Legacy `repo/` checkouts are automatically migrated to `repos/<owner--repo>/` (clearing stale `CMakeCache.txt` files) when their origin URL can be read safely from `.git/config` in pure Rust without running `git` or following symlinks, or deleted when `repos/` already holds that target or is non-empty without an origin URL; `repo/` is kept only when no origin URL is present and `repos/` is absent or empty (for `repo_url: None` compatibility). Folders from older versions that hold a compiler cache stay in place. Known game formats are also deleted from `repos/`, legacy `repo/` and the caches unless git tracks them. Use or clean this folder only while holding its lock (`WorkLocks`), and never delete in it with other code. Builds control everything in it: do not create files there after a build has run, follow its links or run git with its configuration. Folders in `<WORK_DIR>` without a game in the database are not touched.
 - **Clean log streaming:** read `stdout` and `stderr` concurrently in separate Tokio tasks, strip ANSI escape codes (`strip_ansi_codes`) and bound the history in RAM and SQLite (max. 500 lines).
@@ -250,7 +258,7 @@ recompilerr-server/
 - Always add a `?v=<unix_ts>` cache-busting query to `cover_url`.
 
 ### 4.5 Multi-Console Extensibility (`src/engine/console/`)
-- To add a new console (e.g. N64 or Xbox 360): create `<console>_adapter.rs` implementing `ConsoleAdapter`, register it in `ConsoleRegistry::new_default()`, and extend the `CoverFetcher` sources if applicable. No HTTP handler needs console-specific changes.
+- To add a new console (e.g. N64 or Xbox 360): create `<console>_adapter.rs` implementing `ConsoleAdapter` (with `recognizes_dump` if its dumps can be told apart), register it in `ConsoleRegistry::new_default()`, and extend the `CoverFetcher` sources if applicable. No HTTP handler needs console-specific changes.
 
 ### 4.6 Storage Modes (`src/engine/storage/`)
 - The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.

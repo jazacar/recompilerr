@@ -101,7 +101,8 @@ fn test_real_problems_keep_their_level() {
         "2026-01-01 10:00:00,123 [ERROR] missing file",
         "[ERROR] missing file",
         "✗ Error: Model not found",
-        "INCOMPATIBLE: it needs another version of the game",
+        "INCOMPATIBLE: it is for another console",
+        "WRONG_DUMP: it needs another version of the game",
         "BUILD_BLOCKED: it needs a proprietary SDK",
     ] {
         assert_eq!(output_level(line), "error", "{}", line);
