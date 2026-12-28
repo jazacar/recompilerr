@@ -75,6 +75,8 @@ recompilerr-server/
 │   │   │   └── host_resolver.rs      # HostResolver trait (system_host_resolver.rs: real implementation)
 │   │   ├── downloads/                # Short-lived links to download builds and logs, in memory
 │   │   │   ├── download_links.rs     # Tickets: creates them, and finds the ones that have not expired
+│   │   │   ├── byte_range.rs         # Range, If-Range and If-Match of a request
+│   │   │   ├── build_source.rs       # The package of a build, local or in the cloud: its version, and a part of it
 │   │   │   ├── download_target.rs    # The only file that a link opens
 │   │   │   └── download_access.rs    # DownloadAccess extractor: the session, or a link
 │   │   ├── login/                    # Limit of failed logins, in memory
@@ -84,6 +86,7 @@ recompilerr-server/
 │   │   │   ├── login_attempt.rs      # Admitted login, counted as a failure until it succeeds
 │   │   │   └── login_rejection.rs    # Refused login and its wait
 │   │   ├── error.rs                  # ApiError -> uniform JSON { error, code, params }, and the status of each code
+│   │   ├── optional_json.rs          # Extractor for a JSON body that can be left out
 │   │   ├── error_responses.rs        # Adds that answer to every operation of the OpenAPI schema
 │   │   └── handlers/                 # Thin handlers per resource (auth, users, api_tokens, consoles, games, upload, downloads, settings, events)
 │   ├── engine/
@@ -102,7 +105,9 @@ recompilerr-server/
 │   │   ├── console/
 │   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
 │   │   │   ├── console_registry.rs   # Extensible console registry, and the warning for a dump of another console
+│   │   │   ├── console_detector.rs   # Console of a ROM, from the names in its archive (the only rule for it)
 │   │   │   ├── console_evidence.rs   # Which console the texts of a repository are about
+│   │   │   ├── rom_intake.rs         # Whether an archive becomes a game, and of which console: uploads and imports
 │   │   │   ├── dump_match.rs         # How sure an adapter is that a dump is for its console
 │   │   │   └── switch_adapter.rs     # Nintendo Switch implementation (TitleID, .zip, prod.keys)
 │   │   ├── cover/
@@ -183,6 +188,7 @@ recompilerr-server/
     ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── download_link_tests.rs        # Links to download builds and logs: file, user, time and logs
+    ├── download_resume_tests.rs      # Downloads that go on after a cut: parts, changed files, Google Drive, WebDAV and how long links last
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
     ├── space_*_tests.rs              # Disk space of the manager, the queue and the uploads, on disks in memory
@@ -192,6 +198,7 @@ recompilerr-server/
     ├── webdav_connection_tests.rs    # WebDAV as a provider over HTTP: connection test, saved connections, storages and browsing
     ├── webdav_rom_tests.rs           # ROMs in WebDAV over HTTP: uploads, encryption, ZIP password, and what a failure or a restart leaves
     ├── webdav_build_tests.rs         # Builds of games in WebDAV: ROM, packages, downloads, old builds and restarts
+    ├── rom_intake_tests.rs           # Console of each upload and import, and archives without a game
     ├── webdav_import_tests.rs        # Imports from WebDAV over HTTP: copy or download, long ones, and what a failure or a restart leaves
     ├── webdav_export_tests.rs        # Exports of builds to WebDAV over HTTP: copy or upload, long ones, and what a failure or a restart leaves
     ├── webdav_tests.rs               # WebDAV client and storage, against a local server that also fails on purpose
@@ -215,6 +222,7 @@ recompilerr-server/
 - **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
 - **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
 - **Download links (`downloads/`):** a browser cannot send a header with a download, so the client asks for a link with a `POST` to the path of the file and opens it. Its ticket is only in memory, for one user and one file, and for 5 minutes, which count for the start of a download. It can be used again in that time, because download managers repeat and split the request. Handlers of files use `DownloadAccess`, which reads the user again, and must compare `link_target` with the requested file and check the role. Never write a ticket to a log: the span of the requests has only the path.
+- **Resumed downloads:** a build can be asked for in parts, so that a cut download goes on. Never join two contents: the `ETag` is of the exact file (`BuildSource`), Chromium sends it in `If-Range` and Firefox in `If-Match`, and a `Range` that does not say its content only gets a part if the build is known and is still what the link sent first. A link that started to send a build lasts while it has a connection and `RESUME_LIFETIME` more, up to `MAX_LINK_LIFETIME`. After all the bytes were sent it only has `LINK_LIFETIME` left, because the last ones can still be lost. A restart of the server ends the links, and then both browsers drop what they had: the download starts from zero. A cloud provider allows parts with `file_version`, which needs a strong identifier of the content that is known without downloading it. Without one the file is only sent whole, with `Accept-Ranges: none`.
 - **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.
 - **Removed secrets (`data/local/old_content.rs`):** they must not stay in the database files. A write that removes or replaces a secret calls `SecretChange::begin` before it and `finish` after it, and a new table with such secrets is added to `REWRITE_SECRET_TABLES`.
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
@@ -259,6 +267,7 @@ recompilerr-server/
   - `BUILD_BLOCKED:` (this platform cannot build it here): the platform moves to its next viable candidate, at most `MAX_CANDIDATE_FALLBACKS` projects per platform in a job, and only that platform is built again. The others keep their project.
   - `INCOMPATIBLE:` (another game or console): the same fallback, but the verdict gets the source `build`, which also holds for later commits and over a new verdict of the AI, until an admin selects the project. Searches that do not list the project keep it in `candidates`, only with its refusals (`keep_refused_candidates`, at most `MAX_REMEMBERED_REFUSALS`). A platform that reaches the limit gets its next candidate, which the next build tries before any search. One without another candidate loses the project and gets `search_pending` in its `platform_repos` entry.
   - `search_pending`: the next job that a user asks for and that includes the platform searches once, only for the platforms with this mark (`run_discovery_for_platforms`), and the others keep their project. If no platform of the job has a project, that search is for all of them, also the ones without the mark. Any search that covers the platform removes the mark, also if it finds nothing. One that fails or is `inconclusive` keeps it, and only another job or search of a user tries again: never start it from an automatic job. A platform without a project and without the mark is only searched in a job in which no platform has one, by hand or in the periodic check, because each search spends the quota of the AI.
+  - A refusal and the new project of its platform are saved at once (`save_refusal`), and not after the other platforms: a cancelled job saves nothing more.
   - The refusals (in `candidates`) and `search_pending` (in `platform_repos`) are about the console of the game: whatever changes it must empty both lists.
   - `WRONG_DUMP:` (right project, but it needs another version of the dump): no fallback, because another project can need the same version. The game keeps its project and shows the reason.
   - The last two hold for every platform, so a job does not run the agent again for the same project.
@@ -285,6 +294,7 @@ recompilerr-server/
 
 ### 4.6 Storage Modes (`src/engine/storage/`)
 - The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.
+- **New ROMs:** every way to add one goes through `RomIntake::new` before it copies or stores the file. It refuses an archive only if all its files are certainly something else (`has_game`), never because the console is not known. A console that the user chose is always accepted, and a contradiction is only a warning.
 - **New games:** store one with `new_game::save`, which never replaces another game. Its ID can change until then, so nothing else may depend on it before: take the path of a local ROM with `claim_rom_path`, and find the file of a game by its `rom_path`, never by its ID.
 - **Games of the other storage are hidden, never changed.** Handlers and background tasks get games through `ActiveGames` (`list`, `require`), so that a hidden ID answers 404 like an unknown one. Use `GameRepository` directly only for a game already checked, or for what concerns every storage (unique IDs, leftover folders), and say why in a comment.
 - The builds of a game are stored where its ROM is.
@@ -296,7 +306,7 @@ recompilerr-server/
 - **Connections:** Google Drive and WebDAV keep theirs while the other one is active. Change the provider only with `CloudConfig::activate`. The database stores Google Drive as the active one and `is_webdav_active` apart: an earlier version cannot read an unknown provider, and would replace all the settings with the default ones.
 - **WebDAV (`src/engine/cloud/webdav/`):** the account also has files of the user, and a disk that is not mounted looks like an empty folder.
   - Only a `StoragePath`, which is always inside the folder of Recompilerr, can be written or deleted. An `AccountPath` is only read, also as the source of a `COPY`. Never add a way to make a `StoragePath` from an address or a path of the account.
-  - `.recompilerr/storage-id` identifies the storage. `WebdavStorage` checks it before it writes, and before it takes a missing file for a deleted one. Never create it again by itself in a storage that was used.
+  - `.recompilerr/storage-id` identifies the storage. `WebdavStorage` checks it before it writes, and before it takes a missing file for a deleted one. Never create it again by itself in a storage that was used. An administrator can only restore the ID in a folder that has at least one ROM that the database knows for it (`WebdavStorage::has_any_rom`), whatever its address is. Compare the size only without encryption: `rom_size_bytes` is the one before it.
   - A file gets its final name with `MOVE` and `Overwrite: F`, once its size is right on the server. Without that header, the server deletes what is in the destination. Apache checks the destination and then moves, so two moves at once can both work: never give the same name to two uploads. The name of a ROM ends in random characters (`StorageRoot::new_rom`) and is never used again, so a deletion that waits cannot reach the file of another game.
   - A file of the library (ROMs and builds) goes to the trash of Nextcloud when it is deleted, because it is the last chance to recover it. What never was in the library skips it (`TrashUse::Skip`, the `X-NC-Skip-Trashbin` header): temporary files, uploads that failed and the folder of the connection test. The header is only sent to an address with `/remote.php/`. In other servers, a deletion is final.
   - A `DELETE` can take as long as a copy: Nextcloud copies the file to its trash if that is on another disk, or if another account shares the folder. It goes on when the client leaves, and answers 423 to another deletion meanwhile. The limit of any request that can move the content of a file must be `WebdavTimeouts::finish`, which has a margin of 5 times over the slowest copy that was measured. `LONGEST_WORK` in `cloud_deletions.rs` must stay longer than it.
@@ -324,7 +334,7 @@ recompilerr-server/
 - **Wait or fail:** a request is refused for good only if it does not fit once everything else has ended (`RefusalReason::NeverFits`). A size that is only a guess never fails a build: the job tries it with a warning in its log.
 - **Waiting jobs** stay in the queue, and keep their space from the jobs behind them and from new uploads. A job that needs nothing on the short disk goes ahead.
 - **A disk without a measure never stops anything.** `DiskMeter::volume` returns `None` and the disk is left out.
-- **Reading a folder is slow** (caches reach 12 GB, with many files). Use `CacheSizes`, never walk a cache in a loop or in an async thread. The watch uses only the free space, and reads the folder of a build every 5 minutes at most.
+- **Reading a folder is slow** (caches reach 12 GB, with many files). Use `CacheSizes`, never walk a cache in a loop or in an async thread. The watch uses only the free space. It reads the folder of a build when its disk has lost 512 MB since the last read, or after 5 minutes, but never spends more than 1/20 of the time on it. A low measure lowers the stored size only half of the way.
 - **The watch covers every disk that a running build uses**, also the ones of the server when the build worker has its own. As a last resort it stops a build, only if that frees space on the low disk: finished packages stay, so they do not count. A build that writes a big file outside its folder (a copy of the ROM, a package) uses `start_file`, so that the watch knows its size and can stop it. Drop the result before telling the size with `set_written`. Uploads and imports are not watched: they reserve the size of their file, and a larger one has to ask again.
 - **Lock order:** the storage gate or the `WorkLock` of the game that asks, then `planning`, then other `WorkLock`s only with `try_lock`. Never reserve space with the queue locked. A job can be cancelled or requested again meanwhile: use the result only if its `revision` is still in the queue.
 - Tests use `FakeDiskMeter`, never the free space of the machine. `ServerConfig::for_temp_dir` does not measure disks.

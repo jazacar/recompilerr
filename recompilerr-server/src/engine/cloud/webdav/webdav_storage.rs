@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
 use std::time::Duration;
@@ -66,6 +67,15 @@ impl MissingStorageId {
 pub struct StoredFile {
     pub path: StoragePath,
     pub size_bytes: u64,
+}
+
+/// A ROM that the database has in a storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownRom {
+    /// The path below the folder of Recompilerr
+    pub relative_path: String,
+    /// Of the stored file. Unknown if it is encrypted: the database has the size that it had before
+    pub size_bytes: Option<u64>,
 }
 
 /// What a server did with a copy that did not fail.
@@ -546,6 +556,23 @@ impl WebdavStorage {
             (None, Err(e) | Ok(Outcome::Unclear(e))) => Err(e),
             (None, Ok(_)) => Err(provider_error("The WebDAV server did not keep the ID of the storage.")),
         }
+    }
+
+    /// Whether the folder has at least one of these files, which says that it is the storage that had
+    /// them, also with another address. Their names have a random part, so another storage does not have
+    /// them. It only reads, and a server that does not answer is an error.
+    pub async fn has_any_rom(&self, roms: &[KnownRom]) -> Result<bool, CodedError> {
+        if roms.is_empty() {
+            return Ok(false);
+        }
+        let sizes: HashMap<_, _> =
+            roms.iter().map(|rom| (rom.relative_path.as_str(), rom.size_bytes)).collect();
+        let entries = self.client.list(&self.root.roms_folder().account_path()).await?;
+        Ok(entries.unwrap_or_default().iter().filter(|entry| !entry.is_folder).any(|entry| {
+            let path = entry.path.name().map(|name| self.root.roms_folder().child(name).relative());
+            let size = path.and_then(|path| sizes.get(path.as_str()).copied());
+            size.is_some_and(|known| known.is_none() || entry.size_bytes.is_none() || known == entry.size_bytes)
+        }))
     }
 
     /// Whether something was ever stored in it.

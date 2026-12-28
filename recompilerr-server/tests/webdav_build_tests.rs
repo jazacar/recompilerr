@@ -170,6 +170,44 @@ async fn test_a_download_goes_on_after_a_cut() {
     assert_eq!(download(&lab, &stored.id).await, None);
 }
 
+/// By the client, with a new request for the rest.
+#[tokio::test]
+async fn test_a_download_of_a_build_can_be_resumed() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let lab = new_game(&server).await;
+    build(&lab).await;
+    let stored = builds(&lab).await.remove(0);
+    let path = path_of(&stored.file_path);
+    let package = server.read(&path).unwrap();
+    let ask = async |range: Option<&str>, etag: &str| {
+        let mut request = Request::builder()
+            .uri(format!("/api/v1/games/{GAME}/download?artifact_id={}", stored.id))
+            .header("authorization", format!("Bearer {}", lab.user));
+        if let Some(range) = range {
+            request = request.header("range", range).header("if-range", etag);
+        }
+        let response = lab.app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        let (parts, body) = response.into_parts();
+        (parts.status, parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
+    };
+
+    let (status, headers, _) = ask(None, "").await;
+    assert_eq!((status, headers["accept-ranges"].to_str().unwrap()), (StatusCode::OK, "bytes"));
+    let etag = headers["etag"].to_str().unwrap();
+    let (status, headers, rest) = ask(Some("bytes=20-"), etag).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    let range = format!("bytes 20-{}/{}", package.len() - 1, package.len());
+    assert_eq!(headers["content-range"].to_str().unwrap(), range);
+    assert!(rest == package[20..]);
+
+    // The start of one file never gets the end of another
+    let other = vec![7; package.len()];
+    server.write(&path, &other);
+    let (status, _, whole) = ask(Some("bytes=20-"), etag).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(whole == other);
+}
+
 #[tokio::test]
 async fn test_a_package_that_is_not_stored_leaves_nothing_and_keeps_the_earlier_build() {
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;

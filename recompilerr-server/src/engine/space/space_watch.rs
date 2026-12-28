@@ -1,6 +1,7 @@
 //! Watches the disks during builds, because a build can need more than expected. It reads only the
-//! free space; the folders of the builds are read rarely, because that takes long. Uploads and
-//! imports are not watched: they reserve the size of their file, and cannot grow without asking.
+//! free space. The folder of a build is read when its disk has lost space, and rarely without that,
+//! because it takes long. Uploads and imports are not watched: they reserve the size of their file,
+//! and cannot grow without asking.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use crate::config::GIB;
 use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::disk_state::DiskState;
 use crate::engine::space::space_ledger::{BuildEntry, LedgerEntry};
-use crate::engine::space::space_manager::SpaceManager;
+use crate::engine::space::space_manager::{free_bytes_of, SpaceManager};
 use crate::util::app_logger;
 use crate::util::gigabytes::gigabytes;
 
@@ -29,14 +30,28 @@ const STOP_WAIT: Duration = Duration::from_secs(60);
 const READ_FOLDER_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Before stopping a build, if the last read is older than this
 const READ_AGAIN: Duration = Duration::from_secs(60);
-/// Reading the folders takes at most 1/20 of the time.
+/// A disk that lost this much since the last read of a build may have a larger folder of it.
+const READ_FOLDER_LOSS: u64 = GIB / 2;
+/// Reading the folder of a build takes at most 1/20 of the time.
 const READ_FOLDER_REST: u32 = 20;
+const MIN_FOLDER_REST: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct WatchState {
     /// Low readings in a row of each disk, by its first place
     low_readings: HashMap<DiskPlace, u32>,
-    next_folder_read: HashMap<u64, Instant>,
+    folder_reads: HashMap<u64, FolderReads>,
+}
+
+/// When to read the folder of a build.
+struct FolderReads {
+    /// Also if the disk has not changed
+    next: Instant,
+    /// Not before, whatever happens
+    rest_until: Instant,
+    /// The most free bytes of its disk since the last read, so that a build that deletes files and
+    /// writes others is read again
+    most_free: Option<u64>,
 }
 
 impl SpaceManager {
@@ -46,14 +61,13 @@ impl SpaceManager {
         let mut state = self.watch.lock().await;
         self.read_inputs();
         let builds = self.ledger.builds();
-        state.next_folder_read.retain(|id, _| builds.iter().any(|(known, _)| known == id));
+        state.folder_reads.retain(|id, _| builds.iter().any(|(known, _)| known == id));
         if builds.is_empty() {
             state.low_readings.clear();
             return CHECK_EVERY;
         }
-        self.read_folders(&mut state);
-
         let mut disks = self.disks().await;
+        self.read_folders(&mut state, &disks);
         disks.retain(|disk| {
             self.margin(&disk.places) > 0
                 && builds.iter().any(|(_, entry)| entry.uses(&disk.places))
@@ -98,28 +112,35 @@ impl SpaceManager {
     }
 
     /// Starts to read the folder of a build in the background if it is time.
-    fn read_folders(self: &Arc<Self>, state: &mut WatchState) {
+    fn read_folders(self: &Arc<Self>, state: &mut WatchState, disks: &[DiskState]) {
         let now = Instant::now();
         for (id, entry) in self.ledger.builds() {
             let Some(build) = entry.build else {
                 continue;
             };
-            let next = state
-                .next_folder_read
-                .entry(id)
-                .or_insert(build.started_at + READ_FOLDER_EVERY);
-            if now < *next {
+            let reads = state.folder_reads.entry(id).or_insert(FolderReads {
+                next: build.started_at + READ_FOLDER_EVERY,
+                rest_until: build.started_at,
+                most_free: build.free_at_start,
+            });
+            let free = free_bytes_of(disks, build.place);
+            reads.most_free = reads.most_free.max(free);
+            let lost = free.map_or(0, |free| reads.most_free.unwrap_or(0).saturating_sub(free));
+            if now < reads.rest_until || (now < reads.next && lost < READ_FOLDER_LOSS) {
                 continue;
             }
-            *next = now + READ_FOLDER_EVERY; // set again when it ends
+            reads.most_free = free;
+            reads.next = now + READ_FOLDER_EVERY; // both are set again when it ends
+            reads.rest_until = reads.next;
             let space = Arc::clone(self);
             tokio::spawn(async move {
                 let started = Instant::now();
                 space.read_build(id, &build.game_id).await;
-                let rest = (started.elapsed() * READ_FOLDER_REST).max(READ_FOLDER_EVERY);
+                let rest = started.elapsed() * READ_FOLDER_REST;
                 let mut state = space.watch.lock().await;
-                if let Some(next) = state.next_folder_read.get_mut(&id) {
-                    *next = Instant::now() + rest;
+                if let Some(reads) = state.folder_reads.get_mut(&id) {
+                    reads.next = Instant::now() + rest.max(READ_FOLDER_EVERY);
+                    reads.rest_until = Instant::now() + rest.max(MIN_FOLDER_REST);
                 }
             });
         }

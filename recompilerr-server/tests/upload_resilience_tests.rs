@@ -475,7 +475,8 @@ fn make_session(
         id: id.to_string(),
         file_name: format!("{id}.zip"),
         game_name: None,
-        console_id: ConsoleId::Switch,
+        console_id: ConsoleId::Switch.into(),
+        awaits_console: false,
         uploaded_bytes: 10,
         total_bytes: 10,
         chunk_size: 16,
@@ -884,6 +885,32 @@ async fn test_a_failed_save_is_not_taken_for_the_game_of_another_upload() {
     let (status, game) = lab.complete(&upload).await;
     assert_eq!(status, StatusCode::CREATED, "{game}");
     assert_own_roms(&lab, &[game["id"].as_str().unwrap().to_string()], ["Same Title"]).await;
+}
+
+#[tokio::test]
+async fn test_an_import_from_google_drive_finds_its_console_or_stores_nothing() {
+    let lab = Lab::new(StorageBackendMode::Cloud).await;
+    for (file, entry) in
+        [("known", "04000000DEAD0000/exefs/main"), ("unknown", "game.bin"), ("notes", "notes.txt")]
+    {
+        lab.drive.seed_file(file, &format!("{file}.zip"), "user", sample_switch_zip(entry, b"dump"));
+    }
+    let files = lab.drive.files.lock().unwrap().len();
+    let import = async |file: &str, console: &str| {
+        let body = json!({ "file_id": file, "file_name": "dump.zip", "console_id": console });
+        lab.send_json(Method::POST, "/api/v1/cloud/import-rom", body).await
+    };
+    for (file, console, code) in [
+        ("unknown", "auto", "console_undetermined"),
+        ("notes", "auto", "zip_without_game"),
+        ("notes", "switch", "zip_without_game"),
+    ] {
+        assert_eq!(import(file, console).await.1["code"], code, "{file} {console}");
+    }
+    assert_eq!((lab.drive.files.lock().unwrap().len(), lab.upload_files().len()), (files, 0));
+
+    let (status, game) = import("known", "auto").await;
+    assert_eq!((status, &game["console_id"]), (StatusCode::CREATED, &json!("switch2")), "{game}");
 }
 
 #[tokio::test]

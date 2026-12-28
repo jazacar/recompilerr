@@ -51,6 +51,16 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_DEMO_SEED` | `false` | Seeds demo accounts & Switch catalog when database is empty (requires `RECOMPILERR_DEMO_PASSWORD`) |
 | `RECOMPILERR_DEMO_PASSWORD` | — | Password for the seeded demo accounts, including `admin` (at least 6 characters) |
 
+## Console of a ROM
+
+`console_id` of an upload or an import is the ID of a console, or `auto` to deduce it from the names in the `.zip`, which also works if it is encrypted. `POST /api/v1/consoles/detect` gives the same result from a list of names, before sending anything.
+
+- **`auto` does not find it:** the answer is 409 `console_undetermined`. An upload keeps its file: send `/complete` again with `{ "console_id": "switch" }`. It waits for 24 hours and uses disk space meanwhile. A restart of the server deletes it, as any upload that did not end. `GET /api/v1/uploads` lists it with `awaits_console`, and `DELETE /api/v1/uploads/{id}` cancels it. An import stores nothing, so send it again with a console.
+- **A chosen console that does not match the names** is accepted. `console_warning` in the answer and the log of the game say why it can be wrong.
+- **A `.zip` without any game** gets 400 `zip_without_game`, and nothing is stored. That is only when all its files are certainly something else, such as documents or pictures.
+
+Uploads and imports from Google Drive are checked when Recompilerr has the whole file. Imports from WebDAV are checked before anything is copied.
+
 ## WebDAV storage
 
 It is not ready yet (see `RECOMPILERR_WEBDAV_PREVIEW`).

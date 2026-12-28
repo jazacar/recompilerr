@@ -13,6 +13,7 @@ use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::blackout_window::BlackoutWindow;
 use recompilerr_server::data::model::build_cache_mode::BuildCacheMode;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
+use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::sse_event::SseEvent;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
@@ -494,6 +495,15 @@ async fn a_build_waits_while_other_work_needs_more_in_every_comparison() {
     lab.enqueue("a").await;
     lab.wait_until_waiting("a").await;
     assert!(lab.started().is_empty());
+    let log = lab.log_of("a").await;
+    assert!(log.contains("Waiting for disk space: other work is using the disk of the work folder"), "{log}");
+    assert!(!log.contains("missing"), "{log}");
+
+    let holder = SpaceHolder::Upload { file_name: "other.zip".to_string() };
+    let request = SpaceRequest::temporary(holder, DiskPlace::Work, GB);
+    let error = lab.state.space.reserve(request).await.unwrap_err().file_error();
+    assert_eq!(error.code, ErrorCode::DiskBusy);
+    assert!(!error.to_string().contains("missing"), "{error}");
 
     *lab.meter.before_disk_read.lock().unwrap() = None;
     lab.wait_until_started(1).await;

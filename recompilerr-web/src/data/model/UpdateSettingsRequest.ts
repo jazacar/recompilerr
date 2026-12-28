@@ -31,6 +31,7 @@ export interface UpdateSettingsRequest {
   cloud_client_id?: string;
   cloud_client_secret?: string;
   cloud_zip_password?: string;
+  cloud_encrypt_files?: boolean;
   cloud_roms_folder_name?: string;
   cloud_builds_folder_name?: string;
   cloud_exports_folder_name?: string;

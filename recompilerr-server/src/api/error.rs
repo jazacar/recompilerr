@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::extract::multipart::MultipartError;
+use axum::extract::rejection::JsonRejection;
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -86,6 +87,17 @@ impl ApiError {
     }
 }
 
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        let code = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ErrorCode::RequestTooLarge
+        } else {
+            ErrorCode::InvalidRequest
+        };
+        Self::new(code, rejection.body_text())
+    }
+}
+
 fn status_of(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::InvalidRequest
@@ -107,6 +119,8 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::FileNotZip
         | ErrorCode::ZipInvalid
         | ErrorCode::ZipEmpty
+        | ErrorCode::ZipWithoutGame
+        | ErrorCode::RomFormatUnsupported
         | ErrorCode::ZipPasswordRequired
         | ErrorCode::ZipPasswordIncorrect
         | ErrorCode::UploadEmpty
@@ -177,6 +191,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::SetupAlreadyDone
         | ErrorCode::UsernameTaken
         | ErrorCode::GameBusy
+        | ErrorCode::ConsoleUndetermined
         | ErrorCode::TargetsAlreadyBuilt
         | ErrorCode::NoActiveBuild
         | ErrorCode::UploadAlreadyCompleting
@@ -200,7 +215,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         }
         ErrorCode::TooManyLoginAttempts => StatusCode::TOO_MANY_REQUESTS,
         ErrorCode::DatabaseBusy => StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::DiskSpaceInsufficient | ErrorCode::DiskSpaceReserved => {
+        ErrorCode::DiskSpaceInsufficient | ErrorCode::DiskSpaceReserved | ErrorCode::DiskBusy => {
             StatusCode::INSUFFICIENT_STORAGE
         }
         ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,

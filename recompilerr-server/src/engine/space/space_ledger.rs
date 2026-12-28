@@ -61,8 +61,11 @@ pub(super) struct BuildEntry {
     /// takes too long to do it for each request. So what the build deletes counts as free, and not as
     /// something that it can write again, until the next read: the watch is there for that.
     pub folder_bytes: Option<u64>,
+    /// The most of all its reads
     pub peak_bytes: u64,
     pub started_at: Instant,
+    /// Free bytes of its disk when it started, or `None` if they cannot be read
+    pub free_at_start: Option<u64>,
     pub read_at: Option<Instant>,
     /// Cancelled when the build has to stop
     pub stop: CancellationToken,

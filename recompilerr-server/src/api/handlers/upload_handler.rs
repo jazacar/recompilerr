@@ -18,10 +18,12 @@ use uuid::Uuid;
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
-use crate::api::handlers::new_game;
+use crate::api::handlers::new_game::{self, NewGameResponse};
+use crate::api::optional_json::OptionalJson;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
+use crate::data::model::console_choice::ConsoleChoice;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
@@ -29,12 +31,14 @@ use crate::data::model::job_log::JobLog;
 use crate::data::model::trash_use::TrashUse;
 use crate::data::model::upload_session::{
     IncrementalSha256, PendingUploadCommit, UploadFinalizationError, UploadFinalizationState,
-    UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_COMPLETED_CACHE_TTL, UPLOAD_IDLE_LIMIT,
+    UploadSession, UPLOAD_ABANDONED_TTL, UPLOAD_AWAITS_CONSOLE_TTL,
+    UPLOAD_COMPLETED_CACHE_TTL, UPLOAD_IDLE_LIMIT,
 };
 use crate::data::repo::game_repository::GameRepository;
 use crate::data::repo::repo_error::RepoError;
 use crate::di::app_state::AppState;
 use crate::engine::cloud::cloud_path::format_cloud_uri;
+use crate::engine::console::rom_intake::RomIntake;
 use crate::engine::space::space_holder::SpaceHolder;
 use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_folder::CloudFolder;
@@ -42,7 +46,7 @@ use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::engine::storage::webdav_files::WebdavFiles;
 use crate::util::app_logger;
-use crate::util::zip_crypto::encrypt_zip_aes256_streaming;
+use crate::util::zip_crypto::{encrypt_zip_aes256_streaming, inspect_zip_archive};
 
 pub const DEFAULT_CHUNK_SIZE: u64 = 16 * 1024 * 1024;
 pub const MAX_CHUNK_SIZE: usize = 64 * 1024 * 1024;
@@ -51,9 +55,17 @@ pub const MAX_CHUNK_SIZE: usize = 64 * 1024 * 1024;
 pub struct CreateUploadRequest {
     pub file_name: String,
     pub total_bytes: u64,
-    pub console_id: ConsoleId,
+    /// The ID of a console, or `auto` to deduce it from the names in the archive
+    #[schema(value_type = String, example = "auto")]
+    pub console_id: ConsoleChoice,
     pub game_name: Option<String>,
     pub auto_recompile: bool,
+}
+
+#[derive(Debug, Deserialize, Default, ToSchema)]
+pub struct CompleteUploadRequest {
+    /// Replaces the console of the upload, for example after `console_undetermined`
+    pub console_id: Option<ConsoleId>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -68,7 +80,7 @@ struct FinalizationSnapshot {
     id: String,
     file_name: String,
     game_name: Option<String>,
-    console_id: ConsoleId,
+    console_id: ConsoleChoice,
     uploaded_bytes: u64,
     auto_recompile: bool,
     temp_path: PathBuf,
@@ -276,7 +288,7 @@ pub fn is_orphan_upload_file_name(name: &str) -> bool {
         (status = 201, description = "Upload session created, with its disk space reserved", body = UploadSession),
         (status = 409, description = "The storage mode has just changed: try again"),
         (status = 400, description = "Invalid value, or the WebDAV server does not accept a file of this size (`cloud_file_too_large`)"),
-        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
+        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, `disk_space_reserved` if running work or a build that waits needs that space, or `disk_busy` if it is not known because running work changes what it needs")
     )
 )]
 pub async fn create_upload(
@@ -284,17 +296,8 @@ pub async fn create_upload(
     AdminUser(_admin): AdminUser,
     Json(req): Json<CreateUploadRequest>,
 ) -> Result<(StatusCode, Json<UploadSession>), ApiError> {
-    let adapter = state
-        .console_registry
-        .get(req.console_id)
-        .ok_or_else(|| unsupported_console(req.console_id))?;
-
-    if !adapter.enabled() {
-        return Err(ApiError::new(
-            ErrorCode::ConsoleNotEnabled,
-            format!("{} is not enabled yet", adapter.name()),
-        )
-        .with("console", adapter.name()));
+    if let ConsoleChoice::Console(id) = req.console_id {
+        state.console_registry.enabled(id)?;
     }
 
     let file_name = req.file_name.trim().to_string();
@@ -314,10 +317,8 @@ pub async fn create_upload(
     }
     let target = if storage_scope != StorageScope::Local {
         UploadTarget::in_cloud(&cloud)
-    } else if state.space.can_move_to(state.config.roms_dir.join(req.console_id.as_str())).await {
-        UploadTarget::MovedRom
     } else {
-        UploadTarget::CopiedRom
+        local_target(&state, req.console_id).await
     };
     let holder = SpaceHolder::Upload { file_name: file_name.clone() };
     let space = UploadSpace::reserve(&state.space, holder, target, req.total_bytes)
@@ -353,6 +354,7 @@ pub async fn create_upload(
             .filter(|s| !s.is_empty())
             .map(String::from),
         console_id: req.console_id,
+        awaits_console: false,
         uploaded_bytes: 0,
         total_bytes: req.total_bytes,
         chunk_size: DEFAULT_CHUNK_SIZE,
@@ -383,6 +385,39 @@ pub async fn create_upload(
     );
 
     Ok((StatusCode::CREATED, Json(session)))
+}
+
+/// How the file of an upload gets to the ROM folder of its console, or of any of them.
+async fn local_target(state: &AppState, choice: ConsoleChoice) -> UploadTarget {
+    let consoles = match choice {
+        ConsoleChoice::Console(id) => vec![id],
+        ConsoleChoice::Auto => state.console_registry.enabled_ids(),
+    };
+    for id in consoles {
+        if !state.space.can_move_to(state.config.roms_dir.join(id.as_str())).await {
+            return UploadTarget::CopiedRom;
+        }
+    }
+    UploadTarget::MovedRom
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/uploads",
+    tag = "Uploads",
+    responses((status = 200, description = "Uploads that did not end, the oldest first. One with `awaits_console` is complete, and is kept for 24 hours until `/complete` gets its console or it is canceled", body = Vec<UploadSession>))
+)]
+pub async fn list_uploads(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Json<Vec<UploadSession>> {
+    let is_open = |session: &&UploadSession| {
+        !matches!(session.finalization, UploadFinalizationState::Completed { .. })
+    };
+    let mut uploads: Vec<_> =
+        state.upload_sessions.read().await.values().filter(is_open).cloned().collect();
+    uploads.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    Json(uploads)
 }
 
 #[utoipa::path(
@@ -520,9 +555,11 @@ pub async fn upload_chunk(
     path = "/api/v1/uploads/{id}/complete",
     tag = "Uploads",
     params(("id" = String, Path, description = "Upload session ID")),
+    request_body(content = Option<CompleteUploadRequest>, description = "Optional console"),
     responses(
-        (status = 201, description = "Upload completed and game created", body = Game),
-        (status = 409, description = "The storage mode changed since the upload started, or the upload is already finalizing or completed"),
+        (status = 201, description = "Upload completed and game created", body = NewGameResponse),
+        (status = 400, description = "The archive has no game (`zip_without_game`) or, with `auto`, one of a console that is not supported"),
+        (status = 409, description = "The names in the archive do not tell the console of an upload with `auto` (`console_undetermined`): the file is kept, so send this again with `console_id`. Or the storage mode changed since the upload started, or the upload is already finalizing or completed"),
         (status = 507, description = "Not enough disk space to process an upload that was idle for more than 10 minutes. It can be completed later")
     )
 )]
@@ -530,7 +567,8 @@ pub async fn complete_upload(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
     AxumPath(id): AxumPath<String>,
-) -> Result<(StatusCode, Json<Game>), ApiError> {
+    OptionalJson(req): OptionalJson<CompleteUploadRequest>,
+) -> Result<(StatusCode, Json<NewGameResponse>), ApiError> {
     // Lock order: storage_gate -> chunk_lock -> upload_sessions.
     let entry = state.storage_gate.enter().await;
 
@@ -539,7 +577,7 @@ pub async fn complete_upload(
         let session = sessions.get(&id).ok_or_else(|| upload_not_found(&id))?;
         match &session.finalization {
             UploadFinalizationState::Completed { game, .. } => {
-                return Ok((StatusCode::CREATED, Json((**game).clone())));
+                return Ok((StatusCode::CREATED, Json((**game).clone().into())));
             }
             UploadFinalizationState::Completing(rx) => {
                 let rx = rx.clone();
@@ -550,6 +588,9 @@ pub async fn complete_upload(
             UploadFinalizationState::Idle => Arc::clone(&session.chunk_lock),
         }
     };
+    if let Some(id) = req.console_id {
+        state.console_registry.enabled(id)?;
+    }
 
     // Wait for any in-flight chunk write on this session before snapshotting bytes and digest.
     let chunk_guard = chunk_lock.lock().await;
@@ -562,7 +603,7 @@ pub async fn complete_upload(
         let session = sessions.get_mut(&id).ok_or_else(|| upload_not_found(&id))?;
         match &session.finalization {
             UploadFinalizationState::Completed { game, .. } => {
-                return Ok((StatusCode::CREATED, Json((**game).clone())));
+                return Ok((StatusCode::CREATED, Json((**game).clone().into())));
             }
             UploadFinalizationState::Completing(rx) => {
                 let rx = rx.clone();
@@ -600,6 +641,11 @@ pub async fn complete_upload(
                  the upload, or cancel it and upload the file again.",
             ));
         }
+
+        if let Some(id) = req.console_id {
+            session.console_id = id.into();
+        }
+        session.awaits_console = false;
 
         let rom_sha256 = session
             .incremental_sha256
@@ -647,10 +693,11 @@ pub async fn complete_upload(
                     .await;
             }
             Err(failure) => {
+                let error = UploadFinalizationError::from(failure.error.into_coded_error());
                 if let Some(session) = state.upload_sessions.write().await.get_mut(&snapshot.id) {
                     session.pending_commit = failure.pending_commit.map(|p| *p);
+                    session.awaits_console = error.code == ErrorCode::ConsoleUndetermined;
                 }
-                let error = UploadFinalizationError::from(failure.error.into_coded_error());
                 reset_guard.finish(Err(error)).await;
             }
         }
@@ -728,15 +775,13 @@ async fn finalize_upload_task(
     settings: crate::data::model::app_settings::AppSettings,
     work: StorageWork,
 ) -> Result<Game, FinalizeFailure> {
-    let adapter = state
-        .console_registry
-        .get(snapshot.console_id)
-        .ok_or_else(|| ApiError::internal("console adapter missing"))?;
-
     if let Some(space) = &snapshot.space {
         let bytes = snapshot.uploaded_bytes;
         let refused = match snapshot.storage_scope {
-            StorageScope::Local => space.ensure(bytes).await,
+            // The console can have changed since the upload started
+            StorageScope::Local => {
+                space.ensure_for(local_target(&state, snapshot.console_id).await, bytes).await
+            }
             // The encryption of WebDAV can have changed since the upload started
             _ => space.ensure_for(UploadTarget::in_cloud(&settings.cloud), bytes).await,
         };
@@ -745,23 +790,20 @@ async fn finalize_upload_task(
 
     let zip_pw = settings.cloud.zip_password().map(String::from);
 
-    let inspection = tokio::task::spawn_blocking({
+    let zip = tokio::task::spawn_blocking({
         let temp_path = snapshot.temp_path.clone();
-        let file_name = snapshot.file_name.clone();
         let zip_pw = zip_pw.clone();
         let hold = work.clone();
         move || {
-            let res = adapter.inspect_rom_archive_with_password(
-                &temp_path,
-                &file_name,
-                zip_pw.as_deref(),
-            );
+            let zip = inspect_zip_archive(&temp_path, zip_pw.as_deref());
             drop(hold);
-            res
+            zip
         }
     })
     .await
     .map_err(|e| ApiError::internal(format!("ROM inspection task failed: {}", e)))??;
+    let RomIntake { adapter, inspection, mut logs } =
+        RomIntake::new(&state.console_registry, snapshot.console_id, &snapshot.file_name, &zip)?;
 
     let title = snapshot
         .game_name
@@ -779,7 +821,7 @@ async fn finalize_upload_task(
             }
         })
         .collect();
-    let console_roms_dir = state.config.roms_dir.join(snapshot.console_id.as_str());
+    let console_roms_dir = state.config.roms_dir.join(adapter.id().as_str());
 
     let mut game_id = new_game::free_id(state.game_repo.as_ref(), &title).await?;
 
@@ -888,6 +930,7 @@ async fn finalize_upload_task(
             )
         };
 
+    logs.push(JobLog::now("info", storage_log));
     let mut game = Game {
         title_id: inspection.title_id,
         rom_path: Some(stored_rom_path),
@@ -897,11 +940,8 @@ async fn finalize_upload_task(
         improvements: vec![
             "Archive verified successfully. Start an OpenCode discovery scan to locate a static recompilation project.".to_string(),
         ],
-        logs: vec![
-            JobLog::now("ok", format!("[Ingest] {}", inspection.summary)),
-            JobLog::now("info", storage_log),
-        ],
-        ..Game::new(game_id, snapshot.console_id, title)
+        logs,
+        ..Game::new(game_id, adapter.id(), title)
     };
 
     let created = match new_game::save(state.game_repo.as_ref(), &mut game).await {
@@ -1412,8 +1452,9 @@ pub async fn sweep_expired_uploads(
                 }
             }
             UploadFinalizationState::Idle => {
+                let ttl = if session.awaits_console { UPLOAD_AWAITS_CONSOLE_TTL } else { abandoned_ttl };
                 if session.pending_commit.is_none()
-                    && now.saturating_duration_since(session.last_activity) >= abandoned_ttl
+                    && now.saturating_duration_since(session.last_activity) >= ttl
                     && session.chunk_lock.try_lock().is_ok()
                 {
                     expired_part_paths.push(PathBuf::from(&session.temp_path));
@@ -1510,13 +1551,13 @@ fn remove_file_if_present(path: &Path, label: &str) {
 
 async fn await_finalization(
     mut rx: watch::Receiver<Option<Result<Game, UploadFinalizationError>>>,
-) -> Result<(StatusCode, Json<Game>), ApiError> {
+) -> Result<(StatusCode, Json<NewGameResponse>), ApiError> {
     let outcome = rx
         .wait_for(|v| v.is_some())
         .await
         .map_err(|_| ApiError::internal("upload finalization task terminated unexpectedly"))?;
     match outcome.as_ref().expect("wait_for ensured Some") {
-        Ok(game) => Ok((StatusCode::CREATED, Json(game.clone()))),
+        Ok(game) => Ok((StatusCode::CREATED, Json(game.clone().into()))),
         Err(err) => Err(ApiError::from(err.to_coded_error())),
     }
 }
@@ -1550,12 +1591,5 @@ fn upload_not_found(id: &str) -> ApiError {
     ApiError::new(
         ErrorCode::UploadNotFound,
         format!("upload session '{}' not found", id),
-    )
-}
-
-pub(super) fn unsupported_console(id: ConsoleId) -> ApiError {
-    ApiError::new(
-        ErrorCode::ConsoleUnsupported,
-        format!("unsupported console {}", id),
     )
 }

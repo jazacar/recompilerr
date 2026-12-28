@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 /// - `username_taken`: `username`
 /// - `too_many_login_attempts`: `retry_after_secs`
 /// - `console_not_enabled`: `console` (name)
+/// - `rom_format_unsupported`: `format` (extension of the file, without the dot)
 /// - `cover_too_large`: `max_mib`
 /// - `chunk_too_large`: `max_mib`
 /// - `chunk_offset_invalid`: `offset`, `uploaded_bytes`
@@ -20,7 +21,8 @@ use utoipa::ToSchema;
 /// - `cloud_provider_not_enabled`: `provider` (name)
 /// - `cloud_server_unsupported`: `step` (what the storage server does not do)
 /// - `cloud_root_folder_missing`: `folder` (path in the account)
-/// - `cloud_storage_id_missing`: `storage_id` (the one of the last connected storage, if there was one)
+/// - `cloud_storage_id_missing`: `storage_id` (the one of the last connected storage,
+///   only if the folder has some of its ROMs, so it can be restored)
 /// - All the errors of a WebDAV connection test: `step` (see `WebdavTestStep`)
 /// - `cloud_import_running`: `import_id` (see `GET /api/v1/cloud/imports`)
 /// - `cloud_export_running`: `export_id` (see `GET /api/v1/cloud/exports`)
@@ -63,6 +65,9 @@ pub enum ErrorCode {
     ConsoleNotFound,
     ConsoleUnsupported,
     ConsoleNotEnabled,
+    /// `auto` was asked for, and the names in the archive do not tell the console. Send the request again
+    /// with one
+    ConsoleUndetermined,
     KeysFileMissing,
     KeysFileInvalid,
     KeysFileEmpty,
@@ -92,6 +97,10 @@ pub enum ErrorCode {
     FileNotZip,
     ZipInvalid,
     ZipEmpty,
+    /// Every file in the archive is a document, a picture or something else that is not a game
+    ZipWithoutGame,
+    /// `auto` was asked for, and the game is of a console that Recompilerr does not know
+    RomFormatUnsupported,
     /// The file is encrypted, and Settings has no password for it
     ZipPasswordRequired,
     ZipPasswordIncorrect,
@@ -110,6 +119,8 @@ pub enum ErrorCode {
     DiskSpaceInsufficient,
     /// The file does not fit now, because running work or a build that waits needs that space
     DiskSpaceReserved,
+    /// Running work changes the space that it needs all the time. It can work at the next try
+    DiskBusy,
 
     // Settings
     OpencodeModelInvalid,

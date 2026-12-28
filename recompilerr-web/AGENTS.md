@@ -69,7 +69,7 @@ recompilerr-web/
 │   │   │   └── login/                # LoginScreen + LoginState + useLoginViewModel
 │   │   └── main/
 │   │       ├── route/                # MainRoute.ts + AppRouter.tsx (setup/auth/RBAC guards)
-│   │       ├── shell/                # AppShell + TopLoadingBar + Sidebar + MobileTopbar + MobileBottomNav + ServerStatusPill + UploadRomModal + UploadFloatingWidget
+│   │       ├── shell/                # AppShell + TopLoadingBar + Sidebar + MobileTopbar + MobileBottomNav + ServerStatusPill + UploadRomModal + UploadConsoleField + useConsoleCheck + UploadFloatingWidget
 │   │       ├── library/              # LibraryScreen + LibraryState + useLibraryViewModel + components/
 │   │       ├── gameDetail/           # GameDetailScreen + GameDetailState + useGameDetailViewModel + components/
 │   │       └── settings/             # SettingsScreen + SettingsState + useSettingsViewModel + components/ (Account, Ai, OpenCodeUsageCard, Storage and its mode, activation, local, cloud and build cache cards, Performance, BlackoutScheduleEditor, Consoles, Users, NewUserModal)
@@ -83,6 +83,7 @@ recompilerr-web/
 │       ├── GameStatusMetaMap.ts      # Tones, icons and labels per game status
 │       ├── GooglePickerHelper.ts     # On-demand Google Picker script loader and file selection helper (with test seam)
 │       ├── FormatHelper.ts           # Formatting of bytes, speed, ETA, dates, compact numbers, currency and countdowns (Temporal / Intl.DurationFormat)
+│       ├── ZipDirectoryReader.ts     # Names in a local .zip of any size, read from its end
 │       ├── FormValidationHelper.ts   # Native HTML5 validation with accessible feedback
 │       └── RecompilerrTestTags.ts    # Centralized `data-testid` constants grouped by route
 └── tests/
@@ -124,10 +125,13 @@ recompilerr-web/
 - `EventStreamClient` reads the stream with `fetch` and the `Authorization` header, and `SseParser` reads its format. It connects again for as long as the session is valid: after an error, a silence of 45 s (the server writes every 15 s), and at once when the browser is online again, or when the tab is visible again and there is no connection or it has been silent for that long. Then it sends `reconnected`, which does not come from the server: a screen that shows live data must load it again in the background, because events may have been lost.
 - `build_metrics` (`BuildMetrics`) is the live CPU use of a running build, sent only to `ADMIN` and never stored: it is not part of `Game`. The game page keeps the last sample of the open game, also while it reloads that game, and drops it when the game changes or stops being `recompiling`.
 - The server shows the games of one storage at a time. `useStorageMode` gives the active mode: offer cloud actions only when `isCloud` (a connected provider is not enough), and load data again when its `scope` changes.
+- The web has no switch for the cloud providers: offer only what `/api/v1/cloud/providers` marks as `enabled` and not `future`, so a server that does not offer WebDAV looks the same as before. Only WebDAV can store files without encryption: say "AES-256" or ask for the ZIP password only when `encryptsFiles` of `useStorageMode` (or `encrypt_files` of the settings) says so.
 - `QueuedBanner` explains why a queued game does not start. It knows a wait for disk space and the quiet hours by the `progress_label` of the server. What a build waits for names other games and files, so it comes from the log, which only `ADMIN` gets.
-- **Downloads:** ask the repository for a link (`createDownloadUrl`, `createBuildLogUrl`) and pass it at once to `openDownload`: it expires in minutes. The browser downloads the file by itself, never the page with `fetch`. A `405` means that the server is older than the web, and has its own message.
+- **Downloads:** ask the repository for a link (`createDownloadUrl`, `createBuildLogUrl`) and pass it at once to `openDownload`: it expires in minutes, unless its download started. The browser downloads the file by itself, never the page with `fetch`. A `405` means that the server is older than the web, and has its own message.
 - Multi-GB ROM uploads are sent in chunks (`PATCH /api/v1/uploads/:id` with `X-Chunk-Offset`) and managed from the shell so navigation is not interrupted (`UploadFloatingWidget`).
+- The server decides the console of a file (`/consoles/detect`): never write that rule here. `useConsoleCheck` asks it before the upload with the names in the .zip, or before an import from the cloud with the file name only, and then `auto` lets the server look inside. A server without that route works as before. What the user chose is never changed, only warned about.
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.
+- A build download can be paused or resumed: keep `send_timeout` long, `proxy_buffering off`, and no `proxy_cache`, which removes `Range` and `If-Range`.
 - The access log of `nginx.conf` has no query strings. The error log cannot be formatted, so the routes that the browser opens with a query string (events, build downloads and build logs) have a nested location without it: add any new one there. `node --test tests/nginx/logs.mjs` checks it with the nginx image (it needs Docker, and Web CI runs it).
 
 ### 4.6 Loading and Pending States
