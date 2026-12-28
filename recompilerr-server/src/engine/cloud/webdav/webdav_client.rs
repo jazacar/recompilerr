@@ -7,7 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, DATE, ETAG, RANGE};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, DATE, ETAG, LAST_MODIFIED, RANGE};
 use reqwest::redirect::Policy;
 use reqwest::{Body, Certificate, Client, Method, RequestBuilder, Response, StatusCode, Url};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -59,26 +59,36 @@ pub(super) enum Outcome {
     Unclear(CodedError),
 }
 
-/// Identifies the content of a file between two requests.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Identifies the content of a file between two requests: by its ETag, or by its date on a server
+/// without ETags. The date has only whole seconds, so it misses a second change in the same one.
+#[derive(Debug, Clone)]
 pub struct FileVersion {
     pub size_bytes: u64,
     /// Without the mark of a weak one: Apache removes it from a file some time after its last change
     etag: Option<String>,
+    modified_at: Option<DateTime<Utc>>,
 }
 
 impl FileVersion {
-    pub fn new(size_bytes: u64, etag: Option<&str>) -> Self {
+    pub fn new(size_bytes: u64, etag: Option<&str>, modified_at: Option<DateTime<Utc>>) -> Self {
         let etag = etag.map(|etag| etag.trim_start_matches("W/").to_string());
-        Self { size_bytes, etag }
+        Self { size_bytes, etag, modified_at }
     }
 
-    fn is_same(&self, other: &Self) -> bool {
-        let is_same_etag = match (&self.etag, &other.etag) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        };
-        self.size_bytes == other.size_bytes && is_same_etag
+    fn of_answer(size_bytes: u64, response: &Response) -> Self {
+        let modified_at = header(response, LAST_MODIFIED.as_str()).and_then(parse_http_date);
+        Self::new(size_bytes, header(response, ETAG.as_str()), modified_at)
+    }
+
+    /// `None` if only the size can be compared, which another content can have too.
+    fn is_same(&self, other: &Self) -> Option<bool> {
+        if self.size_bytes != other.size_bytes {
+            return Some(false);
+        }
+        match (&self.etag, &other.etag) {
+            (Some(a), Some(b)) => Some(a == b),
+            _ => Some(self.modified_at? == other.modified_at?),
+        }
     }
 }
 
@@ -178,7 +188,7 @@ impl WebdavClient {
         let Some(size) = size else {
             return Err(unsupported("GET", "The WebDAV server does not say the size of the file."));
         };
-        let version = FileVersion::new(size, header(&response, ETAG.as_str()));
+        let version = FileVersion::of_answer(size, &response);
         Ok((response, version))
     }
 
@@ -207,11 +217,14 @@ impl WebdavClient {
         let Some((start, size)) = parse_content_range(content_range) else {
             return Err(unsupported("GET", "The WebDAV server does not say which part of the file it sends."));
         };
-        let current = FileVersion::new(size, header(&response, ETAG.as_str()));
-        if start != range.start || !version.is_same(&current) {
-            return Err(changed_while_read());
+        match version.is_same(&FileVersion::of_answer(size, &response)) {
+            Some(true) if start == range.start => Ok(response),
+            Some(_) => Err(changed_while_read()),
+            None => Err(unsupported(
+                "GET",
+                "The WebDAV server gives no ETag or date, so a file cannot be read in parts: it could change between them.",
+            )),
         }
-        Ok(response)
     }
 
     /// What is in a path, or `None` if nothing is.

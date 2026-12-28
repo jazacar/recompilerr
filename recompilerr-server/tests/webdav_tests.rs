@@ -6,7 +6,8 @@ mod fakes;
 use std::io::{Cursor, Write};
 use std::time::Duration;
 
-use futures::StreamExt;
+use bytes::Bytes;
+use futures::{Stream, StreamExt};
 use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::error_code::ErrorCode;
 use recompilerr_server::engine::cloud::webdav::account_path::AccountPath;
@@ -101,6 +102,15 @@ async fn read_all(storage: &WebdavStorage, file: &StoragePath) -> std::io::Resul
     }
     assert_eq!(content.len() as u64, size);
     Ok(content)
+}
+
+async fn error_of_download(mut stream: impl Stream<Item = std::io::Result<Bytes>> + Unpin) -> String {
+    loop {
+        match stream.next().await.expect("it ended as if it were complete") {
+            Ok(_) => {}
+            Err(e) => break e.to_string(),
+        }
+    }
 }
 
 fn error_of<T>(result: Result<T, CodedError>) -> ErrorCode {
@@ -731,18 +741,40 @@ async fn test_a_download_that_cannot_go_on_ends_with_an_error() {
     let mut stream = storage.download(&rom()).await.unwrap().into_stream();
     stream.next().await.unwrap().unwrap();
     server.write(ROM, &content);
-    let error = loop {
-        match stream.next().await.expect("it ended as if it were complete") {
-            Ok(_) => {}
-            Err(e) => break e,
-        }
-    };
-    assert!(error.to_string().contains("changed"), "{error}");
+    let error = error_of_download(stream).await;
+    assert!(error.contains("changed"), "{error}");
 
     server.disable_ranges();
     server.fail_next("GET", Fault::Cut(5_000_000));
     assert!(read_all(&storage, &rom()).await.is_err());
     assert!(read_all(&storage, &rom()).await.unwrap() == content);
+}
+
+/// The same size does not say that it is the same file.
+#[tokio::test]
+async fn test_a_download_without_etag_goes_on_only_with_the_same_date() {
+    let content = sample_content();
+    let other = vec![7; content.len()];
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.disable_etags();
+    server.write_dated(ROM, &content, hours_ago(2));
+    server.fail_next("GET", Fault::Cut(5_000_000));
+    assert!(read_all(&storage, &rom()).await.unwrap() == content);
+
+    server.fail_next("GET", Fault::Cut(5_000_000));
+    let mut stream = storage.download(&rom()).await.unwrap().into_stream();
+    stream.next().await.unwrap().unwrap();
+    server.write_dated(ROM, &other, hours_ago(1));
+    let error = error_of_download(stream).await;
+    assert!(error.contains("changed"), "{error}");
+
+    server.disable_dates();
+    server.fail_next("GET", Fault::Cut(5_000_000));
+    let stream = storage.download(&rom()).await.unwrap().into_stream();
+    let error = error_of_download(stream).await;
+    assert!(error.contains("ETag"), "{error}");
+    // Without a cut there are no parts to join
+    assert!(read_all(&storage, &rom()).await.unwrap() == other);
 }
 
 // ZIP
@@ -806,6 +838,15 @@ async fn test_a_zip_that_cannot_be_read_is_not_an_invalid_zip() {
     server.write("own.zip", &zip(1, 3 << 20, None));
     assert_eq!(error_of(inspect_remote_zip(&client, &entry, None).await), ErrorCode::CloudProviderError);
 
+    // Without an ETag, the date says that it is the file of the list, and the size alone does not
+    let entry = client.stat(&path("own.zip")).await.unwrap().unwrap();
+    server.disable_etags();
+    assert_eq!(inspect_remote_zip(&client, &entry, None).await.unwrap().entry_count, 1);
+    server.disable_dates();
+    assert_eq!(error_of(inspect_remote_zip(&client, &entry, None).await), ErrorCode::CloudServerUnsupported);
+
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let client = self::client(&server);
     server.write("other.zip", &sample_content());
     let entry = client.stat(&path("other.zip")).await.unwrap().unwrap();
     assert_eq!(error_of(inspect_remote_zip(&client, &entry, None).await), ErrorCode::ZipInvalid);

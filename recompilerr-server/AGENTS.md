@@ -244,6 +244,7 @@ recompilerr-server/
   - `.recompilerr/storage-id` identifies the storage. `WebdavStorage` checks it before it writes, and before it takes a missing file for a deleted one. Never create it again by itself in a storage that was used.
   - A file gets its final name with `MOVE` and `Overwrite: F`, once its size is right on the server. Without that header, the server deletes what is in the destination. A name in use gives the new file another name. Apache checks the destination and then moves, so two moves at once can both work: never give the same name to two uploads.
   - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated.
+  - Join two parts of a file only if `FileVersion` says that they are of the same content: by the ETag, or else by the date. The same size is not enough.
   - Do not follow redirects, and keep the address, the user and the answer of the server out of the errors.
   - Each request can take half a second on Nextcloud: a test counts those of an upload.
   - Run `tests/webdav/run.py` after changing this folder. If a real server does something that `FakeWebdavServer` does not, add it there with a test.

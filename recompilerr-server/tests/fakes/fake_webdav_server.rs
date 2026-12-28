@@ -94,6 +94,8 @@ struct State {
     faults: VecDeque<(&'static str, Fault)>,
     requests: Vec<String>,
     has_no_ranges: bool,
+    has_no_etags: bool,
+    has_no_dates: bool,
     is_rejecting_everyone: bool,
 }
 
@@ -174,6 +176,15 @@ impl FakeWebdavServer {
 
     pub fn disable_ranges(&self) {
         self.state().has_no_ranges = true;
+    }
+
+    /// Only in the answers to GET, as for the dates.
+    pub fn disable_etags(&self) {
+        self.state().has_no_etags = true;
+    }
+
+    pub fn disable_dates(&self) {
+        self.state().has_no_dates = true;
     }
 
     pub fn reject_everyone(&self) {
@@ -451,14 +462,20 @@ impl FakeWebdavServer {
     fn get(&self, request: &Request) -> Answer {
         let disk = self.disk();
         let disk = disk.lock().unwrap();
-        let (content, etag) = match disk.get(&request.path) {
-            Some(Node::File { content, etag, .. }) => (content.clone(), etag.clone()),
+        let (content, etag, modified) = match disk.get(&request.path) {
+            Some(Node::File { content, etag, modified }) => (content.clone(), etag, *modified),
             Some(Node::Folder) => return Answer::with_text(200, "<html>a page</html>".to_string()),
             None => return Answer::new(404),
         };
         let size = content.len();
-        // Apache removes the mark of a weak one when the file is no longer recent
-        let headers = vec![("ETag", etag.trim_start_matches("W/").to_string())];
+        let mut headers = vec![];
+        if !self.state().has_no_etags {
+            // Apache removes the mark of a weak one when the file is no longer recent
+            headers.push(("ETag", etag.trim_start_matches("W/").to_string()));
+        }
+        if !self.state().has_no_dates {
+            headers.push(("Last-Modified", http_date(modified)));
+        }
         let range = request.headers.get("range").filter(|_| !self.state().has_no_ranges);
         let Some(range) = range else {
             return Answer { status: 200, headers, content, range: (0, size) };

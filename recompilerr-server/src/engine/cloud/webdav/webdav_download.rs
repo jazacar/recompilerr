@@ -13,7 +13,8 @@ use crate::engine::cloud::webdav::webdav_errors::{no_answer, provider_error, tra
 const MAX_CUTS: u32 = 5;
 
 /// A file that is being read from the server. After a cut it asks for the rest, if the file is still
-/// the same: a download of many gigabytes does not start again.
+/// the same: a download of many gigabytes does not start again. If the server cannot tell, it ends with
+/// an error, because what was already sent could be of another content.
 pub struct WebdavDownload {
     client: WebdavClient,
     file: AccountPath,

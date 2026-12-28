@@ -30,7 +30,7 @@ pub async fn inspect_remote_zip(
     let mut reader = RemoteReader {
         client: client.clone(),
         file: entry.path.clone(),
-        version: FileVersion::new(size, entry.etag.as_deref()),
+        version: FileVersion::new(size, entry.etag.as_deref(), entry.modified_at),
         position: 0,
         blocks: VecDeque::new(),
         requests: 0,
