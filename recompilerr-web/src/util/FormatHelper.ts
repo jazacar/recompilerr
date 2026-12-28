@@ -80,6 +80,14 @@ export const FormatHelper = {
     }).format(parsed);
   },
 
+  /** With the time, for something that is near. */
+  formatDayAndTime(iso: string, lang: LanguageCode = 'en'): string {
+    const locale = lang === 'es' ? 'es-ES' : 'en-US';
+    return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
+      new Date(iso),
+    );
+  },
+
   formatCompactNumber(value: number, lang: LanguageCode = 'en'): string {
     if (!Number.isFinite(value) || value <= 0) return '0';
     const locale = lang === 'es' ? 'es-ES' : 'en-US';

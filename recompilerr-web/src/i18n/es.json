@@ -345,6 +345,7 @@
   "main_game_detail_error_diagnosis_title": "Diagnóstico explicado por OpenCode",
   "main_game_detail_partial_failure_title": "La última compilación no terminó en todas las plataformas",
   "main_pending_upload_title": "Terminado, pero todavía no está en la nube",
+  "main_pending_upload_status": "Pendiente de subir",
   "main_pending_upload_desc": "La compilación está lista. Se podrá descargar cuando termine de subirse. El servidor lo intenta otra vez por sí solo.",
   "main_pending_upload_now": "Se está subiendo, o espera a que su almacenamiento esté conectado.",
   "main_pending_upload_next": "Próximo intento: {{date}}",

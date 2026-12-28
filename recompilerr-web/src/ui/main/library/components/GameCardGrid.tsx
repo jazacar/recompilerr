@@ -1,6 +1,7 @@
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
+import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { CoverVisual } from '../../../components/CoverVisual';
 import { OsBadge } from '../../../components/OsBadge';
@@ -61,7 +62,7 @@ export function GameCardGrid({
         </button>
 
         <div className="game-card__cover-badge">
-          <StatusBadge status={game.status} overlay />
+          <StatusBadge status={game.status} isWaitingForUpload={isWaitingForUpload(game)} overlay />
         </div>
 
         {isAdmin ? (

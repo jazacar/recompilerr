@@ -1,6 +1,7 @@
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
+import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { CoverVisual } from '../../../components/CoverVisual';
 import { OsBadge } from '../../../components/OsBadge';
@@ -84,7 +85,7 @@ export function GameRowList({
       </div>
 
       <div className="game-row__hide-sm">
-        <StatusBadge status={game.status} />
+        <StatusBadge status={game.status} isWaitingForUpload={isWaitingForUpload(game)} />
       </div>
 
       <div className="game-row__hide-sm">

@@ -71,7 +71,7 @@ describe('Builds that wait for their upload', () => {
     const { ui } = await open({ uploads: [upload()] });
     const item = await screen.findByTestId(`${T.MAIN_GAME_DETAIL_PENDING_UPLOAD_PREFIX}art-1`);
     expect(item).toHaveTextContent('Linux · v1.0.0');
-    expect(item).toHaveTextContent('Next try:');
+    expect(item).toHaveTextContent(/Next try: .*\d:\d\d/);
     expect(item).toHaveTextContent(/It uses .*MB of the disk/);
     expect(item).toHaveTextContent('The WebDAV server has no space left.');
 
@@ -81,8 +81,11 @@ describe('Builds that wait for their upload', () => {
   });
 
   it('does not look like a failure that has to be built again', async () => {
-    await open({ uploads: [upload()] });
+    await open({ uploads: [upload({ target_os: 'windows' })] });
     expect(await screen.findByText(DIAGNOSIS)).toBeInTheDocument();
+    expect(screen.getAllByText('Waiting for its upload')[0]).toBeInTheDocument();
+    expect(screen.queryByText('Error')).not.toBeInTheDocument();
+    expect(screen.queryByTestId(T.MAIN_GAME_DETAIL_BTN_COMPILE_TARGET)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
@@ -90,6 +93,7 @@ describe('Builds that wait for their upload', () => {
   it('is not built again from the library', async () => {
     await open({ uploads: [upload()], path: '/library' });
     const card = await screen.findByTestId(`${T.MAIN_LIBRARY_GAME_CARD_PREFIX}sample`);
+    expect(card).toHaveTextContent('Waiting for its upload');
     expect(within(card).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 

@@ -29,7 +29,7 @@ export function PendingUploadsCard({
 
   const stateOf = ({ next_attempt_at }: PendingUpload) =>
     next_attempt_at && Date.parse(next_attempt_at) > Date.now()
-      ? t('main_pending_upload_next', { date: FormatHelper.formatDateTime(next_attempt_at, lang) })
+      ? t('main_pending_upload_next', { date: FormatHelper.formatDayAndTime(next_attempt_at, lang) })
       : t('main_pending_upload_now');
 
   return (

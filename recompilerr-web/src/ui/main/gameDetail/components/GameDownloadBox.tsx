@@ -5,6 +5,7 @@ import type { TargetOsId } from '../../../../data/model/TargetOsId';
 import { useI18n } from '../../../../i18n/useI18n';
 import { ClientOsHelper } from '../../../../util/ClientOsHelper';
 import { FormatHelper } from '../../../../util/FormatHelper';
+import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
@@ -52,9 +53,16 @@ export function GameDownloadBox({
   onCompileMissing: () => void;
 }) {
   const { t, lang } = useI18n();
+  const isWaiting = isWaitingForUpload(game);
   const allowJobActions = isAdmin || Boolean(canTriggerJobs);
   const missingOs = allowJobActions
-    ? BUILDABLE_OS.filter((os) => enabledOs?.[os] && !game.os_ready?.[os])
+    ? BUILDABLE_OS.filter(
+        (os) =>
+          enabledOs?.[os] &&
+          !game.os_ready?.[os] &&
+          // It is built: it only waits for its upload
+          !game.pending_uploads?.some(({ target_os }) => target_os === os),
+      )
     : [];
   const isOsSelectable = (os: (typeof BUILDABLE_OS)[number]) =>
     missingOs.includes(os) || Boolean(game.os_ready?.[os]);
@@ -129,10 +137,14 @@ export function GameDownloadBox({
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}
         >
           <div className="od-field">
-            <span className="t-title">{t('main_game_detail_no_builds')}</span>
-            <span className="t-caption">{t(`common_status_${game.status}`)}</span>
+            <span className="t-title">
+              {t(isWaiting ? 'main_pending_upload_title' : 'main_game_detail_no_builds')}
+            </span>
+            {isWaiting ? null : (
+              <span className="t-caption">{t(`common_status_${game.status}`)}</span>
+            )}
           </div>
-          {allowJobActions && missingOs.length === 0 ? (
+          {allowJobActions && missingOs.length === 0 && !isWaiting ? (
             <AppButton
               variant="primary"
               icon="sparkles"

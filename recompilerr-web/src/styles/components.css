@@ -769,7 +769,7 @@
   flex-direction: column;
   gap: var(--space-2);
 }
-.cloud-import[data-status="completed"] .od-icon {
+.cloud-import[data-status="completed"] .od-row-top > .od-icon {
   color: var(--status-ready-text);
 }
 .cloud-import[data-status="failed"] .od-row-top > .od-icon,

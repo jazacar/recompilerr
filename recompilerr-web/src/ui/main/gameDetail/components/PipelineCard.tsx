@@ -1,6 +1,7 @@
 import type { BuildMetrics } from '../../../../data/model/BuildMetrics';
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
+import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
@@ -56,8 +57,8 @@ export function PipelineCard({
   const { t } = useI18n();
   const isIndeterminate = game.build_activity?.indeterminate ?? false;
   // The build is ready: building it again would only repeat the work
-  const isWaitingForUpload = game.status === 'failed' && Boolean(game.pending_uploads?.length);
-  const isFailed = game.status === 'failed' && !isWaitingForUpload;
+  const isWaiting = isWaitingForUpload(game);
+  const isFailed = game.status === 'failed' && !isWaiting;
   const canCancelBuild =
     isAdmin && ['queued', 'preparing', 'recompiling'].includes(game.status);
 
@@ -85,7 +86,7 @@ export function PipelineCard({
             stepState = 'done';
           } else if (
             idx === game.phase_index &&
-            (isWaitingForUpload ||
+            (isWaiting ||
               ['recompiling', 'searching', 'preparing', 'queued'].includes(game.status))
           ) {
             stepState = 'active';
@@ -158,7 +159,7 @@ export function PipelineCard({
         />
       ) : null}
 
-      {isWaitingForUpload && game.error_diagnosis ? (
+      {isWaiting && game.error_diagnosis ? (
         <div className="info-banner" role="status">
           <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
             {game.error_diagnosis}

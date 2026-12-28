@@ -4,6 +4,7 @@ import type { TargetOsId } from '../../../../data/model/TargetOsId';
 import { useI18n } from '../../../../i18n/useI18n';
 import { ConsoleVisualMap } from '../../../../util/ConsoleVisualMap';
 import { FormatHelper } from '../../../../util/FormatHelper';
+import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
@@ -163,7 +164,7 @@ export function GameDetailHero({
               <span className="t-mono" style={{ color: 'var(--text-secondary)' }}>
                 {t('common_title_id_label', { id: game.title_id })}
               </span>
-              <StatusBadge status={game.status} large />
+              <StatusBadge status={game.status} isWaitingForUpload={isWaitingForUpload(game)} large />
             </div>
 
             <h1 className="t-display">{game.title}</h1>
