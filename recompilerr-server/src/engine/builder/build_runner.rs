@@ -133,8 +133,26 @@ pub trait BuildRunner: Send + Sync {
     /// Called once when the job of a game ends, after its last build.
     async fn finish_job(&self, _game_id: &str) {}
 
-    /// Deletes what this runner keeps of a deleted game. No job of the game is running.
+    /// Deletes what this runner keeps of a game: it was deleted, or its cache has to go. No job of
+    /// the game is running.
     async fn remove_game(&self, _game_id: &str) {}
+
+    /// Where this runner builds a game, if it is not the work folder of the game.
+    fn own_build_dir(&self, _game_id: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// Bytes of the files that this runner has copied for the running job of a game, on the disk of
+    /// `own_build_dir`.
+    fn input_bytes(&self, _game_id: &str) -> u64 {
+        0
+    }
+
+    /// Whether this runner still has to clean what an interrupted build of a game left, so its
+    /// folder must not be deleted now.
+    fn is_cleaning(&self, _game_id: &str) -> bool {
+        false
+    }
 
     /// Stops what the builds of a previous run of the server left running. Call it before any
     /// build starts.

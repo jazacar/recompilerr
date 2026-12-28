@@ -33,6 +33,8 @@ use crate::di::app_state::{AppState, PendingCloudOAuthState};
 use crate::engine::cloud::cloud_oauth_provider::CloudOAuthProvider;
 use crate::engine::cloud::cloud_path::{format_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_provider::CloudStorageProvider;
+use crate::engine::space::space_holder::SpaceHolder;
+use crate::engine::space::upload_space::{UploadSpace, UploadTarget};
 use crate::engine::storage::cloud_folder::CloudFolder;
 use crate::engine::storage::storage_gate::StorageWork;
 use crate::engine::storage::storage_scope::StorageScope;
@@ -682,7 +684,8 @@ pub async fn list_cloud_files(
     request_body = CloudImportRomRequest,
     responses(
         (status = 201, description = "Imported ROM from cloud storage and created game", body = Game),
-        (status = 409, description = "Cloud storage is not the active storage mode")
+        (status = 409, description = "Cloud storage is not the active storage mode"),
+        (status = 507, description = "Not enough disk space: `disk_space_insufficient` if the file cannot fit, or `disk_space_reserved` if running work or a build that waits needs that space")
     )
 )]
 pub async fn import_rom_from_cloud(
@@ -738,6 +741,18 @@ pub async fn import_rom_from_cloud(
         .map_err(|e| ApiError::internal(format!("failed to create temp uploads dir: {}", e)))?;
     let temp_path = temp_dir.join(format!("cloud_import_{}.zip", Uuid::new_v4().simple()));
 
+    // Only for its size. If the provider does not tell it, it is reserved after the download
+    let download = provider
+        .open_download_stream(&creds, &req.file_id)
+        .await
+        .map_err(ApiError::cloud_provider)?;
+    let expected_bytes = download.content_length.unwrap_or(0);
+    drop(download);
+    let holder = SpaceHolder::Import { file_name: file_name.clone() };
+    let space = UploadSpace::reserve(&state.space, holder, UploadTarget::Cloud, expected_bytes)
+        .await
+        .map_err(|refusal| refusal.file_error())?;
+
     let downloaded_bytes = match provider
         .download_file_to_path(&creds, &req.file_id, &temp_path)
         .await
@@ -748,6 +763,12 @@ pub async fn import_rom_from_cloud(
             return Err(ApiError::cloud_provider(e));
         }
     };
+
+    space.set_written(downloaded_bytes);
+    if let Err(refusal) = space.ensure(downloaded_bytes).await {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(refusal.file_error().into());
+    }
 
     let inspection = match adapter.inspect_rom_archive_with_password(
         &temp_path,
@@ -810,6 +831,7 @@ pub async fn import_rom_from_cloud(
         )
         .await;
     let _ = std::fs::remove_file(&enc_tmp);
+    drop(space);
     let uploaded = uploaded.map_err(ApiError::cloud_provider)?;
 
     let stored_rom_path = format_cloud_uri(provider_id, &uploaded.file_id);

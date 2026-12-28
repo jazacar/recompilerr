@@ -12,6 +12,7 @@ use crate::data::model::app_settings::{
 };
 use crate::engine::ai::opencode_fallback::normalize_fallback_setting;
 use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::build_cache_mode::BuildCacheMode;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::target_os_flags::TargetOsFlags;
@@ -113,6 +114,7 @@ impl SettingsRepositoryImpl {
             check_frequency: updated.check_frequency.clone(),
             auto_recompile: updated.auto_recompile,
             retention: updated.retention.clone(),
+            build_cache_mode: updated.build_cache_mode,
             quiet_enabled: updated.quiet_enabled,
             quiet_rules: updated.quiet_rules.clone(),
             target_os: updated.target_os.clone(),
@@ -184,6 +186,8 @@ struct PersistedSettings {
     check_frequency: String,
     auto_recompile: bool,
     retention: String,
+    #[serde(default)]
+    build_cache_mode: BuildCacheMode,
     quiet_enabled: bool,
     quiet_rules: Vec<BlackoutWindow>,
     target_os: TargetOsFlags,
@@ -248,6 +252,7 @@ impl SettingsRepository for SettingsRepositoryImpl {
                         check_frequency: p.check_frequency,
                         auto_recompile: p.auto_recompile,
                         retention: p.retention,
+                        build_cache_mode: p.build_cache_mode,
                         quiet_enabled: p.quiet_enabled,
                         quiet_rules: p.quiet_rules,
                         target_os: p.target_os,

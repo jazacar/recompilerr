@@ -5,6 +5,7 @@ use super::ai_config::AiConfig;
 use super::ai_config_mode::AiConfigMode;
 use super::ai_provider_id::AiProviderId;
 use super::blackout_window::BlackoutWindow;
+use super::build_cache_mode::BuildCacheMode;
 use super::cloud_config::CloudConfig;
 use super::target_os_flags::TargetOsFlags;
 use crate::util::crypto::mask_secret;
@@ -37,6 +38,8 @@ pub struct AppSettings {
     pub check_frequency: String,
     pub auto_recompile: bool,
     pub retention: String,
+    #[serde(default)]
+    pub build_cache_mode: BuildCacheMode,
     pub quiet_enabled: bool,
     pub quiet_rules: Vec<BlackoutWindow>,
     pub target_os: TargetOsFlags,
@@ -85,6 +88,7 @@ impl Default for AppSettings {
             check_frequency: "weekly".to_string(),
             auto_recompile: false,
             retention: "last2".to_string(),
+            build_cache_mode: BuildCacheMode::default(),
             quiet_enabled: false,
             quiet_rules: Vec::new(),
             target_os: TargetOsFlags::default(),

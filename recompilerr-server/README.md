@@ -28,7 +28,9 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_JWT_SECRET` | Auto-generated | Persisted to `<DATA_DIR>/jwt.secret` when unset |
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | `auto` (worker if `RECOMPILERR_WORKER_DIR` is set, else detects `/var/run/docker.sock`), `worker`, `local`, or `docker` |
 | `RECOMPILERR_WORKER_DIR` | — (`/worker` in `docker-compose.yml`) | Folder shared with the build worker. The worker runs one build at a time, whatever the concurrency in Settings |
-| `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | The server stops a build when the disk of `/worker` has less free space than this (`0` = never) |
+| `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | Space that builds leave free on the disk of `/worker`. If it is lower, the server deletes idle build caches and, as a last resort, stops a build (`0` = no minimum, and builds are never stopped) |
+| `RECOMPILERR_MIN_FREE_GB` | `1` | The same for the disks of `<DATA_DIR>`, `roms`, `builds` and `work`, also for uploads and imports |
+| `RECOMPILERR_BUILD_SIZE_GB` | — | Space to reserve for a game that has not been built yet. Without it, the server guesses 10 GB or four times the ROM, and tries the build even if that does not fit |
 | `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when Docker mode is active |
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional max build duration in seconds (`0` = no timeout) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |

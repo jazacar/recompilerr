@@ -12,6 +12,11 @@ pub struct StorageStats {
     pub roms_bytes: u64,
     pub builds_bytes: u64,
     pub cache_bytes: u64,
+    /// Bytes of the build caches of all games, in the work folder and in the one of the build
+    /// worker. Saving `build_cache_mode: "minimal"` deletes them. Missing until they are measured
+    /// after the server starts, and for regular users.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_cache_bytes: Option<u64>,
     /// Non-Recompilerr usage on the `data_dir` filesystem (OS, Docker images, other host files,
     /// filesystem reserved blocks, and server metadata outside the measured folders).
     #[serde(default)]

@@ -11,6 +11,7 @@ use crate::api::handlers::games_handler;
 use crate::api::handlers::settings_handler;
 use crate::config::APP_VERSION;
 use crate::data::model::ai_provider_id::AiProviderId;
+use crate::data::model::build_cache_mode::BuildCacheMode;
 use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game_status::GameStatus;
@@ -261,7 +262,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "update_settings",
-            "description": "Update operational settings (cpu_assigned, concurrency, check_frequency, auto_recompile, retention, quiet_enabled, opencode_model).",
+            "description": "Update operational settings (cpu_assigned, concurrency, check_frequency, auto_recompile, retention, build_cache_mode, quiet_enabled, opencode_model). build_cache_mode \"minimal\" deletes the build caches of every idle game, so their next builds start from zero and can take hours: tell the user how much storage.build_cache_bytes of get_server_status is, and ask for confirmation first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -270,6 +271,7 @@ fn tool_definitions() -> Value {
                     "check_frequency": { "type": "string", "enum": ["daily", "3days", "weekly", "biweekly", "manual"] },
                     "auto_recompile": { "type": "boolean" },
                     "retention": { "type": "string", "enum": ["last1", "last2", "last3", "all"] },
+                    "build_cache_mode": { "type": "string", "enum": ["automatic", "minimal"] },
                     "quiet_enabled": { "type": "boolean" },
                     "opencode_model": { "type": "string" }
                 },
@@ -457,6 +459,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
             "check_frequency",
             "auto_recompile",
             "retention",
+            "build_cache_mode",
             "quiet_enabled",
             "opencode_model",
         ],
@@ -828,6 +831,17 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                 }
                 _ => None,
             };
+            let build_cache_mode = match args.get("build_cache_mode") {
+                Some(v) if !v.is_null() => {
+                    match serde_json::from_value::<BuildCacheMode>(v.clone()) {
+                        Ok(mode) => Some(mode),
+                        Err(_) => {
+                            return tool_err("build_cache_mode must be one of: automatic, minimal")
+                        }
+                    }
+                }
+                _ => None,
+            };
             let quiet_enabled = match args.get("quiet_enabled") {
                 Some(v) if !v.is_null() => match v.as_bool() {
                     Some(b) => Some(b),
@@ -870,6 +884,9 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                     if let Some(ref ret) = retention {
                         settings.retention = ret.clone();
                     }
+                    if let Some(mode) = build_cache_mode {
+                        settings.build_cache_mode = mode;
+                    }
                     if let Some(quiet) = quiet_enabled {
                         settings.quiet_enabled = quiet;
                     }
@@ -890,6 +907,9 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                 Ok(mut saved) => {
                     state.scheduler.broadcast_status_with(&saved).await;
                     state.scheduler.notify_settings_changed();
+                    if let Some(mode) = build_cache_mode {
+                        state.scheduler.apply_cache_mode(mode);
+                    }
                     settings_handler::enrich_api_access_settings(state, &mut saved).await;
                     tool_ok(serde_json::to_value(saved).unwrap_or_default())
                 }

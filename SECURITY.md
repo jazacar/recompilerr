@@ -51,8 +51,8 @@ If the worker is not available, jobs wait in the queue or fail. They never run i
 - A build can read its own game and the console keys, which it needs, and it has access to the internet: it can send them anywhere.
 - The proxy cannot recognize your own public addresses. Services of your network with a public IPv6 address, or that your router publishes, can be reached like any other site of the internet.
 - A malicious build can spend the quota of the OpenCode account while it runs. Use a dedicated token with a limit.
-- `/worker` has no quota per game. The server stops a build when the disk is almost full.
-- The cache of a game is kept for its next build. If a version of a project is malicious, its cache can affect later builds of that same game. Delete the game to remove it.
+- `/worker` has no quota per game. The server deletes idle build caches when the disk is almost full, and stops a build if that is not enough. It checks every few seconds, so a build that writes very fast can still fill it.
+- The cache of a game is kept for its next build. If a version of a project is malicious, its cache can affect later builds of that same game. Delete the game to remove it, or set `build_cache_mode` to `minimal`, which deletes the cache after each build.
 - The packages contain programs made by third parties. Isolation protects the server, not the computers where you run them.
 
 `recompilerr-server/tests/isolation/` checks this with hostile projects against the real `docker-compose.yml`, in CI.

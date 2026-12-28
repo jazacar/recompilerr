@@ -14,6 +14,7 @@ use crate::data::repo::repo_error::RepoError;
 use crate::engine::ai::discovery_service::DiscoveryOwners;
 use crate::engine::scheduler::recomp_scheduler::{QueuedJob, RecompScheduler};
 use crate::engine::scheduler::running_job::RunningJob;
+use crate::engine::space::disk_reservation::DiskReservation;
 use crate::util::app_logger;
 
 /// Longer than the wait for a locked database.
@@ -28,9 +29,9 @@ impl RecompScheduler {
         self.running.lock().unwrap().get(game_id).cloned()
     }
 
-    pub(super) fn register_job(&self, request: QueuedJob) {
+    pub(super) fn register_job(&self, request: QueuedJob, space: Result<DiskReservation, String>) {
         let game_id = request.game_id.clone();
-        let job = RunningJob::new(request);
+        let job = RunningJob::new(request, space);
         self.running.lock().unwrap().insert(game_id, job);
     }
 
@@ -71,6 +72,8 @@ impl RecompScheduler {
             let mut queue = self.queue.lock().await;
             let queued = queue.iter().any(|j| j.game_id == game_id);
             queue.retain(|j| j.game_id != game_id);
+            self.space.retain_waiting(|waiting| waiting != game_id);
+            self.notify_settings_changed(); // others may have been waiting for its disk space
             // A job that already left its final status has nothing to cancel
             let running = self.running_job(game_id).filter(|j| !j.settled.is_cancelled());
             if let Some(job) = &running {

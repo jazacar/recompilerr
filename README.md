@@ -128,6 +128,8 @@ Enable any combination of **Windows**, **Linux**, and **Steam Deck** targets per
 
 Choose between **Local Storage** and **Cloud Storage** in **Settings → Storage**, which in local mode also shows real server disk occupancy (ROMs, portable builds, cache, dedicated build worker storage when isolated builds are enabled, non-Recompilerr usage, free space, and low-space warnings, including a separate disk view when `/worker` is mounted on its own volume). To activate the cloud, connect Google Drive via OAuth2 and set the global AES-256 ZIP password that encrypts every cloud archive. Changing the mode never deletes the games of the other one: they come back when you activate it again.
 
+**Disk space is managed for you.** Before a build, an upload or an import starts, the server reserves the space that it needs. If there is not enough, it deletes the build caches that have not been used for the longest time, never the one of a game that is being built, and never ROMs, builds or covers. A build that still does not fit waits in the queue until other work ends, and its log says what it waits for. One that can never fit fails at once and says how much space is missing. The setting `build_cache_mode` of the API and MCP can be `automatic` (default: caches are kept while there is space) or `minimal`, which deletes the cache of a game after each build. **`minimal` also deletes every idle cache right away, and rebuilding one can take hours.**
+
 <img src="docs/screenshots/settings-storage-cloud.webp" alt="Recompilerr Storage settings with the Local Storage and Cloud Storage mode cards, Cloud Storage active, Google Drive connected, OAuth2 configuration, AES-256 ZIP password and cloud folders" width="100%" />
 
 ### Light Theme & Responsive Mobile Experience
@@ -402,7 +404,9 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 | `RECOMPILERR_FORCE_AUTH` | `false` | Hard lock that keeps `api_auth_required = true` and rejects disabling authentication via Settings (`409 Conflict`). Recommended for shared or internet-reachable deployments |
 | `RECOMPILERR_BUILD_RUNNER` | `auto` | Build execution mode: `auto` (build worker if `RECOMPILERR_WORKER_DIR` is set, else Docker if `/var/run/docker.sock` is mounted, else local subprocess), `worker`, `local`, or `docker`. Only `worker` isolates builds from the server, and it never falls back to another mode |
 | `RECOMPILERR_WORKER_DIR` | — (`/worker` in `docker-compose.yml`) | Folder shared with the build worker. The worker runs one build at a time, whatever the concurrency in Settings |
-| `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | The server stops a build when the disk of `/worker` has less free space than this (`0` = never) |
+| `RECOMPILERR_WORKER_MIN_FREE_GB` | `5` | Space that builds leave free on the disk of `/worker`. If it is lower, the server deletes idle build caches and, as a last resort, stops a build (`0` = no minimum, and builds are never stopped) |
+| `RECOMPILERR_MIN_FREE_GB` | `1` | The same for the disks of `<DATA_DIR>`, `roms`, `builds` and `work`, also for uploads and imports |
+| `RECOMPILERR_BUILD_SIZE_GB` | — | Space to reserve for a game that has not been built yet. Without it, the server guesses 10 GB or four times the ROM, and tries the build even if that does not fit |
 | `RECOMPILERR_DOCKER_BUILD_IMAGE` | `debian:bookworm-slim` | Container image used by `DockerRunner` when `RECOMPILERR_BUILD_RUNNER` resolves to `docker` |
 | `RECOMPILERR_BUILD_TIMEOUT_SECS` | `0` (no limit) | Optional hard timeout per build in seconds (`0` disables timeout, recommended for long C++/Rust builds) |
 | `RECOMPILERR_BUILD_STALL_WARNING_SECS` | `900` | Show a warning in the game when a build prints nothing for this many seconds (`0` = never). It does not stop the build |

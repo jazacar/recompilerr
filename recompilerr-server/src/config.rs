@@ -16,8 +16,11 @@ pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
 
 const DEFAULT_BUILD_STALL_WARNING_SECS: u64 = 15 * 60;
 const MAX_LOGIN_DELAY_SECS: u64 = 24 * 60 * 60;
-const GIB: u64 = 1024 * 1024 * 1024;
+pub const GIB: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_WORKER_MIN_FREE_GB: u64 = 5;
+pub const DEFAULT_MIN_FREE_GB: u64 = 1;
+/// Size of the first build of a game, until it is measured
+pub const DEFAULT_BUILD_SIZE_GB: u64 = 10;
 /// The folder of the worker in `docker-compose.yml`.
 pub const DEFAULT_WORKER_DIR: &str = "/worker";
 /// Official managed Google Drive OAuth broker URL when deployed; `None` until configured.
@@ -61,15 +64,6 @@ pub fn parse_gdrive_oauth_broker_url(
     Ok(Some(parsed.as_str().trim_end_matches('/').to_string()))
 }
 
-/// Minimum free space kept on the worker disk before builds stop (`RECOMPILERR_WORKER_MIN_FREE_GB`).
-pub fn worker_min_free_bytes_from_env() -> u64 {
-    std::env::var("RECOMPILERR_WORKER_MIN_FREE_GB")
-        .ok()
-        .and_then(|gb| gb.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_WORKER_MIN_FREE_GB)
-        .saturating_mul(GIB)
-}
-
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub host: String,
@@ -84,6 +78,13 @@ pub struct ServerConfig {
     pub worker_dir: Option<PathBuf>,
     /// Minimum free bytes kept on the worker disk (`RECOMPILERR_WORKER_MIN_FREE_GB`, 0 disables).
     pub worker_min_free_bytes: u64,
+    /// The same for the disks of the server (`RECOMPILERR_MIN_FREE_GB`, 0 disables).
+    pub min_free_bytes: u64,
+    /// Size of a build that was never measured (`RECOMPILERR_BUILD_SIZE_GB`). `None` is a guess,
+    /// which never stops a build that could fit.
+    pub build_size_bytes: Option<u64>,
+    /// False in tests, which must not depend on the free space of the machine.
+    pub measures_disks: bool,
     pub opencode_model: String,
     pub opencode_fallback_model: String,
     pub simulate_pipeline: bool,
@@ -151,7 +152,12 @@ impl ServerConfig {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
-        let worker_min_free_bytes = worker_min_free_bytes_from_env();
+        let gigabytes = |key: &str| parse_env_number::<u64>(key).map(|gb| gb.saturating_mul(GIB));
+        let worker_min_free_bytes = gigabytes("RECOMPILERR_WORKER_MIN_FREE_GB")
+            .unwrap_or(DEFAULT_WORKER_MIN_FREE_GB * GIB);
+        let min_free_bytes =
+            gigabytes("RECOMPILERR_MIN_FREE_GB").unwrap_or(DEFAULT_MIN_FREE_GB * GIB);
+        let build_size_bytes = gigabytes("RECOMPILERR_BUILD_SIZE_GB");
 
         let opencode_model = std::env::var("RECOMPILERR_OPENCODE_MODEL")
             .ok()
@@ -214,6 +220,9 @@ impl ServerConfig {
             build_runner,
             worker_dir,
             worker_min_free_bytes,
+            min_free_bytes,
+            build_size_bytes,
+            measures_disks: true,
             opencode_model,
             opencode_fallback_model,
             simulate_pipeline,
@@ -250,6 +259,9 @@ impl ServerConfig {
             build_runner: "local".to_string(),
             worker_dir: None,
             worker_min_free_bytes: DEFAULT_WORKER_MIN_FREE_GB * GIB,
+            min_free_bytes: DEFAULT_MIN_FREE_GB * GIB,
+            build_size_bytes: None,
+            measures_disks: false,
             opencode_model: DEFAULT_OPENCODE_MODEL.to_string(),
             opencode_fallback_model: DEFAULT_OPENCODE_FALLBACK_MODEL.to_string(),
             simulate_pipeline,

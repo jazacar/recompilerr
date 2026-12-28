@@ -63,6 +63,7 @@ impl Fixture {
             &self.tmp.path().join("builds"),
             false,
             None,
+            &Default::default(),
         )
     }
 

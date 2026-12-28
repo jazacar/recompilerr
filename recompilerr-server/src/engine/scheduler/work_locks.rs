@@ -30,6 +30,11 @@ impl WorkLocks {
         Some(self.held(game_id, guard))
     }
 
+    /// Whether somebody uses or cleans the work folder of a game now.
+    pub fn is_held(&self, game_id: &str) -> bool {
+        self.map().get(game_id).is_some_and(|lock| lock.try_lock().is_err())
+    }
+
     /// Games with a lock that somebody holds or waits for.
     pub fn len(&self) -> usize {
         self.map().len()

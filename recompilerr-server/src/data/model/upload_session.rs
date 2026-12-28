@@ -15,6 +15,7 @@ use super::error_code::ErrorCode;
 use super::error_param::ErrorParam;
 use super::game::Game;
 use crate::engine::cloud::cloud_path::format_cloud_uri;
+use crate::engine::space::upload_space::UploadSpace;
 use crate::engine::storage::storage_scope::StorageScope;
 
 /// An upload without new data for this long does not block a change of storage mode: its client may
@@ -204,6 +205,10 @@ pub struct UploadSession {
     #[serde(skip)]
     #[schema(ignore)]
     pub pending_commit: Option<PendingUploadCommit>,
+    /// Disk space of the file, until it is in its final place or deleted.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub space: Option<Arc<UploadSpace>>,
 }
 
 impl UploadSession {

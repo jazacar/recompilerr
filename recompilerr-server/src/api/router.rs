@@ -26,6 +26,7 @@ use crate::data::model::api_token::ApiToken;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::build_cache_mode::BuildCacheMode;
 use crate::data::model::build_log_info::BuildLogInfo;
 use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::build_strategy::BuildStrategy;
@@ -173,6 +174,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         AiProviderId,
         AiTransportMode,
         AiConfigMode,
+        BuildCacheMode,
         AiProviderInfo,
         AiConfig,
         UserAiSettingsResponse,

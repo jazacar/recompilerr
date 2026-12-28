@@ -13,7 +13,6 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::worker_min_free_bytes_from_env;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_metrics::BuildMetrics;
@@ -34,7 +33,6 @@ use crate::engine::worker::worker_message::{WorkerMessage, PROTOCOL_VERSION};
 use crate::engine::worker::worker_session::WorkerSession;
 use crate::engine::worker::worker_timings::WorkerTimings;
 use crate::util::app_logger;
-use crate::util::disk_space::{check_space, free_disk_bytes, SpaceCheck};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Far more than any game. A build could create a huge file that takes no space on its disk.
@@ -55,7 +53,6 @@ pub struct WorkerRunner {
 struct Inner {
     layout: WorkerLayout,
     timings: WorkerTimings,
-    min_free_bytes: u64,
     /// A worker without a job
     idle: Mutex<Option<WorkerSession>>,
     idle_changed: Notify,
@@ -65,6 +62,8 @@ struct Inner {
     /// Games that a worker could not clean. They are not tried again until another job ends, so
     /// that they cannot stop the builds of the others.
     not_cleaned: Mutex<Vec<String>>,
+    /// Game and size of the copies of the running job
+    input: Mutex<(String, u64)>,
 }
 
 struct ActiveJob {
@@ -83,12 +82,12 @@ impl WorkerRunner {
         let inner = Inner {
             layout,
             timings,
-            min_free_bytes: worker_min_free_bytes_from_env(),
             idle: Mutex::new(None),
             idle_changed: Notify::new(),
             last_seen: Mutex::new(None),
             broken: Mutex::new(None),
             not_cleaned: Mutex::default(),
+            input: Mutex::default(),
         };
         Self { inner: Arc::new(inner), active: tokio::sync::Mutex::new(None) }
     }
@@ -111,21 +110,11 @@ impl WorkerRunner {
         let start = "[Worker] Copying the files of the game for the isolated build worker.";
         let _ = progress_tx.send(step("info", start.to_string())).await;
 
-        let rom_bytes = req.rom_path.as_ref().and_then(|p| std::fs::metadata(p).ok());
-        let rom_bytes = rom_bytes.map_or(0, |meta| meta.len());
-        let free = free_disk_bytes(&inner.layout.game_root("")).await;
-        match check_space(free, rom_bytes + inner.min_free_bytes, rom_bytes) {
-            SpaceCheck::Enough => {}
-            SpaceCheck::Tight(msg) => {
-                let _ = progress_tx.send(step("warn", format!("[Worker] {}", msg))).await;
-            }
-            SpaceCheck::NotEnough(msg) => return Err(msg),
-        }
-
-        let (layout, cancel) = (inner.layout.clone(), req.cancel.clone());
+        let (copying, cancel) = (Arc::clone(inner), req.cancel.clone());
         let (rom, keys) = (req.rom_path.clone(), req.keys_dir.clone());
+        *inner.input.lock().unwrap() = (req.game_id.clone(), 0);
         let (input, rom_path, keys_dir) = tokio::task::spawn_blocking(move || {
-            copy_input(&layout, rom.as_deref(), keys.as_deref(), &cancel)
+            copy_input(&copying, rom.as_deref(), keys.as_deref(), &cancel)
         })
         .await
         .map_err(|e| format!("copying the files failed: {}", e))??;
@@ -165,7 +154,7 @@ impl WorkerRunner {
         }
         self.inner.not_cleaned.lock().unwrap().clear();
         log_error("close_games", layout.close_games());
-        log_error("remove_inputs", layout.remove_inputs());
+        self.inner.remove_inputs();
     }
 
     async fn build(
@@ -237,7 +226,6 @@ impl WorkerRunner {
             }
         };
         tokio::pin!(timeout);
-        let mut disk_check = tokio::time::interval(self.inner.timings.disk_check);
         let mut last_metrics_at: Option<Instant> = None;
 
         let stop_reason = loop {
@@ -246,12 +234,6 @@ impl WorkerRunner {
                 _ = req.cancel.cancelled() => break BUILD_CANCELLED.to_string(),
                 _ = &mut timeout => {
                     break format!("build process timed out after {}s", timeout_secs.unwrap_or_default());
-                }
-                _ = disk_check.tick() => {
-                    let free = free_disk_bytes(&self.inner.layout.game_root("")).await;
-                    if free.is_some_and(|free| free < self.inner.min_free_bytes) {
-                        break "The build was stopped because the disk of the build worker is almost full.".to_string();
-                    }
                 }
                 message = session.recv() => match message {
                     Some(WorkerMessage::Event(WorkerEvent::Output(line))) => {
@@ -314,6 +296,11 @@ impl WorkerRunner {
 }
 
 impl Inner {
+    fn remove_inputs(&self) {
+        log_error("remove_inputs", self.layout.remove_inputs());
+        *self.input.lock().unwrap() = Default::default();
+    }
+
     fn take_idle(&self) -> Option<WorkerSession> {
         let session = self.idle.lock().unwrap().take();
         session.filter(|session| !session.closed().is_cancelled())
@@ -493,17 +480,18 @@ fn check_output_size(staged_dir: &Path) -> Result<(), String> {
 type InputFiles = (PathBuf, Option<PathBuf>, Option<PathBuf>);
 
 fn copy_input(
-    layout: &WorkerLayout,
+    inner: &Inner,
     rom: Option<&Path>,
     keys: Option<&Path>,
     cancel: &CancellationToken,
 ) -> Result<InputFiles, String> {
+    let layout = &inner.layout;
     let input = layout.create_input()?;
     let mut rom_path = None;
     if let Some(rom) = rom {
         let extension = rom.extension().and_then(|e| e.to_str()).unwrap_or("zip");
         let copy = input.join(format!("rom.{}", extension));
-        copy_file(layout, rom, &copy, cancel)?;
+        copy_file(inner, rom, &copy, cancel)?;
         rom_path = Some(copy);
     }
     let mut keys_dir = None;
@@ -513,7 +501,7 @@ fn copy_input(
         layout.share_input(&copy)?;
         let entries = std::fs::read_dir(keys).map_err(|e| format!("cannot copy the keys: {}", e))?;
         for entry in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
-            copy_file(layout, &entry.path(), &copy.join(entry.file_name()), cancel)?;
+            copy_file(inner, &entry.path(), &copy.join(entry.file_name()), cancel)?;
         }
         keys_dir = Some(copy);
     }
@@ -521,7 +509,7 @@ fn copy_input(
 }
 
 fn copy_file(
-    layout: &WorkerLayout,
+    inner: &Inner,
     from: &Path,
     to: &Path,
     cancel: &CancellationToken,
@@ -531,10 +519,13 @@ fn copy_file(
     let mut source = std::fs::File::open(from).map_err(error)?;
     let mut target = std::fs::File::create_new(to).map_err(error)?;
     while !cancel.is_cancelled() {
-        if std::io::copy(&mut Read::by_ref(&mut source).take(PART), &mut target).map_err(error)? == 0 {
+        let mut part = Read::by_ref(&mut source).take(PART);
+        let copied = std::io::copy(&mut part, &mut target).map_err(error)?;
+        if copied == 0 {
             target.flush().map_err(error)?;
-            return layout.share_input(to);
+            return inner.layout.share_input(to);
         }
+        inner.input.lock().unwrap().1 += copied;
     }
     Err(BUILD_CANCELLED.to_string())
 }
@@ -567,6 +558,16 @@ impl BuildRunner for WorkerRunner {
 
     async fn wait_until_ready(&self) -> Result<(), String> {
         self.inner.wait_until_ready().await
+    }
+
+    fn own_build_dir(&self, game_id: &str) -> Option<PathBuf> {
+        Some(self.inner.layout.game_root(game_id))
+    }
+
+    fn is_cleaning(&self, game_id: &str) -> bool {
+        // Deleting the folder is a good end for a game that no worker could clean
+        self.inner.layout.is_unclean(game_id)
+            && !self.inner.not_cleaned.lock().unwrap().iter().any(|id| id == game_id)
     }
 
     /// Removes the files of a previous run and starts to wait for workers.
@@ -627,8 +628,13 @@ impl BuildRunner for WorkerRunner {
             self.end_job(job).await;
         } else if active.is_none() {
             // A job that did not get to start can leave its copies
-            log_error("remove_inputs", self.inner.layout.remove_inputs());
+            self.inner.remove_inputs();
         }
+    }
+
+    fn input_bytes(&self, game_id: &str) -> u64 {
+        let input = self.inner.input.lock().unwrap();
+        if input.0 == game_id { input.1 } else { 0 }
     }
 
     async fn remove_game(&self, game_id: &str) {

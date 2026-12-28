@@ -20,6 +20,7 @@ use utoipa::ToSchema;
 /// - `cloud_provider_not_enabled`: `provider` (name)
 /// - `cloud_server_unsupported`: `step` (HTTP method that the storage server does not accept)
 /// - `storage_busy_builds`: `count`
+/// - `disk_space_insufficient`, `disk_space_reserved`: `missing_bytes`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -93,6 +94,10 @@ pub enum ErrorCode {
     UploadStorageChanged,
     ChunkTooLarge,
     ChunkOffsetInvalid,
+    /// The file does not fit in the disk of the server, not even without build caches
+    DiskSpaceInsufficient,
+    /// The file does not fit now, because running work or a build that waits needs that space
+    DiskSpaceReserved,
 
     // Settings
     OpencodeModelInvalid,

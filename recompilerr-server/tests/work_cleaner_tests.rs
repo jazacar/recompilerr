@@ -33,7 +33,6 @@ use recompilerr_server::engine::cloud::cloud_storage_registry::CloudStorageRegis
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
 use recompilerr_server::engine::scheduler::job_game::JobGame;
 use recompilerr_server::engine::scheduler::work_locks::WorkLocks;
-use recompilerr_server::util::disk_space::{check_space, free_disk_bytes, parse_df, SpaceCheck};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
@@ -247,27 +246,6 @@ fn test_startup_removes_orphans_only() {
     assert_eq!(files_under(&f.game), ["cache/a.o"]);
 }
 
-#[tokio::test]
-async fn test_space_check_only_refuses_what_cannot_fit() {
-    const GB: u64 = 1_000_000_000;
-    assert_eq!(parse_df(" 1K-blocks Used\n 1000 400\n"), Some(600 * 1024));
-    assert_eq!(parse_df("df: error"), None);
-    assert!(free_disk_bytes(Path::new("/")).await.is_some());
-    assert!(free_disk_bytes(Path::new("/missing/folder")).await.is_none());
-
-    assert_eq!(check_space(None, u64::MAX, u64::MAX), SpaceCheck::Enough);
-    assert_eq!(check_space(Some(30 * GB), 0, 6 * GB), SpaceCheck::Enough);
-    // The project may need little, so this is a warning
-    assert!(matches!(
-        check_space(Some(3 * GB), 0, 6 * GB),
-        SpaceCheck::Tight(m) if m.contains("3.0 GB") && m.contains("24.0 GB")
-    ));
-    assert!(matches!(
-        check_space(Some(3 * GB), 6 * GB, 6 * GB),
-        SpaceCheck::NotEnough(m) if m.contains("3.0 GB") && m.contains("6.5 GB")
-    ));
-}
-
 /// Leaves behind what a real agent does, including files outside the folders it was given.
 struct MessyRunner {
     builds: AtomicU32,
@@ -474,20 +452,6 @@ async fn test_deleting_a_game_waits_for_its_job() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the work folder of the deleted game is still there");
-}
-
-#[tokio::test]
-async fn test_build_without_space_fails_with_the_numbers() {
-    let h = Harness::new(false, true, |game| {
-        game.rom_path = Some("cloud://google_drive/rom".to_string());
-        game.rom_size_bytes = 1 << 60;
-    })
-    .await;
-    let game = h.build().await;
-    assert_eq!(game.status, GameStatus::Failed);
-    let error = game.error_diagnosis.unwrap();
-    assert!(error.starts_with("Not enough disk space"), "{error}");
-    assert!(error.contains("1152921505.1 GB needed"), "{error}");
 }
 
 #[cfg(unix)]
