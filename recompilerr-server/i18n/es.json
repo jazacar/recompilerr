@@ -195,7 +195,7 @@
   "main_shell_sign_out": "Cerrar sesión",
   "main_shell_account_menu_aria": "Menú de cuenta",
   "main_shell_server_idle": "Inactivo",
-  "main_shell_server_compiling": "Compilando ({{concurrency}}/{{concurrency}})",
+  "main_shell_server_compiling": "Compilando ({{running}}/{{concurrency}})",
   "main_shell_server_quiet": "Pausado · Horario silencioso (hasta {{time}})",
   "main_shell_server_user_compiling": "Compilación activa en el servidor",
   "main_shell_server_user_online": "Servidor en línea · Listo",
