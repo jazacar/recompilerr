@@ -323,6 +323,7 @@ impl WebdavStorage {
         source: Source<'_>,
         size: u64,
     ) -> Result<(), CodedError> {
+        let started = Instant::now();
         let mut outcome = self.fill_once(temporary, source, size).await?;
         if matches!(outcome, Outcome::FolderMissing) {
             self.client.create_folder(&self.root.temporary_folder()).await?;
@@ -336,8 +337,13 @@ impl WebdavStorage {
                 // file. Any other error is of a server that has ended
                 let is_working = e.code == ErrorCode::CloudUnreachable;
                 let wait = if is_working { self.client.timeouts().finish(size) } else { Duration::ZERO };
-                // From now, because the upload can have taken hours
-                let deadline = Instant::now() + wait;
+                let work_started = match source {
+                    // The upload can have taken hours
+                    Source::Local(_) => Instant::now(),
+                    // The request had this same limit
+                    Source::Remote(_) => started,
+                };
+                let deadline = work_started + wait;
                 while self.size_of(temporary).await? != Some(size) {
                     if Instant::now() >= deadline {
                         return Err(e);

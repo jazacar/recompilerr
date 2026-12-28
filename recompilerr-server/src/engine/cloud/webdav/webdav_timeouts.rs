@@ -10,7 +10,8 @@ pub struct WebdavTimeouts {
     pub idle: Duration,
     /// For the server to finish with a file: the answer after the last byte of an upload, a copy, a
     /// move or a deletion. It grows with the size of the file, see `finish`. Nextcloud can copy a file
-    /// to its trash, at the speed of its disk.
+    /// to its trash, at the speed of its disk. A server that disappears is noticed long before: the
+    /// keepalive probes of the connection fail within a minute.
     pub finish_base: Duration,
     pub finish_bytes_per_sec: u64,
     /// Before looking again at a file whose answer was lost
@@ -38,7 +39,9 @@ impl Default for WebdavTimeouts {
             metadata: Duration::from_secs(60),
             idle: Duration::from_secs(60),
             finish_base: Duration::from_secs(120),
-            finish_bytes_per_sec: 10_000_000,
+            // 5 times slower than the slowest copy that was measured: 6.6 GB in 532 s. The larger the
+            // file, the slower it was. `CloudDeletions` has times that must be longer than this limit
+            finish_bytes_per_sec: 2_500_000,
             poll: Duration::from_secs(5),
             announce: Duration::from_secs(3),
             client_wait: Duration::from_secs(50),

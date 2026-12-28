@@ -24,14 +24,16 @@ const ROUND_INTERVAL: Duration = Duration::from_secs(60);
 const LEFTOVERS_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After each failure. The last one repeats.
 const WAITS_MINUTES: [i64; 5] = [1, 5, 15, 30, 60];
+/// Longer than what a WebDAV server can need to copy a file, or to delete it with a copy to its trash:
+/// more than `WebdavTimeouts::finish` of 100 GB.
+pub const LONGEST_WORK: TimeDelta = TimeDelta::hours(12);
 /// How long nobody else touches a file that something is deleting. If the server stops meanwhile, the
 /// next start does not wait for it.
-const BUSY: TimeDelta = TimeDelta::hours(1);
+const BUSY: TimeDelta = LONGEST_WORK;
 /// For a file that is being created, which can take hours. Only the next start makes it due.
 const UNTIL_RESTART: TimeDelta = TimeDelta::days(36_500);
 /// A WebDAV server goes on with a copy whose client left, and Nextcloud says until its end that the
-/// file does not exist. So a file that could be one is looked at again until this time.
-const LONGEST_COPY: TimeDelta = TimeDelta::hours(2);
+/// file does not exist. So a file that could be one is looked at again this often, for `LONGEST_WORK`.
 const NEXT_LOOK: TimeDelta = TimeDelta::minutes(10);
 
 /// Deletes the files of the cloud that the server no longer uses. This is the only place that does it.
@@ -276,7 +278,7 @@ impl GameFilesDeletion {
 /// Only a file that never was in the library can be one that the server is still copying.
 fn can_still_appear(file: &CloudDeletion, now: DateTime<Utc>) -> bool {
     let is_in_webdav = StorageScope::of_file(&file.uri).webdav_storage().is_some();
-    is_in_webdav && file.trash == TrashUse::Skip && now - file.created_at < LONGEST_COPY
+    is_in_webdav && file.trash == TrashUse::Skip && now - file.created_at < LONGEST_WORK
 }
 
 fn new_deletion(

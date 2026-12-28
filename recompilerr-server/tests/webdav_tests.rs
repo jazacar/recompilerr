@@ -18,9 +18,11 @@ use recompilerr_server::engine::cloud::webdav::webdav_client::WebdavClient;
 use recompilerr_server::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
 use recompilerr_server::engine::cloud::webdav::webdav_storage::{CopyResult, MissingStorageId, WebdavStorage};
 use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
+use recompilerr_server::engine::storage::cloud_deletions::LONGEST_WORK;
 use recompilerr_server::util::secret::Secret;
 use tempfile::NamedTempFile;
-use tokio::time::sleep;
+use tokio::runtime::Runtime;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
@@ -496,6 +498,55 @@ async fn test_a_copy_that_ends_after_the_answer_of_a_proxy_is_used() {
         copy(&server, &storage, "own.zip", &stored(target)).await.unwrap();
         assert_eq!(server.read(&format!("Recompilerr/{target}")).unwrap(), b"own file");
     }
+}
+
+/// The slowest copy that was measured: 6.6 GB in 532 s. Larger files were slower.
+#[test]
+fn test_the_work_of_a_server_has_a_wide_margin() {
+    let limits = WebdavTimeouts::default();
+    assert!(limits.finish(6_600_000_000) > Duration::from_secs(4 * 532));
+    assert!(limits.finish(20_000_000_000) > Duration::from_secs(20 * 4 * 81));
+    // What waits for the end of that work, or looks for what it left, waits longer
+    assert!(LONGEST_WORK.to_std().unwrap() > limits.finish(100_000_000_000));
+}
+
+/// The request and the look at the file after it share one limit.
+#[tokio::test]
+async fn test_the_time_of_a_copy_counts_once() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let limit = Duration::from_secs(2);
+    let times = WebdavTimeouts { finish_base: limit, ..timeouts() };
+    let storage = WebdavStorage::connect(client_with(&server, times), root(), UNUSED).await.unwrap();
+    server.write("own.zip", b"own file");
+    server.fail_next("COPY", Fault::AnswerLate(Duration::from_secs(600)));
+    let started = Instant::now();
+    let result = copy(&server, &storage, "own.zip", &rom()).await;
+    assert_eq!(error_of(result), ErrorCode::CloudUnreachable);
+    let elapsed = started.elapsed();
+    assert!(limit <= elapsed && elapsed < limit * 2, "{elapsed:?}");
+}
+
+/// The limit of a large copy is of hours, but not to find out that the server is off.
+#[test]
+fn test_a_server_that_goes_off_during_a_copy_is_noticed() {
+    let (client_side, server_side) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    let server = server_side.block_on(FakeWebdavServer::start(Flavor::Nextcloud));
+    server.write("own.zip", b"own file");
+    server.fail_next("COPY", Fault::AnswerLate(Duration::from_secs(600)));
+    let result = client_side.block_on(async {
+        let times = WebdavTimeouts { finish_base: Duration::from_secs(600), ..timeouts() };
+        let storage = WebdavStorage::connect(client_with(&server, times), root(), UNUSED).await.unwrap();
+        let target = rom();
+        let stop = async {
+            while !server.take_requests().iter().any(|request| request.starts_with("COPY")) {
+                sleep(Duration::from_millis(20)).await;
+            }
+            server_side.shutdown_background();
+        };
+        let copied = async { tokio::join!(copy(&server, &storage, "own.zip", &target), stop).0 };
+        timeout(Duration::from_secs(30), copied).await
+    });
+    assert_eq!(error_of(result.expect("it waits for a server that is off")), ErrorCode::CloudUnreachable);
 }
 
 /// Another way to store the file can work only after some of the errors.

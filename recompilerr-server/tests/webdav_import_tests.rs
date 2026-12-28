@@ -534,7 +534,7 @@ fn test_a_restart_during_an_import_leaves_nothing() {
             assert_eq!(outcomes(&lab).await, [outcome("interrupted", step)], "{method}");
             lab.first_round().await;
             assert_eq!(server.stored_files(), [""; 0], "{method}");
-            lab.round(3 * 60).await;
+            lab.round(13 * 60).await;
             assert_eq!(lab.waiting_files().await, [""; 0]);
             let last = &lab.imports().await[0];
             assert_eq!((&last["cleanup_pending"], &last["error"]), (&json!(false), &Value::Null));
@@ -575,7 +575,10 @@ fn test_a_copy_that_ends_after_a_restart_is_deleted() {
 
         lab.round(11).await;
         assert_eq!(server.stored_files(), [""; 0]);
-        lab.round(121).await;
+        // A larger file could still be on its way
+        lab.round(11 * 60).await;
+        assert_eq!(lab.imports().await[0]["cleanup_pending"], true);
+        lab.round(12 * 60 + 1).await;
         assert_eq!(lab.imports().await[0]["cleanup_pending"], false);
         assert_eq!(lab.waiting_files().await, [""; 0]);
         assert_source_intact(&server, &rom);
