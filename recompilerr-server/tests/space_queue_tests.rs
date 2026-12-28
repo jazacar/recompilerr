@@ -212,9 +212,7 @@ async fn hold_reservation<'a>(
     settings.target_os = TargetOsFlags { windows: true, linux: true, steamdeck: true, macos: false };
     lab.settings.save_settings(&settings).await.unwrap();
     lab.state.scheduler.start_background_loops();
-    while lab.state.space.cache_bytes().is_none() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    wait_for("the first read of the caches", || lab.state.space.cache_bytes().is_some()).await;
     lab.add_game_with("a", |game| {
         game.rom_path = Some("missing.zip".to_string());
         game.rom_size_bytes = 2 * GB;
@@ -223,9 +221,7 @@ async fn hold_reservation<'a>(
     let held = lab.meter.reading.lock().await;
     let reads = lab.meter.folder_reads();
     request(lab, force, platforms).await;
-    while lab.meter.folder_reads() == reads {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    wait_for("the reservation", || lab.meter.folder_reads() > reads).await;
     held
 }
 
@@ -386,13 +382,7 @@ async fn the_next_estimate_comes_from_what_the_last_build_used() {
     lab.state.scheduler.start_background_loops();
     lab.enqueue("a").await;
     lab.wait_for_status("a", GameStatus::Ready).await;
-    // The row is stored before the job ends, but after its status
-    for _ in 0..200 {
-        if lab.state.scheduler.active_jobs_count() == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    lab.wait_until_idle().await; // the row is stored before the job ends, but after its status
     let usage = lab.usage.find("a").await.unwrap().unwrap();
     assert!(usage.is_complete);
     assert_eq!(usage.peak_bytes / GB, 3);
