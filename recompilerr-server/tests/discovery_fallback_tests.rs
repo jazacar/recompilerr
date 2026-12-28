@@ -60,6 +60,8 @@ use fakes::fake_ai_provider::FakeAiProvider;
 use fakes::fake_artifact_repository::FakeArtifactRepository;
 use fakes::fake_build_runner::FakeBuildRunner;
 use fakes::fake_game_repository::FakeGameRepository;
+#[cfg(unix)]
+use fakes::fake_script::write_fake_script;
 use fakes::fake_settings_repository::FakeSettingsRepository;
 use fakes::fake_user_repository::FakeUserRepository;
 use fakes::sample_game::sample_game;
@@ -1050,8 +1052,6 @@ async fn search_with_cli(
     valid_token: bool,
     target_os: TargetOsFlags,
 ) -> DiscoveryOutcome {
-    use std::os::unix::fs::PermissionsExt;
-
     let unauthorized = MockStatus::RateLimited { status: 401, remaining: "59", reset: "0" };
     let mut github = MockGithubState {
         catalog_body: "| Sample Game | https://github.com/owner/listed |\n".to_string(),
@@ -1064,8 +1064,7 @@ async fn search_with_cli(
     let base_url = start_mock_github(github).await;
     let tmp = TempDir::new().unwrap();
     let script = tmp.path().join("fake-opencode.sh");
-    std::fs::write(&script, format!("#!/bin/sh\n{answer}\n")).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_fake_script(&script, &format!("#!/bin/sh\n{answer}\n"));
     let provider = OpenCodeProvider::with_config(
         tmp.path().join("opencode"),
         "opencode/big-pickle".to_string(),

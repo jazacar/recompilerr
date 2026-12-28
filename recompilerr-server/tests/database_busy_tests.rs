@@ -43,6 +43,8 @@ use crate::fakes::fake_ai_provider::FakeAiProvider;
 use crate::fakes::fake_artifact_repository::FakeArtifactRepository;
 use crate::fakes::fake_build_runner::FakeBuildRunner;
 use crate::fakes::fake_game_repository::FakeGameRepository;
+#[cfg(unix)]
+use crate::fakes::fake_script::write_fake_script;
 use crate::fakes::fake_settings_repository::FakeSettingsRepository;
 use crate::fakes::fake_user_repository::FakeUserRepository;
 
@@ -389,33 +391,26 @@ async fn test_final_status_and_logs_survive_a_busy_database() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_build_commands_pass_low_disk_priority_and_cpu_affinity_wrappers() {
-    use std::os::unix::fs::PermissionsExt;
-
     let tmp = TempDir::new().unwrap();
     let ionice_log = tmp.path().join("ionice.log");
     let taskset_log = tmp.path().join("taskset.log");
     let fake_ionice = tmp.path().join("ionice");
     let fake_taskset = tmp.path().join("taskset");
 
-    std::fs::write(
+    write_fake_script(
         &fake_ionice,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s %s %s\\n' \"$1\" \"$2\" \"$3\" > '{}'\nshift 3\nexec \"$@\"\n",
             ionice_log.display()
         ),
-    )
-    .unwrap();
-    std::fs::write(
+    );
+    write_fake_script(
         &fake_taskset,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" > '{}'\nshift 2\nexec \"$@\"\n",
             taskset_log.display()
         ),
-    )
-    .unwrap();
-    for script in [&fake_ionice, &fake_taskset] {
-        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
 
     let args = [
         "-c".to_string(),
