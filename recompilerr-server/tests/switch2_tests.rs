@@ -451,6 +451,7 @@ fn a_switch2_dump_added_as_switch_gets_a_warning() {
         ("0401111122220000", vec![], DumpMatch::Hint),
         ("", vec!["Sample.nsp2"], DumpMatch::Hint),
         ("", vec!["Sample.xci2"], DumpMatch::Hint),
+        (switch_id, vec!["Sample - Nintendo Switch 2 Edition.zip"], DumpMatch::Hint),
         (switch_id, vec!["Sample.nsp", "readme.txt"], DumpMatch::None),
     ] {
         assert_eq!(Switch2Adapter.match_dump(title_id, &files), expected, "{title_id} {files:?}");

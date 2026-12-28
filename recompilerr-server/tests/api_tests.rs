@@ -171,6 +171,7 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
         (Method::GET, "/api/v1/users"),
         (Method::GET, "/api/v1/settings"),
         (Method::POST, "/api/v1/uploads"),
+        (Method::POST, "/api/v1/consoles/detect"),
     ] {
         let (st, _) = send_json(&app, method, path, Some(&user_token), None).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 for USER on {}", path);
@@ -527,6 +528,24 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(console_updated["aux_status"], "configured");
 
+    let archive = json!({
+        "file_name": "sample.zip",
+        "entry_names": ["Sample [04000000DEAD0000].nup"],
+    });
+    let detect = "/api/v1/consoles/detect";
+    let (st, found) =
+        send_json(&app, Method::POST, detect, Some(&admin_token), Some(archive.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(found["console_id"], "switch2");
+    assert_eq!(found["confidence"], "strong");
+    assert_eq!(found["signals"][0], json!({ "kind": "title_id", "value": "04000000DEAD0000" }));
+    // The names inside are optional
+    let only_name = json!({ "file_name": "sample.zip" });
+    let (st, found) = send_json(&app, Method::POST, detect, Some(&admin_token), Some(only_name)).await;
+    assert_eq!((st, &found["console_id"]), (StatusCode::OK, &Value::Null));
+    let (st, _) = send_json(&app, Method::POST, detect, None, Some(archive)).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
     // 7. Cloud Providers endpoint & OpenAPI 3.1 Spec
     let (st, cloud_status) = send_json(
         &app,
@@ -552,6 +571,7 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     assert_eq!(openapi["info"]["version"], APP_VERSION);
     assert!(openapi["paths"]["/api/v1/games"].is_object());
     assert!(openapi["paths"]["/api/v1/uploads"].is_object());
+    assert!(openapi["paths"]["/api/v1/consoles/detect"].is_object());
     assert!(openapi["paths"]["/api/v1/cloud/providers"].is_object());
     assert!(openapi["paths"]["/api/v1/events"].is_object());
     let status_fields = &openapi["components"]["schemas"]["ServerStatus"]["properties"];

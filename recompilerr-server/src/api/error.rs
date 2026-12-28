@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::extract::multipart::MultipartError;
+use axum::extract::rejection::JsonRejection;
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -83,6 +84,17 @@ impl ApiError {
             ErrorCode::InvalidRequest
         };
         Self::new(code, format!("{}: {}", context, err))
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        let code = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ErrorCode::RequestTooLarge
+        } else {
+            ErrorCode::InvalidRequest
+        };
+        Self::new(code, rejection.body_text())
     }
 }
 

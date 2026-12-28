@@ -4,8 +4,10 @@ use sha2::{Digest, Sha256};
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::detection_confidence::DetectionConfidence;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
+use crate::engine::console::console_detector::detect_console;
 use crate::engine::console::dump_match::DumpMatch;
 use crate::util::zip_crypto::ZipInspectSummary;
 
@@ -153,25 +155,14 @@ impl ConsoleAdapter for Switch2Adapter {
         false
     }
 
-    /// Only a `0400` title ID without a `0100` one is a strong sign. The first Switch also has `.nup`
-    /// files, a Switch 2 Edition can keep the `0100` ID of the game, and the rest is not confirmed.
+    /// A dump that can be for either console is only a hint.
     fn match_dump(&self, title_id: &str, file_names: &[&str]) -> DumpMatch {
-        const EXTENSIONS: [&str; 3] = ["nup", "nsp2", "xci2"];
-        let ids: Vec<String> = std::iter::once(title_id)
-            .chain(file_names.iter().copied())
-            .flat_map(Self::title_ids_in)
-            .collect();
-        let has_id = |prefix: &str| ids.iter().any(|id| id.starts_with(prefix));
-        let has_extension = file_names.iter().any(|name| {
-            let extension = Path::new(name).extension().and_then(|e| e.to_str());
-            extension.is_some_and(|e| EXTENSIONS.iter().any(|own| e.eq_ignore_ascii_case(own)))
-        });
-        if has_id("0400") && !has_id("0100") {
-            DumpMatch::Strong
-        } else if has_id("0400") || has_id("0401") || has_extension {
-            DumpMatch::Hint
-        } else {
-            DumpMatch::None
+        let detection = detect_console(title_id, file_names.iter().copied());
+        match (detection.console_id, detection.confidence) {
+            (Some(ConsoleId::Switch2), DetectionConfidence::Strong) => DumpMatch::Strong,
+            (Some(ConsoleId::Switch2), _) => DumpMatch::Hint,
+            (None, _) if detection.alternatives.contains(&ConsoleId::Switch2) => DumpMatch::Hint,
+            _ => DumpMatch::None,
         }
     }
 

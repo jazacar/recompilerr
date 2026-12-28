@@ -41,10 +41,14 @@ use crate::data::model::cloud_picker_session::CloudPickerSession;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::cloud_provider_info::CloudProviderInfo;
 use crate::data::model::coded_error::CodedError;
+use crate::data::model::console_detection::ConsoleDetection;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::console_info::ConsoleInfo;
 use crate::data::model::create_api_token_request::CreateApiTokenRequest;
 use crate::data::model::create_api_token_response::CreateApiTokenResponse;
+use crate::data::model::detection_confidence::DetectionConfidence;
+use crate::data::model::detection_signal::DetectionSignal;
+use crate::data::model::detection_signal_kind::DetectionSignalKind;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
@@ -107,6 +111,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         mcp_handler::mcp_get,
         mcp_handler::mcp_delete,
         consoles_handler::list_consoles,
+        consoles_handler::detect_archive_console,
         consoles_handler::upload_console_keys,
         games_handler::list_games,
         games_handler::get_game,
@@ -227,6 +232,11 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         users_handler::UpdateUserRequest,
         users_handler::DeletedResponse,
         consoles_handler::VerifyKeysJsonRequest,
+        consoles_handler::DetectConsoleRequest,
+        ConsoleDetection,
+        DetectionConfidence,
+        DetectionSignal,
+        DetectionSignalKind,
         games_handler::UpdateGameRequest,
         games_handler::RecompileRequest,
         games_handler::GameDeletedResponse,
@@ -347,6 +357,11 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Consoles
         .route("/api/v1/consoles", get(consoles_handler::list_consoles))
+        .route(
+            "/api/v1/consoles/detect",
+            post(consoles_handler::detect_archive_console)
+                .layer(DefaultBodyLimit::max(consoles_handler::MAX_DETECTION_BODY)),
+        )
         // Games
         .route("/api/v1/games", get(games_handler::list_games))
         .route(

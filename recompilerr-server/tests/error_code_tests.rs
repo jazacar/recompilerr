@@ -284,6 +284,19 @@ async fn test_games_consoles_and_settings() {
         server.check(server.send(method, uri, body).await, status, code, params);
     }
 
+    let detect = "/api/v1/consoles/detect";
+    let long = "a".repeat(1025);
+    for body in [
+        json!({}),
+        json!({ "file_name": long }),
+        json!({ "file_name": "a.zip", "entry_names": [long] }),
+        json!({ "file_name": "a.zip", "entry_names": vec!["a"; 5001] }),
+    ] {
+        server.check(server.send(M::POST, detect, body).await, 400, "invalid_request", none.clone());
+    }
+    let large = json!({ "file_name": "a".repeat(2 * 1024 * 1024) });
+    server.check(server.send(M::POST, detect, large).await, 413, "request_too_large", none.clone());
+
     let keys = "/api/v1/consoles/switch/keys";
     server.check(server.send_file(keys, "keys.txt", b"a = b").await, 400, "keys_file_invalid", none.clone());
     server.check(server.send_file(keys, "prod.keys", b"").await, 400, "keys_file_missing", none.clone());

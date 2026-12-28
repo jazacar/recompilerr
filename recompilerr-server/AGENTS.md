@@ -98,6 +98,7 @@ recompilerr-server/
 │   │   ├── console/
 │   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
 │   │   │   ├── console_registry.rs   # Extensible console registry, and the warning for a dump of another console
+│   │   │   ├── console_detector.rs   # Console of a ROM, from the names in its archive (the only rule for it)
 │   │   │   ├── console_evidence.rs   # Which console the texts of a repository are about
 │   │   │   ├── dump_match.rs         # How sure an adapter is that a dump is for its console
 │   │   │   └── switch_adapter.rs     # Nintendo Switch implementation (TitleID, .zip, prod.keys)
