@@ -30,6 +30,7 @@ use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::ai::upstream_enrichment::{
     build_simulated_upstream_metadata, UpstreamEnrichmentService,
 };
+use crate::engine::console::console_registry::other_console_warning;
 use crate::util::app_logger;
 
 const RESTORE_ATTEMPTS: u32 = 5;
@@ -181,6 +182,12 @@ impl DiscoveryService {
                         game.title_id
                     ),
                 ));
+                let file_name = game.rom_file_name.as_deref().unwrap_or_default();
+                if let Some(warning) =
+                    other_console_warning(game.console_id, &game.title_id, &[file_name])
+                {
+                    game.logs.push(JobLog::now("warn", format!("[Discovery] WARNING: {}", warning)));
+                }
                 true
             })
             .await?

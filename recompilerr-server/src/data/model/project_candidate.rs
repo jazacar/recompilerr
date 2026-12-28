@@ -16,7 +16,8 @@ pub struct ProjectCandidate {
     pub feasible: bool,
     /// Why this project is viable or blocked in this container.
     pub feasibility_reason: Option<String>,
-    /// Source of the current feasibility verdict: `"ai"` or `"deterministic"`.
+    /// Source of the current feasibility verdict: `"ai"`, `"deterministic"`, or `"build"` if the
+    /// build agent found that the project is for another game or console.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feasibility_source: Option<String>,
     /// Link to releases or build instructions (especially useful when not viable in this container).
@@ -33,6 +34,7 @@ pub struct ProjectCandidate {
 impl ProjectCandidate {
     pub const FEASIBILITY_SOURCE_AI: &'static str = "ai";
     pub const FEASIBILITY_SOURCE_DETERMINISTIC: &'static str = "deterministic";
+    pub const FEASIBILITY_SOURCE_BUILD: &'static str = "build";
     pub const FEASIBILITY_SOURCE_NOT_MATCHED: &'static str = "not_matched";
 
     /// True when the candidate can be built in this container and has not been discarded.
@@ -104,6 +106,17 @@ impl ProjectCandidate {
         self.set_verdict(verdict, platforms);
     }
 
+    /// Records that a build for `target_os` found that this is a project for another game or console.
+    /// Unlike a discard, this also holds for its later commits.
+    pub fn refuse_for(&mut self, target_os: TargetOs, reason: &str, platforms: &[TargetOs]) {
+        let mut verdict = self.verdict_for(target_os);
+        verdict.feasible = false;
+        verdict.feasibility_reason = Some(reason.to_string());
+        verdict.feasibility_source = Some(Self::FEASIBILITY_SOURCE_BUILD.to_string());
+        verdict.discarded_reason = Some(reason.to_string());
+        self.set_verdict(verdict, platforms);
+    }
+
     /// Replaces the verdict for one platform. A candidate without per-platform verdicts gets one
     /// for each of `platforms` first, so that the others keep it.
     pub fn set_verdict(&mut self, verdict: PlatformVerdict, platforms: &[TargetOs]) {
@@ -122,7 +135,13 @@ impl ProjectCandidate {
         self.discarded_reason = None;
         for verdict in &mut self.platform_verdicts {
             verdict.discarded_reason = None;
+            if verdict.is_refused() {
+                verdict.feasible = true;
+                verdict.feasibility_reason = None;
+                verdict.feasibility_source = None;
+            }
         }
+        self.summarize_verdicts();
     }
 
     fn summarize_verdicts(&mut self) {

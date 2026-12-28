@@ -12,7 +12,8 @@ pub struct PlatformVerdict {
     pub feasible: bool,
     #[serde(default)]
     pub feasibility_reason: Option<String>,
-    /// `"ai"`, `"deterministic"`, or `"not_matched"` when the search evaluated this platform and
+    /// `"ai"`, `"deterministic"`, `"build"` if the build agent found that the project is for another
+    /// game or console, or `"not_matched"` when the search evaluated this platform and
     /// did not list the project for it.
     #[serde(default)]
     pub feasibility_source: Option<String>,
@@ -46,12 +47,24 @@ impl PlatformVerdict {
         self.feasibility_source.as_deref() == Some(ProjectCandidate::FEASIBILITY_SOURCE_NOT_MATCHED)
     }
 
+    /// True if a build found that the project is for another game or console.
+    pub fn is_refused(&self) -> bool {
+        !self.feasible
+            && self.feasibility_source.as_deref() == Some(ProjectCandidate::FEASIBILITY_SOURCE_BUILD)
+    }
+
     /// See `ProjectCandidate::carry_forward_from`. A project that was only not listed was never
     /// judged, so that does not count as an infeasibility verdict.
     pub(super) fn carry_forward_from(&mut self, previous: &PlatformVerdict, same_commit: bool) {
         let is_deterministic = self.feasibility_source.as_deref()
             == Some(ProjectCandidate::FEASIBILITY_SOURCE_DETERMINISTIC);
-        if is_deterministic && self.feasible && !previous.feasible && !previous.is_not_matched() {
+        // A build saw the whole project, so not even the AI overrules it from its description
+        if previous.is_refused()
+            || (is_deterministic
+                && self.feasible
+                && !previous.feasible
+                && !previous.is_not_matched())
+        {
             self.feasible = false;
             self.feasibility_reason = previous.feasibility_reason.clone();
             self.feasibility_source = previous.feasibility_source.clone();

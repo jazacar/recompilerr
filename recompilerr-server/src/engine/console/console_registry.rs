@@ -8,6 +8,7 @@ use crate::data::model::error_code::ErrorCode;
 use crate::data::repo::repo_error::RepoError;
 use crate::data::repo::settings_repository::SettingsRepository;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
+use crate::engine::console::dump_match::DumpMatch;
 use crate::engine::console::switch2_adapter::Switch2Adapter;
 use crate::engine::console::switch_adapter::SwitchAdapter;
 use crate::engine::storage::active_games::ActiveGames;
@@ -67,6 +68,31 @@ impl ConsoleAdapter for FutureConsoleAdapter {
     fn validate_aux_key_file(&self, _file_name: &str, _bytes: &[u8]) -> Result<String, CodedError> {
         Err(self.not_enabled())
     }
+}
+
+/// A warning if a dump that was added as `selected` is, or could be, for another console.
+pub fn other_console_warning(
+    selected: ConsoleId,
+    title_id: &str,
+    file_names: &[&str],
+) -> Option<String> {
+    let adapters: [&dyn ConsoleAdapter; 2] = [&SwitchAdapter, &Switch2Adapter];
+    let own = adapters.iter().find(|a| a.id() == selected)?;
+    let (other, dump_match) = adapters
+        .iter()
+        .filter(|a| a.id() != selected)
+        .map(|a| (a, a.match_dump(title_id, file_names)))
+        .find(|(_, dump_match)| *dump_match != DumpMatch::None)?;
+    let (own, other) = (own.name(), other.name());
+    Some(if dump_match == DumpMatch::Strong {
+        format!(
+            "this looks like a {other} dump, but it was added as {own}. Projects for {own} cannot use it: delete the game and upload it again as {other}."
+        )
+    } else {
+        format!(
+            "this could be a {other} dump, but it was added as {own}. If it is for {other}, delete the game and upload it again as {other}."
+        )
+    })
 }
 
 pub struct ConsoleRegistry {
