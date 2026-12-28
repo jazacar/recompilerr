@@ -20,6 +20,7 @@ use recompilerr_server::engine::cloud::webdav::webdav_storage::{MissingStorageId
 use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 use recompilerr_server::util::secret::Secret;
 use tempfile::NamedTempFile;
+use tokio::time::sleep;
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
@@ -209,6 +210,36 @@ async fn test_a_failed_upload_leaves_nothing() {
     }
 }
 
+/// Nextcloud copies a file to its trash if that is on another disk, or if another account shares the
+/// folder.
+#[tokio::test]
+async fn test_a_deletion_has_more_time_for_a_large_file() {
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let metadata = Duration::from_millis(300);
+    let times = WebdavTimeouts { metadata, finish_base: metadata, finish_bytes_per_sec: 1 << 20, ..timeouts() };
+    let client = client_with(&server, times);
+    let storage = WebdavStorage::connect(client, root(), UNUSED).await.unwrap();
+    let slow = Fault::AnswerLate(Duration::from_millis(900));
+    server.write_zeros(ROM, 5 << 20);
+    server.fail_next("DELETE", slow);
+    storage.delete_file(&rom(), TrashUse::Keep).await.unwrap();
+    assert_eq!(server.trash(), [ROM]);
+
+    // With a small file, this client leaves. The server goes on, and nothing starts again
+    server.write(ROM, b"small");
+    server.fail_next("DELETE", slow);
+    server.take_requests();
+    assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), ErrorCode::CloudUnreachable);
+    assert_eq!(error_of(storage.delete_file(&rom(), TrashUse::Keep).await), ErrorCode::CloudFileLocked);
+    while server.read(ROM).is_some() {
+        sleep(Duration::from_millis(20)).await;
+    }
+    storage.delete_file(&rom(), TrashUse::Keep).await.unwrap();
+    assert_eq!(server.trash(), [ROM, ROM]);
+    let requests = server.take_requests();
+    assert_eq!(requests.iter().filter(|request| request.starts_with("DELETE")).count(), 2, "{requests:?}");
+}
+
 /// The server has the file, but its answer says otherwise or never comes. Sending gigabytes again
 /// would end in the same way.
 #[tokio::test]
@@ -312,6 +343,7 @@ async fn test_the_size_of_an_upload_is_checked_without_sending_it() {
         assert_eq!(error, ErrorCode::CloudFileTooLarge, "{flavor:?}");
         assert!(started.elapsed() < timeouts().announce, "{flavor:?}: it waited after the answer");
         storage.check_upload_size(1024 * MIB).await.unwrap();
+        sleep(Duration::from_millis(50)).await;
         assert_eq!(stored_files(&server), [""; 0], "{flavor:?}");
         assert_eq!(server.trash(), [""; 0]);
 
@@ -325,7 +357,13 @@ async fn test_the_size_of_an_upload_is_checked_without_sending_it() {
     server.remove(ID_FILE);
     server.create_folder("Recompilerr/roms");
     assert_eq!(error_of(storage.check_upload_size(300 * MIB).await), ErrorCode::CloudStorageIdMissing);
-    for (status, code) in [(507, ErrorCode::CloudStorageFull), (503, ErrorCode::CloudUnreachable)] {
+    // The upload would get the same answer
+    for (status, code) in [
+        (507, ErrorCode::CloudStorageFull),
+        (503, ErrorCode::CloudUnreachable),
+        (500, ErrorCode::CloudProviderError),
+        (207, ErrorCode::CloudProviderError),
+    ] {
         let (server, storage) = new_storage(Flavor::Nextcloud).await;
         server.fail_next("PUT", Fault::Refuse(status));
         assert_eq!(error_of(storage.check_upload_size(300 * MIB).await), code);
@@ -372,6 +410,23 @@ async fn test_leftovers_are_removed_after_a_day() {
     let old = storage.old_temporary_files().await.unwrap();
     storage.remove_leftovers(old, &[rom()]).await;
     assert_eq!(stored_files(&server), [recent, ROM]);
+}
+
+/// Another disk can be mounted in the same folder, with a storage of somebody else.
+#[tokio::test]
+async fn test_the_leftovers_of_another_storage_are_not_touched() {
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.write_dated("Recompilerr/.recompilerr/tmp/old", b"partial", hours_ago(500));
+    for (id, code) in [
+        (Some(Uuid::new_v4()), ErrorCode::CloudStorageMismatch),
+        (None, ErrorCode::CloudStorageIdMissing),
+    ] {
+        match id {
+            Some(id) => server.write(ID_FILE, id.to_string().as_bytes()),
+            None => server.remove(ID_FILE),
+        }
+        assert_eq!(error_of(storage.old_temporary_files().await), code);
+    }
 }
 
 /// A file that never was in the library can be under any of its two names, or in none.

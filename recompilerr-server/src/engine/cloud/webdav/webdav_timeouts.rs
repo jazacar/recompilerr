@@ -8,8 +8,9 @@ pub struct WebdavTimeouts {
     pub metadata: Duration,
     /// Without a single byte sent or received during a transfer
     pub idle: Duration,
-    /// For the server to finish with a file: the answer after the last byte of an upload, a copy or
-    /// a move. It grows with the size of the file, see `finish`.
+    /// For the server to finish with a file: the answer after the last byte of an upload, a copy, a
+    /// move or a deletion. It grows with the size of the file, see `finish`. Nextcloud can copy a file
+    /// to its trash, at the speed of its disk.
     pub finish_base: Duration,
     pub finish_bytes_per_sec: u64,
     /// Before looking again at a file whose answer was lost

@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::console_id::ConsoleId;
+use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::job_log::JobLog;
 use recompilerr_server::data::model::project_candidate::ProjectCandidate;
 use recompilerr_server::data::model::target_os::TargetOs;
@@ -433,6 +434,19 @@ async fn diagnosis_non_model_error_does_not_trigger_fallback() {
 
     assert_eq!(read_called_models(&calls_file), vec!["opencode/big-pickle"]);
     assert!(res.logs.is_empty());
+}
+
+#[tokio::test]
+async fn a_diagnosis_with_a_whole_sentence_has_one_period() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("opencode-home");
+    let provider = OpenCodeProvider::with_config(home, "opencode/big-pickle".to_string(), false);
+    for has_build in [false, true] {
+        let game = Game { has_build, ..sample_game("g-sentence") };
+        let logs = [JobLog::now("error", "The sample failed.")];
+        let message = provider.diagnose_error(&game, &logs, None, None, None).await.message;
+        assert!(message.contains("The sample failed. "), "{message}");
+    }
 }
 
 fn build_request(work_dir: &Path, main_model: &str, fallback_model: &str) -> BuildRequest {

@@ -43,7 +43,8 @@ pub enum Fault {
     WorkLater(Duration),
     /// `WorkLater`, after an upload that takes the first of these times
     SlowUploadAndWorkLater(Duration, Duration),
-    /// Takes this long to do the work, and then answers
+    /// Takes this long to do the work, also if the client leaves, and then answers. While Nextcloud
+    /// moves a file to its trash, it answers 423 to another deletion of it.
     AnswerLate(Duration),
     /// Does the work and answers, and this time later another client replaces the destination with
     /// this text. Apache looks at the destination and then moves the file, so two moves at once can
@@ -99,6 +100,8 @@ struct State {
     has_no_etags: bool,
     has_no_dates: bool,
     is_rejecting_everyone: bool,
+    /// The files that Nextcloud is moving to its trash
+    locked: Vec<String>,
     /// Methods that never work, with their answer
     refusals: BTreeMap<&'static str, u16>,
     /// Used and available bytes, as text
@@ -346,8 +349,17 @@ impl FakeWebdavServer {
                 });
                 continue;
             }
+            let is_deletion = self.flavor == Flavor::Nextcloud && request.method == "DELETE";
+            if is_deletion && self.state().locked.contains(&request.path) {
+                self.send(&mut stream, &request, Answer::new(423), None).await?;
+                continue;
+            }
             if let Some(Fault::AnswerLate(delay)) = fault {
+                if is_deletion {
+                    self.state().locked.push(request.path.clone());
+                }
                 sleep(delay).await;
+                self.state().locked.retain(|path| *path != request.path);
             }
             let mut answer = self.work(&request, content);
             match fault {
@@ -443,6 +455,11 @@ impl FakeWebdavServer {
             let max = BLOCK.min(size - received);
             let len = stream.read(&mut block[..max]).await?;
             if len == 0 {
+                if self.flavor == Flavor::Rclone && request.method == "PUT" {
+                    // It only closes its file now, which appears again if it was deleted meanwhile
+                    sleep(Duration::from_millis(20)).await;
+                    self.put(request, Content::Bytes(Arc::default()));
+                }
                 return Ok(None);
             }
             received += len;

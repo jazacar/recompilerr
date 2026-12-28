@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::body::Bytes;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
@@ -5,6 +7,8 @@ use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
@@ -29,6 +33,8 @@ use crate::engine::cover::cover_store::{remove_cover_file, save_cover, CoverSave
 use crate::util::app_logger;
 
 const MAX_COVER_MIB: usize = 15;
+/// How long the deletion of a game waits for its files in the cloud. A large one can take minutes
+const CLOUD_FILES_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct ListGamesQuery {
@@ -441,28 +447,33 @@ pub async fn get_cover(
     Ok(resp)
 }
 
-/// Deletes a game with its files. Those of the cloud that cannot be deleted now are deleted later.
+/// Deletes a game with its files. The ones of the cloud can still be there when this returns: then the
+/// server goes on with them, and tries again later if it fails.
 pub async fn perform_delete_game(state: &AppState, id: &str) -> Result<Game, ApiError> {
     let (state, id) = (state.clone(), id.to_string());
-    // In its own task, so that it reaches its end even if the client goes away
-    tokio::spawn(async move { delete_game_with_files(&state, &id).await })
+    // To the end, also if the client leaves
+    let (game, cloud_files) = tokio::spawn(async move { delete_game_and_start_files(&state, &id).await })
         .await
-        .map_err(|e| ApiError::internal(format!("the deletion of the game failed: {e}")))?
+        .map_err(|e| ApiError::internal(format!("the deletion of the game failed: {e}")))??;
+    let _ = timeout(CLOUD_FILES_WAIT, cloud_files).await;
+    Ok(game)
 }
 
-async fn delete_game_with_files(state: &AppState, id: &str) -> Result<Game, ApiError> {
-    // Also keeps the provider connected until its files are deleted
-    let _work = state.storage_gate.enter().await.start_work();
+/// The task deletes the files of the game in the cloud.
+async fn delete_game_and_start_files(
+    state: &AppState,
+    id: &str,
+) -> Result<(Game, JoinHandle<()>), ApiError> {
+    let work = state.storage_gate.enter().await.start_work();
     let game = state.active_games.require(id).await?;
 
     let settings = state.settings_repo.get_settings().await?;
     let builds = state.artifact_repo.list_by_game(id).await?;
     let files = builds.into_iter().map(|build| build.file_path).chain(game.rom_path.clone());
     let (cloud_files, local_files): (Vec<_>, Vec<_>) = files.partition(|path| is_cloud_uri(path));
-    let mut deletion = state.cloud_deletions.start_game(id, cloud_files).await?;
+    let deletion = state.cloud_deletions.start_game(cloud_files).await?;
 
     state.artifact_repo.delete_by_game(id).await?;
-    deletion.run(&settings.cloud).await;
     for path in local_files {
         let _ = std::fs::remove_file(path);
     }
@@ -473,7 +484,11 @@ async fn delete_game_with_files(state: &AppState, id: &str) -> Result<Game, ApiE
 
     // The cover may have changed since the game was read
     let deleted = state.game_repo.delete(id).await?;
-    deletion.finish().await;
+    let cloud_files = tokio::spawn(async move {
+        deletion.run(&settings.cloud).await;
+        // Until here, the provider stays connected
+        drop(work);
+    });
     remove_cover_file(deleted.and_then(|g| g.cover_path).as_deref());
     // A job that is still running removes what it writes later
     state.config.build_logs().delete_game(id);
@@ -482,7 +497,7 @@ async fn delete_game_with_files(state: &AppState, id: &str) -> Result<Game, ApiE
     state.scheduler.broadcast_server_status().await;
 
     app_logger::info("games_handler::perform_delete_game", &format!("deleted game id={}", id));
-    Ok(game)
+    Ok((game, cloud_files))
 }
 
 #[utoipa::path(
@@ -491,7 +506,7 @@ async fn delete_game_with_files(state: &AppState, id: &str) -> Result<Game, ApiE
     tag = "Games",
     params(("id" = String, Path, description = "Game ID")),
     responses(
-        (status = 200, description = "Game deleted. If the cloud does not delete one of its files now, the server tries again later", body = GameDeletedResponse)
+        (status = 200, description = "Game deleted. The server goes on with its files in the cloud if they take more than a few seconds, and tries again later if one fails", body = GameDeletedResponse)
     )
 )]
 pub async fn delete_game(

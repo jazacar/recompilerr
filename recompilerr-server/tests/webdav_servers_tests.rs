@@ -286,3 +286,25 @@ async fn test_a_real_server() {
         assert!(names[0].starts_with("Pok") && names[1].starts_with("game-2_encrypted-"), "{names:?}");
     }
 }
+
+/// Nextcloud copies a file to its trash if that is on another disk, and here the disk is slow.
+#[tokio::test]
+#[ignore = "needs the servers of tests/webdav/run.py"]
+async fn test_a_slow_deletion() {
+    let Some(folder) = variable("WEBDAV_SLOW_FOLDER") else { return };
+    let client = client(&variable("WEBDAV_PASSWORD").unwrap(), None);
+    let root = StorageRoot::new(path(&format!("{folder}/Recompilerr")));
+    let storage = WebdavStorage::connect(client.clone(), root.clone(), UNUSED).await.unwrap();
+    let started = std::time::Instant::now();
+    let source = path("Own files/large.zip");
+    let copy = storage.publish_copy(&source, &root.new_rom("game-1", "large.zip")).await.unwrap();
+    println!("- copied in {:.1} s", started.elapsed().as_secs_f32());
+
+    let started = std::time::Instant::now();
+    storage.delete_file(&copy.path, TrashUse::Keep).await.unwrap();
+    println!("- deleted in {:.1} s", started.elapsed().as_secs_f32());
+    assert!(started.elapsed() > WebdavTimeouts::default().metadata, "the disk is too fast for this test");
+    assert_eq!(client.stat(&copy.path.account_path()).await.unwrap(), None);
+    let names = names_in_the_trash().await.unwrap();
+    assert!(names.len() == 1 && names[0].starts_with("game-1_large-"), "{names:?}");
+}
