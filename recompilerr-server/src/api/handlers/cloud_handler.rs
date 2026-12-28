@@ -15,6 +15,7 @@ use crate::api::error::ApiError;
 use crate::api::handlers::new_game::{self, NewGameResponse};
 use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
 use crate::api::handlers::webdav_import::import_from_webdav;
+use crate::api::optional_json::OptionalJson;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_export_result::CloudExportResult;
@@ -907,15 +908,8 @@ pub async fn export_build_to_cloud(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
-    body: axum::body::Bytes,
+    OptionalJson(req): OptionalJson<CloudExportBuildRequest>,
 ) -> Result<Json<CloudExportResult>, ApiError> {
-    let req: CloudExportBuildRequest = if body.is_empty() {
-        CloudExportBuildRequest::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::invalid_request(format!("invalid JSON body: {}", e)))?
-    };
-
     let (settings, _work) = start_cloud_work(&state).await?;
     let provider_id = require_cloud_mode(&settings)?;
     state.active_games.require(&id).await?;

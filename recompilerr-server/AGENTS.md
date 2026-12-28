@@ -80,6 +80,7 @@ recompilerr-server/
 │   │   │   ├── login_attempt.rs      # Admitted login, counted as a failure until it succeeds
 │   │   │   └── login_rejection.rs    # Refused login and its wait
 │   │   ├── error.rs                  # ApiError -> uniform JSON { error, code, params }, and the status of each code
+│   │   ├── optional_json.rs          # Extractor for a JSON body that can be left out
 │   │   ├── error_responses.rs        # Adds that answer to every operation of the OpenAPI schema
 │   │   └── handlers/                 # Thin handlers per resource (auth, users, api_tokens, consoles, games, upload, downloads, settings, events)
 │   ├── engine/

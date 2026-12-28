@@ -19,6 +19,7 @@ use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
 use crate::api::handlers::new_game::{self, NewGameResponse};
+use crate::api::optional_json::OptionalJson;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
@@ -566,14 +567,8 @@ pub async fn complete_upload(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
     AxumPath(id): AxumPath<String>,
-    body: Bytes,
+    OptionalJson(req): OptionalJson<CompleteUploadRequest>,
 ) -> Result<(StatusCode, Json<NewGameResponse>), ApiError> {
-    let req: CompleteUploadRequest = if body.is_empty() {
-        CompleteUploadRequest::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::invalid_request(format!("invalid JSON body: {}", e)))?
-    };
     if let Some(id) = req.console_id {
         state.console_registry.enabled(id)?;
     }

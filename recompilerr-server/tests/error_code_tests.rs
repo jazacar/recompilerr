@@ -601,3 +601,40 @@ async fn test_invalid_query_params_model_formats_and_api_token_names() {
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(created_utf8["api_token"]["name"].as_str().unwrap().chars().count(), 100);
 }
+
+#[tokio::test]
+async fn test_optional_bodies() {
+    let server = Server::new().await;
+    let game = "/api/v1/games/game";
+    // The body is read before the export or the upload is looked for
+    for (uri, status, code) in [
+        ("/api/v1/uploads/unknown/complete".to_string(), 404, "upload_not_found"),
+        (format!("{game}/export-cloud"), 409, "cloud_storage_inactive"),
+    ] {
+        for content_type in ["", "application/json", "text/plain"] {
+            for body in ["", "{}"] {
+                let reply =
+                    server.raw(&server.admin, Method::POST, &uri, content_type, body.into()).await;
+                server.check(reply, status, code, Value::Null);
+            }
+            for body in ["{", "[1]", "null"] {
+                let reply =
+                    server.raw(&server.admin, Method::POST, &uri, content_type, body.into()).await;
+                server.check(reply, 400, "invalid_request", Value::Null);
+            }
+        }
+        let large = vec![b' '; 3 * 1024 * 1024];
+        let reply = server.raw(&server.admin, Method::POST, &uri, "application/json", large).await;
+        server.check(reply, 413, "request_too_large", Value::Null);
+    }
+
+    // Who may not build does not learn that the body is wrong
+    let user = json!({ "username": "player", "display_name": "", "password": PASSWORD, "role": "USER" });
+    server.send(Method::POST, "/api/v1/users", user).await;
+    let login = json!({ "username": "player", "password": PASSWORD });
+    let (_, session) = server.send(Method::POST, "/api/v1/auth/login", login).await;
+    let token = session["token"].as_str().unwrap();
+    let uri = format!("{game}/recompile");
+    let reply = server.raw(token, Method::POST, &uri, "application/json", b"{".to_vec()).await;
+    server.check(reply, 403, "admin_required", Value::Null);
+}
