@@ -69,6 +69,13 @@ describe('describeError', () => {
     expect(describeError(new ApiError(507, 'server text', code), i18n(lang))).toBe('server text');
   });
 
+  it.each([
+    ['en', 'are using the disk of the server now'],
+    ['es', 'están usando ahora el disco'],
+  ] as const)('does not tell a size if the server does not know it (%s)', (lang, message) => {
+    expect(describeError(new ApiError(507, 'server text', 'disk_busy'), i18n(lang))).toContain(message);
+  });
+
   it('shows what the cloud provider answered', () => {
     const err = new ApiError(400, 'HTTP 403: quota exceeded', 'cloud_provider_error');
     expect(describeError(err, i18n('es'))).toContain('HTTP 403: quota exceeded');
