@@ -941,7 +941,7 @@ async fn discover_again(
         Arc::new(FakeSettingsRepository::new(settings)),
         Arc::new(InMemoryUserAiSettingsRepository::new()),
         ai,
-        Arc::new(UpstreamEnrichmentService::new(Arc::new(KnownUpstream))),
+        Arc::new(UpstreamEnrichmentService::new(Arc::new(KnownUpstream), false)),
         broadcast::channel(16).0,
     );
     service.run_discovery(&game.id, DiscoveryFollowUp::Build).await.unwrap()
