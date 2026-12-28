@@ -103,6 +103,9 @@ pub struct ServerConfig {
     pub gdrive_picker_api_key: Option<String>,
     /// Optional Google Picker numeric Cloud project App ID override (`RECOMPILERR_GDRIVE_PICKER_APP_ID`).
     pub gdrive_picker_app_id: Option<String>,
+    /// Allows to connect a WebDAV storage before it is complete (`RECOMPILERR_WEBDAV_PREVIEW`).
+    /// Temporary: it is only to try it on a real server (#163).
+    pub webdav_preview: bool,
 }
 
 impl ServerConfig {
@@ -172,6 +175,7 @@ impl ServerConfig {
         let simulate_pipeline = parse_env_bool("RECOMPILERR_SIMULATE_PIPELINE", false);
         let demo_seed = parse_env_bool("RECOMPILERR_DEMO_SEED", false);
         let force_auth = parse_env_bool("RECOMPILERR_FORCE_AUTH", false);
+        let webdav_preview = parse_env_bool("RECOMPILERR_WEBDAV_PREVIEW", false);
         let demo_password = std::env::var("RECOMPILERR_DEMO_PASSWORD")
             .ok()
             .filter(|s| !s.trim().is_empty());
@@ -235,6 +239,7 @@ impl ServerConfig {
             gdrive_oauth_broker_url,
             gdrive_picker_api_key,
             gdrive_picker_app_id,
+            webdav_preview,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)
@@ -274,6 +279,7 @@ impl ServerConfig {
             gdrive_oauth_broker_url: None,
             gdrive_picker_api_key: None,
             gdrive_picker_app_id: None,
+            webdav_preview: false,
         };
         cfg.ensure_dirs()?;
         Ok(cfg)

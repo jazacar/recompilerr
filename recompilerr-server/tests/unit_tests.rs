@@ -1896,7 +1896,9 @@ fn test_cloud_credentials_for_broker_and_custom_modes() {
     // Works without client_id / client_secret when broker is enabled
     let reg_with_broker =
         CloudStorageRegistry::new_default_with_broker(Some("https://oauth.example.com/".to_string()));
-    let CloudCredentials::GoogleDrive(creds) = reg_with_broker.credentials_for(&broker_cfg).unwrap();
+    let CloudCredentials::GoogleDrive(creds) = reg_with_broker.credentials_for(&broker_cfg).unwrap() else {
+        panic!("not the credentials of Google Drive");
+    };
     assert_eq!(creds.refresh_token.expose(), "1//broker-refresh");
     assert!(matches!(
         &creds.client,
@@ -1930,7 +1932,10 @@ fn test_cloud_credentials_for_broker_and_custom_modes() {
     );
     custom_cfg.client_secret_raw = Some("GOCSPX-secret".to_string());
     let CloudCredentials::GoogleDrive(custom_creds) =
-        reg_without_broker.credentials_for(&custom_cfg).unwrap();
+        reg_without_broker.credentials_for(&custom_cfg).unwrap()
+    else {
+        panic!("not the credentials of Google Drive");
+    };
     assert_eq!(custom_creds.refresh_token.expose(), "1//custom-refresh");
     assert!(matches!(
         &custom_creds.client,

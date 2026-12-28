@@ -11,7 +11,7 @@ use crate::api::error_responses::ErrorResponses;
 use crate::api::handlers::{
     api_tokens_handler, auth_handler, build_logs_handler, cloud_handler, consoles_handler,
     downloads_handler, events_handler, games_handler, settings_handler, upload_handler,
-    user_ai_handler, users_handler,
+    user_ai_handler, users_handler, webdav_handler,
 };
 use crate::api::mcp::mcp_handler;
 use crate::config::APP_VERSION;
@@ -69,6 +69,9 @@ use crate::data::model::upstream_social_link::UpstreamSocialLink;
 use crate::data::model::user::User;
 use crate::data::model::user_ai_settings_response::UserAiSettingsResponse;
 use crate::data::model::user_role::UserRole;
+use crate::data::model::webdav_config::WebdavConfig;
+use crate::data::model::webdav_info::WebdavInfo;
+use crate::data::model::webdav_test_step::WebdavTestStep;
 use crate::di::app_state::AppState;
 use crate::engine::ai::ai_provider::AiConnectionTest;
 
@@ -141,6 +144,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         cloud_handler::list_cloud_files,
         cloud_handler::import_rom_from_cloud,
         cloud_handler::export_build_to_cloud,
+        webdav_handler::connect_webdav,
         events_handler::sse_events,
     ),
     components(schemas(
@@ -228,6 +232,12 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         cloud_handler::CloudTestResponse,
         cloud_handler::CloudImportRomRequest,
         cloud_handler::CloudExportBuildRequest,
+        webdav_handler::WebdavConnectRequest,
+        webdav_handler::WebdavConnectResponse,
+        webdav_handler::WebdavMissingIdAction,
+        WebdavConfig,
+        WebdavInfo,
+        WebdavTestStep,
     )),
     tags(
         (name = "System", description = "Health, runtime status, and OpenAPI schema"),
@@ -370,6 +380,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cloud/oauth/start", post(cloud_handler::start_cloud_oauth))
         .route("/api/v1/cloud/oauth/exchange", post(cloud_handler::exchange_cloud_oauth))
         .route("/api/v1/cloud/picker-session", post(cloud_handler::create_cloud_picker_session))
+        .route("/api/v1/cloud/webdav/connect", post(webdav_handler::connect_webdav))
         .route("/api/v1/cloud/test", post(cloud_handler::test_cloud_connection))
         .route("/api/v1/cloud/disconnect", post(cloud_handler::disconnect_cloud))
         .route("/api/v1/cloud/files", get(cloud_handler::list_cloud_files))

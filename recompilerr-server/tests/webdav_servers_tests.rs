@@ -6,11 +6,16 @@ use std::io::{Cursor, Write};
 use futures::StreamExt;
 use recompilerr_server::data::model::coded_error::CodedError;
 use recompilerr_server::data::model::error_code::ErrorCode;
+use recompilerr_server::engine::cloud::cloud_storage_provider::{
+    CloudCredentials, CloudStorageProvider,
+};
 use recompilerr_server::engine::cloud::webdav::account_path::AccountPath;
 use recompilerr_server::engine::cloud::webdav::remote_zip::inspect_remote_zip;
 use recompilerr_server::engine::cloud::webdav::storage_path::StorageRoot;
 use recompilerr_server::engine::cloud::webdav::webdav_client::WebdavClient;
+use recompilerr_server::engine::cloud::webdav::webdav_connection::WebdavConnection;
 use recompilerr_server::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
+use recompilerr_server::engine::cloud::webdav::webdav_provider::{WebdavProvider, WebdavTarget};
 use recompilerr_server::engine::cloud::webdav::webdav_storage::{MissingStorageId, WebdavStorage};
 use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 use recompilerr_server::util::secret::Secret;
@@ -73,9 +78,79 @@ fn peak_memory() -> u64 {
     line.trim().trim_end_matches(" kB").parse::<u64>().unwrap() * 1024
 }
 
+fn target(url: &str, root: &str) -> WebdavTarget {
+    let password = Secret::new(variable("WEBDAV_PASSWORD").unwrap());
+    let ca_certificate = variable("WEBDAV_CA").map(|path| std::fs::read_to_string(path).unwrap());
+    let user = variable("WEBDAV_USER").unwrap();
+    WebdavTarget {
+        credentials: WebdavCredentials::new(url, &user, password, ca_certificate).unwrap(),
+        root: StorageRoot::new(path(root)),
+        can_create_root: true,
+        if_missing: UNUSED,
+    }
+}
+
+/// Some of the servers are broken on purpose, and `WEBDAV_ERROR` has what the test must say.
+#[tokio::test]
+#[ignore = "needs the servers of tests/webdav/run.py"]
+async fn test_the_connection_test() {
+    let url = variable("WEBDAV_URL").expect("run it with tests/webdav/run.py");
+    let provider = WebdavProvider::new(WebdavTimeouts::default());
+    let describe = |error: CodedError| {
+        println!("  {error}");
+        let step = error.params.get("step").map(|step| serde_json::to_value(step).unwrap());
+        let code = serde_json::to_value(error.code).unwrap();
+        format!("{}:{}", code.as_str().unwrap(), step.unwrap().as_str().unwrap())
+    };
+
+    println!("- wrong addresses");
+    for case in variable("WEBDAV_WRONG_URLS").unwrap_or_default().split_whitespace() {
+        let (url, expected) = case.split_once('=').unwrap();
+        println!("  {url}");
+        let error = provider.connect(target(url, "Recompilerr")).await.expect_err(url);
+        assert_eq!(describe(error), expected, "{url}");
+    }
+
+    println!("- connection test");
+    let started = std::time::Instant::now();
+    let result = provider.connect(target(&url, "New/Storage of the test")).await;
+    println!("  {:.1} s", started.elapsed().as_secs_f32());
+    if let Some(expected) = variable("WEBDAV_ERROR") {
+        assert_eq!(describe(result.expect_err("a broken server")), expected);
+        let client = WebdavClient::new(target(&url, "/").credentials, WebdavTimeouts::default());
+        let names = client.unwrap().list(&path("/")).await.unwrap().unwrap();
+        let names: Vec<_> = names.iter().map(|entry| entry.path.to_string()).collect();
+        assert_eq!(names, ["/Own files"], "the test left something");
+        return;
+    }
+    let report = result.unwrap();
+    println!("  used: {:?}, limit: {:?}", report.used_bytes, report.limit_bytes);
+    assert!(report.is_new_storage);
+    let again = provider.connect(target(&url, "New/Storage of the test")).await.unwrap();
+    assert_eq!((again.storage_id, again.is_new_storage), (report.storage_id, false));
+
+    println!("- browse");
+    let WebdavTarget { credentials, root, .. } = target(&url, "New/Storage of the test");
+    let connection = WebdavConnection { credentials, root, storage_id: report.storage_id };
+    let credentials = CloudCredentials::Webdav(connection);
+    provider.test_connection(&credentials).await.unwrap();
+    for folder in ["/New", "/New/Storage of the test"] {
+        let files = provider.list_files(&credentials, Some(folder), None).await.unwrap();
+        assert_eq!(files.len(), 1, "the test left something: {files:?}");
+    }
+    let files = provider.list_files(&credentials, None, Some("own")).await.unwrap();
+    assert_eq!(files.len(), 1);
+    let files = provider.list_files(&credentials, Some(&files[0].id), None).await.unwrap();
+    let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["large.zip", "Sample & más [0100] 100%.zip"]);
+}
+
 #[tokio::test]
 #[ignore = "needs the servers of tests/webdav/run.py"]
 async fn test_a_real_server() {
+    if variable("WEBDAV_ERROR").is_some() {
+        return;
+    }
     let password = variable("WEBDAV_PASSWORD").unwrap();
     let ca_certificate = variable("WEBDAV_CA").map(|path| std::fs::read_to_string(path).unwrap());
     let client = client(&password, ca_certificate.clone());

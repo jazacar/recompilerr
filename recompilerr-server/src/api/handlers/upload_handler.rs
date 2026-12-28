@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::api::auth_middleware::AdminUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
+use crate::api::handlers::webdav_handler::refuse_games_in_webdav;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
@@ -304,6 +305,7 @@ pub async fn create_upload(
 
     // Before the storage gate, because deleting caches to make room can take a while
     let storage_scope = state.active_games.scope().await?;
+    refuse_games_in_webdav(storage_scope)?;
     let target = if storage_scope != StorageScope::Local {
         UploadTarget::Cloud
     } else if state.space.can_move_to(state.config.roms_dir.join(req.console_id.as_str())).await {
@@ -849,7 +851,7 @@ async fn finalize_upload_task(
             .await;
             let _ = tokio::task::spawn_blocking(move || drop(enc_guard)).await;
             // If upload failed, `temp_path` stays intact so the client can retry `/complete`.
-            let uploaded = uploaded.map_err(ApiError::cloud_provider)?;
+            let uploaded = uploaded?;
             cloud_rollback = Some((
                 provider_id,
                 Arc::clone(&provider),

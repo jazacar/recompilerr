@@ -282,6 +282,31 @@ describe('Active storage mode in the rest of the app', () => {
     expect(screen.queryByText('Local Game')).not.toBeInTheDocument();
   });
 
+  it('shows the games of another storage of the same provider', async () => {
+    const { settingsRepository, gameRepository } = open('/library', {
+      mode: 'cloud',
+      games: [game('drive-game', 'Drive Game')],
+    });
+    expect((await screen.findAllByText('Drive Game')).length).toBeGreaterThan(0);
+    const status = await settingsRepository.getServerStatus();
+    const changeStorage = (storage_id: string, title: string) => {
+      gameRepository.games = [game(storage_id, title)];
+      act(() =>
+        gameRepository.emitEvent({
+          type: 'server_status',
+          payload: { ...status, active_cloud_provider: 'webdav', storage_id },
+        }),
+      );
+    };
+
+    changeStorage('storage-1', 'First Game');
+    expect((await screen.findAllByText('First Game')).length).toBeGreaterThan(0);
+    changeStorage('storage-2', 'Second Game');
+
+    expect((await screen.findAllByText('Second Game')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('First Game')).not.toBeInTheDocument();
+  });
+
   it('closes the page of a game that the new mode does not have', async () => {
     const { changeModeElsewhere } = open('/games/local-game', {
       connected: true,

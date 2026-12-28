@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Checks the WebDAV client with real servers: Nextcloud, Apache (mod_dav) and rclone.
 
-    python3 recompilerr-server/tests/webdav/run.py [nextcloud] [apache] [apache-tls] [rclone]
+    python3 recompilerr-server/tests/webdav/run.py [name of a server in SERVERS]...
 
 Each server runs in a container with its default settings, only on this computer, and is removed at
-the end. It needs Docker, openssl and about 10 GB of free space, and downloads the images. CI does
+the end. Some are broken on purpose, to see that the connection test finds it. It needs Docker, openssl and about 10 GB of free space, and downloads the images. CI does
 not run it.
 """
 import io
@@ -30,6 +30,8 @@ APACHE_CONFIG = """
 LoadModule dav_module modules/mod_dav.so
 LoadModule dav_fs_module modules/mod_dav_fs.so
 LoadModule ssl_module modules/mod_ssl.so
+LoadModule proxy_module modules/mod_proxy.so
+LoadModule proxy_http_module modules/mod_proxy_http.so
 DavLockDB /usr/local/apache2/var/DavLock
 Alias /dav /data
 <Directory /data>
@@ -44,6 +46,25 @@ Listen 443
     SSLEngine on
     SSLCertificateFile /tls/server.pem
     SSLCertificateKeyFile /tls/server.key
+</VirtualHost>
+# A proxy that adds HTTPS. mod_dav rejects a Destination with another protocol
+Listen 444
+<VirtualHost *:444>
+    SSLEngine on
+    SSLCertificateFile /tls/server.pem
+    SSLCertificateKeyFile /tls/server.key
+    ProxyPreserveHost On
+    ProxyPass / http://127.0.0.1/
+</VirtualHost>
+# The same, with what the error of the connection test says
+Listen 445
+<VirtualHost *:445>
+    SSLEngine on
+    SSLCertificateFile /tls/server.pem
+    SSLCertificateKeyFile /tls/server.key
+    ProxyPreserveHost On
+    RequestHeader edit Destination ^https: http: early
+    ProxyPass / http://127.0.0.1/
 </VirtualHost>
 """
 
@@ -110,7 +131,19 @@ def start_nextcloud(_folder):
     )
     server.add_own_files(f"/var/www/html/data/{USER}/files", "www-data")
     server.execute(f"php occ files:scan -q {USER}", "www-data")
-    return {"WEBDAV_URL": f"{url}/remote.php/dav/files/{USER}/", "WEBDAV_HAS_UPLOAD_LIMIT": "1"}
+    wrong_urls = {
+        "/": "cloud_url_not_webdav",
+        "/index.php/apps/files/": "cloud_url_not_webdav",
+        "/remote.php": "cloud_url_incomplete",
+        "/remote.php/dav": "cloud_url_incomplete",
+        "/remote.php/dav/files/": "cloud_url_incomplete",
+        "/remote.php/dav/files/nobody/": "cloud_url_not_webdav",
+    }
+    return {
+        "WEBDAV_URL": f"{url}/remote.php/dav/files/{USER}/",
+        "WEBDAV_HAS_UPLOAD_LIMIT": "1",
+        "WEBDAV_WRONG_URLS": " ".join(f"{url}{path}={code}:address" for path, code in wrong_urls.items()),
+    }
 
 
 def create_certificates(folder):
@@ -127,7 +160,7 @@ def create_certificates(folder):
             "-days", "2", "-extfile", "names", "-out", "server.pem")
 
 
-def start_apache(folder, has_tls=False):
+def start_apache(folder, https_port=None):
     create_certificates(folder)
     pathlib.Path(folder, "dav.conf").write_text(APACHE_CONFIG)
     script = (
@@ -136,22 +169,31 @@ def start_apache(folder, has_tls=False):
         "cat /tls/dav.conf >> conf/httpd.conf; exec httpd-foreground"
     )
     server = Container(
-        "httpd:2.4", "-p", "127.0.0.1::80", "-p", "127.0.0.1::443", "-v", f"{folder}:/tls:ro",
+        "httpd:2.4", "-p", "127.0.0.1::80", *(["-p", f"127.0.0.1::{https_port}"] if https_port else []), "-v", f"{folder}:/tls:ro",
         command=("sh", "-ec", script),
     )
     wait_for(f"http://127.0.0.1:{server.port(80)}/")
     server.add_own_files("/data", "www-data")
-    settings = {"WEBDAV_URL": f"http://127.0.0.1:{server.port(80)}/dav", "WEBDAV_HAS_UPLOAD_LIMIT": "1"}
-    if has_tls:
-        settings["WEBDAV_URL"] = f"https://127.0.0.1:{server.port(443)}/dav"
+    url = f"http://127.0.0.1:{server.port(80)}"
+    settings = {
+        "WEBDAV_URL": f"{url}/dav",
+        "WEBDAV_HAS_UPLOAD_LIMIT": "1",
+        "WEBDAV_WRONG_URLS": f"{url}/=cloud_url_not_webdav:address {url}/none/=cloud_url_not_webdav:address",
+    }
+    if https_port:
+        settings["WEBDAV_URL"] = f"https://127.0.0.1:{server.port(https_port)}/dav"
         settings["WEBDAV_CA"] = f"{folder}/ca.pem"
     return settings
 
 
-def start_rclone(_folder):
+def start_apache_behind_proxy(folder):
+    return {**start_apache(folder, 444), "WEBDAV_ERROR": "cloud_rename_failed:rename"}
+
+
+def start_rclone(_folder, *options):
     server = Container(
         "rclone/rclone:latest", "-p", "127.0.0.1::8080", "-v", "/data",
-        command=("serve", "webdav", "/data", "--addr", ":8080", "--user", USER, "--pass", PASSWORD),
+        command=("serve", "webdav", "/data", "--addr", ":8080", "--user", USER, "--pass", PASSWORD, *options),
     )
     url = f"http://127.0.0.1:{server.port(8080)}/"
     wait_for(url)
@@ -159,11 +201,18 @@ def start_rclone(_folder):
     return {"WEBDAV_URL": url}
 
 
+def start_read_only_rclone(folder):
+    return {**start_rclone(folder, "--read-only"), "WEBDAV_ERROR": "cloud_permission_denied:create_folder"}
+
+
 SERVERS = {
     "nextcloud": start_nextcloud,
     "apache": start_apache,
-    "apache-tls": lambda folder: start_apache(folder, has_tls=True),
+    "apache-tls": lambda folder: start_apache(folder, 443),
+    "apache-behind-proxy": start_apache_behind_proxy,
+    "apache-behind-fixed-proxy": lambda folder: start_apache(folder, 445),
     "rclone": start_rclone,
+    "rclone-read-only": start_read_only_rclone,
 }
 
 
@@ -176,7 +225,8 @@ def main():
             os.chmod(folder, 0o755)
             try:
                 settings = SERVERS[name](folder)
-                command = ["cargo", "test", "-q", "--test", "webdav_servers_tests", "--", "--ignored", "--nocapture"]
+                command = ["cargo", "test", "-q", "--test", "webdav_servers_tests", "--",
+                           "--ignored", "--nocapture", "--test-threads=1"]
                 environment = {**os.environ, "WEBDAV_USER": USER, "WEBDAV_PASSWORD": PASSWORD, **settings}
                 if subprocess.run(command, cwd=PACKAGE, env=environment).returncode != 0:
                     failed.append(name)

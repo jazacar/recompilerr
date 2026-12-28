@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use super::ai_config_mode::AiConfigMode;
 use super::cloud_provider_id::CloudProviderId;
@@ -34,6 +35,11 @@ pub struct ServerStatus {
     /// Provider that stores the games, or null in local mode.
     #[serde(default)]
     pub active_cloud_provider: Option<CloudProviderId>,
+    /// The WebDAV storage that has the games, or null with any other. When it changes, so do all the
+    /// games, although the mode and the provider are the same.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub storage_id: Option<Uuid>,
     /// Whether the selected cloud provider is connected, also in local mode.
     #[serde(default)]
     pub cloud_connected: bool,

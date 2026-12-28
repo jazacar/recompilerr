@@ -18,7 +18,10 @@ use utoipa::ToSchema;
 /// - `check_frequency_invalid`, `retention_invalid`: `allowed` (list separated by commas)
 /// - `api_token_name_too_long`: `max` (characters)
 /// - `cloud_provider_not_enabled`: `provider` (name)
-/// - `cloud_server_unsupported`: `step` (HTTP method that the storage server does not accept)
+/// - `cloud_server_unsupported`: `step` (what the storage server does not do)
+/// - `cloud_root_folder_missing`: `folder` (path in the account)
+/// - `cloud_storage_id_missing`: `storage_id` (the one of the last connected storage, if there was one)
+/// - All the errors of a WebDAV connection test: `step` (see `WebdavTestStep`)
 /// - `storage_busy_builds`: `count`
 /// - `disk_space_insufficient`, `disk_space_reserved`: `missing_bytes`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -149,7 +152,17 @@ pub enum ErrorCode {
     /// The address leads to another one, which is never followed
     CloudRedirectRefused,
     CloudUrlInvalid,
+    /// The address works, but it is not of a WebDAV folder
+    CloudUrlNotWebdav,
+    /// The address of a Nextcloud server without the user whose files they are
+    CloudUrlIncomplete,
+    /// The saved password is only for the server and the user that it was typed for
+    CloudPasswordRequired,
+    /// Files can be uploaded but not renamed. A proxy that adds HTTPS usually causes it
+    CloudRenameFailed,
     CloudServerUnsupported,
+    /// Repeat the request with `create_root_folder` to create it
+    CloudRootFolderMissing,
     /// A file belongs to another storage, or the server now has another one
     CloudStorageMismatch,
     /// A storage in use has lost its `storage-id` file, or its disk is not mounted

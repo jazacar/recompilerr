@@ -27,6 +27,7 @@ pub struct WebdavStorage {
     client: WebdavClient,
     root: StorageRoot,
     id: Uuid,
+    is_new: bool,
 }
 
 /// What to do if the folder has no `storage-id`.
@@ -62,16 +63,24 @@ impl WebdavStorage {
         root: StorageRoot,
         if_missing: MissingStorageId,
     ) -> Result<Self, CodedError> {
-        let mut storage = Self { client, root, id: Uuid::nil() };
+        let mut storage = Self { client, root, id: Uuid::nil(), is_new: false };
         storage.id = match storage.read_id().await? {
             Some(id) => id,
-            None => storage.create_id(if_missing).await?,
+            None => {
+                storage.is_new = !matches!(if_missing, MissingStorageId::Restore(_));
+                storage.create_id(if_missing).await?
+            }
         };
         Ok(storage)
     }
 
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    /// Whether `connect` created the storage, instead of finding it.
+    pub fn is_new(&self) -> bool {
+        self.is_new
     }
 
     pub fn root(&self) -> &StorageRoot {
@@ -368,7 +377,7 @@ impl WebdavStorage {
     }
 }
 
-fn storage_id_missing() -> CodedError {
+pub(super) fn storage_id_missing() -> CodedError {
     CodedError::new(
         ErrorCode::CloudStorageIdMissing,
         "The WebDAV storage is in use, but its .recompilerr/storage-id file is missing. Check that its disk is mounted.",

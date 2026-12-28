@@ -144,6 +144,10 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::CloudUnreachable
         | ErrorCode::CloudRedirectRefused
         | ErrorCode::CloudUrlInvalid
+        | ErrorCode::CloudUrlNotWebdav
+        | ErrorCode::CloudUrlIncomplete
+        | ErrorCode::CloudPasswordRequired
+        | ErrorCode::CloudRenameFailed
         | ErrorCode::CloudServerUnsupported => StatusCode::BAD_REQUEST,
 
         ErrorCode::SessionMissing
@@ -175,6 +179,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::UploadAlreadyCompleted
         | ErrorCode::UploadStorageChanged
         | ErrorCode::CloudStorageInactive
+        | ErrorCode::CloudRootFolderMissing
         | ErrorCode::CloudStorageMismatch
         | ErrorCode::CloudStorageIdMissing
         | ErrorCode::CloudStorageIdInvalid

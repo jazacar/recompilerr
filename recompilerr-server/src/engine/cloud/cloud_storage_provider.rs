@@ -6,14 +6,18 @@ use futures::Stream;
 
 use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
+use crate::data::model::coded_error::CodedError;
 use crate::engine::cloud::cloud_oauth_provider::CloudOAuthProvider;
 use crate::engine::cloud::google_drive_credentials::GoogleDriveCredentials;
+use crate::engine::cloud::webdav::webdav_connection::WebdavConnection;
+use crate::engine::cloud::webdav::webdav_provider::WebdavProvider;
 
 /// What a provider needs to sign in, with one variant for each provider that can be connected.
 /// `CloudStorageRegistry::credentials_for` creates them from the settings.
 #[derive(Debug, Clone)]
 pub enum CloudCredentials {
     GoogleDrive(GoogleDriveCredentials),
+    Webdav(WebdavConnection),
 }
 
 #[derive(Debug, Clone)]
@@ -55,14 +59,19 @@ pub trait CloudStorageProvider: Send + Sync {
         None
     }
 
-    async fn test_connection(&self, creds: &CloudCredentials) -> Result<CloudAccountInfo, String>;
+    /// `None` for every other provider. WebDAV connects with an address, a user and a password.
+    fn webdav(&self) -> Option<&WebdavProvider> {
+        None
+    }
+
+    async fn test_connection(&self, creds: &CloudCredentials) -> Result<CloudAccountInfo, CodedError>;
 
     async fn list_files(
         &self,
         creds: &CloudCredentials,
         folder_id: Option<&str>,
         query: Option<&str>,
-    ) -> Result<Vec<CloudFileEntry>, String>;
+    ) -> Result<Vec<CloudFileEntry>, CodedError>;
 
     /// Creates the folders of a path that do not exist. Returns how the provider finds the last one:
     /// an ID or the path itself.
@@ -70,7 +79,7 @@ pub trait CloudStorageProvider: Send + Sync {
         &self,
         creds: &CloudCredentials,
         folder_path: &str,
-    ) -> Result<String, String>;
+    ) -> Result<String, CodedError>;
 
     /// Publishes a local file as `file_name` in a folder of `ensure_folder_path`. An upload that fails
     /// must not leave a partial file with that name. See `CloudFolder::publish`.
@@ -80,20 +89,20 @@ pub trait CloudStorageProvider: Send + Sync {
         local_path: &Path,
         file_name: &str,
         folder_id: &str,
-    ) -> Result<CloudUploadedFile, String>;
+    ) -> Result<CloudUploadedFile, CodedError>;
 
     async fn download_file_to_path(
         &self,
         creds: &CloudCredentials,
         file_id: &str,
         dest_path: &Path,
-    ) -> Result<u64, String>;
+    ) -> Result<u64, CodedError>;
 
     async fn open_download_stream(
         &self,
         creds: &CloudCredentials,
         file_id: &str,
-    ) -> Result<CloudDownloadStream, String>;
+    ) -> Result<CloudDownloadStream, CodedError>;
 
     async fn copy_file(
         &self,
@@ -101,7 +110,7 @@ pub trait CloudStorageProvider: Send + Sync {
         source_file_id: &str,
         new_name: &str,
         dest_folder_id: &str,
-    ) -> Result<CloudUploadedFile, String>;
+    ) -> Result<CloudUploadedFile, CodedError>;
 
-    async fn delete_file(&self, creds: &CloudCredentials, file_id: &str) -> Result<(), String>;
+    async fn delete_file(&self, creds: &CloudCredentials, file_id: &str) -> Result<(), CodedError>;
 }

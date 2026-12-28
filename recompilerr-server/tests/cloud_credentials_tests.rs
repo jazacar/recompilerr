@@ -444,7 +444,7 @@ async fn test_a_rejected_sign_in_does_not_repeat_the_secrets() {
     for mode in [CloudOAuthMode::Custom, CloudOAuthMode::Broker] {
         cloud.oauth_mode = mode;
         let creds = registry.credentials_for(&cloud).unwrap();
-        errors.push(drive.test_connection(&creds).await.unwrap_err());
+        errors.push(drive.test_connection(&creds).await.unwrap_err().message);
     }
     let oauth = drive.oauth().unwrap();
     let code = oauth.exchange_auth_code(CLIENT_ID, CLIENT_SECRET, "sample-code", "http://localhost");
@@ -483,7 +483,8 @@ async fn test_a_failed_chunk_does_not_show_the_address_of_the_upload_session() {
         .unwrap();
     let mut file = tempfile::NamedTempFile::new().unwrap();
     std::io::Write::write_all(&mut file, b"synthetic rom").unwrap();
-    let error = drive.upload_file_streaming(&creds, file.path(), "rom.zip", "roms").await.unwrap_err();
+    let error = drive.upload_file_streaming(&creds, file.path(), "rom.zip", "roms").await;
+    let error = error.unwrap_err().message;
     assert!(error.contains("failed to upload chunk bytes 0-12/13"), "{error}");
     for part in ["http", "session", "upload_id"] {
         assert!(!error.contains(part), "{error}");

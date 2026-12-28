@@ -4,6 +4,8 @@ use async_trait::async_trait;
 
 use crate::data::model::cloud_file_entry::CloudFileEntry;
 use crate::data::model::cloud_provider_id::CloudProviderId;
+use crate::data::model::coded_error::CodedError;
+use crate::data::model::error_code::ErrorCode;
 use crate::engine::cloud::cloud_storage_provider::{
     CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
     CloudUploadedFile,
@@ -32,11 +34,23 @@ impl FutureCloudProvider {
         }
     }
 
-    fn not_available(&self) -> String {
-        format!(
-            "{} is not enabled yet (coming soon as another modular provider).",
-            self.name
+    pub fn webdav() -> Self {
+        Self {
+            id: CloudProviderId::Webdav,
+            name: "WebDAV",
+            short_name: "WebDAV",
+        }
+    }
+
+    fn not_available(&self) -> CodedError {
+        CodedError::new(
+            ErrorCode::CloudProviderNotEnabled,
+            format!(
+                "{} is not enabled yet (coming soon as another modular provider).",
+                self.name
+            ),
         )
+        .with("provider", self.name)
     }
 }
 
@@ -62,7 +76,7 @@ impl CloudStorageProvider for FutureCloudProvider {
         true
     }
 
-    async fn test_connection(&self, _creds: &CloudCredentials) -> Result<CloudAccountInfo, String> {
+    async fn test_connection(&self, _creds: &CloudCredentials) -> Result<CloudAccountInfo, CodedError> {
         Err(self.not_available())
     }
 
@@ -71,7 +85,7 @@ impl CloudStorageProvider for FutureCloudProvider {
         _creds: &CloudCredentials,
         _folder_id: Option<&str>,
         _query: Option<&str>,
-    ) -> Result<Vec<CloudFileEntry>, String> {
+    ) -> Result<Vec<CloudFileEntry>, CodedError> {
         Err(self.not_available())
     }
 
@@ -79,7 +93,7 @@ impl CloudStorageProvider for FutureCloudProvider {
         &self,
         _creds: &CloudCredentials,
         _folder_path: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, CodedError> {
         Err(self.not_available())
     }
 
@@ -89,7 +103,7 @@ impl CloudStorageProvider for FutureCloudProvider {
         _local_path: &Path,
         _file_name: &str,
         _folder_id: &str,
-    ) -> Result<CloudUploadedFile, String> {
+    ) -> Result<CloudUploadedFile, CodedError> {
         Err(self.not_available())
     }
 
@@ -98,7 +112,7 @@ impl CloudStorageProvider for FutureCloudProvider {
         _creds: &CloudCredentials,
         _file_id: &str,
         _dest_path: &Path,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, CodedError> {
         Err(self.not_available())
     }
 
@@ -106,7 +120,7 @@ impl CloudStorageProvider for FutureCloudProvider {
         &self,
         _creds: &CloudCredentials,
         _file_id: &str,
-    ) -> Result<CloudDownloadStream, String> {
+    ) -> Result<CloudDownloadStream, CodedError> {
         Err(self.not_available())
     }
 
@@ -116,11 +130,11 @@ impl CloudStorageProvider for FutureCloudProvider {
         _source_file_id: &str,
         _new_name: &str,
         _dest_folder_id: &str,
-    ) -> Result<CloudUploadedFile, String> {
+    ) -> Result<CloudUploadedFile, CodedError> {
         Err(self.not_available())
     }
 
-    async fn delete_file(&self, _creds: &CloudCredentials, _file_id: &str) -> Result<(), String> {
+    async fn delete_file(&self, _creds: &CloudCredentials, _file_id: &str) -> Result<(), CodedError> {
         Err(self.not_available())
     }
 }

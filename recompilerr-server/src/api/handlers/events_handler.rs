@@ -90,7 +90,7 @@ pub async fn sse_events(
 fn status_scope(status: &ServerStatus) -> StorageScope {
     status
         .active_cloud_provider
-        .map_or(StorageScope::Local, StorageScope::Cloud)
+        .map_or(StorageScope::Local, |id| StorageScope::of_provider(id, status.storage_id))
 }
 
 fn status_event(status: ServerStatus, is_admin: bool) -> Option<Event> {

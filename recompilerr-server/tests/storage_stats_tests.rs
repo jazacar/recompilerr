@@ -411,6 +411,7 @@ fn real_filesystem_compute_storage_stats_and_redaction_invariant() {
         },
         storage_backend: Default::default(),
         active_cloud_provider: None,
+        storage_id: None,
         cloud_connected: false,
     };
 

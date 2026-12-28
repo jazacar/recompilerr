@@ -538,11 +538,13 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(cloud_status["storage_backend"], "local");
-    assert_eq!(cloud_status["providers"].as_array().unwrap().len(), 3);
+    assert_eq!(cloud_status["providers"].as_array().unwrap().len(), 4);
     assert_eq!(cloud_status["providers"][0]["id"], "google_drive");
     assert_eq!(cloud_status["providers"][0]["enabled"], true);
     assert_eq!(cloud_status["providers"][1]["id"], "dropbox");
     assert_eq!(cloud_status["providers"][1]["future"], true);
+    assert_eq!(cloud_status["providers"][3]["id"], "webdav");
+    assert_eq!(cloud_status["providers"][3]["future"], true);
 
     let (st, openapi) = send_json(&app, Method::GET, "/api/v1/openapi.json", None, None).await;
     assert_eq!(st, StatusCode::OK);

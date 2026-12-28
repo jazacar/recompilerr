@@ -42,6 +42,7 @@ use tempfile::TempDir;
 use tokio::sync::Semaphore;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tower::ServiceExt;
+use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -287,6 +288,13 @@ fn test_storage_scope_of_a_game() {
     let dropbox = scope_of(Some("cloud://dropbox/id"));
     assert_eq!(dropbox, StorageScope::Cloud(CloudProviderId::Dropbox));
     assert_ne!(dropbox, drive);
+    let id = Uuid::new_v4();
+    let webdav = scope_of(Some(&format!("cloud://webdav/{id}/roms/rom.zip")));
+    assert_eq!(webdav, StorageScope::Webdav(id));
+    assert_eq!(webdav.cloud_provider(), Some(CloudProviderId::Webdav));
+    // It belongs to no storage, so no mode shows it
+    let unreadable = scope_of(Some("cloud://webdav/rom.zip"));
+    assert_eq!(unreadable, StorageScope::Cloud(CloudProviderId::Webdav));
 
     let mut cloud = CloudConfig { connected: true, ..Default::default() };
     assert_eq!(StorageScope::active(&cloud), StorageScope::Local);

@@ -22,7 +22,7 @@ export function useStorageMode(): StorageModeInfo {
     mode,
     isCloud,
     cloudConnected: serverStatus?.cloud_connected ?? cloudStatus?.connected ?? false,
-    scope: isCloud ? `cloud:${providerId ?? ''}` : 'local',
+    scope: isCloud ? `cloud:${providerId ?? ''}:${serverStatus?.storage_id ?? ''}` : 'local',
     providerName: provider?.name ?? 'Cloud',
     providerShortName: provider?.short_name ?? '',
   };

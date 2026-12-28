@@ -99,10 +99,7 @@ pub async fn download_build(
             .ok_or_else(cloud_provider_unavailable)?;
         let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
 
-        let cloud_stream = provider
-            .open_download_stream(&creds, &file_id)
-            .await
-            .map_err(ApiError::cloud_provider)?;
+        let cloud_stream = provider.open_download_stream(&creds, &file_id).await?;
 
         app_logger::info(
             "downloads_handler::download_build",

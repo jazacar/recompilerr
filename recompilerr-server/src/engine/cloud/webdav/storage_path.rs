@@ -73,6 +73,11 @@ impl StorageRoot {
         self.path(&["downloads", &safe_name(export_id), &zip_name(file_name)])
     }
 
+    /// A new name each time, for the files of a connection test.
+    pub(super) fn new_test_folder(&self) -> StoragePath {
+        self.path(&[&format!(".recompilerr-test-{}", Uuid::new_v4().simple())])
+    }
+
     /// The folder of a file, or `None` if it is this one.
     pub(super) fn parent_of(&self, file: &StoragePath) -> Option<StoragePath> {
         let (_, folders) = file.names.split_last()?;

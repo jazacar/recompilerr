@@ -13,6 +13,7 @@ use crate::config::APP_VERSION;
 use crate::data::model::ai_provider_id::AiProviderId;
 use crate::data::model::build_cache_mode::BuildCacheMode;
 use crate::data::model::check_frequency::CheckFrequency;
+use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game_status::GameStatus;
 use crate::data::model::target_os::TargetOs;
@@ -188,10 +189,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_cloud_files",
-            "description": "Browse remote files in the connected cloud storage ROMs folder.",
+            "description": "Browse the folders and .zip files of the connected cloud storage: the ROMs folder of Google Drive, the whole account of WebDAV, or the folder of folder_id.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "q": { "type": "string", "description": "Optional filename search filter" } },
+                "properties": {
+                    "q": { "type": "string", "description": "Optional filename search filter" },
+                    "folder_id": { "type": "string", "description": "Optional id of a folder of a previous answer" }
+                },
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
@@ -450,7 +454,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
         "list_games" => &["console", "status", "q", "sort"],
         "get_game" | "search_game_projects" | "fetch_online_cover" | "delete_game" => &["id"],
         "get_game_logs" => &["id", "limit"],
-        "list_cloud_files" => &["q"],
+        "list_cloud_files" => &["q", "folder_id"],
         "recompile_game" => &["id", "force", "targets"],
         "update_game" => &["id", "title", "clear_cover", "selected_candidate_url"],
         "update_settings" => &[
@@ -625,22 +629,26 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                 Ok(c) => c,
                 Err(e) => return tool_err(e.message),
             };
-            let folder_id = match CloudFolder::Roms
-                .ensure(
+            let requested = args.get("folder_id").and_then(|v| v.as_str()).map(String::from);
+            let is_webdav = settings.cloud.active_provider == CloudProviderId::Webdav;
+            let folder_id = if is_webdav || requested.is_some() {
+                requested
+            } else {
+                let folder = CloudFolder::Roms.ensure(
                     provider.as_ref(),
                     &creds,
                     &settings.cloud,
                     state.settings_repo.as_ref(),
-                )
-                .await
-            {
-                Ok(fid) => fid,
-                Err(e) => return tool_err(e),
+                );
+                match folder.await {
+                    Ok(id) => Some(id),
+                    Err(e) => return tool_err(e.message),
+                }
             };
             let query = args.get("q").and_then(|v| v.as_str());
-            match provider.list_files(&creds, Some(&folder_id), query).await {
+            match provider.list_files(&creds, folder_id.as_deref(), query).await {
                 Ok(files) => tool_ok(json!({ "files": files })),
-                Err(e) => tool_err(e),
+                Err(e) => tool_err(e.message),
             }
         }
         "search_game_projects" => {
