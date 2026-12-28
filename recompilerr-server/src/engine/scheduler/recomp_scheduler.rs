@@ -12,6 +12,7 @@ use crate::config::{ServerConfig, APP_VERSION};
 use crate::data::model::blackout_window::BlackoutWindow;
 use crate::data::model::build_activity::BuildActivity;
 use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::build_cache_mode::BuildCacheMode;
 use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::check_frequency::CheckFrequency;
@@ -25,6 +26,7 @@ use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::recomp_job::merge_targets;
 use crate::data::model::server_status::ServerStatus;
 use crate::data::model::sse_event::SseEvent;
+use crate::data::model::storage_stats::StorageStats;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
 use crate::data::repo::artifact_repository::ArtifactRepository;
@@ -295,6 +297,19 @@ impl RecompScheduler {
         Ok(settings)
     }
 
+    /// Call it after saving a new `build_cache_mode`. Deleting the caches can take minutes, so it
+    /// goes on in the background, and `build_cache_bytes` tells when it has ended.
+    pub fn apply_cache_mode(self: &Arc<Self>, mode: BuildCacheMode) {
+        if mode != BuildCacheMode::Minimal {
+            return;
+        }
+        let sched = Arc::clone(self);
+        tokio::spawn(async move {
+            sched.space.delete_idle_caches().await;
+            sched.broadcast_server_status().await;
+        });
+    }
+
     pub fn notify_settings_changed(&self) {
         self.notify.notify_one();
     }
@@ -357,7 +372,10 @@ impl RecompScheduler {
             builds_isolated: Some(self.build_runner.isolates_builds()),
             worker_online: self.build_runner.worker_online(),
             target_os: settings.target_os.clone(),
-            storage: compute_storage_stats(&self.config),
+            storage: StorageStats {
+                build_cache_bytes: self.space.cache_bytes(),
+                ..compute_storage_stats(&self.config)
+            },
             storage_backend: settings.cloud.storage_backend,
             active_cloud_provider: scope.cloud_provider(),
             cloud_connected: settings.cloud.connected,
@@ -1051,7 +1069,9 @@ impl RecompScheduler {
         let _ = self
             .with_work_folder(game_id, work_cleaner::clean_game)
             .await;
-        self.space.settle_cache(game_id, using_folder, true).await;
+        let settings = self.settings_repo.get_settings().await.unwrap_or_default();
+        let keeps_cache = settings.build_cache_mode == BuildCacheMode::Automatic;
+        self.space.settle_cache(game_id, using_folder, keeps_cache).await;
         if let Ok(space) = job.space.as_ref() {
             space.release();
         }

@@ -358,6 +358,7 @@ where
         roms_bytes,
         builds_bytes,
         cache_bytes,
+        build_cache_bytes: None, // `SpaceManager` knows it
         other_bytes,
         free_bytes,
         roms_same_disk,

@@ -164,6 +164,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
         check_frequency: "weekly".to_string(),
         auto_recompile: false,
         retention: "last2".to_string(),
+        build_cache_mode: Default::default(),
         quiet_enabled: false,
         quiet_rules: vec![
             BlackoutWindow {

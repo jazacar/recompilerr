@@ -13,11 +13,14 @@ use axum::Router;
 use http_body_util::BodyExt;
 use recompilerr_server::api::handlers::upload_handler::reap_uploads;
 use recompilerr_server::api::router::build_router;
+use recompilerr_server::data::local::database::init_database;
 use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::build_cache_mode::BuildCacheMode;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::upload_session::UPLOAD_IDLE_LIMIT;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
+use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
 use recompilerr_server::engine::space::disk_place::DiskPlace;
 use recompilerr_server::engine::space::disk_reservation::DiskReservation;
 use recompilerr_server::engine::space::place_bytes::PlaceBytes;
@@ -264,4 +267,66 @@ async fn an_import_reserves_the_download_and_its_encrypted_copy() {
     let (status, body) = api.send(Method::POST, "/api/v1/cloud/import-rom", import).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     api.reserve_build(900 * KB).await;
+}
+
+#[tokio::test]
+async fn minimal_mode_deletes_idle_caches_from_rest_and_mcp() {
+    for uses_mcp in [false, true] {
+        let api = Api::new(50 * GB).await;
+        api.lab.add_cache("a", 5 * GB, "2026-01-01T00:00:00Z").await;
+        api.lab.state.space.read_caches().await;
+        let (_, before) = api.send(Method::GET, "/api/v1/server/status", Value::Null).await;
+        assert_eq!(before["storage"]["build_cache_bytes"], 5 * GB);
+
+        let change = |mode: &str| json!({ "build_cache_mode": mode });
+        let send = |change: Value| {
+            let api = &api;
+            async move {
+                if !uses_mcp {
+                    return api.send(Method::PUT, "/api/v1/settings", change).await;
+                }
+                let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "update_settings", "arguments": change } });
+                api.send(Method::POST, "/api/v1/mcp", call).await
+            }
+        };
+        let (_, body) = send(change("sometimes")).await;
+        let mode = api.lab.settings.get_settings().await.unwrap().build_cache_mode;
+        assert_eq!(mode, BuildCacheMode::Automatic, "{body}");
+        assert!(api.lab.cache_file("a").exists());
+
+        let (status, body) = send(change("minimal")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mode = api.lab.settings.get_settings().await.unwrap().build_cache_mode;
+        assert_eq!(mode, BuildCacheMode::Minimal, "{body}");
+        for _ in 0..500 {
+            if !api.lab.cache_file("a").exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!api.lab.cache_file("a").exists());
+        let (_, settings) = api.send(Method::GET, "/api/v1/settings", Value::Null).await;
+        assert_eq!(settings["build_cache_mode"], "minimal");
+    }
+}
+
+#[tokio::test]
+async fn settings_of_an_earlier_version_keep_the_caches() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let pool = init_database(&tmp.path().join("test.db")).await.unwrap();
+    let repo = SettingsRepositoryImpl::new(pool.clone());
+    let minimal = AppSettings { build_cache_mode: BuildCacheMode::Minimal, ..Default::default() };
+    repo.save_settings(&minimal).await.unwrap();
+    assert_eq!(repo.get_settings().await.unwrap().build_cache_mode, BuildCacheMode::Minimal);
+
+    let removed = sqlx::query(
+        "UPDATE settings SET value = json_remove(value, '$.build_cache_mode')
+         WHERE json_valid(value) AND json_type(value, '$.build_cache_mode') IS NOT NULL",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+    assert_eq!(repo.get_settings().await.unwrap().build_cache_mode, BuildCacheMode::Automatic);
 }

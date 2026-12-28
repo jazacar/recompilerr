@@ -13,6 +13,7 @@ use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::ai_usage_response::AiUsageResponse;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::blackout_window::BlackoutWindow;
+use crate::data::model::build_cache_mode::BuildCacheMode;
 use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::cloud_provider_id::CloudProviderId;
 use crate::data::model::error_code::ErrorCode;
@@ -47,6 +48,10 @@ pub struct UpdateSettingsRequest {
     pub check_frequency: Option<String>,
     pub auto_recompile: Option<bool>,
     pub retention: Option<String>,
+    /// `minimal` also deletes the caches of every game that is not being built now. Their next
+    /// builds start from zero and can take hours: ask for confirmation first, and show
+    /// `storage.build_cache_bytes` of the server status.
+    pub build_cache_mode: Option<BuildCacheMode>,
     pub quiet_enabled: Option<bool>,
     pub quiet_rules: Option<Vec<BlackoutWindow>>,
     pub target_os: Option<TargetOsFlags>,
@@ -204,6 +209,7 @@ pub async fn update_settings(
     let admin_id = admin.id.clone();
     let admin_username = admin.username.clone();
     let mode_changed = req.ai_config_mode.is_some();
+    let cache_mode = req.build_cache_mode;
     let cpu_total = state.scheduler.available_cpus();
     let mut saved = state
         .storage_switch
@@ -222,6 +228,9 @@ pub async fn update_settings(
     enrich_api_access_settings(&state, &mut saved).await;
     if mode_changed {
         state.scheduler.broadcast_status_with(&saved).await;
+    }
+    if let Some(mode) = cache_mode {
+        state.scheduler.apply_cache_mode(mode);
     }
     Ok(Json(saved))
 }
@@ -403,6 +412,9 @@ fn apply_update(
             .with("allowed", allowed.as_str()));
         }
         settings.retention = low;
+    }
+    if let Some(mode) = req.build_cache_mode {
+        settings.build_cache_mode = mode;
     }
     if let Some(quiet) = req.quiet_enabled {
         settings.quiet_enabled = quiet;

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::blackout_window::BlackoutWindow;
+use recompilerr_server::data::model::build_cache_mode::BuildCacheMode;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
@@ -296,6 +297,21 @@ async fn the_next_estimate_comes_from_what_the_last_build_used() {
     lab.meter.set_other_bytes(lab.tmp.path(), 9 * GB);
     lab.enqueue("a").await;
     lab.wait_until_started(2).await;
+}
+
+#[tokio::test]
+async fn minimal_mode_deletes_the_cache_after_each_build() {
+    for mode in [BuildCacheMode::Automatic, BuildCacheMode::Minimal] {
+        let lab = SpaceLab::new(50 * GB).await;
+        let settings = AppSettings { build_cache_mode: mode, ..Default::default() };
+        lab.settings.save_settings(&settings).await.unwrap();
+        lab.add_game("a").await;
+        lab.runner.writes.lock().unwrap().insert("a".to_string(), 3 * GB);
+        lab.runner.permits.add_permits(1);
+        lab.state.scheduler.execute_build_job("a".to_string()).await;
+        assert_eq!(lab.game("a").await.status, GameStatus::Ready);
+        assert_eq!(lab.cache_file("a").exists(), mode == BuildCacheMode::Automatic);
+    }
 }
 
 #[tokio::test]

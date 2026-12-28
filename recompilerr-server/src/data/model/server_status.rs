@@ -58,6 +58,7 @@ impl ServerStatus {
         self.storage.builds_dir = String::new();
         self.storage.work_dir = String::new();
         self.storage.worker_dir = None;
+        self.storage.build_cache_bytes = None;
         self.storage.worker_bytes = None;
         self.storage.worker_total_bytes = None;
         self.storage.worker_free_bytes = None;

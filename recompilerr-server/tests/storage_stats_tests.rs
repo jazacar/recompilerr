@@ -391,6 +391,7 @@ fn real_filesystem_compute_storage_stats_and_redaction_invariant() {
             roms_bytes: 10_000,
             builds_bytes: 5_000,
             cache_bytes: 2_000,
+            build_cache_bytes: Some(1_500),
             other_bytes: 33_000,
             free_bytes: 30_000,
             roms_same_disk: true,
