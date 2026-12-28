@@ -12,6 +12,8 @@ pub struct FakeDiskMeter {
     disks: Mutex<Vec<FakeDisk>>,
     declared: Mutex<HashMap<PathBuf, u64>>,
     folder_reads: AtomicUsize,
+    /// Reading a folder waits while a test holds this.
+    pub reading: tokio::sync::Mutex<()>,
 }
 
 struct FakeDisk {
@@ -29,6 +31,7 @@ impl FakeDiskMeter {
             disks: Mutex::default(),
             declared: Mutex::default(),
             folder_reads: AtomicUsize::new(0),
+            reading: Default::default(),
         };
         meter.mount(root, total_bytes);
         meter
@@ -126,6 +129,7 @@ impl DiskMeter for FakeDiskMeter {
 
     fn folder_bytes(&self, dir: &Path, skip: &str) -> u64 {
         self.folder_reads.fetch_add(1, Ordering::SeqCst);
+        let _turn = self.reading.blocking_lock();
         self.used_bytes(dir, &[dir.join(skip)])
     }
 

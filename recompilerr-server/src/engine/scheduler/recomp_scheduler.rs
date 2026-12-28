@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -81,10 +81,23 @@ pub(super) struct QueuedJob {
     pub(super) targets: Option<Vec<TargetOs>>,
     /// User who requested the job (`None` for scheduled/system jobs using the global AI config).
     pub(super) requested_by_user_id: Option<String>,
+    /// Set by the queue, and changed by every request that the job joins. So whoever lets go of the
+    /// queue can tell whether the job is still the same.
+    pub(super) revision: u64,
 }
 
 impl QueuedJob {
+    fn new(
+        game_id: String,
+        force: bool,
+        targets: Option<Vec<TargetOs>>,
+        requested_by_user_id: Option<String>,
+    ) -> Self {
+        Self { game_id, force, targets, requested_by_user_id, revision: 0 }
+    }
+
     fn merge(&mut self, other: &QueuedJob) {
+        self.revision = other.revision;
         self.force |= other.force;
         self.targets = merge_targets(self.targets.take(), other.targets.clone());
         // Preserve the first requester so later requests join without changing who pays for the job.
@@ -119,6 +132,7 @@ pub struct RecompScheduler {
     last_cpu_total: AtomicU32,
     pub(super) sse_tx: broadcast::Sender<SseEvent>,
     pub(super) queue: Mutex<VecDeque<QueuedJob>>,
+    last_revision: AtomicU64,
     active_jobs: AtomicUsize,
     work_locks: Arc<WorkLocks>,
     pub(super) space: Arc<SpaceManager>,
@@ -199,6 +213,7 @@ impl RecompScheduler {
             last_cpu_total: AtomicU32::new(initial_cpu_total),
             sse_tx,
             queue: Mutex::new(VecDeque::new()),
+            last_revision: AtomicU64::new(0),
             active_jobs: AtomicUsize::new(0),
             work_locks: space.work_locks(),
             space,
@@ -438,13 +453,8 @@ impl RecompScheduler {
         };
         if auto_compile_after {
             // A restart during the discovery must not forget that a build was requested
-            self.persist_job(&QueuedJob {
-                game_id: game_id.clone(),
-                force: true,
-                targets: None,
-                requested_by_user_id: requested_by_user_id.clone(),
-            })
-            .await;
+            let job = QueuedJob::new(game_id.clone(), true, None, requested_by_user_id.clone());
+            self.persist_job(&job).await;
         }
         let work = entry.start_work();
         drop(entry);
@@ -483,12 +493,7 @@ impl RecompScheduler {
         targets: Option<Vec<TargetOs>>,
         requested_by_user_id: Option<String>,
     ) {
-        let job = QueuedJob {
-            game_id: game_id.clone(),
-            force,
-            targets,
-            requested_by_user_id,
-        };
+        let job = QueuedJob::new(game_id.clone(), force, targets, requested_by_user_id);
         if let Err(err) = self.push_job(job, JobOrigin::Search).await {
             app_logger::error(
                 "RecompScheduler::enqueue_after_discovery",
@@ -607,12 +612,12 @@ impl RecompScheduler {
                         job.starts, MAX_JOB_INTERRUPTIONS
                     )
                 };
-                let queued = QueuedJob {
-                    game_id: job.game_id,
-                    force: job.force,
-                    targets: job.targets,
-                    requested_by_user_id: job.requested_by_user_id,
-                };
+                let queued = QueuedJob::new(
+                    job.game_id,
+                    job.force,
+                    job.targets,
+                    job.requested_by_user_id,
+                );
                 self.requeue_interrupted(queued, note).await;
             }
         }
@@ -626,12 +631,7 @@ impl RecompScheduler {
         });
         for game in games {
             if matches!(game.status, GameStatus::Queued | GameStatus::Recompiling) {
-                let job = QueuedJob {
-                    game_id: game.id,
-                    force: false,
-                    targets: None,
-                    requested_by_user_id: None,
-                };
+                let job = QueuedJob::new(game.id, false, None, None);
                 self.persist_job(&job).await;
                 let note = "[Scheduler] A server restart interrupted this job. Trying again.";
                 self.requeue_interrupted(job, note.to_string()).await;
@@ -701,12 +701,7 @@ impl RecompScheduler {
         force: bool,
         requested_by_user_id: Option<String>,
     ) -> Result<Game, CodedError> {
-        let job = QueuedJob {
-            game_id,
-            force,
-            targets: None,
-            requested_by_user_id,
-        };
+        let job = QueuedJob::new(game_id, force, None, requested_by_user_id);
         self.push_job(job, JobOrigin::Request).await
     }
 
@@ -728,12 +723,7 @@ impl RecompScheduler {
         targets: Vec<TargetOs>,
         requested_by_user_id: Option<String>,
     ) -> Result<Game, CodedError> {
-        let job = QueuedJob {
-            game_id,
-            force,
-            targets: Some(targets),
-            requested_by_user_id,
-        };
+        let job = QueuedJob::new(game_id, force, Some(targets), requested_by_user_id);
         self.push_job(job, JobOrigin::Request).await
     }
 
@@ -779,6 +769,7 @@ impl RecompScheduler {
         // Held until the status is saved, or the job could start before and be shown as queued
         let mut q = self.queue.lock().await;
         let idx = q.iter().position(|j| j.game_id == game_id);
+        job.revision = self.last_revision.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(idx) = idx {
             q[idx].merge(&job);
             job = q[idx].clone();
@@ -916,17 +907,19 @@ impl RecompScheduler {
             let space = match self.reserve_space(&job, &using_folder, &without_space).await {
                 Ok(space) => Ok(space),
                 Err(refused) if refused.refusal.can_fit_later() => {
-                    without_space.insert(job.game_id);
-                    self.show_waiting_for_space(*refused).await;
+                    if self.show_waiting_for_space(&job, *refused).await {
+                        without_space.insert(job.game_id);
+                    }
                     continue;
                 }
                 Err(refused) => Err(refused.refusal.build_failure()),
             };
             let job = {
                 let mut q = self.queue.lock().await;
-                let idx = q.iter().position(|queued| queued.game_id == job.game_id);
+                let idx = q.iter().position(|queued| queued.revision == job.revision);
                 let Some(job) = idx.and_then(|idx| q.remove(idx)) else {
-                    continue; // cancelled meanwhile
+                    // Cancelled or requested again meanwhile, so this space is not for what it needs
+                    continue;
                 };
                 // Before releasing the queue, so that a cancellation always finds the job
                 self.register_job(job.clone(), space);
@@ -1038,12 +1031,7 @@ impl RecompScheduler {
         requested_by_user_id: Option<String>,
     ) {
         let using_folder = self.work_locks.lock(&game_id).await;
-        let job = QueuedJob {
-            game_id: game_id.clone(),
-            force: true,
-            targets: None,
-            requested_by_user_id,
-        };
+        let job = QueuedJob::new(game_id.clone(), true, None, requested_by_user_id);
         let space = self.reserve_space(&job, &using_folder, &HashSet::new()).await;
         self.register_job(job, space.map_err(|refused| refused.refusal.build_failure()));
         self.run_and_clean(&game_id, &using_folder).await;

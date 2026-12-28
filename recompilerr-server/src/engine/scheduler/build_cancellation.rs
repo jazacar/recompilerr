@@ -72,6 +72,7 @@ impl RecompScheduler {
             let mut queue = self.queue.lock().await;
             let queued = queue.iter().any(|j| j.game_id == game_id);
             queue.retain(|j| j.game_id != game_id);
+            self.space.retain_waiting(|waiting| waiting != game_id);
             self.notify_settings_changed(); // others may have been waiting for its disk space
             // A job that already left its final status has nothing to cancel
             let running = self.running_job(game_id).filter(|j| !j.settled.is_cancelled());

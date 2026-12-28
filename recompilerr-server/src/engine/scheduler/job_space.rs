@@ -130,12 +130,13 @@ impl RecompScheduler {
     }
 
     /// Shows that a queued job waits for space, and logs why each time that the reason changes.
-    pub(super) async fn show_waiting_for_space(&self, refused: RefusedJob) {
+    /// Returns false if the job was cancelled or requested again meanwhile: it does not wait for this.
+    pub(super) async fn show_waiting_for_space(&self, job: &QueuedJob, refused: RefusedJob) -> bool {
         let game_id = refused.game.id.as_str();
         // Held until the end, so that a job that is cancelled or starts is not shown as waiting
         let queue = self.queue.lock().await;
-        if !queue.iter().any(|job| job.game_id == game_id) {
-            return;
+        if !queue.iter().any(|queued| queued.revision == job.revision) {
+            return false;
         }
         let is_new_reason = self.space.set_waiting(&refused.game, refused.plan, &refused.refusal);
         let note = format!("[Scheduler] {}", refused.refusal.waiting_note());
@@ -167,5 +168,6 @@ impl RecompScheduler {
         if let (Ok(Some(game)), true) = (saved, has_changed) {
             let _ = self.sse_tx.send(SseEvent::GameUpdated(Box::new(game)));
         }
+        true
     }
 }

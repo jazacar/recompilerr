@@ -14,11 +14,15 @@ use recompilerr_server::data::model::build_cache_mode::BuildCacheMode;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
+use recompilerr_server::data::model::target_os::TargetOs;
+use recompilerr_server::data::model::target_os_flags::TargetOsFlags;
 use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::engine::space::disk_place::DiskPlace;
 use recompilerr_server::engine::space::space_holder::SpaceHolder;
+use recompilerr_server::engine::space::space_request::SpaceRequest;
 use recompilerr_server::util::zip_crypto::encrypt_zip_aes256_streaming;
+use tokio::sync::MutexGuard;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -26,6 +30,21 @@ use fakes::space_lab::{SpaceLab, GB};
 
 /// Enough for the queue to start a job that it should not start.
 const A_WHILE: Duration = Duration::from_millis(300);
+
+fn always_quiet() -> AppSettings {
+    let day = |id: &str, start: &str, end: &str| BlackoutWindow {
+        id: id.to_string(),
+        start: start.to_string(),
+        end: end.to_string(),
+        days: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map(String::from).to_vec(),
+    };
+    AppSettings {
+        concurrency: 2,
+        quiet_enabled: true,
+        quiet_rules: vec![day("am", "00:00", "12:00"), day("pm", "12:00", "00:00")],
+        ..Default::default()
+    }
+}
 
 #[tokio::test]
 async fn two_builds_with_space_for_one_run_one_after_the_other() {
@@ -169,18 +188,7 @@ async fn quiet_hours_also_stop_a_job_that_waits_for_space() {
     lab.enqueue("b").await;
     lab.wait_until_waiting("b").await;
 
-    let day = |id: &str, start: &str, end: &str| BlackoutWindow {
-        id: id.to_string(),
-        start: start.to_string(),
-        end: end.to_string(),
-        days: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map(String::from).to_vec(),
-    };
-    let quiet = AppSettings {
-        concurrency: 2,
-        quiet_enabled: true,
-        quiet_rules: vec![day("am", "00:00", "12:00"), day("pm", "12:00", "00:00")],
-        ..Default::default()
-    };
+    let quiet = always_quiet();
     lab.settings.save_settings(&quiet).await.unwrap();
     lab.runner.permits.add_permits(2);
     lab.wait_for_status("a", GameStatus::Ready).await;
@@ -191,6 +199,103 @@ async fn quiet_hours_also_stop_a_job_that_waits_for_space() {
     lab.settings.save_settings(&awake).await.unwrap();
     lab.state.scheduler.notify_settings_changed();
     lab.wait_for_status("b", GameStatus::Ready).await;
+}
+
+/// Requests a build of "a", which needs 10 GB plus 2 GB for each platform. Its job is reserving
+/// its space, and does not go on until the result is dropped.
+async fn hold_reservation<'a>(
+    lab: &'a SpaceLab,
+    force: bool,
+    platforms: &[TargetOs],
+) -> MutexGuard<'a, ()> {
+    let mut settings = lab.settings.get_settings().await.unwrap();
+    settings.target_os = TargetOsFlags { windows: true, linux: true, steamdeck: true, macos: false };
+    lab.settings.save_settings(&settings).await.unwrap();
+    lab.state.scheduler.start_background_loops();
+    while lab.state.space.cache_bytes().is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    lab.add_game_with("a", |game| {
+        game.rom_path = Some("missing.zip".to_string());
+        game.rom_size_bytes = 2 * GB;
+    })
+    .await;
+    let held = lab.meter.reading.lock().await;
+    let reads = lab.meter.folder_reads();
+    request(lab, force, platforms).await;
+    while lab.meter.folder_reads() == reads {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    held
+}
+
+async fn request(lab: &SpaceLab, force: bool, platforms: &[TargetOs]) {
+    let scheduler = &lab.state.scheduler;
+    scheduler.enqueue_targets("a".to_string(), force, platforms.to_vec()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_job_that_changes_while_it_reserves_its_space_reserves_it_again() {
+    use TargetOs::{Linux, Steamdeck, Windows};
+    for is_cancelled in [true, false] {
+        let lab = SpaceLab::new(20 * GB).await;
+        let held = hold_reservation(&lab, false, &[Windows]).await;
+        if is_cancelled {
+            lab.state.scheduler.cancel_build("a").await.unwrap();
+            request(&lab, false, &[Linux, Steamdeck]).await;
+        } else {
+            request(&lab, false, &[Linux]).await;
+        }
+        drop(held);
+        lab.wait_until_started(1).await;
+
+        // 14 GB of 20 are for the build and 1 GB stays free
+        let file = |bytes| {
+            let holder = SpaceHolder::Upload { file_name: "rom.zip".to_string() };
+            lab.state.space.reserve(SpaceRequest::temporary(holder, DiskPlace::Work, bytes))
+        };
+        assert!(file(6 * GB).await.is_err(), "reserved for one platform");
+        file(4 * GB).await.unwrap();
+        lab.runner.permits.add_permits(2);
+        lab.wait_for_status("a", GameStatus::Ready).await;
+        let platforms = lab.runner.platforms.lock().unwrap().clone();
+        let expected = if is_cancelled { [Linux, Steamdeck] } else { [Windows, Linux] };
+        assert_eq!(platforms, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_new_job_does_not_fail_or_wait_because_of_the_cancelled_one() {
+    use TargetOs::{Linux, Steamdeck, Windows};
+    // The three platforms never fit in the first disk, and in the second one they have to wait
+    for (total, reserved) in [(15, 0), (20, 5)] {
+        let lab = SpaceLab::new(total * GB).await;
+        let holder = SpaceHolder::Upload { file_name: "rom.zip".to_string() };
+        let upload = SpaceRequest::temporary(holder, DiskPlace::Work, reserved * GB);
+        let _upload = lab.state.space.reserve(upload).await.unwrap();
+        let held = hold_reservation(&lab, false, &[Windows, Linux, Steamdeck]).await;
+        lab.state.scheduler.cancel_build("a").await.unwrap();
+        request(&lab, false, &[Windows]).await;
+        drop(held);
+        lab.runner.permits.add_permits(1);
+        lab.wait_until_started(1).await;
+        lab.wait_for_status("a", GameStatus::Ready).await;
+        let log = lab.log_of("a").await;
+        assert!(!log.contains("disk space"), "{log}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_job_does_not_skip_the_quiet_hours_like_the_cancelled_one() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.settings.save_settings(&always_quiet()).await.unwrap();
+    let held = hold_reservation(&lab, true, &[TargetOs::Windows]).await;
+    lab.state.scheduler.cancel_build("a").await.unwrap();
+    request(&lab, false, &[TargetOs::Windows]).await;
+    drop(held);
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(lab.game("a").await.status, GameStatus::Queued);
+    assert!(lab.started().is_empty());
 }
 
 #[tokio::test]

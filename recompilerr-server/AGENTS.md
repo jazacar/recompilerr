@@ -250,7 +250,7 @@ recompilerr-server/
 - **Waiting jobs** stay in the queue, and keep their space from the jobs behind them and from new uploads. A job that needs nothing on the short disk goes ahead.
 - **A disk without a measure never stops anything.** `DiskMeter::volume` returns `None` and the disk is left out.
 - **Reading a folder is slow** (caches reach 12 GB, with many files). Use `CacheSizes`, never walk a cache in a loop or in an async thread. The watch uses only the free space, and reads the folder of a build every 5 minutes at most.
-- **Lock order:** the storage gate or the `WorkLock` of the game that asks, then `planning`, then other `WorkLock`s only with `try_lock`. Never reserve space with the queue locked.
+- **Lock order:** the storage gate or the `WorkLock` of the game that asks, then `planning`, then other `WorkLock`s only with `try_lock`. Never reserve space with the queue locked. A job can be cancelled or requested again meanwhile: use the result only if its `revision` is still in the queue.
 - Tests use `FakeDiskMeter`, never the free space of the machine. `ServerConfig::for_temp_dir` does not measure disks.
 
 ---

@@ -12,6 +12,7 @@ use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_disk_usage::GameDiskUsage;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::disk_usage_repository::DiskUsageRepository;
 use recompilerr_server::data::repo::game_repository::GameRepository;
 use recompilerr_server::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
@@ -53,6 +54,7 @@ pub struct SpaceRunner {
     pub writes: Mutex<HashMap<String, u64>>,
     pub permits: Semaphore,
     pub started: Mutex<Vec<String>>,
+    pub platforms: Mutex<Vec<TargetOs>>,
     running: AtomicUsize,
     pub most_running: AtomicUsize,
 }
@@ -89,6 +91,7 @@ impl BuildRunner for SpaceRunner {
         if let Some(bytes) = writes {
             self.meter.put(self.build_dir(&req.game_id).join("cache/a.o"), bytes);
         }
+        self.platforms.lock().unwrap().push(req.target_os);
         self.started.lock().unwrap().push(req.game_id.clone());
         let is_released = tokio::select! {
             permit = self.permits.acquire() => { permit.unwrap().forget(); true }
@@ -154,6 +157,7 @@ impl SpaceLab {
             writes: Mutex::default(),
             permits: Semaphore::new(0),
             started: Mutex::default(),
+            platforms: Mutex::default(),
             running: AtomicUsize::new(0),
             most_running: AtomicUsize::new(0),
         });
