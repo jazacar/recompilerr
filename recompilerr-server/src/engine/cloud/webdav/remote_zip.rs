@@ -10,7 +10,7 @@ use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
 use crate::engine::cloud::webdav::webdav_client::{FileVersion, WebdavClient};
 use crate::util::secret::Secret;
-use crate::util::zip_crypto::{inspect_zip_directory, ZipInspectSummary};
+use crate::util::zip_crypto::{inspect_zip_directory, read_nup_title_ids, ZipInspectSummary};
 
 const BLOCK_BYTES: u64 = 256 * 1024;
 const MAX_BLOCKS_IN_MEMORY: usize = 8;
@@ -18,7 +18,8 @@ const MAX_BLOCKS_IN_MEMORY: usize = 8;
 const MAX_REQUESTS: u32 = 256;
 
 /// Inspects a `.zip` of the account with a few small reads, without downloading it. It reads the
-/// list of files at its end and, if it is encrypted, the start of one file to check the password.
+/// list of files at its end, the start of its `.nup` files and, if it is encrypted, the start of one
+/// file to check the password.
 pub async fn inspect_remote_zip(
     client: &WebdavClient,
     entry: &RemoteEntry,
@@ -38,9 +39,13 @@ pub async fn inspect_remote_zip(
         runtime: Handle::current(),
     };
     tokio::task::spawn_blocking(move || {
-        let result = inspect_zip_directory(&mut reader, password.as_ref().map(Secret::expose));
+        let password = password.as_ref().map(Secret::expose);
+        let result = inspect_zip_directory(&mut reader, password);
         // For the ZIP reader, a file that cannot be read is a ZIP that is not valid
-        reader.failure.take().map_or(result, Err)
+        let mut zip = reader.failure.take().map_or(result, Err)?;
+        // After that, because a header that cannot be read is not a failure of the inspection
+        zip.nup_title_ids = read_nup_title_ids(&mut reader, &zip.entry_names, password);
+        Ok(zip)
     })
     .await
     .map_err(|e| CodedError::internal(format!("the inspection of a remote zip failed: {e}")))?
@@ -69,6 +74,10 @@ impl RemoteReader {
         let start = end.saturating_sub(BLOCK_BYTES);
         if let Some(block) = self.blocks.iter().find(|(at, _)| *at == start) {
             return Ok(block.clone());
+        }
+        // The server does not answer, or the file changed
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
         }
         if self.requests == MAX_REQUESTS {
             let message = "The .zip archive has too many files to inspect it on the server.";
