@@ -17,7 +17,7 @@ use crate::data::repo::repo_error::RepoError;
 use crate::engine::scheduler::build_cancellation::include_current_builds;
 use crate::engine::scheduler::recomp_scheduler::RecompScheduler;
 use crate::util::app_logger;
-use crate::util::gigabytes::gigabytes;
+use crate::util::gigabytes::gigabytes_rounded_up;
 
 const ROUND_INTERVAL: Duration = Duration::from_secs(60);
 /// How the diagnosis of a game starts while its only build waits for its upload
@@ -179,7 +179,7 @@ pub(super) fn show_waiting(game: &mut Game, size_bytes: u64, enabled: &TargetOsF
     game.error_diagnosis = Some(format!(
         "{BUILD_WAITS}. The package ({}) stays on the disk of the server, where other builds can have \
          to wait for its space. The upload is tried again automatically, without building the game again.",
-        gigabytes(size_bytes)
+        gigabytes_rounded_up(size_bytes)
     ));
     if game.has_build {
         game.settle_status(enabled);

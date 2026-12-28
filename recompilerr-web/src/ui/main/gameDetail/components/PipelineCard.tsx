@@ -21,6 +21,9 @@ const PHASE_KEYS = [
   'main_game_detail_phase_5',
 ] as const;
 
+// How the diagnosis of the server starts when it is only about a build that waits for its upload
+const BUILD_WAITS = 'The build is ready, but it could not be uploaded yet';
+
 export function PipelineCard({
   game,
   isAdmin,
@@ -58,6 +61,11 @@ export function PipelineCard({
   const isIndeterminate = game.build_activity?.indeterminate ?? false;
   // The build is ready: building it again would only repeat the work
   const isWaiting = isWaitingForUpload(game);
+  // The card of the waiting uploads already says it, translated
+  const diagnosis =
+    game.pending_uploads?.length && game.error_diagnosis?.startsWith(BUILD_WAITS)
+      ? null
+      : game.error_diagnosis;
   const isFailed = game.status === 'failed' && !isWaiting;
   const canCancelBuild =
     isAdmin && ['queued', 'preparing', 'recompiling'].includes(game.status);
@@ -159,10 +167,10 @@ export function PipelineCard({
         />
       ) : null}
 
-      {isWaiting && game.error_diagnosis ? (
+      {isWaiting && diagnosis ? (
         <div className="info-banner" role="status">
           <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
-            {game.error_diagnosis}
+            {diagnosis}
           </span>
         </div>
       ) : null}
@@ -193,19 +201,16 @@ export function PipelineCard({
         </div>
       ) : null}
 
-      {isAdmin && ['ready', 'update_available'].includes(game.status) && game.error_diagnosis ? (
+      {isAdmin && ['ready', 'update_available'].includes(game.status) && diagnosis ? (
         <div
           className="info-banner"
           role="status"
           data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_PARTIAL_FAILURE}
         >
           <div className="od-field od-fill" style={{ '--od-gap': '4px' } as React.CSSProperties}>
-            {/* The diagnosis can be about a finished build that waits for its upload */}
-            {game.pending_uploads?.length ? null : (
-              <span className="t-title">{t('main_game_detail_partial_failure_title')}</span>
-            )}
+            <span className="t-title">{t('main_game_detail_partial_failure_title')}</span>
             <span className="t-caption" style={{ color: 'var(--text-primary)' }}>
-              {game.error_diagnosis}
+              {diagnosis}
             </span>
           </div>
         </div>

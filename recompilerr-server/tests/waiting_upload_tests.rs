@@ -88,6 +88,7 @@ async fn test_only_the_upload_is_tried_again() {
     assert_eq!((game.status, game.has_build, kept(&lab)), (GameStatus::Failed, false, 1));
     let diagnosis = game.error_diagnosis.unwrap();
     assert!(diagnosis.starts_with("The build is ready") && diagnosis.contains("disk of the server"), "{diagnosis}");
+    assert!(diagnosis.contains("(0.1 GB)"), "a small package is not nothing: {diagnosis}");
     let waiting = &game.pending_uploads[0];
     assert_eq!((waiting.attempts, waiting.target_os), (1, TargetOs::Windows));
     assert!(waiting.size_bytes > 0 && waiting.last_error.is_some());
