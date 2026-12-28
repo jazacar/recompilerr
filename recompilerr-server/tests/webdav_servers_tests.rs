@@ -12,7 +12,7 @@ use recompilerr_server::engine::cloud::cloud_storage_provider::{
 };
 use recompilerr_server::engine::cloud::webdav::account_path::AccountPath;
 use recompilerr_server::engine::cloud::webdav::remote_zip::inspect_remote_zip;
-use recompilerr_server::engine::cloud::webdav::storage_path::StorageRoot;
+use recompilerr_server::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot};
 use recompilerr_server::engine::cloud::webdav::webdav_client::WebdavClient;
 use recompilerr_server::engine::cloud::webdav::webdav_connection::WebdavConnection;
 use recompilerr_server::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
@@ -62,6 +62,41 @@ fn sparse_file(len: u64) -> NamedTempFile {
     let file = NamedTempFile::new().unwrap();
     file.as_file().set_len(len).unwrap();
     file
+}
+
+/// The content of a file where every MiB is different, so that a part in another place is noticed.
+fn numbered_block(number: u64) -> Vec<u8> {
+    let mut block = vec![(number % 251) as u8; 1 << 20];
+    block[..8].copy_from_slice(&number.to_le_bytes());
+    block
+}
+
+/// Uploads a file larger than the limit of a request to a server that takes it in parts.
+async fn check_upload_in_parts(storage: &WebdavStorage, rom: &StoragePath) {
+    let mut file = NamedTempFile::new_in("/var/tmp").unwrap();
+    let blocks = LARGE_BYTES >> 20;
+    for number in 0..blocks {
+        file.write_all(&numbered_block(number)).unwrap();
+    }
+    let before = peak_memory();
+    let started = std::time::Instant::now();
+    let large = storage.publish(file.path(), rom).await.unwrap();
+    let growth = peak_memory() - before;
+    println!("  {blocks} MiB in {:.1} s, {} MiB more of memory", started.elapsed().as_secs_f32(), growth >> 20);
+    assert!(growth < MAX_GROWTH_BYTES);
+    assert_eq!(large.size_bytes, LARGE_BYTES);
+    let mut stream = storage.download(&large.path).await.unwrap().into_stream();
+    let (mut pending, mut number) = (Vec::new(), 0);
+    while let Some(bytes) = stream.next().await {
+        pending.extend_from_slice(&bytes.unwrap());
+        while pending.len() >= 1 << 20 {
+            assert!(pending[..1 << 20] == numbered_block(number), "MiB {number} has another content");
+            pending.drain(..1 << 20);
+            number += 1;
+        }
+    }
+    assert_eq!((number, pending.len()), (blocks, 0));
+    storage.delete_file(&large.path, TrashUse::Skip).await.unwrap();
 }
 
 fn sample_zip(password: Option<&str>) -> Vec<u8> {
@@ -256,7 +291,8 @@ async fn test_a_real_server() {
     let started = std::time::Instant::now();
     let checked = storage.check_upload_size(LARGE_BYTES).await;
     println!("  {:.1} s", started.elapsed().as_secs_f32());
-    if variable("WEBDAV_HAS_UPLOAD_LIMIT").is_some() && variable("WEBDAV_HIDES_UPLOAD_LIMIT").is_none() {
+    let has_limit = variable("WEBDAV_HAS_UPLOAD_LIMIT").is_some();
+    if has_limit && variable("WEBDAV_HIDES_UPLOAD_LIMIT").is_none() {
         assert_eq!(code_of(checked), ErrorCode::CloudFileTooLarge);
     } else {
         checked.unwrap();
@@ -264,7 +300,9 @@ async fn test_a_real_server() {
 
     println!("- a large upload");
     let rom = root.new_rom("game-4", "upload.zip");
-    if variable("WEBDAV_HAS_UPLOAD_LIMIT").is_some() {
+    if variable("WEBDAV_TAKES_PARTS").is_some() {
+        check_upload_in_parts(&storage, &rom).await;
+    } else if has_limit {
         let result = storage.publish(sparse_file(LARGE_BYTES).path(), &rom).await;
         assert_eq!(code_of(result), ErrorCode::CloudFileTooLarge);
     } else {

@@ -14,6 +14,10 @@ pub const PASSWORD: &str = "sample-webdav-password";
 /// A larger file is not kept in memory: only its size is
 const MAX_KEPT_BYTES: usize = 64 << 20;
 const BLOCK: usize = 64 << 10;
+/// Where the paths of the folders for the parts of an upload start here. In Nextcloud they are not in
+/// the files of the account, and have another address. The faults and the requests of these paths have
+/// their own methods, such as `parts:PUT`.
+pub const UPLOADS: &str = "@uploads";
 
 /// The servers differ in what they answer to the same request. Measured on Nextcloud 35, Apache
 /// httpd 2.4 with mod_dav and `rclone serve webdav`.
@@ -114,6 +118,8 @@ struct State {
     quota: Option<(&'static str, &'static str)>,
     /// A larger upload gets a 413, without reading its content
     upload_limit: Option<usize>,
+    /// As ownCloud Infinite Scale, whose addresses look like the ones of Nextcloud
+    has_no_parts: bool,
 }
 
 /// A WebDAV server in memory, which can also fail on purpose.
@@ -131,6 +137,17 @@ struct Request {
     path: String,
     has_final_slash: bool,
     headers: BTreeMap<String, String>,
+}
+
+impl Request {
+    fn is_about_parts(&self) -> bool {
+        self.path.starts_with(UPLOADS)
+    }
+
+    /// The name of the method for the tests.
+    fn label(&self) -> String {
+        if self.is_about_parts() { format!("parts:{}", self.method) } else { self.method.clone() }
+    }
 }
 
 struct Answer {
@@ -203,6 +220,10 @@ impl FakeWebdavServer {
 
     pub fn set_upload_limit(&self, bytes: Option<usize>) {
         self.state().upload_limit = bytes;
+    }
+
+    pub fn disable_parts(&self) {
+        self.state().has_no_parts = true;
     }
 
     pub fn disable_ranges(&self) {
@@ -331,13 +352,13 @@ impl FakeWebdavServer {
         while let Some(request) = self.read_head(&mut stream, &mut buffer).await? {
             let fault = {
                 let mut state = self.state();
-                state.requests.push(format!("{} {}", request.method, request.path));
+                state.requests.push(format!("{} {}", request.label(), request.path));
                 if let Some(folder) = state.protected.filter(|folder| self.can_change(&request, folder)) {
                     state.violations.push(format!("{} {} ({folder})", request.method, request.path));
                 }
-                let next = state.faults.iter().position(|(method, _)| *method == request.method);
+                let next = state.faults.iter().position(|(method, _)| *method == request.label());
                 let next = next.and_then(|i| state.faults.remove(i)).map(|(_, fault)| fault);
-                let refusal = state.refusals.get(request.method.as_str());
+                let refusal = state.refusals.get(request.label().as_str());
                 next.or(refusal.map(|status| Fault::Refuse(*status)))
             };
             let refusal = match fault {
@@ -444,7 +465,17 @@ impl FakeWebdavServer {
         }))
     }
 
+    /// The address of the folders for the parts of the uploads, in Nextcloud.
+    fn uploads(&self) -> String {
+        self.account().replace("/dav/files/", "/dav/uploads/")
+    }
+
     fn path_of(&self, target: &str) -> String {
+        if self.flavor == Flavor::Nextcloud {
+            if let Some(path) = target.strip_prefix(&self.uploads()) {
+                return format!("{UPLOADS}{path}").trim_end_matches('/').to_string();
+            }
+        }
         let path = target.strip_prefix(self.account()).expect("a path outside the account");
         let path = percent_decode_str(path).decode_utf8().unwrap();
         path.trim_matches('/').to_string()
@@ -550,6 +581,9 @@ impl FakeWebdavServer {
     }
 
     fn work(&self, request: &Request, content: Content) -> Answer {
+        if request.is_about_parts() {
+            return self.work_with_parts(request, content);
+        }
         match request.method.as_str() {
             "GET" => self.get(request),
             "PUT" => self.put(request, content),
@@ -559,6 +593,79 @@ impl FakeWebdavServer {
             "PROPFIND" => self.propfind(request),
             _ => Answer::new(405),
         }
+    }
+
+    /// Measured on Nextcloud 35, without a distributed cache.
+    fn work_with_parts(&self, request: &Request, content: Content) -> Answer {
+        let method = request.method.as_str();
+        if self.state().has_no_parts {
+            return Answer::new(if method == "MKCOL" { 405 } else { 404 });
+        }
+        let name = request.path.strip_prefix("@uploads/").expect("the folder of all the uploads");
+        if matches!(method, "MKCOL" | "PUT" | "MOVE") {
+            assert!(request.headers.contains_key("oc-total-length"), "{method} without the total size");
+            assert!(self.destination_of(request).is_some(), "{method} without a destination");
+        }
+        match (method, name.split_once('/')) {
+            ("MKCOL", None) => {
+                let disk = self.disk();
+                let mut disk = disk.lock().unwrap();
+                if disk.contains_key(&request.path) {
+                    return Answer::new(405);
+                }
+                disk.insert(request.path.clone(), Node::Folder);
+                Answer::new(201)
+            }
+            ("PUT", Some((_, part))) => {
+                assert!(part.len() == 5 && (1..=10_000).contains(&part.parse::<u32>().unwrap()), "{part}");
+                let target = self.destination_of(request).unwrap();
+                if !has_parent(&self.disk().lock().unwrap(), &target) {
+                    return Answer::new(404);
+                }
+                self.put(request, content)
+            }
+            ("MOVE", Some((_, ".file"))) => self.join_parts(request),
+            ("DELETE", None) => self.delete(request),
+            ("PROPFIND", Some(_)) => self.propfind(request),
+            _ => Answer::new(405),
+        }
+    }
+
+    fn join_parts(&self, request: &Request) -> Answer {
+        let target = self.destination_of(request).unwrap();
+        let folder = request.path.strip_suffix("/.file").unwrap();
+        let disk = self.disk();
+        let mut disk = disk.lock().unwrap();
+        if !disk.contains_key(folder) {
+            return Answer::new(404);
+        }
+        if !has_parent(&disk, &target) {
+            return Answer::new(409);
+        }
+        if disk.contains_key(&target) {
+            assert_eq!(request.headers["overwrite"], "F");
+            return Answer::new(412);
+        }
+        let below = format!("{folder}/");
+        let parts = disk.iter().filter(|(path, _)| path.starts_with(&below));
+        let parts: Vec<_> = parts
+            .filter_map(|(_, node)| match node {
+                Node::File { content, .. } => Some(content.clone()),
+                Node::Folder => None,
+            })
+            .collect();
+        let size: usize = parts.iter().map(Content::len).sum();
+        if request.headers["oc-total-length"] != size.to_string() {
+            return Answer::new(400);
+        }
+        let content = if size <= MAX_KEPT_BYTES {
+            Content::Bytes(Arc::new(parts.iter().flat_map(|part| part.block(0, part.len())).collect()))
+        } else {
+            Content::Zeros(size)
+        };
+        disk.retain(|path, _| path != folder && !path.starts_with(&below));
+        disk.insert(target, Node::File { content, etag: self.new_etag(), modified: Utc::now() });
+        Answer::new(201)
     }
 
     fn get(&self, request: &Request) -> Answer {
@@ -674,7 +781,7 @@ impl FakeWebdavServer {
         if disk.len() == count {
             return Answer::new(404);
         }
-        if self.flavor == Flavor::Nextcloud && !skips_trash {
+        if self.flavor == Flavor::Nextcloud && !skips_trash && !request.is_about_parts() {
             self.state().trash.push(request.path.clone());
         }
         Answer::new(204)

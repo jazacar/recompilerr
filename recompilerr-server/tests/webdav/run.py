@@ -147,7 +147,8 @@ def start_nextcloud(_folder, *options, prepare=""):
     return {
         "WEBDAV_URL": f"{url}/remote.php/dav/files/{USER}/",
         "WEBDAV_TRASH_URL": f"{url}/remote.php/dav/trashbin/{USER}/trash/",
-        "WEBDAV_HAS_UPLOAD_LIMIT": "1",
+        # It has the limit of 1 GiB for a request, but not for a file
+        "WEBDAV_TAKES_PARTS": "1",
         "WEBDAV_WRONG_URLS": " ".join(f"{url}{path}={code}:address" for path, code in wrong_urls.items()),
     }
 
@@ -257,6 +258,12 @@ def main():
                 environment = {**os.environ, "WEBDAV_USER": USER, "WEBDAV_PASSWORD": PASSWORD, **settings}
                 if subprocess.run(command, cwd=PACKAGE, env=environment).returncode != 0:
                     failed.append(name)
+                if "WEBDAV_TAKES_PARTS" in settings:
+                    # The API of Nextcloud does not list them
+                    parts = Container.started[-1].execute(f"ls /var/www/html/data/{USER}/uploads")
+                    if parts:
+                        print(f"  the parts of an upload stay on the server: {parts}")
+                        failed.append(f"{name} (parts)")
             finally:
                 Container.remove_all()
     print(f"FAILED: {', '.join(failed)}" if failed else "all right")

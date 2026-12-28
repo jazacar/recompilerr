@@ -69,6 +69,8 @@ async fn test_connect_creates_the_storage_only_when_it_is_allowed() {
         assert_eq!(answer["is_new_storage"], true);
         assert_eq!(answer["steps"], json!(STEPS));
         assert_eq!(answer["insecure_http"], true);
+        let takes_parts = lab.get("/api/v1/cloud/providers").await["webdav"]["uploads_in_parts"].clone();
+        assert_eq!(takes_parts, flavor == Flavor::Nextcloud);
         let id_file = "Backups/Recompilerr/.recompilerr/storage-id";
         assert_eq!(server.files(), [id_file, "Own files/game.zip"]);
         assert_no_test_files(&server, "after a new storage");

@@ -126,14 +126,24 @@ async fn test_a_file_over_the_limit_is_refused_before_it_is_sent() {
     for flavor in Flavor::ALL {
         let server = FakeWebdavServer::start(flavor).await;
         let lab = WebdavLab::with_storage(&server).await;
-        server.set_upload_limit(Some(GIB as usize));
+        if flavor == Flavor::Nextcloud {
+            // The limit is only for each part
+            server.set_upload_limit(Some(GIB as usize));
+            let (status, session) = lab.create_upload("In Parts", 3 * GIB).await;
+            assert_eq!(status, StatusCode::CREATED, "{session}");
+            let session = format!("/api/v1/uploads/{}", session["id"].as_str().unwrap());
+            assert_eq!(lab.send(Method::DELETE, &session, Value::Null).await.0, StatusCode::OK);
+            assert_nothing_left(&lab, &server).await;
+        }
+        let limit = if flavor == Flavor::Nextcloud { 50 << 20 } else { GIB };
+        server.set_upload_limit(Some(limit as usize));
         let (status, error) = lab.create_upload("Large", 3 * GIB).await;
         assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("cloud_file_too_large")));
         assert!(error["error"].as_str().unwrap().contains("APACHE_BODY_LIMIT"), "{error}");
         assert!(lab.state.upload_sessions.read().await.is_empty());
         assert_eq!(lab.local_uploads(), 0);
 
-        let (status, session) = lab.create_upload("Just Fits", GIB).await;
+        let (status, session) = lab.create_upload("Just Fits", limit).await;
         assert_eq!(status, StatusCode::CREATED, "{session}");
         assert_nothing_left(&lab, &server).await;
     }

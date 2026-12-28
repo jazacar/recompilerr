@@ -10,6 +10,7 @@ use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::trash_use::TrashUse;
 use crate::engine::cloud::webdav::account_path::AccountPath;
+use crate::engine::cloud::webdav::nextcloud_upload::{delete_parts_of, NextcloudUpload};
 use crate::engine::cloud::webdav::remote_entry::RemoteEntry;
 use crate::engine::cloud::webdav::remote_zip::inspect_remote_zip;
 use crate::engine::cloud::webdav::storage_path::{StoragePath, StorageRoot, CONTENT_FOLDERS};
@@ -151,12 +152,22 @@ impl WebdavStorage {
 
     /// Looks whether the server refuses an upload of this size, before anybody sends its content. One
     /// that accepts it says nothing, so a large file takes a few seconds. Neither does one behind a
-    /// proxy that waits for the content: then only the upload finds the limit.
+    /// proxy that waits for the content: then only the upload finds the limit. For Nextcloud it is about
+    /// one part of the file, and the space for all of it.
     pub async fn check_upload_size(&self, size_bytes: u64) -> Result<(), CodedError> {
         if size_bytes < MIN_ANNOUNCED_BYTES {
             return Ok(());
         }
         let temporary = self.root.new_temporary_file();
+        if let Some(upload) = NextcloudUpload::new(&self.client, &temporary, size_bytes) {
+            self.verify().await?;
+            self.client.create_folder(&self.root.temporary_folder()).await?;
+            if upload.start().await? {
+                let answer = upload.announce().await;
+                upload.discard().await;
+                return answer;
+            }
+        }
         let (is_there, answer) =
             tokio::join!(self.verify(), self.client.announce(size_bytes, &temporary));
         self.discard(&temporary).await;
@@ -251,6 +262,10 @@ impl WebdavStorage {
         // Another storage in this folder can have a file with the same path
         let path = first.account_path();
         let ((), entry) = tokio::try_join!(self.verify(), self.client.stat(&path))?;
+        if let Some(temporary) = temporaries.first() {
+            // Before the files, because the server joins the parts into the first one
+            delete_parts_of(&self.client, temporary).await?;
+        }
         self.delete_entry(first, entry, trash).await?;
         for file in files {
             let entry = self.client.stat(&file.account_path()).await?;
@@ -316,6 +331,11 @@ impl WebdavStorage {
         size: u64,
     ) -> Result<StoragePath, CodedError> {
         let [mut temporary, second] = self.root.temporaries_of(target);
+        if let Source::Local(local) = source {
+            if self.fill_in_parts(&temporary, local, size).await? {
+                return Ok(temporary);
+            }
+        }
         let started = Instant::now();
         let mut outcome = self.fill_once(&temporary, source, size).await;
         if let Ok(Outcome::Cut(cut)) = &outcome {
@@ -341,6 +361,40 @@ impl WebdavStorage {
             self.discard(&temporary).await;
         }
         filled.map(|()| temporary)
+    }
+
+    /// `fill` for a large file in Nextcloud. It is `false`, and nothing was sent, if the file has to go
+    /// in a single request.
+    async fn fill_in_parts(
+        &self,
+        temporary: &StoragePath,
+        local: &Path,
+        size: u64,
+    ) -> Result<bool, CodedError> {
+        let Some(upload) = NextcloudUpload::new(&self.client, temporary, size) else {
+            return Ok(false);
+        };
+        // Nextcloud looks at the space of the folder where the file will be
+        self.client.create_folder(&self.root.temporary_folder()).await?;
+        if !upload.start().await? {
+            return Ok(false);
+        }
+        let filled = async {
+            upload.send(local).await?;
+            // The parts can have taken hours, and they are outside the storage
+            self.verify().await?;
+            // The one of an earlier attempt, which the server would not replace
+            self.discard(temporary).await;
+            let started = Instant::now();
+            let outcome = upload.join().await?;
+            self.check_filled(temporary, outcome, size, started).await
+        };
+        let filled = filled.await;
+        if filled.is_err() {
+            upload.discard().await;
+            self.discard(temporary).await;
+        }
+        filled.map(|()| true)
     }
 
     /// Whether the server has the whole file, after `fill_once`. It can need its time for the file since
@@ -588,6 +642,6 @@ fn file_not_found() -> CodedError {
     CodedError::new(ErrorCode::CloudFileNotFound, "The file does not exist on the WebDAV server.")
 }
 
-fn unreadable(local: &Path, error: &std::io::Error) -> CodedError {
+pub(super) fn unreadable(local: &Path, error: &std::io::Error) -> CodedError {
     CodedError::internal(format!("could not read {local:?}: {error}"))
 }

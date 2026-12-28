@@ -28,7 +28,14 @@ fn peak_memory() -> u64 {
 
 #[tokio::test]
 async fn test_a_large_file_is_never_in_memory() {
-    let server = FakeWebdavServer::start(Flavor::ModDav).await;
+    // In a single request, and in parts
+    for flavor in [Flavor::ModDav, Flavor::Nextcloud] {
+        upload_and_download(flavor).await;
+    }
+}
+
+async fn upload_and_download(flavor: Flavor) {
+    let server = FakeWebdavServer::start(flavor).await;
     let credentials = WebdavCredentials::new(&server.url, USERNAME, Secret::new(PASSWORD), None);
     let client = WebdavClient::new(credentials.unwrap(), WebdavTimeouts::default()).unwrap();
     let root = StorageRoot::new(AccountPath::parse("Recompilerr").unwrap());
@@ -42,6 +49,8 @@ async fn test_a_large_file_is_never_in_memory() {
     let before = peak_memory();
     let stored = storage.publish(file.path(), &target).await.unwrap();
     assert_eq!(stored.size_bytes, FILE_BYTES);
+    let parts = server.take_requests().iter().filter(|r| r.starts_with("parts:PUT")).count();
+    assert_eq!(parts, if flavor == Flavor::Nextcloud { 11 } else { 0 });
     let mut stream = storage.download(&target).await.unwrap().into_stream();
     let mut received = 0;
     while let Some(block) = stream.next().await {
