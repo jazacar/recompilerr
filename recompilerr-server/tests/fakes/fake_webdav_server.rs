@@ -54,6 +54,8 @@ pub enum Fault {
     Cut(usize),
     /// Stops after these bytes, with the connection open
     Freeze(usize),
+    /// Reads nothing of an upload for this long after these bytes, as while the disk is busy
+    Pause(usize, Duration),
     /// Keeps only these bytes of an upload, and says that all is right
     Truncate(usize),
 }
@@ -444,8 +446,13 @@ impl FakeWebdavServer {
         let mut received = buffer.len().min(size);
         kept.extend(buffer.drain(..received));
         let mut block = vec![0; BLOCK];
+        let mut has_paused = false;
         while received < size {
             match fault {
+                Some(Fault::Pause(limit, duration)) if received >= limit && !has_paused => {
+                    has_paused = true;
+                    sleep(duration).await;
+                }
                 Some(Fault::Cut(limit)) if received >= limit => return Ok(None),
                 Some(Fault::Freeze(limit)) if received >= limit => {
                     sleep(Duration::from_secs(3600)).await;

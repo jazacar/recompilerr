@@ -11,4 +11,5 @@ pub mod secret;
 pub mod secret_redactor;
 pub mod system_clock;
 pub mod system_cpu_count;
+pub mod upload_connection;
 pub mod zip_crypto;

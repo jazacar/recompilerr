@@ -29,6 +29,7 @@ use crate::engine::cloud::webdav::webdav_errors::{
     no_answer, provider_error, status_error, transport_error, unsupported,
 };
 use crate::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
+use crate::util::upload_connection::with_send_limit;
 
 /// In the address of every account of Nextcloud and ownCloud
 const NEXTCLOUD_PATH: &str = "/remote.php/";
@@ -102,11 +103,13 @@ impl FileVersion {
 
 impl WebdavClient {
     pub fn new(credentials: WebdavCredentials, timeouts: WebdavTimeouts) -> Result<Self, CodedError> {
-        let mut http = Client::builder()
+        let http = Client::builder()
             .user_agent("Recompilerr")
             .redirect(Policy::none())
             .connect_timeout(timeouts.connect)
             .pool_idle_timeout(IDLE_CONNECTION);
+        // Each request has its own limit, see `WebdavTimeouts`
+        let mut http = with_send_limit(http, None);
         if let Some(pem) = credentials.ca_certificate() {
             let certificates = Certificate::from_pem_bundle(pem.as_bytes()).unwrap_or_default();
             if certificates.is_empty() {
@@ -367,7 +370,8 @@ impl WebdavClient {
         Ok(body.into())
     }
 
-    /// Sends `size_bytes` of `content` as they are read, so that a large file never is in memory.
+    /// Sends `size_bytes` of `content` as they are read, so that a large file never is in memory. The
+    /// error is `CloudUnreachable` if the connection was cut before the server had all of them.
     pub(super) async fn put(
         &self,
         content: impl AsyncRead + Send + 'static,

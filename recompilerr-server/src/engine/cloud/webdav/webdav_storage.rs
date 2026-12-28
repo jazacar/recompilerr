@@ -184,14 +184,18 @@ impl WebdavStorage {
     /// skips the trash never was in the library, so its upload can have ended at any point: what it
     /// left with its temporary name is deleted too.
     pub async fn delete_file(&self, file: &StoragePath, trash: TrashUse) -> Result<(), CodedError> {
-        let temporary = (trash == TrashUse::Skip).then(|| self.root.temporary_of(file));
-        // Before the file, because a move that is still running can only go from here to there
-        let first = temporary.as_ref().unwrap_or(file);
+        let temporaries = match trash {
+            TrashUse::Skip => self.root.temporaries_of(file).to_vec(),
+            TrashUse::Keep => vec![],
+        };
+        // The file is the last one, because a move that is still running can only go from here to there
+        let mut files = temporaries.iter().chain([file]);
+        let first = files.next().unwrap_or(file);
         // Another storage in this folder can have a file with the same path
         let path = first.account_path();
         let ((), entry) = tokio::try_join!(self.verify(), self.client.stat(&path))?;
         self.delete_entry(first, entry, trash).await?;
-        if temporary.is_some() {
+        for file in files {
             let entry = self.client.stat(&file.account_path()).await?;
             self.delete_entry(file, entry, trash).await?;
         }
@@ -245,11 +249,7 @@ impl WebdavStorage {
         if let Some(folder) = self.root.parent_of(target) {
             self.client.create_folder(&folder).await?;
         }
-        let temporary = self.root.temporary_of(target);
-        if let Err(e) = self.fill(&temporary, source, size).await {
-            self.discard(&temporary).await;
-            return Err(e);
-        }
+        let temporary = self.fill(target, source, size).await?;
         self.place(&temporary, size, target).await?;
         app_logger::info(
             "WebdavStorage::publish_from",
@@ -258,13 +258,45 @@ impl WebdavStorage {
         Ok(StoredFile { path: target.clone(), size_bytes: size })
     }
 
-    /// Writes the content of `source` in a new file and checks its size.
-    async fn fill(&self, temporary: &StoragePath, source: Source<'_>, size: u64) -> Result<(), CodedError> {
-        let mut outcome = self.fill_once(temporary, source, size).await?;
-        if matches!(outcome, Outcome::FolderMissing) {
-            self.client.create_folder(&self.root.temporary_folder()).await?;
-            outcome = self.fill_once(temporary, source, size).await?;
+    /// Writes the content of `source` in a temporary file of `target`, which it returns. After an error
+    /// there is no file. An upload that is cut in the middle is repeated once, if the storage is still
+    /// there, with another name: the server can still have the first file open.
+    async fn fill(
+        &self,
+        target: &StoragePath,
+        source: Source<'_>,
+        size: u64,
+    ) -> Result<StoragePath, CodedError> {
+        let [mut temporary, second] = self.root.temporaries_of(target);
+        let mut outcome = self.fill_once(&temporary, source, size).await;
+        if let Err(cut) = &outcome {
+            if cut.code == ErrorCode::CloudUnreachable {
+                let what = format!("the upload of {} did not end and starts again: {cut}", target.relative());
+                app_logger::warn("WebdavStorage::fill", &what);
+                sleep(self.client.timeouts().poll).await;
+                self.discard(&temporary).await;
+                self.verify().await?;
+                temporary = second;
+                outcome = self.fill_once(&temporary, source, size).await;
+            }
         }
+        let filled = match outcome {
+            Ok(outcome) => self.check_filled(&temporary, outcome, size).await,
+            Err(e) => Err(e),
+        };
+        if filled.is_err() {
+            self.discard(&temporary).await;
+        }
+        filled.map(|()| temporary)
+    }
+
+    /// Whether the server has the whole file, after `fill_once`.
+    async fn check_filled(
+        &self,
+        temporary: &StoragePath,
+        outcome: Outcome,
+        size: u64,
+    ) -> Result<(), CodedError> {
         match outcome {
             Outcome::Done if self.size_of(temporary).await? == Some(size) => Ok(()),
             Outcome::Done => Err(provider_error("The WebDAV server did not store the whole file.")),
@@ -286,7 +318,22 @@ impl WebdavStorage {
         }
     }
 
+    /// Sends the content, after creating the temporary folder if it is missing.
     async fn fill_once(
+        &self,
+        temporary: &StoragePath,
+        source: Source<'_>,
+        size: u64,
+    ) -> Result<Outcome, CodedError> {
+        let outcome = self.send_content(temporary, source, size).await?;
+        if !matches!(outcome, Outcome::FolderMissing) {
+            return Ok(outcome);
+        }
+        self.client.create_folder(&self.root.temporary_folder()).await?;
+        self.send_content(temporary, source, size).await
+    }
+
+    async fn send_content(
         &self,
         temporary: &StoragePath,
         source: Source<'_>,
@@ -369,7 +416,7 @@ impl WebdavStorage {
 
     /// Deletes the files of `old_temporary_files` that are not of any of `in_use`.
     pub async fn remove_leftovers(&self, old: Vec<StoragePath>, in_use: &[StoragePath]) {
-        let in_use: Vec<_> = in_use.iter().map(|file| self.root.temporary_of(file)).collect();
+        let in_use: Vec<_> = in_use.iter().flat_map(|file| self.root.temporaries_of(file)).collect();
         for file in old.iter().filter(|file| !in_use.contains(file)) {
             self.discard(file).await;
         }

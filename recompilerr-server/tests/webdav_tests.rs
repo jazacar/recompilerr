@@ -19,6 +19,8 @@ use recompilerr_server::engine::cloud::webdav::webdav_credentials::WebdavCredent
 use recompilerr_server::engine::cloud::webdav::webdav_storage::{MissingStorageId, WebdavStorage};
 use recompilerr_server::engine::cloud::webdav::webdav_timeouts::WebdavTimeouts;
 use recompilerr_server::util::secret::Secret;
+#[cfg(target_os = "linux")]
+use recompilerr_server::util::upload_connection::with_send_limit;
 use tempfile::NamedTempFile;
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -98,6 +100,11 @@ fn local_file(content: &[u8]) -> NamedTempFile {
 
 fn stored_files(server: &FakeWebdavServer) -> Vec<String> {
     server.files().into_iter().filter(|file| file != ID_FILE).collect()
+}
+
+/// The uploads since the last look at the requests.
+fn uploads(server: &FakeWebdavServer) -> Vec<String> {
+    server.take_requests().into_iter().filter(|request| request.starts_with("PUT ")).collect()
 }
 
 async fn read_all(storage: &WebdavStorage, file: &StoragePath) -> std::io::Result<Vec<u8>> {
@@ -190,24 +197,147 @@ async fn test_a_folder_that_another_upload_creates_is_not_an_error() {
 #[tokio::test]
 async fn test_a_failed_upload_leaves_nothing() {
     let file = local_file(&sample_content());
-    for (fault, code) in [
-        (Fault::Cut(1_000_000), ErrorCode::CloudUnreachable),
-        (Fault::Freeze(1_000_000), ErrorCode::CloudUnreachable),
-        (Fault::Truncate(1_000_000), ErrorCode::CloudProviderError),
-        (Fault::Refuse(401), ErrorCode::CloudCredentialsRejected),
-        (Fault::Refuse(403), ErrorCode::CloudPermissionDenied),
-        (Fault::Refuse(413), ErrorCode::CloudFileTooLarge),
-        (Fault::Refuse(423), ErrorCode::CloudFileLocked),
-        (Fault::Refuse(507), ErrorCode::CloudStorageFull),
-        (Fault::Refuse(302), ErrorCode::CloudRedirectRefused),
+    for (fault, code, attempts) in [
+        (Fault::Cut(1_000_000), ErrorCode::CloudUnreachable, 2),
+        (Fault::Freeze(1_000_000), ErrorCode::CloudUnreachable, 2),
+        (Fault::Truncate(1_000_000), ErrorCode::CloudProviderError, 1),
+        (Fault::Refuse(401), ErrorCode::CloudCredentialsRejected, 1),
+        (Fault::Refuse(403), ErrorCode::CloudPermissionDenied, 1),
+        (Fault::Refuse(413), ErrorCode::CloudFileTooLarge, 1),
+        (Fault::Refuse(423), ErrorCode::CloudFileLocked, 1),
+        (Fault::Refuse(507), ErrorCode::CloudStorageFull, 1),
+        (Fault::Refuse(302), ErrorCode::CloudRedirectRefused, 1),
     ] {
         let (server, storage) = new_storage(Flavor::ModDav).await;
-        server.fail_next("PUT", fault);
+        for _ in 0..attempts {
+            server.fail_next("PUT", fault);
+        }
         assert_eq!(error_of(storage.publish(file.path(), &rom()).await), code, "{fault:?}");
         assert_eq!(stored_files(&server), [""; 0], "{fault:?}");
-        let puts = server.take_requests().iter().filter(|r| r.starts_with("PUT")).count();
-        assert_eq!(puts, 1, "{fault:?}: an upload is never repeated by itself");
+        assert_eq!(uploads(&server).len(), attempts, "{fault:?}");
     }
+}
+
+/// The server can still have the first file open, so the second one has another name.
+#[tokio::test]
+async fn test_an_upload_that_is_cut_starts_again_once() {
+    let content = sample_content();
+    let file = local_file(&content);
+    for flavor in Flavor::ALL {
+        for fault in [Fault::Cut(1_000_000), Fault::Freeze(1_000_000)] {
+            let (server, storage) = new_storage(flavor).await;
+            server.fail_next("PUT", fault);
+            storage.publish(file.path(), &rom()).await.unwrap();
+            assert!(server.read(ROM).unwrap() == content, "{flavor:?}: {fault:?}");
+            assert_eq!(stored_files(&server), [ROM], "{flavor:?}: {fault:?}");
+            let uploads = uploads(&server);
+            assert!(uploads.len() == 2 && uploads[0] != uploads[1], "{uploads:?}");
+        }
+    }
+}
+
+/// The disk of the server can be another one after a cut.
+#[tokio::test]
+async fn test_a_cut_upload_only_starts_again_in_the_same_storage() {
+    let file = local_file(&sample_content());
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.fail_next("PUT", Fault::Cut(1_000_000));
+    // The ID is read before each upload
+    server.fail_next("GET", Fault::AnswerLate(Duration::ZERO));
+    server.fail_next("GET", Fault::Refuse(404));
+    let error = error_of(storage.publish(file.path(), &rom()).await);
+    assert_eq!(error, ErrorCode::CloudStorageIdMissing);
+    assert_eq!(uploads(&server).len(), 1);
+    assert_eq!(stored_files(&server), [""; 0]);
+}
+
+/// What a second upload leaves has its own name.
+#[tokio::test]
+async fn test_the_files_of_both_attempts_are_deleted_later() {
+    let file = local_file(&sample_content());
+    for faults in [1, 2] {
+        let (server, storage) = new_storage(Flavor::Rclone).await;
+        for _ in 0..faults {
+            server.fail_next("PUT", Fault::Freeze(1_000_000));
+        }
+        server.always_refuse("MOVE", 503);
+        server.always_refuse("DELETE", 503);
+        storage.publish(file.path(), &rom()).await.unwrap_err();
+        assert_eq!(stored_files(&server).len(), 2);
+
+        let server = server.start_for_same_files().await;
+        let storage = WebdavStorage::connect(client(&server), root(), UNUSED).await.unwrap();
+        for left in stored_files(&server) {
+            server.write_dated(&left, b"partial", hours_ago(25));
+        }
+        let old = storage.old_temporary_files().await.unwrap();
+        assert_eq!(old.len(), 2);
+        storage.remove_leftovers(old, &[rom()]).await;
+        assert_eq!(stored_files(&server).len(), 2, "both are of a file that is in use");
+        storage.delete_file(&rom(), TrashUse::Skip).await.unwrap();
+        assert_eq!(stored_files(&server), [""; 0]);
+    }
+}
+
+/// A server that waits for its disk reads nothing. By default, the HTTP client told the kernel to cut
+/// that connection after 30 seconds, although the server is alive.
+#[tokio::test]
+async fn test_a_pause_of_the_server_does_not_cut_an_upload() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let (server, storage) = new_storage(Flavor::Nextcloud).await;
+    server.fail_next("PUT", Fault::Pause(1_000_000, Duration::from_millis(700)));
+    storage.publish(file.path(), &rom()).await.unwrap();
+    assert!(server.read(ROM).unwrap() == content);
+    assert_eq!(uploads(&server).len(), 1);
+    #[cfg(target_os = "linux")]
+    {
+        let limits = fakes::send_limits::send_limits_to(&server.url);
+        assert!(!limits.is_empty() && limits.iter().all(Duration::is_zero), "{limits:?}");
+    }
+}
+
+#[test]
+fn test_a_busy_disk_has_minutes() {
+    let limits = WebdavTimeouts::default();
+    let minutes = Duration::from_secs(5 * 60);
+    assert!(limits.idle >= minutes && limits.finish(0) >= minutes, "{limits:?}");
+    // For one request that moves no file, and for its three tries
+    assert!(limits.metadata >= Duration::from_secs(2 * 46) && limits.metadata * 3 > limits.idle, "{limits:?}");
+}
+
+/// The server has the whole file, but is too busy to say it.
+#[tokio::test]
+async fn test_a_silent_server_does_not_lose_an_upload() {
+    let content = sample_content();
+    let file = local_file(&content);
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let times = WebdavTimeouts { metadata: Duration::from_millis(500), ..timeouts() };
+    let storage = WebdavStorage::connect(client_with(&server, times), root(), UNUSED).await.unwrap();
+    server.take_requests();
+    for _ in 0..2 {
+        server.fail_next("PROPFIND", Fault::AnswerLate(Duration::from_secs(600)));
+    }
+    storage.publish(file.path(), &rom()).await.unwrap();
+    assert!(server.read(ROM).unwrap() == content);
+    assert_eq!(uploads(&server).len(), 1);
+}
+
+/// Why `TCP_USER_TIMEOUT` cannot be a short one: the kernel also counts the time of a server that
+/// answers that it cannot take more now.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_the_kernel_cuts_a_server_that_is_alive() {
+    let server = FakeWebdavServer::start(Flavor::ModDav).await;
+    let upload = async |limit| {
+        server.fail_next("PUT", Fault::Pause(1_000_000, Duration::from_secs(3)));
+        let http = with_send_limit(reqwest::Client::builder(), limit).build().unwrap();
+        let request = http.put(format!("{}file", server.url)).basic_auth(USERNAME, Some(PASSWORD));
+        request.body(vec![0; 60 << 20]).send().await.map(|answer| answer.status().is_success())
+    };
+    let (short, none) = tokio::join!(upload(Some(Duration::from_secs(1))), upload(None));
+    assert!(short.is_err(), "{short:?}");
+    assert!(none.unwrap());
 }
 
 /// Nextcloud copies a file to its trash if that is on another disk, or if another account shares the
@@ -283,7 +413,7 @@ async fn test_a_slow_upload_leaves_time_for_the_work_of_the_server() {
     let stored = storage.publish(file.path(), &rom()).await;
     assert_eq!(stored.map(|stored| stored.path), Ok(rom()));
     assert!(server.read(ROM).unwrap() == content);
-    assert_eq!(server.take_requests().iter().filter(|r| r.starts_with("PUT")).count(), 1);
+    assert_eq!(uploads(&server).len(), 1);
 }
 
 #[tokio::test]

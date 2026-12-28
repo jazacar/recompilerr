@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 use zip::write::SimpleFileOptions;
-use zip::{AesMode, ZipArchive, ZipWriter};
+use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use fakes::fake_webdav_server::{hours_ago, FakeWebdavServer, Fault, Flavor};
 use fakes::sample_game::sample_game;
@@ -230,6 +230,34 @@ async fn test_a_limit_that_only_the_upload_finds_leaves_only_the_received_file()
     assert_eq!(lab.send(Method::DELETE, &upload, Value::Null).await.0, StatusCode::OK);
     assert_eq!(lab.local_uploads(), 0);
     assert_nothing_left(&lab, &server).await;
+}
+
+#[tokio::test]
+async fn test_a_cut_during_the_upload_is_an_error_only_the_second_time() {
+    let mut rom = ZipWriter::new(Cursor::new(Vec::new()));
+    let as_it_is = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    rom.start_file("010093801237C000/exefs/main.nso", as_it_is).unwrap();
+    // More than what fits between both servers, so that a cut is always in the middle
+    rom.write_all(&vec![7; 12 << 20]).unwrap();
+    let rom = rom.finish().unwrap().into_inner();
+    let cut = Fault::Cut(1 << 20);
+
+    let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
+    let lab = WebdavLab::with_storage(&server).await;
+    let upload = lab.send_upload("Sample", &rom).await;
+    server.fail_next("PUT", cut);
+    server.fail_next("PUT", cut);
+    let (status, error) = lab.complete(&upload).await;
+    assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("cloud_unreachable")));
+    assert_nothing_left(&lab, &server).await;
+    assert_eq!(lab.local_uploads(), 1, "the browser would have to send it again");
+
+    server.fail_next("PUT", cut);
+    let game = lab.complete_well(&upload).await;
+    assert_eq!(stored_files(&server), [rom_of(&game)]);
+    assert!(server.read(&rom_of(&game)).unwrap() == rom);
+    assert_eq!(lab.games().await.len(), 1);
+    assert_eq!((lab.waiting_files().await.len(), lab.local_uploads()), (0, 0));
 }
 
 #[tokio::test]

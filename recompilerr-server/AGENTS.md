@@ -167,7 +167,8 @@ recompilerr-server/
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 │       ├── gigabytes.rs              # Sizes in messages
-│       └── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
+│       ├── system_cpu_count.rs       # Production CpuCountProvider (live available_parallelism)
+│       └── upload_connection.rs      # How long the HTTP clients let a cloud server take nothing of an upload
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
@@ -282,10 +283,11 @@ recompilerr-server/
   - A file gets its final name with `MOVE` and `Overwrite: F`, once its size is right on the server. Without that header, the server deletes what is in the destination. Apache checks the destination and then moves, so two moves at once can both work: never give the same name to two uploads. The name of a ROM ends in random characters (`StorageRoot::new_rom`) and is never used again, so a deletion that waits cannot reach the file of another game.
   - A file of the library (ROMs and builds) goes to the trash of Nextcloud when it is deleted, because it is the last chance to recover it. What never was in the library skips it (`TrashUse::Skip`, the `X-NC-Skip-Trashbin` header): temporary files, uploads that failed and the folder of the connection test. The header is only sent to an address with `/remote.php/`. In other servers, a deletion is final.
   - A `DELETE` can take as long as a copy: Nextcloud copies the file to its trash if that is on another disk, or if another account shares the folder. It goes on when the client leaves, and answers 423 to another deletion meanwhile. The limit of any request that can move the content of a file must be `WebdavTimeouts::finish`.
-  - The temporary name of a file comes from its final one, so that a deletion after a restart finds both. In Nextcloud and rclone a copy has the date of its source: before you delete an old temporary file, look whether something in `cloud_deletions` uses it.
+  - The temporary names of a file come from its final one, so that a deletion after a restart finds all of them. In Nextcloud and rclone a copy has the date of its source: before you delete an old temporary file, look whether something in `cloud_deletions` uses it.
   - Files have no password unless `WebdavConfig::encrypt_files` is on, and changing it only affects new ones. `Game::rom_encrypted` says what each ROM has: never guess it from the setting. `StorageSwitch` refuses to change the ZIP password while a game of any WebDAV storage needs it, also one that is not connected now.
   - Many servers limit the size of an upload (1 GiB in Nextcloud and Apache by default), but not of a `COPY`. `check_upload_size` asks before the client sends its file. Some proxies hide the answer, so the upload must still accept that error.
-  - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated.
+  - When a request that changes files ends with an error or without an answer, look at the files before anything else (`Outcome::Unclear`), and never upload again by itself. A proxy can answer 504 while the server still works. Reads and `MKCOL` can be repeated. The only upload that starts again, once and with another temporary name (`StorageRoot::temporaries_of`), is one that was cut before the server had all of it.
+  - A server that reads nothing for minutes is not gone: it can be waiting for its disk. By default, `reqwest` tells the kernel to cut it after 30 seconds (`TCP_USER_TIMEOUT`). Create the client of a cloud provider with `with_send_limit`, and do not make `WebdavTimeouts::idle`, `metadata` or `finish_base` shorter.
   - Join two parts of a file only if `FileVersion` says that they are of the same content: by the ETag, or else by the date. The same size is not enough.
   - Do not follow redirects, and keep the address, the user and the answer of the server out of the errors.
   - Each request can take half a second on Nextcloud: a test counts those of an upload.

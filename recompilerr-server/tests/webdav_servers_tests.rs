@@ -303,7 +303,7 @@ async fn test_a_slow_deletion() {
     let started = std::time::Instant::now();
     storage.delete_file(&copy.path, TrashUse::Keep).await.unwrap();
     println!("- deleted in {:.1} s", started.elapsed().as_secs_f32());
-    assert!(started.elapsed() > WebdavTimeouts::default().metadata, "the disk is too fast for this test");
+    assert!(started.elapsed() > std::time::Duration::from_secs(60), "the disk is too fast for this test");
     assert_eq!(client.stat(&copy.path.account_path()).await.unwrap(), None);
     let names = names_in_the_trash().await.unwrap();
     assert!(names.len() == 1 && names[0].starts_with("game-1_large-"), "{names:?}");

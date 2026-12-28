@@ -22,6 +22,9 @@ pub mod fake_webdav_server;
 #[cfg(target_os = "linux")]
 pub mod fake_worker;
 pub mod sample_game;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod send_limits;
 #[allow(dead_code)]
 pub mod webdav_lab;
 #[allow(dead_code)]
