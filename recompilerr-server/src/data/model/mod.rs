@@ -37,6 +37,7 @@ pub mod create_api_token_response;
 pub mod detection_confidence;
 pub mod detection_signal;
 pub mod detection_signal_kind;
+pub mod download_link;
 pub mod error_code;
 pub mod error_param;
 pub mod game;

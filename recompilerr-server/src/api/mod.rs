@@ -1,5 +1,6 @@
 pub mod auth_middleware;
 pub mod client;
+pub mod downloads;
 pub mod error;
 pub mod error_responses;
 pub mod handlers;

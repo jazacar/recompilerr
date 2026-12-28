@@ -122,7 +122,7 @@ export function LibraryScreen() {
               isExportingCloud={vm.isExportingGame(game.id)}
               isBusy={vm.isGameBusy(game.id)}
               onOpen={handleOpenGame}
-              onDownload={vm.downloadGame}
+              onDownload={(g) => void vm.downloadGame(g)}
               onExportCloud={(g) => void vm.exportGameToCloud(g)}
               onSearch={(g) => void vm.searchGame(g)}
               onRecompile={(g, force) => void vm.recompileGame(g, force)}
@@ -142,7 +142,7 @@ export function LibraryScreen() {
               isExportingCloud={vm.isExportingGame(game.id)}
               isBusy={vm.isGameBusy(game.id)}
               onOpen={handleOpenGame}
-              onDownload={vm.downloadGame}
+              onDownload={(g) => void vm.downloadGame(g)}
               onExportCloud={(g) => void vm.exportGameToCloud(g)}
               onSearch={(g) => void vm.searchGame(g)}
               onRecompile={(g, force) => void vm.recompileGame(g, force)}

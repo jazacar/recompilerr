@@ -1,9 +1,11 @@
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::RETRY_AFTER;
+use axum::http::Request;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
+use tracing::Span;
 use utoipa::OpenApi;
 
 use crate::api::error::ErrorBody;
@@ -50,6 +52,7 @@ use crate::data::model::create_api_token_response::CreateApiTokenResponse;
 use crate::data::model::detection_confidence::DetectionConfidence;
 use crate::data::model::detection_signal::DetectionSignal;
 use crate::data::model::detection_signal_kind::DetectionSignalKind;
+use crate::data::model::download_link::DownloadLink;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
@@ -127,7 +130,9 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         games_handler::cancel_game_build,
         build_logs_handler::list_build_logs,
         build_logs_handler::download_build_log,
+        build_logs_handler::create_build_log_link,
         downloads_handler::download_build,
+        downloads_handler::create_download_link,
         upload_handler::create_upload,
         upload_handler::list_uploads,
         upload_handler::upload_chunk,
@@ -190,6 +195,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         LanguageInfo,
         LanguageBundle,
         BuildLogInfo,
+        DownloadLink,
         BuildMetrics,
         Game,
         BlackoutWindow,
@@ -401,11 +407,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/games/{id}/build-logs/{log_id}",
-            get(build_logs_handler::download_build_log),
+            get(build_logs_handler::download_build_log)
+                .post(build_logs_handler::create_build_log_link),
         )
         .route(
             "/api/v1/games/{id}/download",
-            get(downloads_handler::download_build),
+            get(downloads_handler::download_build).post(downloads_handler::create_download_link),
         )
         .route(
             "/api/v1/games/{id}/export-cloud",
@@ -491,6 +498,11 @@ pub fn build_router(state: AppState) -> Router {
         .merge(chunk_upload_route)
         .merge(media_upload_routes)
         .layer(cors)
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
         .with_state(state)
+}
+
+/// Without the query of the request, which can have the ticket of a download.
+fn request_span<B>(request: &Request<B>) -> Span {
+    tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
 }

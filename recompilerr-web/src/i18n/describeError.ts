@@ -18,6 +18,8 @@ export function describeError(
 ): string {
   if (err instanceof NetworkError) return t('common_error_network');
   if (err instanceof HttpError) {
+    // The server is older than this web, and does not have the function yet
+    if (err.status === 405) return t('common_error_server_outdated');
     if (err.status === 413) return t('common_error_request_too_large');
     if (err.status === 429) return t('common_error_too_many_requests');
     if ([502, 503, 504].includes(err.status)) return t('common_error_server_unavailable');

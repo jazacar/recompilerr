@@ -18,6 +18,7 @@ use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::ai::ai_provider::{
     AiConnectionTest, AiProvider, DiagnosisResult, DiscoveryResult,
 };
+use recompilerr_server::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
 use tokio::sync::{mpsc, Semaphore};
 
 #[derive(Default)]
@@ -204,7 +205,8 @@ impl AiProvider for FakeAiProvider {
                 selection_reason: Some(format!("Matched {} in fake provider", repo.name)),
                 compatibility_note: None,
                 improvements: vec!["60 FPS unlocked".to_string()],
-                upstream: None,
+                // Or the server would ask GitHub for it
+                upstream: Some(build_simulated_upstream_metadata(&repo.name, &repo.url, &game.title)),
             })
             .collect();
         let candidate = ProjectCandidate {

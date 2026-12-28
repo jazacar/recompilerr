@@ -73,6 +73,10 @@ recompilerr-server/
 │   │   │   ├── trusted_proxies.rs    # Believes X-Real-IP only from the configured proxies
 │   │   │   ├── trusted_proxy.rs      # One address, network or host name of RECOMPILERR_TRUSTED_PROXIES
 │   │   │   └── host_resolver.rs      # HostResolver trait (system_host_resolver.rs: real implementation)
+│   │   ├── downloads/                # Short-lived links to download builds and logs, in memory
+│   │   │   ├── download_links.rs     # Tickets: creates them, and finds the ones that have not expired
+│   │   │   ├── download_target.rs    # The only file that a link opens
+│   │   │   └── download_access.rs    # DownloadAccess extractor: the session, or a link
 │   │   ├── login/                    # Limit of failed logins, in memory
 │   │   │   ├── login_throttle.rs     # Counters by address and by address + username
 │   │   │   ├── login_counter.rs      # Failures and current delay of one of them
@@ -178,6 +182,7 @@ recompilerr-server/
     ├── cloud_credentials_tests.rs    # Connections stored by earlier versions, providers without OAuth, and secrets in errors and Debug
     ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
+    ├── download_link_tests.rs        # Links to download builds and logs: file, user, time and logs
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
     ├── space_*_tests.rs              # Disk space of the manager, the queue and the uploads, on disks in memory
@@ -208,6 +213,7 @@ recompilerr-server/
 - **Errors (`data/model/error_code.rs`):** clients translate errors by their `code`, so each case that a user can tell apart has its own `ErrorCode`. The category is the HTTP status, and `status_of` in `error.rs` gives each code a single one. Never rename or reuse a code. Keep `error` in English, for clients that do not know the code. Values of the message go in `params` with `with(...)`, and their names in the documentation of `ErrorCode`, which the OpenAPI schema shows: never a secret, a token, a path of the server or an internal error. Code outside `src/api/` returns a `CodedError` when its error has a specific code. An `internal_error` is written to the log, because clients can hide its text.
 - **Passwords:** hash and check them only through `AppState::password_worker`, never with `hash_password` or `verify_password` in a handler: Argon2 would block an async thread.
 - **Login limit (`login/`):** `LoginThrottle::begin` counts an attempt before its password is checked; call `succeed` or `abandon` to take it back. Answer the same for unknown usernames, and give it the username as the database compares it. Never evict a counter that has not expired: it would let an attacker remove their own penalty.
+- **Download links (`downloads/`):** a browser cannot send a header with a download, so the client asks for a link with a `POST` to the path of the file and opens it. Its ticket is only in memory, for one user and one file, and for 5 minutes, which count for the start of a download. It can be used again in that time, because download managers repeat and split the request. Handlers of files use `DownloadAccess`, which reads the user again, and must compare `link_target` with the requested file and check the role. Never write a ticket to a log: the span of the requests has only the path.
 - **Client address:** get it from the `ClientAddress` extractor, never from a header. The Docker image trusts the host name `recompilerr-web`, the service name of the compose files.
 - **Removed secrets (`data/local/old_content.rs`):** they must not stay in the database files. A write that removes or replaces a secret calls `SecretChange::begin` before it and `finish` after it, and a new table with such secrets is added to `REWRITE_SECRET_TABLES`.
 - **Persisted settings compatibility:** in `SettingsRepositoryImpl::PersistedSettings`, every new field must carry `#[serde(default = "...")]` so that updating the container does not break SQLite databases from earlier versions.
