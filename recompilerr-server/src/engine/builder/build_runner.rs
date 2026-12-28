@@ -54,6 +54,8 @@ pub struct BuildRequest {
     pub strategy: Option<BuildStrategy>,
     pub rom_path: Option<PathBuf>,
     pub keys_dir: Option<PathBuf>,
+    /// `.zip` with the firmware of the console. Builds only read it.
+    pub firmware_path: Option<PathBuf>,
     pub work_dir: PathBuf,
     pub opencode_home: PathBuf,
     pub opencode_token: Option<String>,
@@ -736,6 +738,29 @@ fn work_folders_prompt(staged_dir: &Path) -> String {
     )
 }
 
+/// Data of the console itself, apart from the game: only some projects use it, and not all of those
+/// need it.
+pub fn system_data_prompt(req: &BuildRequest) -> String {
+    let console = req.console_id.display_name();
+    let firmware = match &req.firmware_path {
+        Some(path) => format!(
+            "The user's own {} firmware is the read-only `.zip` {} (also in $RECOMPILERR_FIRMWARE_PATH). \
+             If the project uses system data, unpack the archive in `$RECOMPILERR_TMP_DIR`, extract with the console keys only what the game needs, check that the extracted files exist and are not empty (some tools, such as hactool, exit with 0 when they cannot decrypt), and put that where the game looks for it in the final package.",
+            console,
+            path.display()
+        ),
+        None => format!("No {} firmware is configured, so $RECOMPILERR_FIRMWARE_PATH is not set.", console),
+    };
+    format!(
+        "\n\nCONSOLE SYSTEM DATA:\n\
+         - {firmware}\n\
+         - Check in the documentation, the setup scripts and the code of the project whether the game reads data of the console's own system at run time (for example system titles, Mii data or shared fonts), and whether it can START without it. Most projects need none: then ignore this section.\n\
+         - The game CANNOT start without that data, and it is missing or cannot be extracted: do not package it. Print ONE line `BUILD_BLOCKED: SYSTEM_DATA: <reason>` and exit with non-zero status (`exit 1`). If the firmware is not configured, the reason says which data is needed and to upload the firmware dumped from the user's own console in Settings -> Consoles & Target OS. If the keys cannot open the firmware, the reason says that the prod.keys and the firmware must be of matching versions, and to upload both from the same console there.\n\
+         - The game starts without that data, but something does not work: build it anyway, print a line `SYSTEM_DATA_MISSING: <what will not work, and why>` and say the same in the README of the package.\n\
+         - NEVER put the firmware archive, its original system files or any key in `$RECOMPILERR_OUT_DIR`, `$RECOMPILERR_CACHE_DIR` or the repository, and never print their content. Never download firmware or keys, and never say where to download them.",
+    )
+}
+
 /// Must not set compiler flags: the project decides them.
 pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     let cores = req.cpu_cores.max(1);
@@ -762,6 +787,9 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
     if let Some(keys) = &req.keys_dir {
         cmd.env("RECOMPILERR_KEYS_DIR", keys);
     }
+    if let Some(firmware) = &req.firmware_path {
+        cmd.env("RECOMPILERR_FIRMWARE_PATH", firmware);
+    }
     apply_isolated_cli_env(
         cmd,
         req.ai_provider,
@@ -775,6 +803,23 @@ fn extract_explicit_blocker(logs: &[JobLog]) -> Option<String> {
         let content = strip_leading_tags(&entry.msg);
         BuildRefusal::from_error(content).map(|_| content.to_string())
     })
+}
+
+/// Checks the output of a build whose command ended well. An agent can say that the game cannot start
+/// and still leave a package with a real executable: what it says counts more.
+fn verify_finished_build(
+    staged_dir: &Path,
+    target_os: TargetOs,
+    logs: &[JobLog],
+) -> Result<usize, String> {
+    let blocker = extract_explicit_blocker(logs);
+    let is_missing_data = |reason: &String| {
+        matches!(BuildRefusal::from_error(reason), Some(BuildRefusal::MissingSystemData(_)))
+    };
+    if let Some(reason) = blocker.clone().filter(is_missing_data) {
+        return Err(reason);
+    }
+    verify_staged_portable_output(staged_dir, target_os).map_err(|err| blocker.unwrap_or(err))
 }
 
 fn is_valid_windows_exe(mut file: File) -> bool {
@@ -1274,7 +1319,8 @@ impl LocalSubprocessRunner {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(none)".to_string());
         let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir)
-            + &work_folders_prompt(&staged_dir);
+            + &work_folders_prompt(&staged_dir)
+            + &system_data_prompt(&req);
 
         if req.ai_transport == AiTransportMode::Api && has_api_key {
             if let Err(err) = run_api_build_agent(
@@ -1551,15 +1597,7 @@ impl LocalSubprocessRunner {
             }
         }
 
-        let staged_files = match verify_staged_portable_output(&staged_dir, req.target_os) {
-            Ok(n) => n,
-            Err(err) => {
-                if let Some(explicit) = extract_explicit_blocker(&logs) {
-                    return Err(explicit);
-                }
-                return Err(err);
-            }
-        };
+        let staged_files = verify_finished_build(&staged_dir, req.target_os, &logs)?;
         let ok_log = JobLog::now(
             "ok",
             format!(
@@ -1742,12 +1780,7 @@ impl BuildRunner for DockerRunner {
             return Err(err);
         }
 
-        if let Err(err) = verify_staged_portable_output(&staged_dir, req.target_os) {
-            if let Some(explicit) = extract_explicit_blocker(&logs) {
-                return Err(explicit);
-            }
-            return Err(err);
-        }
+        verify_finished_build(&staged_dir, req.target_os, &logs)?;
 
         Ok(BuildOutput {
             staged_dir: Some(staged_dir),

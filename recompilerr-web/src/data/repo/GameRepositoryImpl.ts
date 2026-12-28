@@ -55,6 +55,29 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
+  async uploadConsoleFirmware(
+    consoleId: string,
+    file: File,
+    onProgress: (percent: number) => void,
+  ): Promise<ConsoleInfo> {
+    AppLogger.debug(TAG, `uploadConsoleFirmware - consoleId=${consoleId} bytes=${file.size}`);
+    const formData = new FormData();
+    formData.append('file', file);
+    return this.apiClient.uploadFormData<ConsoleInfo>(
+      `/api/v1/consoles/${encodeURIComponent(consoleId)}/firmware`,
+      formData,
+      (sent, total) => onProgress(total > 0 ? Math.floor((sent * 100) / total) : 0),
+    );
+  }
+
+  async deleteConsoleFirmware(consoleId: string): Promise<ConsoleInfo> {
+    AppLogger.debug(TAG, `deleteConsoleFirmware - consoleId=${consoleId}`);
+    return this.apiClient.requestJson<ConsoleInfo>(
+      `/api/v1/consoles/${encodeURIComponent(consoleId)}/firmware`,
+      { method: 'DELETE' },
+    );
+  }
+
   async listGames(params?: GameQueryParams, options?: RequestOptions): Promise<Game[]> {
     const query = new URLSearchParams();
     if (params?.console) query.set('console', params.console);

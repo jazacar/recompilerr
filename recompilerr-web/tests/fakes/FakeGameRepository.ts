@@ -65,6 +65,12 @@ export class FakeGameRepository implements GameRepository {
   uploadRequests: UploadSessionInitRequest[] = [];
   /** Error of the next completions of an upload. */
   completeError: Error | null = null;
+  /** The next firmware uploads wait for it. */
+  firmwareGate: Promise<void> | null = null;
+  /** Error of the next firmware uploads. */
+  firmwareError: Error | null = null;
+  /** Tells the last firmware upload how much was sent. */
+  firmwareProgress: (percent: number) => void = () => {};
   canceledUploads: string[] = [];
   /** Error of the next cancellations of an upload. */
   cancelError: Error | null = null;
@@ -85,6 +91,8 @@ export class FakeGameRepository implements GameRepository {
         future: false,
         aux_status: 'configured',
         aux_file_summary: 'prod.keys (v19.0.1)',
+        firmware_status: 'missing',
+        firmware_summary: null,
         game_count: 2,
       },
       {
@@ -95,6 +103,8 @@ export class FakeGameRepository implements GameRepository {
         future: false,
         aux_status: 'missing',
         aux_file_summary: 'switch2.keys / prod.keys not uploaded',
+        firmware_status: 'missing',
+        firmware_summary: null,
         game_count: 0,
       },
       {
@@ -105,6 +115,8 @@ export class FakeGameRepository implements GameRepository {
         future: true,
         aux_status: 'pending',
         aux_file_summary: 'N64Recomp runtime',
+        firmware_status: 'pending',
+        firmware_summary: null,
         game_count: 0,
       },
     ];
@@ -139,6 +151,33 @@ export class FakeGameRepository implements GameRepository {
     if (!target) throw new ApiError(404, 'Console not found');
     target.aux_status = 'configured';
     target.aux_file_summary = file.name;
+    return { ...target };
+  }
+
+  async uploadConsoleFirmware(
+    consoleId: string,
+    file: File,
+    onProgress: (percent: number) => void,
+  ): Promise<ConsoleInfo> {
+    const target = this.consoles.find((c) => c.id === consoleId);
+    if (!target) throw new ApiError(404, 'Console not found');
+    this.firmwareProgress = onProgress;
+    await this.firmwareGate;
+    if (this.firmwareError) throw this.firmwareError;
+    target.firmware_status = 'configured';
+    target.firmware_summary = {
+      file_count: 2,
+      size_bytes: file.size,
+      uploaded_at: '2026-01-15T12:00:00Z',
+    };
+    return { ...target };
+  }
+
+  async deleteConsoleFirmware(consoleId: string): Promise<ConsoleInfo> {
+    const target = this.consoles.find((c) => c.id === consoleId);
+    if (!target) throw new ApiError(404, 'Console not found');
+    target.firmware_status = 'missing';
+    target.firmware_summary = null;
     return { ...target };
   }
 

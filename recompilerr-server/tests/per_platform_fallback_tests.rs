@@ -899,6 +899,25 @@ async fn a_search_for_one_platform_also_limits_the_refused_projects() {
     assert!(verdict_of(&game, "a", Windows).is_viable());
 }
 
+/// The project is the right one, and works after an upload. A project that replaces it would stay.
+#[tokio::test]
+async fn missing_system_data_is_explained_and_the_project_stays() {
+    let both = [Windows, Linux];
+    let missing = "BUILD_BLOCKED: SYSTEM_DATA: upload the firmware for the Mii data";
+    let runner = PlatformRunner::failing(&[(Windows, "a", missing), (Linux, "a", missing)]);
+    let game = game_with("a", "a", vec![candidate("a", &both), candidate("b", &both)]);
+    let lab = Lab::new(game, runner).await;
+    let game = lab.build().await;
+
+    assert_eq!(lab.built(), builds(&[(Windows, "a")]));
+    assert_eq!(game.status, GameStatus::Failed);
+    let diagnosis = game.error_diagnosis.as_deref().unwrap();
+    for text in ["cannot start without data", "upload the firmware for the Mii", "Settings"] {
+        assert!(diagnosis.contains(text), "{diagnosis}");
+    }
+    assert!(both.iter().all(|os| verdict_of(&game, "a", *os).is_viable()));
+}
+
 /// Another project of the same game can need the same version, so trying them all would only spend
 /// the quota of the AI.
 #[tokio::test]

@@ -277,6 +277,8 @@ async fn test_games_consoles_and_settings() {
         (M::POST, "/api/v1/games/game/export-cloud", Value::Null, 409, "cloud_storage_inactive", none.clone()),
         (M::POST, "/api/v1/consoles/unknown/keys", Value::Null, 404, "console_not_found", none.clone()),
         (M::POST, "/api/v1/consoles/n64/keys", Value::Null, 400, "console_not_enabled", json!({ "console": "Nintendo 64" })),
+        (M::DELETE, "/api/v1/consoles/unknown/firmware", Value::Null, 404, "console_not_found", none.clone()),
+        (M::POST, "/api/v1/consoles/n64/firmware", Value::Null, 400, "console_not_enabled", json!({ "console": "Nintendo 64" })),
         (M::POST, "/api/v1/uploads", upload("rom.zip", "n64"), 400, "console_not_enabled", json!({ "console": "Nintendo 64" })),
         (M::POST, "/api/v1/uploads", upload("rom.nsp", "switch"), 400, "file_not_zip", none.clone()),
         (M::POST, "/api/v1/uploads/unknown/complete", Value::Null, 404, "upload_not_found", none.clone()),
@@ -309,6 +311,10 @@ async fn test_games_consoles_and_settings() {
     let keys = "/api/v1/consoles/switch/keys";
     server.check(server.send_file(keys, "keys.txt", b"a = b").await, 400, "keys_file_invalid", none.clone());
     server.check(server.send_file(keys, "prod.keys", b"").await, 400, "keys_file_missing", none.clone());
+    let firmware = "/api/v1/consoles/switch/firmware";
+    server.check(server.send_file(firmware, "a.zip", b"").await, 400, "firmware_file_missing", none.clone());
+    let game = zip_with("game.nsp", None);
+    server.check(server.send_file(firmware, "a.zip", &game).await, 400, "firmware_invalid", json!({ "console": "Nintendo Switch" }));
     let cover = "/api/v1/games/game/cover";
     server.check(server.send_file(cover, "cover.txt", b"text").await, 400, "cover_format_unsupported", none.clone());
     let mib = 1024 * 1024;

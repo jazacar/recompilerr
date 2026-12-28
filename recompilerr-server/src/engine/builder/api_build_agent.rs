@@ -316,7 +316,8 @@ async fn run_api_build_agent_inner(
                 format!(
                     "[API Agent turn {}] {}",
                     turn,
-                    assistant_text.chars().take(600).collect::<String>()
+                    // Without secrets before the cut, which can leave half of one
+                    req.full_log.redact(&assistant_text).chars().take(600).collect::<String>()
                 ),
             );
             req.full_log.write("info", &entry.msg).await;
@@ -334,7 +335,7 @@ async fn run_api_build_agent_inner(
             for line in assistant_text.lines() {
                 let t = line.trim();
                 if BuildRefusal::from_error(t).is_some() {
-                    return Err(t.to_string());
+                    return Err(req.full_log.redact(t));
                 }
             }
         }
@@ -346,7 +347,7 @@ async fn run_api_build_agent_inner(
         let mut results = Vec::with_capacity(tool_calls.len());
         for call in &tool_calls {
             let output = execute_scoped_tool(call, work_cwd, staged_dir, req).await;
-            let short = output.chars().take(400).collect::<String>();
+            let short = req.full_log.redact(&output).chars().take(400).collect::<String>();
             let log_entry = JobLog::now("info", format!("[Tool:{}] {}", call.name, short));
             req.full_log.write("info", &log_entry.msg).await;
             logs.push(log_entry);

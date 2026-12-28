@@ -8,6 +8,12 @@ use crate::data::model::error_code::ErrorCode;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
 use crate::util::zip_crypto::ZipInspectSummary;
 
+/// A system title of a firmware: a `.nca` file or, in some dumps, a folder with that name and its
+/// parts inside.
+pub fn is_system_archive(name: &str) -> bool {
+    name.split('/').any(|part| part.to_ascii_lowercase().ends_with(".nca"))
+}
+
 pub struct SwitchAdapter;
 
 impl SwitchAdapter {
@@ -188,6 +194,10 @@ impl ConsoleAdapter for SwitchAdapter {
             encrypted: zip.encrypted,
             summary,
         })
+    }
+
+    fn is_firmware_file(&self, name: &str) -> bool {
+        is_system_archive(name)
     }
 
     fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError> {

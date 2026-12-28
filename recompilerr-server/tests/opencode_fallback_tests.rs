@@ -26,8 +26,9 @@ use recompilerr_server::engine::ai::opencode_fallback::{
 };
 use recompilerr_server::engine::ai::opencode_provider::OpenCodeProvider;
 use recompilerr_server::engine::ai::upstream_enrichment::UpstreamEnrichmentService;
+use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::{
-    BuildRequest, LocalSubprocessRunner,
+    system_data_prompt, BuildOutput, BuildRequest, LocalSubprocessRunner,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -462,6 +463,7 @@ fn build_request(work_dir: &Path, main_model: &str, fallback_model: &str) -> Bui
         strategy: None,
         rom_path: None,
         keys_dir: None,
+        firmware_path: None,
         work_dir: work_dir.to_path_buf(),
         opencode_home: work_dir.join("opencode-home"),
         opencode_token: Some("tok_test_123456".to_string()),
@@ -526,6 +528,87 @@ async fn local_build_uses_custom_fallback_on_quota_error_and_logs_reason() {
         "expected visible fallback warning in progress logs: {:?}",
         progress_logs
     );
+}
+
+/// Runs a build whose agent leaves a valid package and ends well after it writes `output`.
+async fn build_that_says(output: &str) -> (Result<BuildOutput, String>, String, Vec<JobLog>) {
+    let tmp = TempDir::new().unwrap();
+    let body = format!(
+        "echo \"$RECOMPILERR_FIRMWARE_PATH\" > {}\n{}\necho '{}'\nexit 0",
+        tmp.path().join("firmware.txt").display(),
+        fake_elf_writer_snippet(),
+        output
+    );
+    let script = write_fake_opencode_script(tmp.path(), &tmp.path().join("calls.txt"), &body);
+    let (tx, mut rx) = mpsc::channel(128);
+    let mut req = build_request(&tmp.path().join("work"), "opencode/big-pickle", "none");
+    req.firmware_path = Some(PathBuf::from("/saved/firmware.zip"));
+    let result = LocalSubprocessRunner
+        .run_build_with_opencode_bin(req, tx, script.to_str().unwrap())
+        .await;
+    let mut logs = Vec::new();
+    while let Ok(step) = rx.try_recv() {
+        logs.extend(step.log);
+    }
+    let firmware = std::fs::read_to_string(tmp.path().join("firmware.txt")).unwrap();
+    (result, firmware.trim().to_string(), logs)
+}
+
+/// Only the server knows what to hide, and half of a value would look like something else.
+#[tokio::test]
+async fn the_worker_does_not_cut_the_values_that_the_server_hides() {
+    const KEY: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let tmp = TempDir::new().unwrap();
+    let line = format!("ERROR {}{KEY}", "x ".repeat(190));
+    let body = format!("echo '{line}'; exit 1");
+    let script = write_fake_opencode_script(tmp.path(), &tmp.path().join("calls.txt"), &body);
+    let (tx, _rx) = mpsc::channel(128);
+    let (raw_tx, _raw_rx) = mpsc::channel(128);
+    let mut req = build_request(&tmp.path().join("work"), "opencode/big-pickle", "none");
+    req.full_log = Arc::new(BuildLog::forwarding(raw_tx));
+    let error = LocalSubprocessRunner
+        .run_build_with_opencode_bin(req, tx, script.to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert!(error.ends_with(KEY), "{error}");
+}
+
+/// An executable that cannot start looks like any other one.
+#[tokio::test]
+async fn a_package_that_cannot_start_without_system_data_is_not_ready() {
+    let refusal = "BUILD_BLOCKED: SYSTEM_DATA: upload the firmware";
+    let (result, firmware, _) = build_that_says(refusal).await;
+    assert_eq!(result.unwrap_err(), refusal);
+    assert_eq!(firmware, "/saved/firmware.zip");
+}
+
+#[tokio::test]
+async fn a_game_that_starts_without_system_data_is_ready_and_says_what_is_missing() {
+    let warning = "SYSTEM_DATA_MISSING: the characters have no face";
+    let (result, _, logs) = build_that_says(warning).await;
+    assert!(result.is_ok(), "{result:?}");
+    let log = logs.iter().find(|log| log.msg.contains(warning)).unwrap();
+    assert_eq!((log.level.as_str(), log.detail), ("warn", false));
+}
+
+#[test]
+fn the_prompt_says_what_to_do_with_system_data() {
+    let mut req = build_request(Path::new("/work"), "opencode/big-pickle", "none");
+    let without = system_data_prompt(&req);
+    assert!(without.contains("No Nintendo Switch firmware is configured"), "{without}");
+    req.firmware_path = Some(PathBuf::from("/saved/firmware.zip"));
+    let with = system_data_prompt(&req);
+    assert!(with.contains("/saved/firmware.zip") && !with.contains("is configured,"), "{with}");
+    for prompt in [without, with] {
+        for text in [
+            "BUILD_BLOCKED: SYSTEM_DATA:",
+            "SYSTEM_DATA_MISSING:",
+            "matching versions",
+            "Never download firmware",
+        ] {
+            assert!(prompt.contains(text), "{text}");
+        }
+    }
 }
 
 #[tokio::test]

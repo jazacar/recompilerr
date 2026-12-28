@@ -42,6 +42,7 @@ impl DiskProbe {
             place(DiskPlace::Work, &config.work_dir),
             place(DiskPlace::Roms, &config.roms_dir),
             place(DiskPlace::Builds, &config.builds_dir),
+            place(DiskPlace::Data, &config.data_dir),
         ];
         places.extend(config.effective_worker_dir().map(|dir| place(DiskPlace::Worker, dir)));
         Self { meter, places, turn: Default::default() }

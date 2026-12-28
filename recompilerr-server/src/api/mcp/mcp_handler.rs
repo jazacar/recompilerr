@@ -421,7 +421,11 @@ async fn read_resource(state: &AppState, uri: &str) -> Result<Value, String> {
     if uri == "recompilerr://consoles" {
         let consoles = state
             .console_registry
-            .list_console_infos(&state.active_games, state.settings_repo.as_ref())
+            .list_console_infos(
+                &state.active_games,
+                state.settings_repo.as_ref(),
+                &state.config.firmware(),
+            )
             .await
             .map_err(|e| e.to_string())?;
         return serde_json::to_value(consoles).map_err(|e| e.to_string());
@@ -481,7 +485,11 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
         },
         "list_consoles" => match state
             .console_registry
-            .list_console_infos(&state.active_games, state.settings_repo.as_ref())
+            .list_console_infos(
+                &state.active_games,
+                state.settings_repo.as_ref(),
+                &state.config.firmware(),
+            )
             .await
         {
             Ok(consoles) => tool_ok(json!({ "consoles": consoles })),

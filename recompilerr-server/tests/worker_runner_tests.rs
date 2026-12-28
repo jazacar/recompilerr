@@ -77,6 +77,7 @@ impl Lab {
             strategy: None,
             rom_path: Some(rom),
             keys_dir: None,
+            firmware_path: None,
             work_dir: self.tmp.path().join("work"),
             opencode_home: self.tmp.path().join("opencode"),
             opencode_token: None,
@@ -139,6 +140,25 @@ async fn a_job_uses_one_worker_and_leaves_everything_closed() {
     assert_eq!(lab.runner.input_bytes("a"), 0);
     assert_eq!(mode(&lab.layout.game_root("a")), 0o700);
     assert!(lab.layout.unclean_games().is_empty());
+}
+
+#[tokio::test]
+async fn a_job_gets_a_copy_of_the_firmware_that_ends_with_it() {
+    let lab = Lab::started().await;
+    let firmware = lab.tmp.path().join("saved.zip");
+    std::fs::write(&firmware, "firmware").unwrap();
+    let mut request = lab.request("a");
+    request.firmware_path = Some(firmware.clone());
+    lab.build(request).await.0.unwrap();
+    let build = lab.worker.last_build.lock().unwrap().clone().unwrap();
+    let copy = build.firmware_path.unwrap();
+    assert!(copy.starts_with(lab.tmp.path().join("worker/input")));
+    assert_eq!(std::fs::read(&copy).unwrap(), b"firmware");
+    assert_eq!(mode(&copy), 0o640);
+    assert_eq!(lab.runner.input_bytes("a"), 3 + 8);
+
+    lab.runner.finish_job("a").await;
+    assert!(!copy.exists() && firmware.exists());
 }
 
 #[tokio::test]
@@ -295,6 +315,62 @@ async fn what_the_worker_says_is_not_trusted() {
         assert!(!text.contains("secret"), "{text}");
     }
     assert!(steps.iter().filter_map(|s| s.log.as_ref()).all(|log| log.level != "<b>"));
+}
+
+/// Tools that work with console files print the keys that they use.
+#[tokio::test]
+async fn key_values_are_hidden_everywhere() {
+    const KEY: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const LONG: &str = "13579bdf02468ace13579bdf02468acefdb97531eca86420fdb97531eca86420";
+    let lab = Lab::started().await;
+    let console = lab.tmp.path().join("keys/switch");
+    std::fs::create_dir_all(&console).unwrap();
+    std::fs::write(console.join("prod.keys"), format!("sample_00 = {KEY}\n")).unwrap();
+    std::fs::write(console.join("title.keys"), format!("sample_01,{LONG}\n")).unwrap();
+    let mut redactor = SecretRedactor::default();
+    redactor.add_key_files(&lab.tmp.path().join("keys"));
+
+    let upper = LONG.to_uppercase();
+    let output = |text: String| WorkerMessage::Event(WorkerEvent::Output(text));
+    let warning = JobLog::now("warn", format!("step {KEY}"));
+    let step = BuildProgress {
+        progress: 50,
+        phase_index: 3,
+        label: format!("at {KEY}"),
+        indeterminate: false,
+        log: Some(warning),
+    };
+    lab.next_build(FakeBuild::Sends(vec![
+        output(format!("value: {KEY}")),
+        output(format!("value: {upper}")),
+        // One value in two lines, and one that the limit of the live log cuts
+        output(format!("value: {}", &upper[..32])),
+        output(format!("       {}", &upper[32..])),
+        output(format!("{}{KEY}", "x ".repeat(190))),
+        output(format!("SYSTEM_DATA_MISSING: {KEY}")),
+        WorkerMessage::Event(WorkerEvent::Step(step)),
+        WorkerMessage::Ended { error: Some(format!("failed: {KEY} {}", &upper[..40])) },
+    ]));
+    let mut request = lab.request("a");
+    let dir = lab.tmp.path().join("logs");
+    request.full_log = std::sync::Arc::new(BuildLog::create(&dir, redactor, 1024 * 1024));
+    let (result, steps) = lab.build(request).await;
+
+    let saved = || std::fs::read_to_string(dir.join("1-start.log")).unwrap_or_default();
+    for _ in 0..500 {
+        if saved().contains("x [REDACTED]") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let error = result.unwrap_err();
+    for text in [error, saved(), format!("{steps:?}")] {
+        assert!(text.contains("[REDACTED]"), "{text}");
+        let text = text.to_lowercase();
+        for part in [&KEY[..10], &KEY[22..], &LONG[..10], &LONG[32..42], &LONG[54..]] {
+            assert!(!text.contains(part), "{part} in {text}");
+        }
+    }
 }
 
 #[tokio::test]

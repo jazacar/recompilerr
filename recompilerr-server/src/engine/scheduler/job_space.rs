@@ -93,10 +93,15 @@ impl RecompScheduler {
             let usage = self.space.usage(&game.id).await;
             BuildEstimate::new(usage.as_ref(), rom_bytes, self.config.build_size_bytes)
         };
+        let input_bytes = if build_place == DiskPlace::Worker {
+            rom_bytes.saturating_add(self.config.firmware().size_bytes(game.console_id))
+        } else {
+            0
+        };
         BuildNeeds {
             download_bytes: copy_if(is_cloud_rom),
             decrypted_bytes: copy_if(is_encrypted),
-            input_bytes: copy_if(build_place == DiskPlace::Worker),
+            input_bytes,
             build_place,
             packages: self.package_bytes(game, job, settings, rom_bytes).await,
             estimate,

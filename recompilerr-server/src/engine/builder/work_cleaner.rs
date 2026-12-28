@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::config::ServerConfig;
 use crate::engine::builder::build_runner::repo_workspace_slug;
+use crate::engine::console::firmware_archive::is_archive_with;
 use crate::util::app_logger;
 
 pub const REPO_DIR: &str = "repo";
@@ -38,6 +39,7 @@ impl From<&ServerConfig> for WorkRoot {
                 config.builds_dir.clone(),
                 config.covers_dir(),
                 config.keys_dir(),
+                config.firmware_dir(),
                 config.logs_dir(),
                 config.uploads_dir(),
                 config.opencode_home_dir(),
@@ -735,7 +737,7 @@ fn is_object(path: &Path) -> bool {
     matches!(extension(path).as_str(), "o" | "obj" | "rlib" | "rmeta")
 }
 
-/// Console dumps, their decrypted executables and copies of the console keys.
+/// Console dumps, their decrypted executables, and copies of the console keys and firmware.
 fn is_game_file(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -744,6 +746,10 @@ fn is_game_file(path: &Path) -> bool {
     if matches!(name.as_str(), "prod.keys" | "title.keys" | "switch2.keys")
         || name.ends_with(".keys")
     {
+        return true;
+    }
+    // Some dumps of a firmware have a folder for each system file
+    if path.parent().is_some_and(|folder| extension(folder) == "nca") {
         return true;
     }
     match extension(path).as_str() {
@@ -760,6 +766,10 @@ fn has_game_header(path: &Path) -> std::io::Result<bool> {
     file.read_exact(&mut magic)?;
     if matches!(&magic, b"PFS0" | b"NSO0") {
         return Ok(true);
+    }
+    if &magic == b"PK\x03\x04" {
+        let is_nca = |name: &str| name.to_ascii_lowercase().ends_with(".nca");
+        return Ok(is_archive_with(path, |name| name.split('/').any(is_nca)));
     }
     // XCI: a signature comes first
     file.seek(SeekFrom::Start(0x100))?;

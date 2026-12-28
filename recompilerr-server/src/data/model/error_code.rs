@@ -10,6 +10,8 @@ use utoipa::ToSchema;
 /// - `username_taken`: `username`
 /// - `too_many_login_attempts`: `retry_after_secs`
 /// - `console_not_enabled`: `console` (name)
+/// - `firmware_invalid`: `console` (name)
+/// - `firmware_too_large`: `max_gib`
 /// - `rom_format_unsupported`: `format` (extension of the file, without the dot)
 /// - `cover_too_large`: `max_mib`
 /// - `chunk_too_large`: `max_mib`
@@ -71,6 +73,14 @@ pub enum ErrorCode {
     KeysFileMissing,
     KeysFileInvalid,
     KeysFileEmpty,
+    FirmwareFileMissing,
+    /// The archive has no system files of this console
+    FirmwareInvalid,
+    /// It has a password
+    FirmwareEncrypted,
+    /// It has links, paths that lead outside, repeated names, too many files or too much data
+    FirmwareUnsafe,
+    FirmwareTooLarge,
 
     // Games and builds
     GameNotFound,

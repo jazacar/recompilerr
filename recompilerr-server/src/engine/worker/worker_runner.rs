@@ -69,8 +69,7 @@ struct Inner {
 struct ActiveJob {
     game_id: String,
     session: WorkerSession,
-    rom_path: Option<PathBuf>,
-    keys_dir: Option<PathBuf>,
+    files: InputFiles,
     model_socket: Option<PathBuf>,
     _gateway: Option<ModelGateway>,
     has_built: bool,
@@ -111,10 +110,14 @@ impl WorkerRunner {
         let _ = progress_tx.send(step("info", start.to_string())).await;
 
         let (copying, cancel) = (Arc::clone(inner), req.cancel.clone());
-        let (rom, keys) = (req.rom_path.clone(), req.keys_dir.clone());
+        let files = InputFiles {
+            rom_path: req.rom_path.clone(),
+            keys_dir: req.keys_dir.clone(),
+            firmware_path: req.firmware_path.clone(),
+        };
         *inner.input.lock().unwrap() = (req.game_id.clone(), 0);
-        let (input, rom_path, keys_dir) = tokio::task::spawn_blocking(move || {
-            copy_input(&copying, rom.as_deref(), keys.as_deref(), &cancel)
+        let (input, files) = tokio::task::spawn_blocking(move || {
+            copy_input(&copying, &files, &cancel)
         })
         .await
         .map_err(|e| format!("copying the files failed: {}", e))??;
@@ -135,8 +138,7 @@ impl WorkerRunner {
         Ok(ActiveJob {
             game_id: req.game_id.clone(),
             session,
-            rom_path,
-            keys_dir,
+            files,
             model_socket,
             _gateway: gateway,
             has_built: false,
@@ -172,8 +174,9 @@ impl WorkerRunner {
             commit_hash: req.commit_hash.clone(),
             version: req.version.clone(),
             strategy: req.strategy.clone(),
-            rom_path: job.rom_path.clone(),
-            keys_dir: job.keys_dir.clone(),
+            rom_path: job.files.rom_path.clone(),
+            keys_dir: job.files.keys_dir.clone(),
+            firmware_path: job.files.firmware_path.clone(),
             model_socket: job.model_socket.clone(),
             opencode_model: req.opencode_model.clone(),
             opencode_fallback_model: req.opencode_fallback_model.clone(),
@@ -477,25 +480,30 @@ fn check_output_size(staged_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-type InputFiles = (PathBuf, Option<PathBuf>, Option<PathBuf>);
+/// What a job gets from the server
+#[derive(Default)]
+struct InputFiles {
+    rom_path: Option<PathBuf>,
+    keys_dir: Option<PathBuf>,
+    firmware_path: Option<PathBuf>,
+}
 
+/// Returns the folder of the job and its copies of the files.
 fn copy_input(
     inner: &Inner,
-    rom: Option<&Path>,
-    keys: Option<&Path>,
+    files: &InputFiles,
     cancel: &CancellationToken,
-) -> Result<InputFiles, String> {
+) -> Result<(PathBuf, InputFiles), String> {
     let layout = &inner.layout;
     let input = layout.create_input()?;
-    let mut rom_path = None;
-    if let Some(rom) = rom {
+    let mut copies = InputFiles::default();
+    if let Some(rom) = &files.rom_path {
         let extension = rom.extension().and_then(|e| e.to_str()).unwrap_or("zip");
         let copy = input.join(format!("rom.{}", extension));
         copy_file(inner, rom, &copy, cancel)?;
-        rom_path = Some(copy);
+        copies.rom_path = Some(copy);
     }
-    let mut keys_dir = None;
-    if let Some(keys) = keys {
+    if let Some(keys) = &files.keys_dir {
         let copy = input.join("keys");
         std::fs::create_dir(&copy).map_err(|e| format!("cannot copy the keys: {}", e))?;
         layout.share_input(&copy)?;
@@ -503,9 +511,14 @@ fn copy_input(
         for entry in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
             copy_file(inner, &entry.path(), &copy.join(entry.file_name()), cancel)?;
         }
-        keys_dir = Some(copy);
+        copies.keys_dir = Some(copy);
     }
-    Ok((input, rom_path, keys_dir))
+    if let Some(firmware) = &files.firmware_path {
+        let copy = input.join("firmware.zip");
+        copy_file(inner, firmware, &copy, cancel)?;
+        copies.firmware_path = Some(copy);
+    }
+    Ok((input, copies))
 }
 
 fn copy_file(

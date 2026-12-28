@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { after, before, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,8 @@ let stream;
 let page;
 let part;
 let largeSize;
+let firmwareStatus;
+let otherStatus;
 let temporaryFiles;
 let accessLog;
 let errorLog;
@@ -52,6 +55,23 @@ async function readSlowly(uri) {
   let size = 0;
   for await (const chunk of response.body) size += chunk.length;
   return size;
+}
+
+/** Announces more than other requests can send, and sends only the start. */
+function sendLargeBody(uri) {
+  return new Promise((resolve, reject) => {
+    const upload = httpRequest(
+      base + uri,
+      { method: 'POST', headers: { 'Content-Length': 300 * 1024 * 1024 } },
+      (response) => {
+        resolve(response.statusCode);
+        upload.destroy();
+      },
+    );
+    upload.setTimeout(10_000, () => upload.destroy(new Error('no answer')));
+    upload.on('error', reject);
+    upload.write('start');
+  });
 }
 
 async function waitUntil(check) {
@@ -87,6 +107,8 @@ before(async () => {
   });
   largeSize = await readSlowly(`/api/v1/games/game-1/download?${QUERY}&mode=large`);
   page = await request('/settings?code=made-up-code');
+  firmwareStatus = await sendLargeBody('/api/v1/consoles/switch/firmware');
+  otherStatus = await sendLargeBody('/api/v1/consoles/switch/keys');
 
   // Each request writes its errors before its line of the access log
   await request('/last-request');
@@ -151,4 +173,9 @@ test('a download can go on: the headers of a part go through in both directions'
 test('a large download is complete and is not written to the disk of nginx', () => {
   assert.equal(largeSize, 209_715_200);
   assert.equal(temporaryFiles, '');
+});
+
+test('only a firmware can be larger than a part of an upload, and it is not stored first', () => {
+  assert.equal(firmwareStatus, 200);
+  assert.equal(otherStatus, 413);
 });

@@ -48,6 +48,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
     draft: {},
     serverStatus: null,
     consoles: [],
+    firmwareUploads: {},
     users: [],
     apiTokens: [],
     createApiTokenModalOpen: false,
@@ -779,6 +780,56 @@ export function useSettingsViewModel(isAdmin: boolean) {
     [errorMessage, gameRepository, showToast, t],
   );
 
+  const uploadConsoleFirmware = useCallback(
+    async (consoleId: string, file: File) => {
+      AppLogger.debug(TAG, `uploadConsoleFirmware - consoleId=${consoleId} bytes=${file.size}`);
+      const showPercent = (percent: number) =>
+        setState((prev) => ({
+          ...prev,
+          firmwareUploads: { ...prev.firmwareUploads, [consoleId]: percent },
+        }));
+      showPercent(0);
+      try {
+        const updated = await gameRepository.uploadConsoleFirmware(consoleId, file, showPercent);
+        setState((prev) => ({
+          ...prev,
+          consoles: prev.consoles.map((c) => (c.id === updated.id ? updated : c)),
+        }));
+        showToast(t('main_settings_consoles_firmware_toast_ok', { console: updated.name }), 'success');
+      } catch (err) {
+        AppLogger.error(TAG, 'uploadConsoleFirmware - failed', err);
+        showToast(errorMessage(err), 'error');
+      } finally {
+        setState((prev) => {
+          const { [consoleId]: _ended, ...firmwareUploads } = prev.firmwareUploads;
+          return { ...prev, firmwareUploads };
+        });
+      }
+    },
+    [errorMessage, gameRepository, showToast, t],
+  );
+
+  const deleteConsoleFirmware = useCallback(
+    async (consoleId: string) => {
+      AppLogger.debug(TAG, `deleteConsoleFirmware - consoleId=${consoleId}`);
+      try {
+        const updated = await gameRepository.deleteConsoleFirmware(consoleId);
+        setState((prev) => ({
+          ...prev,
+          consoles: prev.consoles.map((c) => (c.id === updated.id ? updated : c)),
+        }));
+        showToast(
+          t('main_settings_consoles_firmware_toast_deleted', { console: updated.name }),
+          'success',
+        );
+      } catch (err) {
+        AppLogger.error(TAG, 'deleteConsoleFirmware - failed', err);
+        showToast(errorMessage(err), 'error');
+      }
+    },
+    [errorMessage, gameRepository, showToast, t],
+  );
+
   const openNewUserModal = useCallback(() => {
     setState((prev) => ({ ...prev, newUserModalOpen: true }));
   }, []);
@@ -1012,6 +1063,7 @@ export function useSettingsViewModel(isAdmin: boolean) {
     isPending: (target: SettingsTarget) => pendingAction(target) !== undefined,
     userAction: (userId: string) => pendingAction(`user:${userId}`) as UserAction | undefined,
     isUploadingKeys: (consoleId: string) => pendingAction(`keys:${consoleId}`) !== undefined,
+    isDeletingFirmware: (consoleId: string) => pendingAction(`firmware:${consoleId}`) === 'delete',
     isCreatingApiToken: pendingAction('api-token-create') !== undefined,
     isRevokingApiToken: (tokenId: string) => pendingAction(`api-token-revoke:${tokenId}`) !== undefined,
     isDeletingUser: pendingAction(`delete:${state.pendingDeleteUser?.id}`) !== undefined,
@@ -1059,6 +1111,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
     dismissStorageSwitchError,
     uploadConsoleKeys: (consoleId: string, file: File) =>
       run(`keys:${consoleId}`, 'upload', () => uploadConsoleKeys(consoleId, file)),
+    uploadConsoleFirmware: (consoleId: string, file: File) =>
+      run(`firmware:${consoleId}`, 'upload', () => uploadConsoleFirmware(consoleId, file)),
+    deleteConsoleFirmware: (consoleId: string) =>
+      run(`firmware:${consoleId}`, 'delete', () => deleteConsoleFirmware(consoleId)),
     openNewUserModal,
     closeNewUserModal,
     createUser: (req: CreateUserRequest) => run('new-user', 'create', () => createUser(req)),

@@ -55,5 +55,9 @@ pub trait ConsoleAdapter: Send + Sync {
         zip: &ZipInspectSummary,
         original_file_name: &str,
     ) -> Result<RomInspection, CodedError>;
+    /// Whether a file in a firmware archive is a system file of this console, by its path there.
+    fn is_firmware_file(&self, _name: &str) -> bool {
+        false
+    }
     fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError>;
 }

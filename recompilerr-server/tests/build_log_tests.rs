@@ -62,6 +62,9 @@ fn test_secrets_are_redacted() {
         format!("curl -H 'Authorization: Bearer {}'", TOKEN),
         format!("dump: {}", KEY.to_uppercase()),
         format!("dump: ffff{}0000", KEY),
+        // Cut, or in several lines
+        format!("row: {}", &KEY[16..]),
+        format!("cut: {}", &KEY.to_uppercase()[4..28]),
         "titlekey (decrypted): 8899aabbccddeeff0011223344556677".to_string(),
     ] {
         let clean = redactor.redact(&secret);

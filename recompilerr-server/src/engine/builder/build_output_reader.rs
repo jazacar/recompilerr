@@ -9,11 +9,14 @@ use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_phase::BuildPhase;
 use crate::engine::builder::build_runner::BuildProgress;
 use crate::engine::builder::output_level::output_level;
+use crate::engine::worker::message_io::cut_line;
 use crate::util::terminal_text::strip_ansi_codes;
 
 const MAX_CAPTURED_LINES: usize = 400;
 /// The agent prints it when it does not follow the build flags of the project (see its prompt)
 const FLAGS_CHANGED_MARKER: &str = "BUILD_FLAGS_CHANGED:";
+/// The agent prints it when the game works without some data of the console, but not completely
+pub const SYSTEM_DATA_MISSING_MARKER: &str = "SYSTEM_DATA_MISSING:";
 const MAX_LINE_CHARS: usize = 400;
 
 /// Turns the output of a build command into progress events. Cloned for stdout and stderr, which
@@ -90,14 +93,21 @@ impl BuildOutputReader {
             JobLog::now("info", format!("[Build] {}", phase.label()))
         } else {
             let level = output_level(line);
-            let is_step = line.starts_with(FLAGS_CHANGED_MARKER);
+            let is_step = [FLAGS_CHANGED_MARKER, SYSTEM_DATA_MISSING_MARKER]
+                .iter()
+                .any(|marker| line.starts_with(marker));
             // Without secrets before anything else, so that a cut cannot leave half of one
             let line = if is_step {
                 self.full_log.redact(line) // the scheduler writes the main steps
             } else {
                 self.full_log.write(level, line).await
             };
-            let text: String = line.chars().take(MAX_LINE_CHARS).collect();
+            // In the worker the line still has its secrets, and the server needs them whole
+            let text = if self.full_log.is_forwarding() {
+                cut_line(&line).to_string()
+            } else {
+                line.chars().take(MAX_LINE_CHARS).collect()
+            };
             JobLog {
                 detail: !is_step,
                 ..JobLog::now(level, text)

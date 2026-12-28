@@ -21,6 +21,13 @@ export interface GameRepository {
   detectConsole(req: DetectConsoleRequest, signal?: AbortSignal): Promise<ConsoleDetection>;
   listConsoles(options?: RequestOptions): Promise<ConsoleInfo[]>;
   uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo>;
+  /** `onProgress` gets how much was sent, from 0 to 100. Then the server checks the archive. */
+  uploadConsoleFirmware(
+    consoleId: string,
+    file: File,
+    onProgress: (percent: number) => void,
+  ): Promise<ConsoleInfo>;
+  deleteConsoleFirmware(consoleId: string): Promise<ConsoleInfo>;
   listGames(params?: GameQueryParams, options?: RequestOptions): Promise<Game[]>;
   getGame(id: string, options?: RequestOptions): Promise<Game>;
   updateGame(id: string, req: UpdateGameRequest): Promise<Game>;

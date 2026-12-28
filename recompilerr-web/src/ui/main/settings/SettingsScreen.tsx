@@ -377,6 +377,12 @@ export function SettingsScreen() {
               consoles={vm.state.consoles}
               savedTargetOs={vm.state.settings?.target_os ?? settings.target_os}
               isUploadingKeys={vm.isUploadingKeys}
+              firmwareUploads={vm.state.firmwareUploads}
+              isDeletingFirmware={vm.isDeletingFirmware}
+              onUploadConsoleFirmware={(consoleId, file) =>
+                void vm.uploadConsoleFirmware(consoleId, file)
+              }
+              onDeleteConsoleFirmware={(consoleId) => void vm.deleteConsoleFirmware(consoleId)}
               onToggleTargetOs={(os, enabled) => {
                 const cur = settings.target_os;
                 vm.adjustSettings(

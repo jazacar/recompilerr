@@ -8,21 +8,30 @@ import { ConsoleVisualMap } from '../../../../util/ConsoleVisualMap';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { AppIcon } from '../../../components/AppIcon';
+import { ConsoleFirmwareField } from './ConsoleFirmwareField';
 
 export function ConsolesSettingsTab({
   settings,
   consoles,
   savedTargetOs,
   isUploadingKeys,
+  firmwareUploads,
+  isDeletingFirmware,
   onToggleTargetOs,
   onUploadConsoleKeys,
+  onUploadConsoleFirmware,
+  onDeleteConsoleFirmware,
 }: {
   settings: AppSettings;
   consoles: ConsoleInfo[];
   savedTargetOs: TargetOsConfig;
   isUploadingKeys: (consoleId: string) => boolean;
+  firmwareUploads: Record<string, number>;
+  isDeletingFirmware: (consoleId: string) => boolean;
   onToggleTargetOs: (os: 'windows' | 'linux' | 'steamdeck', enabled: boolean) => void;
   onUploadConsoleKeys: (consoleId: string, file: File) => void;
+  onUploadConsoleFirmware: (consoleId: string, file: File) => void;
+  onDeleteConsoleFirmware: (consoleId: string) => void;
 }) {
   const { t } = useI18n();
   const fileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
@@ -216,6 +225,15 @@ export function ConsolesSettingsTab({
                   )}
                 </div>
               </div>
+              {consoleItem.enabled && consoleItem.firmware_status ? (
+                <ConsoleFirmwareField
+                  consoleInfo={consoleItem}
+                  uploadPercent={firmwareUploads[consoleItem.id]}
+                  isDeleting={isDeletingFirmware(consoleItem.id)}
+                  onUpload={(file) => onUploadConsoleFirmware(consoleItem.id, file)}
+                  onDelete={() => onDeleteConsoleFirmware(consoleItem.id)}
+                />
+              ) : null}
             </div>
           );
         })}

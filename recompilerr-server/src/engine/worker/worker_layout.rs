@@ -2,7 +2,7 @@
 //! with their permissions it decides what the worker can reach:
 //!
 //! - `control/`: the lock and the socket. Open only while the worker connects.
-//! - `input/<job>/`: ROM and keys of the running job. The worker can only read it.
+//! - `input/<job>/`: ROM, keys and firmware of the running job. The worker can only read it.
 //! - `games/<game>/`: closed, except for the game that is being built. Inside it, `<game>/` belongs
 //!   to the worker and has the same content as a work folder of the local runner.
 

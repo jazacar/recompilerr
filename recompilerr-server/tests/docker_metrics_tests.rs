@@ -69,6 +69,7 @@ fn request(dir: &Path, metrics_tx: mpsc::Sender<BuildMetrics>) -> BuildRequest {
         strategy: None,
         rom_path: None,
         keys_dir: None,
+        firmware_path: None,
         work_dir: dir.join("work"),
         opencode_home: dir.join("opencode"),
         opencode_token: None,
