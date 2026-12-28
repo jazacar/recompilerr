@@ -26,6 +26,7 @@ use recompilerr_server::engine::ai::opencode_fallback::{
 };
 use recompilerr_server::engine::ai::opencode_provider::OpenCodeProvider;
 use recompilerr_server::engine::ai::upstream_enrichment::UpstreamEnrichmentService;
+use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::{
     system_data_prompt, BuildOutput, BuildRequest, LocalSubprocessRunner,
 };
@@ -551,6 +552,25 @@ async fn build_that_says(output: &str) -> (Result<BuildOutput, String>, String, 
     }
     let firmware = std::fs::read_to_string(tmp.path().join("firmware.txt")).unwrap();
     (result, firmware.trim().to_string(), logs)
+}
+
+/// Only the server knows what to hide, and half of a value would look like something else.
+#[tokio::test]
+async fn the_worker_does_not_cut_the_values_that_the_server_hides() {
+    const KEY: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let tmp = TempDir::new().unwrap();
+    let line = format!("ERROR {}{KEY}", "x ".repeat(190));
+    let body = format!("echo '{line}'; exit 1");
+    let script = write_fake_opencode_script(tmp.path(), &tmp.path().join("calls.txt"), &body);
+    let (tx, _rx) = mpsc::channel(128);
+    let (raw_tx, _raw_rx) = mpsc::channel(128);
+    let mut req = build_request(&tmp.path().join("work"), "opencode/big-pickle", "none");
+    req.full_log = Arc::new(BuildLog::forwarding(raw_tx));
+    let error = LocalSubprocessRunner
+        .run_build_with_opencode_bin(req, tx, script.to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert!(error.ends_with(KEY), "{error}");
 }
 
 /// An executable that cannot start looks like any other one.

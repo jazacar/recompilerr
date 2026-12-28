@@ -23,6 +23,7 @@ use recompilerr_server::engine::builder::api_build_agent::{
 };
 use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::BuildRequest;
+use recompilerr_server::util::secret_redactor::SecretRedactor;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -485,6 +486,67 @@ async fn test_anthropic_direct_api_agent_tool_use_protocol_and_sandbox() {
     let leak_reply = result_blocks[1]["content"].as_str().unwrap();
     assert!(!leak_reply.contains("SUPER_SECRET_TOKEN"));
     assert!(leak_reply.starts_with("error:"));
+}
+
+#[tokio::test]
+async fn the_logs_of_the_direct_api_agent_have_no_key_values() {
+    const KEY: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let tmp = TempDir::new().unwrap();
+    let work_cwd = tmp.path().join("repo");
+    let staged_dir = tmp.path().join("staged");
+    std::fs::create_dir_all(&work_cwd).unwrap();
+    std::fs::create_dir_all(&staged_dir).unwrap();
+    // The limit of a line of the log is in the middle of the last one
+    let output = format!("{KEY} {}{}", "x ".repeat(175), KEY.to_uppercase());
+    std::fs::write(work_cwd.join("output.txt"), output).unwrap();
+    let console = tmp.path().join("keys/switch");
+    std::fs::create_dir_all(&console).unwrap();
+    std::fs::write(console.join("prod.keys"), format!("sample_00 = {KEY}\n")).unwrap();
+    let mut redactor = SecretRedactor::default();
+    redactor.add_key_files(&tmp.path().join("keys"));
+
+    let turns = Arc::new(Mutex::new(0));
+    let app = Router::new().route(
+        "/messages",
+        post(move || async move {
+            *turns.lock().unwrap() += 1;
+            Json(if *turns.lock().unwrap() == 1 {
+                json!({ "content": [
+                    { "type": "text", "text": format!("The value is {KEY}") },
+                    { "type": "tool_use", "id": "t1", "name": "read_file", "input": { "path": "output.txt" } },
+                ] })
+            } else {
+                json!({ "content": [
+                    { "type": "text", "text": format!("BUILD_BLOCKED: SYSTEM_DATA: {KEY} does not open it") },
+                ] })
+            })
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut req =
+        make_agent_build_request(&tmp, AiProviderId::Claude, "claude-sonnet-4-5", "made-up-key");
+    req.full_log = Arc::new(BuildLog::create(&tmp.path().join("logs"), redactor, 1024 * 1024));
+    let (tx, mut rx) = mpsc::channel(32);
+    let mut logs = Vec::new();
+    let error = run_api_build_agent_with_base_url(
+        &req, &work_cwd, &staged_dir, "Build.", &tx, &mut logs, Some(&base_url),
+    )
+    .await
+    .unwrap_err();
+    server.abort();
+    let mut steps = Vec::new();
+    while let Ok(step) = rx.try_recv() {
+        steps.push(step);
+    }
+    assert_eq!(error, "BUILD_BLOCKED: SYSTEM_DATA: [REDACTED] does not open it");
+    for text in [format!("{logs:?}"), format!("{steps:?}")] {
+        assert!(text.contains("[REDACTED]"), "{text}");
+        assert!(!text.to_lowercase().contains(&KEY[..8]), "{text}");
+    }
 }
 
 #[tokio::test]

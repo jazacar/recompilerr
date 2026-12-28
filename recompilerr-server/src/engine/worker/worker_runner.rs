@@ -489,7 +489,6 @@ struct InputFiles {
 }
 
 /// Returns the folder of the job and its copies of the files.
-
 fn copy_input(
     inner: &Inner,
     files: &InputFiles,

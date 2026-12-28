@@ -745,7 +745,7 @@ pub fn system_data_prompt(req: &BuildRequest) -> String {
     let firmware = match &req.firmware_path {
         Some(path) => format!(
             "The user's own {} firmware is the read-only `.zip` {} (also in $RECOMPILERR_FIRMWARE_PATH). \
-             If the project uses system data, unpack the archive in `$RECOMPILERR_TMP_DIR`, extract with the console keys only what the game needs, and put that where the game looks for it in the final package.",
+             If the project uses system data, unpack the archive in `$RECOMPILERR_TMP_DIR`, extract with the console keys only what the game needs, check that the extracted files exist and are not empty (some tools, such as hactool, exit with 0 when they cannot decrypt), and put that where the game looks for it in the final package.",
             console,
             path.display()
         ),

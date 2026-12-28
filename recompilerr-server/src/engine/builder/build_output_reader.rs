@@ -9,6 +9,7 @@ use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_phase::BuildPhase;
 use crate::engine::builder::build_runner::BuildProgress;
 use crate::engine::builder::output_level::output_level;
+use crate::engine::worker::message_io::cut_line;
 use crate::util::terminal_text::strip_ansi_codes;
 
 const MAX_CAPTURED_LINES: usize = 400;
@@ -101,7 +102,12 @@ impl BuildOutputReader {
             } else {
                 self.full_log.write(level, line).await
             };
-            let text: String = line.chars().take(MAX_LINE_CHARS).collect();
+            // In the worker the line still has its secrets, and the server needs them whole
+            let text = if self.full_log.is_forwarding() {
+                cut_line(&line).to_string()
+            } else {
+                line.chars().take(MAX_LINE_CHARS).collect()
+            };
             JobLog {
                 detail: !is_step,
                 ..JobLog::now(level, text)
