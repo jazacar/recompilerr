@@ -45,6 +45,9 @@ pub enum MissingStorageId {
     /// before. In a storage in use, the file is lost or the disk is not mounted, and with a new ID
     /// all its games would disappear.
     CreateIfUnused { known: Option<Uuid> },
+    /// Never creates one. The database has games in WebDAV, and this can be their folder with another
+    /// address and without its disk.
+    Ask,
     /// The administrator says that it is this storage.
     Restore(Uuid),
     /// The administrator wants a new storage in this folder. The files in it are not used.
@@ -57,7 +60,7 @@ impl MissingStorageId {
         match self {
             Self::CreateIfUnused { known } => known,
             Self::Restore(id) => Some(id),
-            Self::StartNew => None,
+            Self::Ask | Self::StartNew => None,
         }
     }
 }
@@ -501,6 +504,7 @@ impl WebdavStorage {
         let id = match if_missing {
             MissingStorageId::Restore(id) => id,
             MissingStorageId::StartNew => Uuid::new_v4(),
+            MissingStorageId::Ask => return Err(storage_id_missing()),
             MissingStorageId::CreateIfUnused { known } => {
                 if known.is_some() || self.has_content().await? {
                     return Err(storage_id_missing());
