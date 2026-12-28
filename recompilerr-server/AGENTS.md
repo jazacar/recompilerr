@@ -84,6 +84,7 @@ recompilerr-server/
 │   │   │   ├── login_attempt.rs      # Admitted login, counted as a failure until it succeeds
 │   │   │   └── login_rejection.rs    # Refused login and its wait
 │   │   ├── error.rs                  # ApiError -> uniform JSON { error, code, params }, and the status of each code
+│   │   ├── optional_json.rs          # Extractor for a JSON body that can be left out
 │   │   ├── error_responses.rs        # Adds that answer to every operation of the OpenAPI schema
 │   │   └── handlers/                 # Thin handlers per resource (auth, users, api_tokens, consoles, games, upload, downloads, settings, events)
 │   ├── engine/
@@ -102,7 +103,9 @@ recompilerr-server/
 │   │   ├── console/
 │   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
 │   │   │   ├── console_registry.rs   # Extensible console registry, and the warning for a dump of another console
+│   │   │   ├── console_detector.rs   # Console of a ROM, from the names in its archive (the only rule for it)
 │   │   │   ├── console_evidence.rs   # Which console the texts of a repository are about
+│   │   │   ├── rom_intake.rs         # Whether an archive becomes a game, and of which console: uploads and imports
 │   │   │   ├── dump_match.rs         # How sure an adapter is that a dump is for its console
 │   │   │   └── switch_adapter.rs     # Nintendo Switch implementation (TitleID, .zip, prod.keys)
 │   │   ├── cover/
@@ -189,6 +192,7 @@ recompilerr-server/
     ├── webdav_servers_tests.rs       # The tests that run.py runs, ignored without it
     ├── webdav_connection_tests.rs    # WebDAV as a provider over HTTP: connection test, saved connections, storages and browsing
     ├── webdav_rom_tests.rs           # ROMs in WebDAV over HTTP: uploads, encryption, ZIP password, and what a failure or a restart leaves
+    ├── rom_intake_tests.rs           # Console of each upload and import, and archives without a game
     ├── webdav_import_tests.rs        # Imports from WebDAV over HTTP: copy or download, long ones, and what a failure or a restart leaves
     ├── webdav_tests.rs               # WebDAV client and storage, against a local server that also fails on purpose
     ├── webdav_memory_tests.rs        # A large upload and download never are in memory (Linux)
@@ -255,6 +259,7 @@ recompilerr-server/
   - `BUILD_BLOCKED:` (this platform cannot build it here): the platform moves to its next viable candidate, at most `MAX_CANDIDATE_FALLBACKS` projects per platform in a job, and only that platform is built again. The others keep their project.
   - `INCOMPATIBLE:` (another game or console): the same fallback, but the verdict gets the source `build`, which also holds for later commits and over a new verdict of the AI, until an admin selects the project. Searches that do not list the project keep it in `candidates`, only with its refusals (`keep_refused_candidates`, at most `MAX_REMEMBERED_REFUSALS`). A platform that reaches the limit gets its next candidate, which the next build tries before any search. One without another candidate loses the project and gets `search_pending` in its `platform_repos` entry.
   - `search_pending`: the next job that a user asks for and that includes the platform searches once, only for the platforms with this mark (`run_discovery_for_platforms`), and the others keep their project. If no platform of the job has a project, that search is for all of them, also the ones without the mark. Any search that covers the platform removes the mark, also if it finds nothing. One that fails or is `inconclusive` keeps it, and only another job or search of a user tries again: never start it from an automatic job. A platform without a project and without the mark is only searched in a job in which no platform has one, by hand or in the periodic check, because each search spends the quota of the AI.
+  - A refusal and the new project of its platform are saved at once (`save_refusal`), and not after the other platforms: a cancelled job saves nothing more.
   - The refusals (in `candidates`) and `search_pending` (in `platform_repos`) are about the console of the game: whatever changes it must empty both lists.
   - `WRONG_DUMP:` (right project, but it needs another version of the dump): no fallback, because another project can need the same version. The game keeps its project and shows the reason.
   - The last two hold for every platform, so a job does not run the agent again for the same project.
@@ -281,6 +286,7 @@ recompilerr-server/
 
 ### 4.6 Storage Modes (`src/engine/storage/`)
 - The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.
+- **New ROMs:** every way to add one goes through `RomIntake::new` before it copies or stores the file. It refuses an archive only if all its files are certainly something else (`has_game`), never because the console is not known. A console that the user chose is always accepted, and a contradiction is only a warning.
 - **New games:** store one with `new_game::save`, which never replaces another game. Its ID can change until then, so nothing else may depend on it before: take the path of a local ROM with `claim_rom_path`, and find the file of a game by its `rom_path`, never by its ID.
 - **Games of the other storage are hidden, never changed.** Handlers and background tasks get games through `ActiveGames` (`list`, `require`), so that a hidden ID answers 404 like an unknown one. Use `GameRepository` directly only for a game already checked, or for what concerns every storage (unique IDs, leftover folders), and say why in a comment.
 - The builds of a game are stored where its ROM is.

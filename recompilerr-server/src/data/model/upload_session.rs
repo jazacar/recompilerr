@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 use super::cloud_provider_id::CloudProviderId;
 use super::coded_error::CodedError;
-use super::console_id::ConsoleId;
+use super::console_choice::ConsoleChoice;
 use super::error_code::ErrorCode;
 use super::error_param::ErrorParam;
 use super::game::Game;
@@ -25,6 +25,9 @@ pub const UPLOAD_IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// Abandoned `Idle` sessions and orphaned temp files older than this are swept from memory and disk.
 /// Kept strictly longer than `UPLOAD_IDLE_LIMIT` so idle uploads can still resume after a mode switch.
 pub const UPLOAD_ABANDONED_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// The same for a complete file that only waits for its console, because uploading it again is slow.
+pub const UPLOAD_AWAITS_CONSOLE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Completed upload results stay cached for idempotent `/complete` retries for this duration.
 pub const UPLOAD_COMPLETED_CACHE_TTL: Duration = UPLOAD_IDLE_LIMIT;
@@ -174,7 +177,12 @@ pub struct UploadSession {
     pub id: String,
     pub file_name: String,
     pub game_name: Option<String>,
-    pub console_id: ConsoleId,
+    /// `auto`, or the ID of a console
+    #[schema(value_type = String, example = "auto")]
+    pub console_id: ConsoleChoice,
+    /// The file is complete, and it only waits for its console: `/complete` needs a `console_id`
+    #[serde(default)]
+    pub awaits_console: bool,
     pub uploaded_bytes: u64,
     pub total_bytes: u64,
     pub chunk_size: u64,

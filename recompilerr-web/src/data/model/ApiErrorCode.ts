@@ -25,6 +25,7 @@ export const API_ERROR_CODES = [
   'console_not_found',
   'console_unsupported',
   'console_not_enabled',
+  'console_undetermined',
   'keys_file_missing',
   'keys_file_invalid',
   'keys_file_empty',
@@ -47,6 +48,8 @@ export const API_ERROR_CODES = [
   'file_not_zip',
   'zip_invalid',
   'zip_empty',
+  'zip_without_game',
+  'rom_format_unsupported',
   'zip_password_required',
   'zip_password_incorrect',
   'upload_not_found',
@@ -108,6 +111,7 @@ export const API_ERROR_CODES = [
   'storage_busy_work',
   'disk_space_insufficient',
   'disk_space_reserved',
+  'disk_busy',
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
