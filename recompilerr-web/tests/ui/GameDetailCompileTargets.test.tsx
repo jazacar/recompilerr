@@ -137,4 +137,202 @@ describe('GameDetailScreen: compiling platforms that a game does not have', () =
       screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_PARTIAL_FAILURE),
     ).toHaveTextContent('Linux x86_64');
   });
+
+  it('shows the target platform selector on a failed game with no builds and retries a single platform', async () => {
+    const user = userEvent.setup();
+    const gameRepository = new FakeGameRepository({
+      games: [
+        {
+          ...WINDOWS_GAME,
+          status: 'failed',
+          has_build: false,
+          progress: 0,
+          phase_index: 2,
+          os_ready: { windows: false, linux: false, steamdeck: false, macos: false },
+          error_diagnosis: 'Build failed on Linux.',
+        },
+      ],
+    });
+    const settingsRepository = new FakeSettingsRepository();
+    settingsRepository.serverStatus.target_os = { ...ALL_OS, steamdeck: false };
+    const admin: User = {
+      id: 'u-1',
+      username: 'sam',
+      display_name: 'Sam',
+      initials: 'S',
+      role: 'ADMIN',
+      active: true,
+    };
+
+    renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: admin }),
+        gameRepository,
+        settingsRepository,
+        userRepository: new FakeUserRepository([admin]),
+      },
+      initialEntries: ['/games/sample'],
+    });
+
+    const linuxBtn = await screen.findByTestId(osTag('linux'));
+    expect(screen.getByTestId(osTag('windows'))).toBeEnabled();
+    expect(linuxBtn).toBeEnabled();
+    expect(screen.getByTestId(osTag('steamdeck'))).toBeDisabled();
+
+    await user.click(linuxBtn);
+    const compileBtn = screen.getByTestId(COMPILE_TARGET);
+    expect(compileBtn).toHaveTextContent('Compile for Linux');
+    await user.click(compileBtn);
+
+    await waitFor(() => {
+      expect(gameRepository.recompileCalls).toEqual([
+        { id: 'sample', targets: ['linux'], force: true },
+      ]);
+    });
+    await waitFor(() => expect(screen.getByTestId(COMPILE_TARGET)).toBeDisabled());
+  });
+
+  it('keeps a recompile-all action when multiple platforms are enabled on a game with no builds', async () => {
+    const user = userEvent.setup();
+    const gameRepository = new FakeGameRepository({
+      games: [
+        {
+          ...WINDOWS_GAME,
+          status: 'failed',
+          has_build: false,
+          progress: 0,
+          phase_index: 2,
+          os_ready: { windows: false, linux: false, steamdeck: false, macos: false },
+        },
+      ],
+    });
+    const settingsRepository = new FakeSettingsRepository();
+    settingsRepository.serverStatus.target_os = ALL_OS;
+    const admin: User = {
+      id: 'u-1',
+      username: 'sam',
+      display_name: 'Sam',
+      initials: 'S',
+      role: 'ADMIN',
+      active: true,
+    };
+
+    renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: admin }),
+        gameRepository,
+        settingsRepository,
+        userRepository: new FakeUserRepository([admin]),
+      },
+      initialEntries: ['/games/sample'],
+    });
+
+    const box = (await screen.findByTestId(COMPILE_TARGET)).closest('.download-hero-box')!;
+    const recompileAllBtn = Array.from(box.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Recompile now'),
+    );
+    expect(recompileAllBtn).toBeDefined();
+    await user.click(recompileAllBtn!);
+
+    await waitFor(() => {
+      expect(gameRepository.recompileCalls).toEqual([{ id: 'sample', force: true }]);
+    });
+  });
+
+  it('defaults to the only enabled platform and hides compile-all when only one platform is enabled', async () => {
+    const gameRepository = new FakeGameRepository({
+      games: [
+        {
+          ...WINDOWS_GAME,
+          status: 'failed',
+          has_build: false,
+          progress: 0,
+          phase_index: 2,
+          os_ready: { windows: false, linux: false, steamdeck: false, macos: false },
+        },
+      ],
+    });
+    const settingsRepository = new FakeSettingsRepository();
+    settingsRepository.serverStatus.target_os = {
+      windows: false,
+      linux: true,
+      steamdeck: false,
+      macos: false,
+    };
+    const admin: User = {
+      id: 'u-1',
+      username: 'sam',
+      display_name: 'Sam',
+      initials: 'S',
+      role: 'ADMIN',
+      active: true,
+    };
+
+    renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: admin }),
+        gameRepository,
+        settingsRepository,
+        userRepository: new FakeUserRepository([admin]),
+      },
+      initialEntries: ['/games/sample'],
+    });
+
+    const compileBtn = await screen.findByTestId(COMPILE_TARGET);
+    expect(compileBtn).toHaveTextContent('Compile for Linux');
+    expect(screen.getByTestId(osTag('windows'))).toBeDisabled();
+    expect(screen.getByTestId(osTag('linux'))).toHaveAttribute('aria-pressed', 'true');
+    const box = compileBtn.closest('.download-hero-box')!;
+    expect(box.textContent).not.toContain('Recompile now');
+  });
+
+  it('keeps games with no builds read-only for a USER in global mode and enables selector in per_user mode', async () => {
+    const standardUser: User = {
+      id: 'u-2',
+      username: 'elena',
+      display_name: 'Elena',
+      initials: 'E',
+      role: 'USER',
+      active: true,
+    };
+    const noBuildGame: Game = {
+      ...WINDOWS_GAME,
+      status: 'failed',
+      has_build: false,
+      progress: 0,
+      phase_index: 2,
+      os_ready: { windows: false, linux: false, steamdeck: false, macos: false },
+    };
+
+    const globalSettings = new FakeSettingsRepository();
+    globalSettings.serverStatus.target_os = ALL_OS;
+    globalSettings.serverStatus.ai_config_mode = 'global';
+    const { unmount } = renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: standardUser }),
+        gameRepository: new FakeGameRepository({ games: [noBuildGame] }),
+        settingsRepository: globalSettings,
+        userRepository: new FakeUserRepository([standardUser]),
+      },
+      initialEntries: ['/games/sample'],
+    });
+    expect(await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN)).toBeInTheDocument();
+    expect(screen.queryByTestId(COMPILE_TARGET)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(osTag('windows'))).not.toBeInTheDocument();
+    unmount();
+
+    const perUserSettings = new FakeSettingsRepository({ aiConfigMode: 'per_user' });
+    perUserSettings.serverStatus.target_os = ALL_OS;
+    renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: standardUser }),
+        gameRepository: new FakeGameRepository({ games: [noBuildGame] }),
+        settingsRepository: perUserSettings,
+        userRepository: new FakeUserRepository([standardUser]),
+      },
+      initialEntries: ['/games/sample'],
+    });
+    expect(await screen.findByTestId(COMPILE_TARGET)).toBeEnabled();
+    expect(screen.getByTestId(osTag('linux'))).toBeEnabled();
+  });
 });
