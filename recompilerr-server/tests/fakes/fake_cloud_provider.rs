@@ -15,8 +15,8 @@ use recompilerr_server::engine::cloud::cloud_oauth_provider::{
     BrokerOAuthTokens, BrokerPickerConfig, CloudOAuthProvider, OAuthTokens,
 };
 use recompilerr_server::engine::cloud::cloud_storage_provider::{
-    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
-    CloudUploadedFile,
+    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudFilePart,
+    CloudStorageProvider, CloudUploadedFile,
 };
 use recompilerr_server::util::secret::Secret;
 use tokio::sync::Semaphore;
@@ -307,10 +307,12 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         Ok(bytes.len() as u64)
     }
 
+    /// Always the whole file, as a storage that cannot tell which content it has.
     async fn open_download_stream(
         &self,
         _creds: &CloudCredentials,
         file_id: &str,
+        _part: Option<&CloudFilePart>,
     ) -> Result<CloudDownloadStream, CodedError> {
         let bytes = self
             .files
@@ -324,6 +326,7 @@ impl CloudStorageProvider for FakeCloudStorageProvider {
         Ok(CloudDownloadStream {
             stream: Box::new(Box::pin(s)),
             content_length: Some(len),
+            is_part: false,
         })
     }
 

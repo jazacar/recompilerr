@@ -12,6 +12,7 @@ import type { TestOpenCodeResult } from '../../../data/model/TestOpenCodeResult'
 import type { User } from '../../../data/model/User';
 import type { UserAiSettingsResponse } from '../../../data/model/UserAiSettingsResponse';
 import type { SettingsDraft } from './SettingsDraft';
+import type { WebdavTestOutcome } from './WebdavTestOutcome';
 
 export interface SettingsState {
   isLoading: boolean;
@@ -49,6 +50,7 @@ export interface SettingsState {
   cloudStatus: CloudStatusResponse | null;
   cloudTestLoading: boolean;
   cloudTestResult: CloudTestResponse | null;
+  webdavOutcome: WebdavTestOutcome | null;
   storageSwitchLoading: boolean;
   storageSwitchError: string | null;
   newUserModalOpen: boolean;

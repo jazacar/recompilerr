@@ -147,6 +147,7 @@ impl SpaceManager {
     ) -> Result<DiskReservation, SpaceRefusal> {
         let _planning = self.planning.lock().await;
         let room = self.make_room(&request, None).await?;
+        let disks = if request.build.is_some() { self.disks().await } else { Vec::new() };
         let build = request.build.as_ref().map(|build| {
             let cache = self.caches.get(build.game_id).unwrap_or_default();
             BuildEntry {
@@ -157,6 +158,7 @@ impl SpaceManager {
                 folder_bytes: None,
                 peak_bytes: cache.get(build.place),
                 started_at: Instant::now(),
+                free_at_start: free_bytes_of(&disks, build.place),
                 read_at: None,
                 stop: CancellationToken::new(),
                 stop_reason: None,
@@ -737,16 +739,20 @@ impl SpaceManager {
     }
 }
 
+pub(super) fn free_bytes_of(disks: &[DiskState], place: DiskPlace) -> Option<u64> {
+    disks.iter().find(|disk| disk.places.contains(&place)).map(|disk| disk.free_bytes)
+}
+
 /// For a request that seems to fit while other work changes what it needs all the time.
 fn wait_for_changes(disks: &[DiskState], plan: &SpacePlan) -> SpaceRefusal {
     let needed = |disk: &DiskState| plan.need_on(&disk.places);
     let disk = disks.iter().max_by_key(|disk| needed(disk));
     let place = disk.and_then(|disk| disk.places.iter().find(|place| plan.uses(**place)));
     SpaceRefusal {
-        reason: RefusalReason::InUse,
+        reason: RefusalReason::DiskBusy,
         place: place.copied().unwrap_or(DiskPlace::Work),
         needed_bytes: disk.map_or(0, needed),
-        missing_bytes: 1, // not known: it is shown as the smallest size
+        missing_bytes: 0,
         holders: Vec::new(),
     }
 }

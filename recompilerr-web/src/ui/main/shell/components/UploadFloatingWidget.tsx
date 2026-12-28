@@ -1,12 +1,14 @@
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
+import { useStorageMode } from '../../../app/useStorageMode';
 import { useUpload } from '../../../app/useUpload';
 import { AppButton } from '../../../components/AppButton';
 import { ProgressBar } from '../../../components/ProgressBar';
 
 export function UploadFloatingWidget() {
   const { activeUpload, pauseUpload, resumeUpload, expandUpload, cancelUpload } = useUpload();
+  const { isCloud, providerName } = useStorageMode();
   const { t } = useI18n();
 
   if (!activeUpload || !activeUpload.minimized) {
@@ -20,7 +22,7 @@ export function UploadFloatingWidget() {
 
   return (
     <aside
-      className="upload-widget upload-widget--fixed"
+      className="upload-widget"
       aria-label={t('main_upload_widget_aria')}
       data-testid={RecompilerrTestTags.MAIN_SHELL_UPLOAD_WIDGET}
     >
@@ -30,12 +32,16 @@ export function UploadFloatingWidget() {
             {activeUpload.file_name}
           </span>
           <span className="t-caption">
-            {activeUpload.paused
-              ? t('main_upload_widget_paused')
-              : t('main_upload_widget_uploading', {
-                  console: activeUpload.console_id,
-                  speed: FormatHelper.formatSpeed(activeUpload.speed_bytes_per_sec),
-                })}
+            {activeUpload.completing
+              ? t(isCloud ? 'main_upload_completing_cloud' : 'main_upload_completing', {
+                  provider: providerName,
+                })
+              : activeUpload.paused
+                ? t('main_upload_widget_paused')
+                : t('main_upload_widget_uploading', {
+                    console: activeUpload.console_id,
+                    speed: FormatHelper.formatSpeed(activeUpload.speed_bytes_per_sec),
+                  })}
           </span>
         </div>
         <div className="od-row" style={{ '--od-gap': '4px' } as React.CSSProperties}>
@@ -83,9 +89,11 @@ export function UploadFloatingWidget() {
           {`${FormatHelper.formatBytes(activeUpload.uploaded_bytes)} / ${FormatHelper.formatBytes(activeUpload.total_bytes)} · ${pct}%`}
         </span>
         <span className="od-nowrap">
-          {activeUpload.paused
-            ? t('main_upload_paused')
-            : FormatHelper.formatEta(activeUpload.eta_seconds)}
+          {activeUpload.completing
+            ? null
+            : activeUpload.paused
+              ? t('main_upload_paused')
+              : FormatHelper.formatEta(activeUpload.eta_seconds)}
         </span>
       </div>
     </aside>

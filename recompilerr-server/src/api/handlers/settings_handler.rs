@@ -5,6 +5,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::auth_middleware::{AdminUser, AuthUser};
 use crate::api::error::ApiError;
+use crate::api::typed_secret::typed_secret;
 use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::ai_models_response::AiModelsResponse;
 use crate::data::model::ai_provider_id::AiProviderId;
@@ -33,6 +34,7 @@ use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateSettingsRequest {
+    #[serde(default, deserialize_with = "typed_secret")]
     pub opencode_token: Option<String>,
     pub opencode_model: Option<String>,
     /// Fallback model setting: `"auto"` (or `""`), `"none"` (disabled), or a `provider/model` identifier.
@@ -40,8 +42,10 @@ pub struct UpdateSettingsRequest {
     pub ai_provider: Option<AiProviderId>,
     pub ai_transport: Option<AiTransportMode>,
     pub ai_model: Option<String>,
+    #[serde(default, deserialize_with = "typed_secret")]
     pub ai_api_key: Option<String>,
     pub ai_config_mode: Option<AiConfigMode>,
+    #[serde(default, deserialize_with = "typed_secret")]
     pub github_token: Option<String>,
     pub cpu_assigned: Option<u32>,
     pub concurrency: Option<u32>,
@@ -60,8 +64,10 @@ pub struct UpdateSettingsRequest {
     /// connected, and the games that are shown are the ones that it stores.
     pub cloud_active_provider: Option<CloudProviderId>,
     pub cloud_client_id: Option<String>,
+    #[serde(default, deserialize_with = "typed_secret")]
     pub cloud_client_secret: Option<String>,
     /// It cannot change while WebDAV has files with the current one (`zip_password_in_use`)
+    #[serde(default, deserialize_with = "typed_secret")]
     pub cloud_zip_password: Option<String>,
     /// Stores new files in WebDAV with the ZIP password. The ones that are there do not change
     pub cloud_encrypt_files: Option<bool>,
@@ -73,6 +79,7 @@ pub struct UpdateSettingsRequest {
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
 pub struct TestOpenCodeRequest {
+    #[serde(default, deserialize_with = "typed_secret")]
     pub token: Option<String>,
     pub model: Option<String>,
 }
@@ -120,6 +127,7 @@ impl AiScopeQuery {
 pub struct TestAiRequest {
     pub provider: Option<AiProviderId>,
     pub transport: Option<AiTransportMode>,
+    #[serde(default, deserialize_with = "typed_secret")]
     pub api_key: Option<String>,
     pub model: Option<String>,
     /// When true (default false), persists verified credentials and provider/model selection.

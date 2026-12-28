@@ -6,6 +6,7 @@ use utoipa::ToSchema;
 use crate::api::auth_middleware::AuthUser;
 use crate::api::error::ApiError;
 use crate::api::handlers::settings_handler::{AiScopeQuery, TestAiRequest};
+use crate::api::typed_secret::typed_secret;
 use crate::data::model::ai_config::AiConfig;
 use crate::data::model::ai_config_mode::AiConfigMode;
 use crate::data::model::ai_models_response::AiModelsResponse;
@@ -27,6 +28,7 @@ pub struct UpdateUserAiRequest {
     pub provider: Option<AiProviderId>,
     pub transport: Option<AiTransportMode>,
     pub model: Option<String>,
+    #[serde(default, deserialize_with = "typed_secret")]
     pub api_key: Option<String>,
 }
 

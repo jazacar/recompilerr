@@ -63,8 +63,8 @@ use recompilerr_server::engine::cover::cover_fetcher::{
 use recompilerr_server::engine::scheduler::recomp_scheduler::is_in_blackout_at;
 use recompilerr_server::util::file_progress::FileProgress;
 use recompilerr_server::util::crypto::{
-    decoy_password_hash, hash_password, load_or_create_jwt_secret, mask_secret, sign_jwt,
-    verify_jwt, verify_password, JwtClaims,
+    decoy_password_hash, hash_password, is_masked, load_or_create_jwt_secret, mask_key, mask_password,
+    sign_jwt, verify_jwt, verify_password, JwtClaims,
 };
 use recompilerr_server::util::zip_crypto::{
     decrypt_zip_to_plain_streaming, encrypt_zip_aes256_streaming, inspect_zip_archive,
@@ -239,18 +239,31 @@ fn test_crypto_password_jwt_masking_and_secret_persistence() {
     assert_eq!(claims.role, UserRole::Admin);
     assert!(verify_jwt(&token, "different-secret").is_err());
 
-    assert_eq!(mask_secret(None), None);
-    assert_eq!(mask_secret(Some("short")), Some("••••••••".to_string()));
-    assert_eq!(
-        mask_secret(Some("oc_live_89f4c21a77e3d0b9a1f24e6c90")),
-        Some("oc_live_••••6c90".to_string())
-    );
-
     let tmp = TempDir::new().unwrap();
     let s1 = load_or_create_jwt_secret(None, tmp.path()).unwrap();
     assert_eq!(s1.len(), 64); // 32-byte hex
     let s2 = load_or_create_jwt_secret(None, tmp.path()).unwrap();
     assert_eq!(s1, s2);
+}
+
+#[test]
+fn test_labels_of_saved_secrets() {
+    let dots = Some("••••••••".to_string());
+    for nothing in [None, Some(""), Some("  ")] {
+        assert_eq!((mask_password(nothing), mask_key(nothing)), (None, None));
+    }
+    let long = "sample-".repeat(20);
+    for password in ["test", "sample-phrase", "sample phrase ñ", long.as_str()] {
+        assert_eq!(mask_password(Some(password)), dots);
+    }
+    assert_eq!(mask_key(Some("sample_key_01234567")), dots);
+    assert_eq!(mask_key(Some(" sample_key_0123456789 ")), Some("••••••••6789".to_string()));
+
+    // Also the text of earlier versions
+    for text in ["••••••••", "••••••••6789", "sample_k••••6789"] {
+        assert!(is_masked(text), "{text}");
+    }
+    assert!(!is_masked("sample•phrase••"));
 }
 
 #[tokio::test]
@@ -379,6 +392,7 @@ async fn test_scheduler_pipeline_with_fakes_success_and_failure() {
         sha256: "abc".to_string(),
         is_current: false,
         created_at: "2025-01-01T00:00:00Z".to_string(),
+        encrypted: false,
         repo_name: None,
         repo_url: None,
     };
@@ -2709,7 +2723,8 @@ fn test_upload_session_is_in_progress_states() {
         id: "up-test".to_string(),
         file_name: "rom.zip".to_string(),
         game_name: None,
-        console_id: ConsoleId::Switch,
+        console_id: ConsoleId::Switch.into(),
+        awaits_console: false,
         uploaded_bytes: 10,
         total_bytes: 10,
         chunk_size: 16,

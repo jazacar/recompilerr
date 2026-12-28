@@ -198,7 +198,10 @@ export function useLibraryViewModel() {
       AppLogger.debug(TAG, `exportGameToCloud - gameId=${game.id} os=${targetOs}`);
       try {
         const res = await gameRepository.exportBuildToCloud(game.id, targetOs);
-        showToast(t('main_game_detail_toast_export_cloud_ok', { file: res.file_name }), 'success');
+        const toastKey = res.encrypted_aes256
+          ? 'main_game_detail_toast_export_cloud_ok'
+          : 'main_game_detail_toast_export_cloud_plain_ok';
+        showToast(t(toastKey, { file: res.file_name }), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'exportGameToCloud - failed', err);
         showToast(errorMessage(err), 'error');

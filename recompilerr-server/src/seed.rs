@@ -657,6 +657,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
                 sha256: pkg.sha256,
                 is_current: b.is_current,
                 created_at: art_created,
+                encrypted: false,
                 repo_name: spec.repo.map(|(name, _, _, _)| name.to_string()),
                 repo_url: spec.repo.map(|(_, url, _, _)| url.to_string()),
             });

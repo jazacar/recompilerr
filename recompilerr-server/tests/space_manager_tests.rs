@@ -501,9 +501,9 @@ async fn a_copy_that_fills_the_disk_is_stopped_while_it_is_written() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_watch_seldom_reads_the_folder_of_a_build() {
+async fn the_watch_seldom_reads_the_folder_of_a_build_that_writes_little() {
     let lab = SpaceLab::new(50 * GB).await;
-    let (_space, _stop) = run_build(&lab, "a", 3 * GB).await;
+    let (_space, _stop) = run_build(&lab, "a", GB / 4).await;
     let before = lab.meter.folder_reads();
     for _ in 0..25 {
         let wait = lab.state.space.watch_builds().await;
@@ -516,6 +516,89 @@ async fn the_watch_seldom_reads_the_folder_of_a_build() {
         tokio::time::sleep(wait).await;
     }
     assert_eq!(lab.meter.folder_reads(), before + 1);
+}
+
+/// Checks the disks as the server does, for `time`.
+async fn watch_for(lab: &SpaceLab, time: Duration) {
+    let end = tokio::time::Instant::now() + time;
+    while tokio::time::Instant::now() < end {
+        let wait = lab.state.space.watch_builds().await;
+        tokio::time::sleep(wait).await;
+    }
+}
+
+async fn stored_peak(lab: &SpaceLab, id: &str) -> u64 {
+    lab.usage.find(id).await.unwrap().unwrap().peak_bytes
+}
+
+#[tokio::test(start_paused = true)]
+async fn files_that_a_short_build_deletes_before_its_end_count_for_the_next_one() {
+    for finished_all in [true, false] {
+        let lab = SpaceLab::new(50 * GB).await;
+        let (space, _stop) = run_build(&lab, "a", 3 * GB / 2).await;
+        watch_for(&lab, Duration::from_secs(10)).await;
+        // It deletes them, and writes more than before
+        std::fs::remove_file(lab.cache_file("a")).unwrap();
+        watch_for(&lab, Duration::from_secs(40)).await;
+        lab.meter.put(lab.cache_file("a"), 2 * GB);
+        watch_for(&lab, Duration::from_secs(20)).await;
+        std::fs::remove_file(lab.cache_file("a")).unwrap();
+
+        lab.state.space.record_build(&space, finished_all, true).await;
+        assert_eq!(stored_peak(&lab, "a").await, 2 * GB, "finished_all: {finished_all}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_folder_that_takes_long_to_read_is_not_read_again_soon() {
+    let lab = SpaceLab::new(50 * GB).await;
+    let (_space, _stop) = run_build(&lab, "a", GB).await;
+    let before = lab.meter.folder_reads();
+    let slow_disk = lab.meter.reading.lock().await;
+    lab.state.space.watch_builds().await;
+    let limit = std::time::Instant::now() + Duration::from_secs(60);
+    while lab.meter.folder_reads() == before {
+        assert!(std::time::Instant::now() < limit, "the folder is not read");
+        tokio::task::yield_now().await; // the clock of the test stands still during a read
+    }
+    tokio::time::advance(Duration::from_secs(60)).await;
+    drop(slow_disk);
+    // 20 times as long, although it writes all the time
+    for size in 2..20 {
+        lab.meter.put(lab.cache_file("a"), size * GB);
+        watch_for(&lab, Duration::from_secs(60)).await;
+        assert_eq!(lab.meter.folder_reads(), before + 1);
+    }
+    lab.meter.put(lab.cache_file("a"), 20 * GB);
+    watch_for(&lab, Duration::from_secs(180)).await;
+    assert_eq!(lab.meter.folder_reads(), before + 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_build_is_read_every_5_minutes_if_the_free_space_is_unknown() {
+    let lab = SpaceLab::new(50 * GB).await;
+    lab.meter.set_readable(lab.tmp.path(), false);
+    let (_space, _stop) = run_build(&lab, "a", 3 * GB).await;
+    let before = lab.meter.folder_reads();
+    watch_for(&lab, Duration::from_secs(290)).await;
+    assert_eq!(lab.meter.folder_reads(), before);
+    watch_for(&lab, Duration::from_secs(30)).await;
+    assert_eq!(lab.meter.folder_reads(), before + 1);
+}
+
+#[test]
+fn a_low_measure_lowers_the_stored_one_only_half_of_the_way() {
+    let build = |previous, peak| {
+        GameDiskUsage::after_build(previous, "a", peak, true, true, String::new())
+    };
+    let sizes = |usage: &GameDiskUsage| (usage.peak_bytes, usage.clean_peak_bytes);
+    let high = build(None, 8 * GB);
+    let low = build(Some(high), 0);
+    assert_eq!(sizes(&low), (4 * GB, Some(4 * GB)));
+    let lower = build(Some(low), 2 * GB);
+    assert_eq!(sizes(&lower), (3 * GB, Some(3 * GB)));
+    // A higher one counts at once
+    assert_eq!(sizes(&build(Some(lower), 9 * GB)), (9 * GB, Some(9 * GB)));
 }
 
 #[test]

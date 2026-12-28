@@ -10,15 +10,16 @@ use crate::data::model::error_code::ErrorCode;
 use crate::data::model::trash_use::TrashUse;
 use crate::data::model::webdav_test_step::WebdavTestStep;
 use crate::engine::cloud::cloud_storage_provider::{
-    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudStorageProvider,
-    CloudUploadedFile,
+    CloudAccountInfo, CloudCredentials, CloudDownloadStream, CloudFilePart, CloudFileVersion,
+    CloudStorageProvider, CloudUploadedFile,
 };
 use crate::engine::cloud::webdav::account_path::AccountPath;
 use crate::engine::cloud::webdav::connection_test::{test_connection, TestSteps};
 use crate::engine::cloud::webdav::storage_path::StorageRoot;
-use crate::engine::cloud::webdav::webdav_client::WebdavClient;
+use crate::engine::cloud::webdav::webdav_client::{FileVersion, WebdavClient};
 use crate::engine::cloud::webdav::webdav_connection::WebdavConnection;
 use crate::engine::cloud::webdav::webdav_credentials::WebdavCredentials;
+use crate::engine::cloud::webdav::webdav_download::WebdavDownload;
 use crate::engine::cloud::webdav::webdav_storage::{
     storage_id_missing, MissingStorageId, WebdavStorage,
 };
@@ -74,7 +75,17 @@ impl WebdavProvider {
 
     pub fn storage(&self, creds: &CloudCredentials) -> Result<WebdavStorage, CodedError> {
         let WebdavConnection { credentials, root, storage_id } = webdav_connection(creds)?;
-        Ok(WebdavStorage::open(self.client(credentials)?, root.clone(), *storage_id))
+        self.open(credentials, root, *storage_id)
+    }
+
+    /// The folder of a storage, without any request.
+    pub fn open(
+        &self,
+        credentials: &WebdavCredentials,
+        root: &StorageRoot,
+        storage_id: Uuid,
+    ) -> Result<WebdavStorage, CodedError> {
+        Ok(WebdavStorage::open(self.client(credentials)?, root.clone(), storage_id))
     }
 }
 
@@ -204,7 +215,7 @@ impl CloudStorageProvider for WebdavProvider {
         _creds: &CloudCredentials,
         _folder_path: &str,
     ) -> Result<String, CodedError> {
-        Err(cannot_store_yet())
+        Err(cannot_export_yet())
     }
 
     async fn upload_file_streaming(
@@ -214,24 +225,66 @@ impl CloudStorageProvider for WebdavProvider {
         _file_name: &str,
         _folder_id: &str,
     ) -> Result<CloudUploadedFile, CodedError> {
-        Err(cannot_store_yet())
+        Err(cannot_export_yet())
     }
 
     async fn download_file_to_path(
         &self,
-        _creds: &CloudCredentials,
-        _file_id: &str,
-        _dest_path: &Path,
+        creds: &CloudCredentials,
+        file_id: &str,
+        dest_path: &Path,
     ) -> Result<u64, CodedError> {
-        Err(cannot_store_yet())
+        let storage = self.storage(creds)?;
+        let download = storage.download(&storage.resolve(file_id)?).await?;
+        let size = download.size_bytes();
+        download.save(dest_path, |_| {}).await?;
+        Ok(size)
+    }
+
+    /// Only with a strong ETag: a date misses a second change in the same second.
+    async fn file_version(
+        &self,
+        creds: &CloudCredentials,
+        file_id: &str,
+    ) -> Result<Option<CloudFileVersion>, CodedError> {
+        let storage = self.storage(creds)?;
+        let client = self.client(&webdav_connection(creds)?.credentials)?;
+        let entry = client.stat(&storage.resolve(file_id)?.account_path()).await?;
+        Ok(entry.filter(|entry| !entry.is_folder).and_then(|entry| {
+            let tag = entry.etag.filter(|etag| !etag.starts_with("W/"))?;
+            Some(CloudFileVersion { size_bytes: entry.size_bytes?, tag })
+        }))
     }
 
     async fn open_download_stream(
         &self,
-        _creds: &CloudCredentials,
-        _file_id: &str,
+        creds: &CloudCredentials,
+        file_id: &str,
+        part: Option<&CloudFilePart>,
     ) -> Result<CloudDownloadStream, CodedError> {
-        Err(cannot_store_yet())
+        let storage = self.storage(creds)?;
+        let file = storage.resolve(file_id)?;
+        if let Some(CloudFilePart { bytes, version }) = part {
+            let client = self.client(&webdav_connection(creds)?.credentials)?;
+            let version = FileVersion::new(version.size_bytes, Some(&version.tag), None);
+            match WebdavDownload::open_part(client, file.account_path(), version, bytes.clone()).await {
+                // The server does not send parts
+                Err(e) if e.code == ErrorCode::CloudServerUnsupported => {}
+                download => {
+                    return Ok(CloudDownloadStream {
+                        stream: Box::new(download?.into_stream()),
+                        content_length: Some(bytes.end - bytes.start),
+                        is_part: true,
+                    })
+                }
+            }
+        }
+        let download = storage.download(&file).await?;
+        Ok(CloudDownloadStream {
+            content_length: Some(download.size_bytes()),
+            stream: Box::new(download.into_stream()),
+            is_part: false,
+        })
     }
 
     async fn copy_file(
@@ -241,7 +294,7 @@ impl CloudStorageProvider for WebdavProvider {
         _new_name: &str,
         _dest_folder_id: &str,
     ) -> Result<CloudUploadedFile, CodedError> {
-        Err(cannot_store_yet())
+        Err(cannot_export_yet())
     }
 
     async fn delete_file(
@@ -264,11 +317,12 @@ fn webdav_connection(creds: &CloudCredentials) -> Result<&WebdavConnection, Code
     }
 }
 
-/// Of the operations with files that are not ready.
-pub fn cannot_store_yet() -> CodedError {
+/// Of the exports, which are not ready, and of the operations that only have a meaning in Google Drive:
+/// new files get into WebDAV through `WebdavFiles`.
+pub fn cannot_export_yet() -> CodedError {
     CodedError::new(
         ErrorCode::CloudProviderNotEnabled,
-        "This version of the server cannot build or export games in WebDAV yet.",
+        "This version of the server cannot export games to WebDAV yet.",
     )
     .with("provider", NAME)
 }

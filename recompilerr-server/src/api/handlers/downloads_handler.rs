@@ -1,28 +1,29 @@
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
+};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures::TryStreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
-use tokio::fs::File;
-use tokio_util::io::ReaderStream;
 use utoipa::IntoParams;
 
 use crate::api::auth_middleware::AuthUser;
+use crate::api::downloads::build_source::{BuildSource, BuildVersion};
+use crate::api::downloads::byte_range::{requested_bytes, RequestedBytes};
 use crate::api::downloads::download_access::{invalid_link, DownloadAccess};
 use crate::api::downloads::download_links::LINK_LIFETIME;
 use crate::api::downloads::download_target::DownloadTarget;
 use crate::api::error::ApiError;
-use crate::api::handlers::cloud_handler::cloud_provider_unavailable;
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::download_link::DownloadLink;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::user::User;
 use crate::di::app_state::AppState;
-use crate::engine::cloud::cloud_path::parse_cloud_uri;
 use crate::util::app_logger;
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -43,16 +44,21 @@ pub struct DownloadQuery {
         DownloadQuery
     ),
     responses(
-        (status = 200, description = "Portable .zip binary stream"),
+        (status = 200, description = "Portable .zip binary stream. `Accept-Ranges: bytes` says that a `Range` can be asked for, and `ETag` identifies the content"),
+        (status = 206, description = "The part of the file in `Range`"),
         (status = 403, description = "The download link is not valid"),
-        (status = 404, description = "Build artifact not found")
+        (status = 404, description = "Build artifact not found"),
+        (status = 412, description = "The file is not the one of `If-Match`"),
+        (status = 416, description = "The part is outside of the file")
     )
 )]
 pub async fn download_build(
     State(state): State<AppState>,
-    DownloadAccess { user, link_target }: DownloadAccess,
+    DownloadAccess { user, link_target, ticket }: DownloadAccess,
     Path(id): Path<String>,
     Query(mut query): Query<DownloadQuery>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     match link_target {
         None => {}
@@ -62,80 +68,94 @@ pub async fn download_build(
         Some(_) => return Err(invalid_link()),
     }
     let artifact = find_artifact(&state, &id, &query).await?;
+    let source = BuildSource::open(&state, &artifact).await?;
+    let etag = source.version.as_ref().map(|version| version.etag.clone());
+    let is_head = method == Method::HEAD;
+
+    let mut part = None;
+    if let Some(BuildVersion { size, etag }) = &source.version {
+        // The current build of a platform can be another one than in the last request
+        let is_same_build = query.artifact_id.as_deref().is_some_and(|id| id.trim() == artifact.id);
+        let can_join = ticket.as_ref().map_or(is_same_build, |ticket| {
+            state.download_links.has_only_sent(ticket, etag)
+        });
+        match requested_bytes(&headers, etag, *size, can_join) {
+            RequestedBytes::Changed => return Ok(StatusCode::PRECONDITION_FAILED.into_response()),
+            // Only a GET has parts
+            _ if is_head => {}
+            RequestedBytes::Whole => {}
+            RequestedBytes::Part(range) => part = Some(range),
+            RequestedBytes::Outside => {
+                let range = [(CONTENT_RANGE, format!("bytes */{}", size))];
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, range).into_response());
+            }
+        }
+    }
+
+    let known_size = source.version.as_ref().map(|version| version.size);
+    let content = if is_head && known_size.is_some() {
+        None
+    } else {
+        Some(source.read(part.clone()).await?)
+    };
+    let part = part.filter(|_| content.as_ref().is_some_and(|content| content.is_part));
+    let length = content
+        .as_ref()
+        .and_then(|content| content.size)
+        .or(part.as_ref().map(|part| part.end - part.start))
+        .or(known_size)
+        .or((artifact.size_bytes > 0).then_some(artifact.size_bytes));
 
     let safe_filename: String = artifact
         .file_name
         .chars()
         .filter(|c| *c != '"' && *c != '\r' && *c != '\n')
         .collect();
-    let disposition = format!("attachment; filename=\"{}\"", safe_filename);
-
-    if let Some((provider_id, file_id)) = parse_cloud_uri(&artifact.file_path) {
-        let settings = state.settings_repo.get_settings().await?;
-        let provider = state
-            .cloud_registry
-            .get(provider_id)
-            .ok_or_else(cloud_provider_unavailable)?;
-        let creds = state.cloud_registry.credentials_for(&settings.cloud)?;
-
-        let cloud_stream = provider.open_download_stream(&creds, &file_id).await?;
-
-        app_logger::info(
-            "downloads_handler::download_build",
-            &format!(
-                "user={} streaming game={} artifact={} directly from {}",
-                user.username,
-                id,
-                artifact.file_name,
-                provider.name()
-            ),
-        );
-
-        let mut builder = Response::builder()
-            .status(StatusCode::OK)
-            .header(CONTENT_TYPE, HeaderValue::from_static("application/zip"))
-            .header(CONTENT_DISPOSITION, disposition);
-        if let Some(len) = cloud_stream.content_length.or((artifact.size_bytes > 0).then_some(artifact.size_bytes)) {
-            builder = builder.header(CONTENT_LENGTH, len.to_string());
-        }
-        return builder
-            .body(Body::from_stream(cloud_stream.stream))
-            .map_err(|e| ApiError::internal(format!("failed to build cloud stream response: {}", e)));
+    let mut builder = Response::builder()
+        .header(CONTENT_TYPE, "application/zip")
+        .header(CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", safe_filename))
+        // Without this header, Firefox asks for the rest anyway
+        .header(ACCEPT_RANGES, if etag.is_some() { "bytes" } else { "none" });
+    if let Some(length) = length {
+        builder = builder.header(CONTENT_LENGTH, length);
+    }
+    if let Some(etag) = &etag {
+        builder = builder.header(ETAG, etag);
+    }
+    if let (Some(part), Some(size)) = (&part, known_size) {
+        let range = format!("bytes {}-{}/{}", part.start, part.end - 1, size);
+        builder = builder.status(StatusCode::PARTIAL_CONTENT).header(CONTENT_RANGE, range);
     }
 
-    let file = File::open(&artifact.file_path).await.map_err(|_| {
-        ApiError::new(
-            ErrorCode::BuildFileMissing,
-            format!("artifact file '{}' missing from storage", artifact.file_name),
-        )
-    })?;
-
-    let metadata = file
-        .metadata()
-        .await
-        .map_err(|e| ApiError::internal(format!("failed to read artifact metadata: {}", e)))?;
-
-    let stream = ReaderStream::new(file);
-    let body = Body::from_stream(stream);
-
-    app_logger::info(
-        "downloads_handler::download_build",
-        &format!(
-            "user={} downloading game={} artifact={} ({} bytes)",
-            user.username,
-            id,
-            artifact.file_name,
-            metadata.len()
-        ),
-    );
-
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, HeaderValue::from_static("application/zip"))
-        .header(CONTENT_LENGTH, metadata.len().to_string())
-        .header(CONTENT_DISPOSITION, disposition)
+    let body = match content {
+        Some(content) if !is_head => {
+            let first_byte = part.as_ref().map_or(0, |part| part.start);
+            app_logger::info(
+                "downloads_handler::download_build",
+                &format!(
+                    "user={} downloading game={} artifact={} from byte {} ({} bytes)",
+                    user.username,
+                    id,
+                    artifact.file_name,
+                    first_byte,
+                    length.map_or("unknown".to_string(), |length| length.to_string())
+                ),
+            );
+            // Without a part, the length is the one of the content that is really sent
+            let size = if part.is_some() { known_size } else { length };
+            let mut connection = ticket
+                .map(|ticket| state.download_links.start(&ticket, etag.as_deref(), size, first_byte));
+            Body::from_stream(content.stream.inspect_ok(move |block| {
+                if let Some(connection) = &mut connection {
+                    connection.add_sent(block.len());
+                }
+            }))
+        }
+        _ => Body::empty(),
+    };
+    builder
         .body(body)
-        .map_err(|e| ApiError::internal(format!("failed to build stream response: {}", e)))
+        .map_err(|e| ApiError::internal(format!("failed to build download response: {}", e)))
 }
 
 #[utoipa::path(

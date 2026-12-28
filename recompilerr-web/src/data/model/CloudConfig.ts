@@ -1,6 +1,7 @@
 import type { CloudOAuthMode } from './CloudOAuthMode';
 import type { CloudProviderId } from './CloudProviderId';
 import type { StorageBackendMode } from './StorageBackendMode';
+import type { WebdavConfig } from './WebdavConfig';
 
 export interface CloudConfig {
   storage_backend: StorageBackendMode;
@@ -20,4 +21,6 @@ export interface CloudConfig {
   builds_folder_name: string;
   exports_folder_id?: string | null;
   exports_folder_name: string;
+  /** Also while another provider is active. Older servers do not send it. */
+  webdav?: WebdavConfig | null;
 }

@@ -1,10 +1,14 @@
 import { AppLogger } from '../../util/AppLogger';
 import type { CloudExportResult } from '../model/CloudExportResult';
+import type { CloudImport } from '../model/CloudImport';
 import type { CloudImportRomRequest } from '../model/CloudImportRomRequest';
+import type { ConsoleDetection } from '../model/ConsoleDetection';
 import type { ConsoleInfo } from '../model/ConsoleInfo';
+import type { DetectConsoleRequest } from '../model/DetectConsoleRequest';
 import type { BuildLogInfo } from '../model/BuildLogInfo';
 import type { Game } from '../model/Game';
 import type { GameQueryParams } from '../model/GameQueryParams';
+import type { NewGame } from '../model/NewGame';
 import type { RecompileRequest } from '../model/RecompileRequest';
 import type { ServerEvent } from '../model/ServerEvent';
 import type { UpdateGameRequest } from '../model/UpdateGameRequest';
@@ -29,6 +33,15 @@ export class GameRepositoryImpl implements GameRepository {
   async listConsoles(options?: RequestOptions): Promise<ConsoleInfo[]> {
     AppLogger.debug(TAG, 'listConsoles - loading consoles');
     return this.apiClient.requestJson<ConsoleInfo[]>('/api/v1/consoles', options);
+  }
+
+  async detectConsole(req: DetectConsoleRequest, signal?: AbortSignal): Promise<ConsoleDetection> {
+    AppLogger.debug(TAG, `detectConsole - names=${req.entry_names?.length ?? 0}`);
+    return this.apiClient.requestJson<ConsoleDetection>('/api/v1/consoles/detect', {
+      method: 'POST',
+      body: req,
+      signal,
+    });
   }
 
   async uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo> {
@@ -171,9 +184,9 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
-  async completeUpload(uploadId: string): Promise<Game> {
+  async completeUpload(uploadId: string): Promise<NewGame> {
     AppLogger.debug(TAG, `completeUpload - id=${uploadId}`);
-    return this.apiClient.requestJson<Game>(
+    return this.apiClient.requestJson<NewGame>(
       `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
       // The upload widget shows this step
       { method: 'POST', background: true },
@@ -188,12 +201,16 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
-  async importRomFromCloud(req: CloudImportRomRequest): Promise<Game> {
+  async importRomFromCloud(req: CloudImportRomRequest): Promise<NewGame | CloudImport> {
     AppLogger.debug(TAG, `importRomFromCloud - fileId=${req.file_id} name=${req.file_name}`);
-    return this.apiClient.requestJson<Game>('/api/v1/cloud/import-rom', {
+    return this.apiClient.requestJson<NewGame | CloudImport>('/api/v1/cloud/import-rom', {
       method: 'POST',
       body: req,
     });
+  }
+
+  async listCloudImports(options?: RequestOptions): Promise<CloudImport[]> {
+    return this.apiClient.requestJson<CloudImport[]>('/api/v1/cloud/imports', options);
   }
 
   async exportBuildToCloud(
