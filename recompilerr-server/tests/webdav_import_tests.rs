@@ -316,7 +316,9 @@ async fn test_the_list_says_if_a_failed_import_left_a_file() {
 
     let server = server.start_for_same_files().await;
     lab.connect(first_connection(&server)).await;
-    lab.round(3 * 60).await;
+    lab.round(2).await;
+    assert_eq!(server.stored_files(), [""; 0]);
+    lab.round(13 * 60).await;
     assert_eq!(lab.imports().await[0]["cleanup_pending"], false);
     assert_nothing_left(&lab, &server).await;
 }

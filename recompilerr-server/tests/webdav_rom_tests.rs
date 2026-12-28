@@ -199,7 +199,9 @@ async fn test_a_file_that_a_failed_upload_leaves_is_deleted_later() {
     let server = server.start_for_same_files().await;
     assert_eq!(lab.send(Method::DELETE, &upload, Value::Null).await.0, StatusCode::OK);
     lab.connect(first_connection(&server)).await;
-    lab.round(3 * 60).await;
+    lab.round(2).await;
+    assert_eq!(server.stored_files(), [""; 0]);
+    lab.round(13 * 60).await;
     assert_nothing_left(&lab, &server).await;
 }
 
@@ -256,7 +258,7 @@ fn test_a_restart_during_an_upload_leaves_nothing() {
             lab.restart_after_a_crash().await;
             lab.first_round().await;
             assert_eq!(server.stored_files(), [""; 0], "{method}");
-            lab.round(3 * 60).await;
+            lab.round(13 * 60).await;
             assert_nothing_left(&lab, &server).await;
         });
     }
