@@ -301,4 +301,33 @@ describe('GameDetailScreen (ADMIN vs USER)', () => {
     expect(windowsRepoLink.querySelector('.od-truncate')).not.toBeNull();
     expect(linuxRepoLink.querySelector('.od-truncate')).not.toBeNull();
   });
+
+  it.each([
+    {
+      lang: 'en',
+      label: 'Search projects now',
+      hint: 'Checks the current repository for updates and searches for new or better upstream projects.',
+    },
+    {
+      lang: 'es',
+      label: 'Buscar proyectos ahora',
+      hint: 'Comprueba actualizaciones en el repositorio actual y busca proyectos nuevos o mejores.',
+    },
+  ] as const)(
+    'labels the project search button consistently with the Library menu in $lang',
+    async ({ lang, label, hint }) => {
+      const container = {
+        authRepository: new FakeAuthRepository({ initialUser: ADMIN_USER }),
+        gameRepository: new FakeGameRepository({ games: [DETAILED_GAME] }),
+        settingsRepository: new FakeSettingsRepository(),
+        userRepository: new FakeUserRepository([ADMIN_USER]),
+      };
+
+      renderWithProviders({ container, initialEntries: ['/games/zelda-botw'], lang });
+
+      const searchBtn = await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_SEARCH);
+      expect(searchBtn).toHaveTextContent(label);
+      expect(searchBtn).toHaveAttribute('title', hint);
+    },
+  );
 });
