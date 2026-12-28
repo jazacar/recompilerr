@@ -676,8 +676,14 @@ async fn a_package_that_fills_the_disk_of_the_server_is_stopped_and_deleted() {
     wait_for("the package", || packages() > 0).await;
 
     lab.meter.set_other_bytes(lab.tmp.path(), 20 * GB);
-    lab.state.space.watch_builds().await;
-    lab.wait_for_status("a", GameStatus::Failed).await;
+    // Again and again, like the server: a package that has just started has nothing to stop yet
+    let stopped = async {
+        while lab.game("a").await.status != GameStatus::Failed {
+            lab.state.space.watch_builds().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), stopped).await.expect("it was not stopped");
     let error = lab.game("a").await.error_diagnosis.unwrap();
     assert!(error.contains("disk of the builds folder was almost full"), "{error}");
     assert_eq!(packages(), 0);
