@@ -26,7 +26,7 @@ export function ConfirmDialog({
     <AppDialog
       open={open}
       title={title}
-      closedby="closerequest"
+      closedby={loading ? 'none' : 'closerequest'}
       size="sm"
       showCloseButton={false}
       onClose={onCancel}

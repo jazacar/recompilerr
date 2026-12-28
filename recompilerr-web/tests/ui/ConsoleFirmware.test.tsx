@@ -36,8 +36,11 @@ async function openConsoles(gameRepository: FakeGameRepository, lang: LanguageCo
   return screen.findByTestId(`${RecompilerrTestTags.MAIN_SETTINGS_FIRMWARE_PREFIX}switch`);
 }
 
-const choose = (field: HTMLElement) =>
-  fireEvent.change(field.querySelector('input[type="file"]')!, { target: { files: [FIRMWARE] } });
+const choose = (field: HTMLElement, file = FIRMWARE) =>
+  fireEvent.change(field.querySelector('input[type="file"]')!, { target: { files: [file] } });
+
+const sized = (bytes: number) =>
+  Object.defineProperty(new File(['sample'], 'sample.zip'), 'size', { value: bytes });
 
 describe('Firmware of a console', () => {
   it('shows the progress of the upload, and then what was saved', async () => {
@@ -74,6 +77,21 @@ describe('Firmware of a console', () => {
     expect(await screen.findByText(/has no system files of Nintendo Switch/)).toBeInTheDocument();
     expect(within(field).getByText(/2 system files/)).toBeInTheDocument();
     expect(within(field).queryByRole('progressbar')).toBeNull();
+  });
+
+  it.each<[LanguageCode, RegExp]>([
+    ['en', /cannot exceed 4 GiB/],
+    ['es', /no puede (superar|pasar de) (los )?4 GiB/],
+  ])('refuses an archive over the limit without sending it: %s', async (lang, reason) => {
+    const games = new FakeGameRepository();
+    const field = await openConsoles(games, lang);
+    choose(field, sized(4 * 1024 ** 3 + 1));
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(within(field).queryByRole('progressbar')).toBeNull();
+    expect(games.consoles[0].firmware_status).toBe('missing');
+
+    choose(field, sized(4 * 1024 ** 3));
+    await waitFor(() => expect(games.consoles[0].firmware_status).toBe('configured'));
   });
 
   it('deletes it only after a confirmation', async () => {

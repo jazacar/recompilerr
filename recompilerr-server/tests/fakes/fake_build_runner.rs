@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -19,6 +20,10 @@ pub struct FakeBuildRunner {
     pub gate: Option<Arc<Semaphore>>,
     /// Extra output lines, named "output line N" from 1
     pub output_lines: usize,
+    /// When set, the cleanup of each job waits for one permit
+    pub cleanup_gate: Option<Arc<Semaphore>>,
+    /// Jobs whose cleanup started
+    pub cleanups: AtomicUsize,
 }
 
 #[allow(dead_code)]
@@ -102,5 +107,12 @@ impl BuildRunner for FakeBuildRunner {
             staged_dir: Some(staged_dir),
             logs: vec![JobLog::now("ok", "[FakeRunner] Build succeeded")],
         })
+    }
+
+    async fn finish_job(&self, _game_id: &str) {
+        self.cleanups.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &self.cleanup_gate {
+            gate.acquire().await.unwrap().forget();
+        }
     }
 }

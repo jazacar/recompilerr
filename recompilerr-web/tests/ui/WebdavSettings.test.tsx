@@ -74,7 +74,8 @@ async function open(
         : FakeSettingsRepository;
   const settingsRepository = new Repository({
     cloudConnected: options.googleConnected,
-    webdavServer: options.offered === false ? undefined : server,
+    webdavServer: server,
+    offersWebdav: options.offered,
   });
   if (options.saved) {
     await settingsRepository.connectWebdav({

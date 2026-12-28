@@ -155,14 +155,24 @@
   display: none;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-glass);
   backdrop-filter: blur(14px);
   position: sticky;
   top: 0;
   z-index: 30;
+}
+.mobile-topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.mobile-topbar .app-btn,
+.mobile-topbar .avatar-circle {
+  min-width: 44px;
+  min-height: 44px;
 }
 .mobile-bottom-nav {
   display: none;
@@ -1041,10 +1051,12 @@
     max-width: 100%;
     padding-inline: var(--space-4);
   }
-  .download-hero-box .segmented {
+  .download-hero-box .segmented,
+  .setting-row .segmented {
     flex-wrap: wrap;
   }
-  .download-hero-box .segmented__btn {
+  .download-hero-box .segmented__btn,
+  .setting-row .segmented__btn {
     flex: 1 1 auto;
   }
   .detail-sections .opencode-update-banner > .od-fill,
@@ -1092,6 +1104,16 @@
     margin: auto 0 0 0;
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  /* Only the icons fit next to the logo. The buttons have an aria-label */
+  .mobile-topbar .app-btn > span {
+    display: none;
+  }
+  .mobile-topbar__actions {
+    gap: var(--space-1);
   }
 }
 

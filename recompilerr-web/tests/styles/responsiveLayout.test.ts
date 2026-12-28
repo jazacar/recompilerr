@@ -67,6 +67,23 @@ describe('Responsive mobile overflow guards', () => {
     );
   });
 
+  it('leaves only icons that are easy to touch in the top bar of a phone', () => {
+    const phoneBlock = getMediaBlockBody(appCss, 480);
+    expect(getCssRuleBody(phoneBlock!, '.mobile-topbar .app-btn > span')).toMatch(
+      /display\s*:\s*none\s*;/,
+    );
+    const target = getCssRuleBody(appCss, '.mobile-topbar .app-btn,\n.mobile-topbar .avatar-circle');
+    expect(target).toMatch(/min-width\s*:\s*44px\s*;/);
+    expect(target).toMatch(/min-height\s*:\s*44px\s*;/);
+  });
+
+  it('wraps the options of a setting that do not fit', () => {
+    const mobileBlock = getMediaBlockBody(appCss, 767);
+    expect(
+      getCssRuleBody(mobileBlock!, '.download-hero-box .segmented,\n  .setting-row .segmented'),
+    ).toMatch(/flex-wrap\s*:\s*wrap\s*;/);
+  });
+
   it('enforces min-width: 0 on .settings-panel and .opencode-platform-row and their children', () => {
     expect(getCssRuleBody(appCss, '.settings-panel')).toMatch(/min-width\s*:\s*0\s*;/);
     expect(getCssRuleBody(appCss, '.settings-panel > *')).toMatch(/min-width\s*:\s*0\s*;/);

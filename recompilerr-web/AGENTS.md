@@ -139,7 +139,7 @@ recompilerr-web/
 - The access log of `nginx.conf` has no query strings. The error log cannot be formatted, so the routes that the browser opens with a query string (events, build downloads and build logs) have a nested location without it: add any new one there. `node --test tests/nginx/logs.mjs` checks it with the nginx image (it needs Docker, and Web CI runs it).
 
 ### 4.6 Loading and Pending States
-- **Global bar:** `ApiClient` counts every request in flight and `TopLoadingBar` shows it after 150 ms. Pass `background: true` for requests that the user did not ask for (reloads caused by an SSE event) or that show their own progress (uploads).
+- **Global bar:** `ApiClient` counts every request in flight and `TopLoadingBar` shows it after 150 ms. Pass `background: true` for requests that the user did not ask for (reloads caused by an SSE event) or that show their own progress (ROM uploads).
 - **Actions:** a ViewModel runs each action that waits for the server through `run(target, action, task)` of `usePendingActions`, which ignores a second click even before React renders. The target is the item (a game, a user, a form), so that a busy one does not block the others. Buttons use `AppButton[loading]` and keep the same text.
 - **Switches, lists and sliders** of Settings use `adjustSettings`: the new value is shown at once and goes back if it is not saved.
 - **Old answers:** use `useRequestOrder` when a request can be repeated or can end after leaving the screen. Never replace the text that the user is typing with an answer.

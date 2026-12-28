@@ -7,6 +7,7 @@ import type { LanguageCode } from '../../src/data/model/LanguageCode';
 import type { User } from '../../src/data/model/User';
 import { ApiError } from '../../src/data/remote/ApiError';
 import { RecompilerrTestTags } from '../../src/util/RecompilerrTestTags';
+import { Deferred } from '../fakes/Deferred';
 import { FakeAuthRepository } from '../fakes/FakeAuthRepository';
 import { FakeGameRepository } from '../fakes/FakeGameRepository';
 import { FakeSettingsRepository } from '../fakes/FakeSettingsRepository';
@@ -116,6 +117,47 @@ describe('Deletion of a build', () => {
         screen.queryByTestId(`${T.MAIN_GAME_DETAIL_DELETE_BUILD_PREFIX}lin`),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it.each([
+    ['in order', ['lin', 'win']],
+    ['the other way round', ['win', 'lin']],
+  ])('never shows a deleted build again when two answers arrive %s', async (_name, arrivals) => {
+    const { gameRepository, history, ui } = await open();
+    const [game] = gameRepository.games;
+    const answers: Record<string, Deferred<Game>> = { lin: new Deferred(), win: new Deferred() };
+    gameRepository.deleteBuild = (_id, buildId) => answers[buildId].promise;
+    for (const id of ['lin', 'win']) {
+      await ui.click(deleteButton(id));
+      await ui.click(within(dialogWith('Delete this build?')).getByText('Delete'));
+    }
+    // The server deleted first the one for Linux
+    const none = { ...game, builds: [], has_build: false, status: 'uncompiled' as const };
+    const afterFirst = { ...game, builds: [build('win', 'windows', 'v2.0.0')] };
+    gameRepository.games = [none];
+    for (const id of arrivals) {
+      await act(async () => answers[id].resolve(id === 'lin' ? afterFirst : none));
+    }
+    await waitFor(() => expect(screen.queryByText('v2.0.0')).not.toBeInTheDocument());
+    expect(history).not.toHaveTextContent('v1.0.0');
+  });
+
+  it('cannot be closed with Escape while it deletes', async () => {
+    const { gameRepository, ui } = await open();
+    const gate = new Deferred<void>();
+    gameRepository.deleteBuildGate = gate.promise;
+    const escape = (dialog: HTMLElement) =>
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await ui.click(deleteButton('lin'));
+    const dialog = dialogWith('Delete this build?');
+    expect(dialog).toHaveAttribute('closedby', 'closerequest');
+    expect(escape(dialog)).toBe(true);
+
+    await ui.click(within(dialog).getByText('Delete'));
+    await waitFor(() => expect(dialog).toHaveAttribute('closedby', 'none'));
+    expect(escape(dialog)).toBe(false);
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(dialog).not.toHaveAttribute('open'));
   });
 
   it.each<[LanguageCode, RegExp]>([

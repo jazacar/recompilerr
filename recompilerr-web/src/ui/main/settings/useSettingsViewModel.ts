@@ -9,6 +9,7 @@ import type { CloudProviderId } from '../../../data/model/CloudProviderId';
 import type { AppSettings } from '../../../data/model/AppSettings';
 import type { CreateApiTokenRequest } from '../../../data/model/CreateApiTokenRequest';
 import type { CreateUserRequest } from '../../../data/model/CreateUserRequest';
+import { MAX_FIRMWARE_GIB } from '../../../data/model/MaxFirmwareGib';
 import type { StorageBackendMode } from '../../../data/model/StorageBackendMode';
 import type { UpdateSettingsRequest } from '../../../data/model/UpdateSettingsRequest';
 import type { UpdateUserAiRequest } from '../../../data/model/UpdateUserAiRequest';
@@ -783,6 +784,10 @@ export function useSettingsViewModel(isAdmin: boolean) {
   const uploadConsoleFirmware = useCallback(
     async (consoleId: string, file: File) => {
       AppLogger.debug(TAG, `uploadConsoleFirmware - consoleId=${consoleId} bytes=${file.size}`);
+      if (file.size > MAX_FIRMWARE_GIB * 1024 ** 3) {
+        showToast(t('common_error_firmware_too_large', { max_gib: MAX_FIRMWARE_GIB }), 'error');
+        return;
+      }
       const showPercent = (percent: number) =>
         setState((prev) => ({
           ...prev,

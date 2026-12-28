@@ -110,8 +110,21 @@ export class ApiClient {
     onProgress: (sentBytes: number, totalBytes: number) => void,
   ): Promise<T> {
     AppLogger.trace(TAG, `uploadFormData - POST ${path}`);
+    const endActivity = this.activity.begin();
+    try {
+      return await this.parseResponse<T>(await this.sendFormData(path, formData, onProgress));
+    } finally {
+      endActivity();
+    }
+  }
+
+  private sendFormData(
+    path: string,
+    formData: FormData,
+    onProgress: (sentBytes: number, totalBytes: number) => void,
+  ): Promise<Response> {
     const token = this.tokenStore.getToken();
-    const response = await new Promise<Response>((resolve, reject) => {
+    return new Promise<Response>((resolve, reject) => {
       const request = new XMLHttpRequest();
       request.open('POST', this.buildUrl(path));
       request.setRequestHeader('Accept', 'application/json');
@@ -129,7 +142,6 @@ export class ApiClient {
       };
       request.send(formData);
     });
-    return this.parseResponse<T>(response);
   }
 
   async requestBinary<T>(

@@ -52,7 +52,13 @@ export function AppDialog({
       onCloseRef.current();
     };
 
+    // For browsers without `closedby`
+    const handleCancel = (ev: Event) => {
+      if (closedby === 'none' && ev.target === dialog) ev.preventDefault();
+    };
+
     dialog.addEventListener('close', handleClose);
+    dialog.addEventListener('cancel', handleCancel);
 
     let cleanupBackdrop: (() => void) | undefined;
     const supportsClosedBy =
@@ -88,6 +94,7 @@ export function AppDialog({
 
     return () => {
       dialog.removeEventListener('close', handleClose);
+      dialog.removeEventListener('cancel', handleCancel);
       cleanupBackdrop?.();
     };
   }, [closedby]);
