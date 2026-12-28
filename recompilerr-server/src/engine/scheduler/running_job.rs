@@ -32,6 +32,8 @@ pub(super) struct RunningJob {
     /// Set once the build starts.
     pub full_log: Arc<OnceLock<Arc<BuildLog>>>,
     work: Arc<RwLock<()>>,
+    /// The package that the job is uploading
+    package: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl RunningJob {
@@ -53,12 +55,21 @@ impl RunningJob {
             saving: Arc::default(),
             full_log: Arc::default(),
             work: Arc::default(),
+            package: Arc::default(),
         }
     }
 
     /// For tasks that must reach their end even if the job is cancelled: keep the result until then.
     pub fn hold(&self) -> Option<OwnedRwLockReadGuard<()>> {
         Arc::clone(&self.work).try_read_owned().ok()
+    }
+
+    pub fn set_package(&self, id: Option<String>) {
+        *self.package.lock().unwrap() = id;
+    }
+
+    pub fn take_package(&self) -> Option<String> {
+        self.package.lock().unwrap().take()
     }
 
     /// Why the build was stopped, if its disk was almost full.

@@ -39,7 +39,7 @@ Follows pragmatic Playbook simplicity (no `domain/`, no `usecases/`, no `mappers
 | `RECOMPILERR_GDRIVE_OAUTH_BROKER_URL` | — | Optional stateless Google Drive OAuth broker base URL (`tools/gdrive-oauth-broker/`) enabling one-click `drive.file` sign-in. Set to `""` to explicitly disable broker mode and enforce BYOC-only credentials |
 | `RECOMPILERR_GDRIVE_PICKER_API_KEY` | — | Optional Google Picker browser API key override (when unset in broker mode, fetched from `<broker>/google/picker-config`) |
 | `RECOMPILERR_GDRIVE_PICKER_APP_ID` | — | Optional Google Picker numeric Cloud project App ID override |
-| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores ROMs, builds and exports, with the ZIP password only if `encrypt_files` is on. Deleted files go to the trash of Nextcloud. A build whose package cannot be uploaded has to be repeated. It will be removed |
+| `RECOMPILERR_WEBDAV_PREVIEW` | `false` | Temporary, to try the WebDAV storage before it is complete ([#163](https://github.com/jazacar/recompilerr/issues/163)): it can be connected and browsed, and it stores ROMs, builds and exports, with the ZIP password only if `encrypt_files` is on. Deleted files go to the trash of Nextcloud. It will be removed |
 | `RECOMPILERR_TRUSTED_PROXIES` | empty (`recompilerr-web` in Docker) | Proxies whose `X-Real-IP` header is believed: comma-separated addresses, networks (`10.0.0.0/24`) and host names. See [the main README](../README.md#login-limit-and-client-addresses) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES` | `5` | Failed logins of one username from one address before the first delay (`0` = no limit) |
 | `RECOMPILERR_LOGIN_MAX_FAILURES_PER_ADDRESS` | `20` | Failed logins from one address, for any username, before the first delay (`0` = no limit) |
@@ -77,6 +77,8 @@ A large file can take minutes. After 50 seconds the request answers 409 `cloud_i
 ### Builds
 
 The server downloads the ROM to its own disk for each build, and uploads the packages to `builds/<game>/<build>/`. Nothing of it stays on the disk of the server, except the build cache. A package only has the ZIP password if `encrypt_files` was on when the build started, and `encrypted` says it in each build. Downloads go through Recompilerr, so users do not need the WebDAV account.
+
+If a package cannot be uploaded, it stays on the disk of the server, and only its upload is tried again: after 1, 5, 15, 30 and then every 60 minutes, and after a restart. This is the same with Google Drive. `pending_uploads` of the game says what waits, why, and how much disk space it takes (`size_bytes`). That space is reserved, so other builds can have to wait for it. A game that was never built asks for 10 GB or more (see `RECOMPILERR_BUILD_SIZE_GB`), so on a small disk even a small package can hold it back until the cloud works again or the package is deleted. An administrator can try the uploads at once with `POST /api/v1/games/:id/pending-uploads/retry`, or delete a finished build that waits with `DELETE /api/v1/games/:id/pending-uploads/:upload_id`. A new build of the same platform replaces the one that waits.
 
 ### Deletions
 

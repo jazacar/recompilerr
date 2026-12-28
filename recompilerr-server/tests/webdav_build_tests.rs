@@ -209,7 +209,7 @@ async fn test_a_download_of_a_build_can_be_resumed() {
 }
 
 #[tokio::test]
-async fn test_a_package_that_is_not_stored_leaves_nothing_and_keeps_the_earlier_build() {
+async fn test_a_package_that_is_not_stored_leaves_nothing_in_webdav_and_keeps_the_earlier_build() {
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let lab = new_game(&server).await;
     build(&lab).await;
@@ -228,7 +228,8 @@ async fn test_a_package_that_is_not_stored_leaves_nothing_and_keeps_the_earlier_
     assert_eq!(builds(&lab).await.len(), before.len());
     assert_eq!(server.stored_files(), files);
     assert_eq!(folders_of_builds(&server).len(), 1);
-    assert_eq!((lab.waiting_files().await, lab.local_uploads()), (vec![], 0));
+    // The newest one waits for its next upload
+    assert_eq!((lab.waiting_files().await, lab.local_uploads()), (vec![], 1));
 }
 
 /// The names of the folders in the one of the game.

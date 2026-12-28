@@ -30,6 +30,7 @@ use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use recompilerr_server::data::repo::in_memory_cloud_deletion_repository::InMemoryCloudDeletionRepository;
 use recompilerr_server::data::repo::in_memory_cloud_import_repository::InMemoryCloudImportRepository;
+use recompilerr_server::data::repo::in_memory_cloud_package_repository::InMemoryCloudPackageRepository;
 use recompilerr_server::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
 use recompilerr_server::data::repo::in_memory_user_ai_settings_repository::InMemoryUserAiSettingsRepository;
 use recompilerr_server::data::repo::settings_repository_impl::SettingsRepositoryImpl;
@@ -209,6 +210,7 @@ fn state_of(config: Arc<ServerConfig>, pool: &SqlitePool, drive: &Arc<FakeCloudS
         Arc::new(InMemoryDiskUsageRepository::default()),
         Arc::new(CloudDeletionRepositoryImpl::new(pool.clone())),
         Arc::new(InMemoryCloudImportRepository::default()),
+        Arc::new(InMemoryCloudPackageRepository::default()),
         Arc::new(UnknownDisks),
     )
 }

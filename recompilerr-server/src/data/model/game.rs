@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::pending_upload::PendingUpload;
 use super::build_activity::BuildActivity;
 use super::build_artifact::BuildArtifact;
 use super::build_progress_update::BuildProgressUpdate;
@@ -64,6 +65,9 @@ pub struct Game {
     #[serde(default)]
     pub candidates: Vec<ProjectCandidate>,
     pub builds: Vec<BuildArtifact>,
+    /// Builds that are finished, but not in the cloud yet
+    #[serde(default)]
+    pub pending_uploads: Vec<PendingUpload>,
     pub logs: Vec<JobLog>,
     pub created_at: String,
     pub updated_at: String,
@@ -105,6 +109,7 @@ impl Game {
             strategy: None,
             candidates: Vec::new(),
             builds: Vec::new(),
+            pending_uploads: Vec::new(),
             logs: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
@@ -167,6 +172,9 @@ impl Game {
             assignment.strategy = None;
         }
         self.candidates = Vec::new();
+        for upload in &mut self.pending_uploads {
+            upload.last_error = None;
+        }
         self
     }
 
@@ -286,15 +294,24 @@ impl Game {
         self.has_build && builds.into_iter().any(|b| self.is_older_than_project(b))
     }
 
-    /// Enabled platforms that have an assigned project without a build of its latest commit.
+    /// Whether the newest commit is already built for a platform, and only its upload is left.
+    fn has_newest_waiting(&self, os: TargetOs) -> bool {
+        let commit = self.repo_for_target(os).map(|repo| &repo.commit_hash);
+        self.pending_uploads
+            .iter()
+            .any(|p| p.target_os == os && commit.is_some_and(|commit| is_same_commit(&p.commit_hash, commit)))
+    }
+
+    /// Enabled platforms that have an assigned project without a build of its latest commit, not even
+    /// one that waits for its upload.
     pub fn targets_to_update(&self, enabled: &TargetOsFlags) -> Vec<TargetOs> {
         let mut targets = enabled.enabled_targets();
         targets.retain(|os| {
             if self.assignment_for_target(*os).is_some_and(|a| a.repo.is_none()) {
                 return false;
             }
-            self.latest_build(Some(*os))
-                .is_none_or(|b| self.is_older_than_project(b))
+            !self.has_newest_waiting(*os)
+                && self.latest_build(Some(*os)).is_none_or(|b| self.is_older_than_project(b))
         });
         targets
     }

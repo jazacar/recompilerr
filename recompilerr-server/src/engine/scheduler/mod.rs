@@ -6,4 +6,5 @@ pub mod job_game;
 pub mod job_space;
 pub mod recomp_scheduler;
 mod running_job;
+mod waiting_uploads;
 pub mod work_locks;

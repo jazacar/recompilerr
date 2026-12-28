@@ -183,6 +183,7 @@ fn sample_game() -> Game {
         strategy: None,
         candidates: vec![],
         builds: vec![],
+        pending_uploads: vec![],
         logs: vec![],
         created_at: now.clone(),
         updated_at: now,
@@ -378,10 +379,12 @@ async fn test_cloud_builds_that_are_not_deleted_at_once_are_deleted_later() {
     assert_eq!(h.build().await, GameStatus::Ready);
     let old = h.history().await.remove(0).file_path;
     h.drive.fail_deletes(true);
-    // The old build is pruned, and then a new one cannot be recorded
+    // The old build is pruned, and then a new one cannot be recorded, so its package waits
     assert_eq!(h.build().await, GameStatus::Ready);
     h.artifacts.failing_inserts.store(true, Ordering::SeqCst);
-    assert_eq!(h.build().await, GameStatus::Failed);
+    assert_eq!(h.build().await, GameStatus::Ready);
+    assert_eq!(h.history().await.len(), 1);
+    assert_eq!(h.state.cloud_packages.of_game(&sample_game().id).await.unwrap().len(), 1);
     assert_eq!(h.drive.uploaded_count(), 3);
 
     let waiting = h.state.cloud_deletions.pending().await.unwrap();

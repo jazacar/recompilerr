@@ -25,6 +25,8 @@ pub mod cloud_import;
 pub mod cloud_import_status;
 pub mod cloud_import_step;
 pub mod cloud_oauth_mode;
+pub mod cloud_package;
+pub mod pending_upload;
 pub mod cloud_picker_session;
 pub mod cloud_provider_id;
 pub mod cloud_provider_info;

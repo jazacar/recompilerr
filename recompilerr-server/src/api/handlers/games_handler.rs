@@ -530,11 +530,13 @@ async fn delete_game_and_start_files(
     let game = state.active_games.require(id).await?;
 
     let settings = state.settings_repo.get_settings().await?;
+    let library = state.cloud_packages.hold_library().await;
     let builds = state.artifact_repo.list_by_game(id).await?;
     let files = builds.into_iter().map(|build| build.file_path).chain(game.rom_path.clone());
     let (cloud_files, local_files): (Vec<_>, Vec<_>) = files.partition(|path| is_cloud_uri(path));
     let deletion = state.cloud_deletions.start_game(cloud_files).await?;
 
+    library.discard_game(id).await?;
     state.artifact_repo.delete_by_game(id).await?;
     for path in local_files {
         let _ = std::fs::remove_file(path);
@@ -546,6 +548,7 @@ async fn delete_game_and_start_files(
 
     // The cover may have changed since the game was read
     let deleted = state.game_repo.delete(id).await?;
+    drop(library);
     let cloud_files = tokio::spawn(async move {
         deletion.run(&settings.cloud).await;
         // Until here, the provider stays connected
@@ -774,6 +777,49 @@ pub async fn cancel_game_build(
             ApiError::new(ErrorCode::NoActiveBuild, "the game has no queued or running build")
         })?;
     Ok(Json(cancelled))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/games/{id}/pending-uploads/retry",
+    tag = "Games",
+    params(("id" = String, Path, description = "Game ID")),
+    responses(
+        (status = 200, description = "The uploads of the finished builds of the game start now. Their result comes in the events of the game", body = Game),
+        (status = 404, description = "Game not found, or it has no build that waits for its upload")
+    )
+)]
+pub async fn retry_pending_uploads(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<Game>, ApiError> {
+    state.scheduler.retry_uploads(&id).await?.map(Json).ok_or_else(no_pending_upload)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/games/{id}/pending-uploads/{upload_id}",
+    tag = "Games",
+    params(
+        ("id" = String, Path, description = "Game ID"),
+        ("upload_id" = String, Path, description = "ID of the pending upload")
+    ),
+    responses(
+        (status = 200, description = "The finished build was deleted, and its disk space is free", body = Game),
+        (status = 404, description = "Game not found, or that build does not wait for its upload, also if it ended just before")
+    )
+)]
+pub async fn discard_pending_upload(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path((id, upload_id)): Path<(String, String)>,
+) -> Result<Json<Game>, ApiError> {
+    state.scheduler.discard_upload(&id, &upload_id).await?.map(Json).ok_or_else(no_pending_upload)
+}
+
+fn no_pending_upload() -> ApiError {
+    ApiError::new(ErrorCode::PendingUploadNotFound, "no finished build waits for its upload")
 }
 
 fn detect_image_extension(

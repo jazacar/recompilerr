@@ -953,6 +953,7 @@ fn unbuilt_game() -> Game {
         status: GameStatus::Uncompiled,
         has_build: false,
         builds: Vec::new(),
+        pending_uploads: Vec::new(),
         ..make_ready_game("g-again", "owner/sample-recomp", "abc1234", "abc1234", "v1.0.0")
     }
 }

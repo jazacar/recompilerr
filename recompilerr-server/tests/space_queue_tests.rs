@@ -831,3 +831,33 @@ async fn a_download_that_fills_the_disk_is_stopped_and_says_why() {
     assert!(error.contains("disk of the work folder was almost full"), "{error}");
     assert!(lab.started().is_empty() && !copy.exists());
 }
+
+#[tokio::test]
+async fn a_package_that_waits_for_google_drive_keeps_its_space_until_it_is_stored() {
+    let lab = SpaceLab::new(40 * GB).await;
+    add_cloud_game(&lab).await;
+    lab.runner.permits.add_permits(1);
+    lab.drive.fail_uploads(true);
+    let uploads = lab.drive.uploaded_count();
+    lab.state.scheduler.execute_build_job("a".to_string()).await;
+    let waiting = lab.state.cloud_packages.of_game("a").await.unwrap();
+    assert_eq!((waiting.len(), waiting[0].attempts), (1, 1));
+
+    // One byte more than what is free, which only fits once the package goes away
+    let free = lab.meter.free_bytes(lab.tmp.path());
+    let too_much = || {
+        let holder = SpaceHolder::Upload { file_name: "game.zip".to_string() };
+        SpaceRequest::temporary(holder, DiskPlace::Work, free - GB + 1)
+    };
+    let refusal = lab.state.space.reserve(too_much()).await.err().unwrap();
+    let holders: Vec<_> = refusal.holders.iter().map(|(name, _)| name.as_str()).collect();
+    let expected = format!("the package {}, which waits for its upload", waiting[0].build.file_name);
+    assert_eq!(holders, [expected]);
+
+    lab.drive.fail_uploads(false);
+    lab.state.scheduler.upload_due(chrono::Utc::now() + chrono::TimeDelta::minutes(2)).await;
+    assert_eq!(lab.drive.uploaded_count(), uploads + 1);
+    assert_eq!(lab.game("a").await.status, GameStatus::Ready);
+    assert_eq!(lab.started().len(), 1);
+    assert!(lab.state.space.reserve(too_much()).await.is_ok());
+}

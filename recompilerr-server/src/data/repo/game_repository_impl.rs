@@ -15,6 +15,8 @@ use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::recomp_job::RecompJob;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::target_os_flags::TargetOsFlags;
+use crate::data::model::pending_upload::PendingUpload;
+use crate::data::repo::cloud_package_repository_impl::CloudPackageRepositoryImpl;
 use crate::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use crate::data::repo::game_repository::{GameChange, GameRepository};
 use crate::data::repo::repo_error::RepoError;
@@ -29,7 +31,11 @@ impl GameRepositoryImpl {
         Self { pool }
     }
 
-    fn row_to_game(row: &sqlx::sqlite::SqliteRow, builds: Vec<BuildArtifact>) -> Game {
+    fn row_to_game(
+        row: &sqlx::sqlite::SqliteRow,
+        builds: Vec<BuildArtifact>,
+        pending_uploads: Vec<PendingUpload>,
+    ) -> Game {
         let id: String = row.get("id");
         let console_raw: String = row.get("console_id");
         let cover_path: Option<String> = row.get("cover_path");
@@ -109,6 +115,7 @@ impl GameRepositoryImpl {
             strategy,
             candidates,
             builds,
+            pending_uploads,
             logs,
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
@@ -277,7 +284,8 @@ impl GameRepository for GameRepositoryImpl {
         for row in &rows {
             let gid: String = row.get("id");
             let builds = Self::fetch_builds_for_game(&self.pool, &gid).await?;
-            games.push(Self::row_to_game(row, builds));
+            let pending = CloudPackageRepositoryImpl::pending_of_game(&self.pool, &gid).await?;
+            games.push(Self::row_to_game(row, builds, pending));
         }
 
         if let Some(status_raw) = status_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
@@ -329,7 +337,8 @@ impl GameRepository for GameRepositoryImpl {
         match row {
             Some(r) => {
                 let builds = Self::fetch_builds_for_game(&self.pool, id).await?;
-                Ok(Some(Self::row_to_game(&r, builds)))
+                let pending = CloudPackageRepositoryImpl::pending_of_game(&self.pool, id).await?;
+                Ok(Some(Self::row_to_game(&r, builds, pending)))
             }
             None => Ok(None),
         }
@@ -359,6 +368,7 @@ impl GameRepository for GameRepositoryImpl {
         let mut out = game.clone();
         out.cover_url = Self::cover_url(&out.id, out.cover_path.as_deref());
         out.builds = builds;
+        out.pending_uploads = CloudPackageRepositoryImpl::pending_of_game(&self.pool, &game.id).await?;
         Ok(out)
     }
 
@@ -377,7 +387,8 @@ impl GameRepository for GameRepositoryImpl {
             return Ok(None);
         };
         let builds = Self::fetch_builds_for_game(&mut *tx, id).await?;
-        let mut game = Self::row_to_game(&row, builds);
+        let pending = CloudPackageRepositoryImpl::pending_of_game(&mut *tx, id).await?;
+        let mut game = Self::row_to_game(&row, builds, pending);
         if change(&mut game) {
             game.updated_at = Utc::now().to_rfc3339();
             game.cover_url = Self::cover_url(id, game.cover_path.as_deref());
@@ -401,7 +412,7 @@ impl GameRepository for GameRepositoryImpl {
         else {
             return Ok(false);
         };
-        let mut game = Self::row_to_game(&row, Vec::new());
+        let mut game = Self::row_to_game(&row, Vec::new(), Vec::new());
         game.apply_build_progress(update);
         let logs_json = serde_json::to_string(&game.logs)
             .map_err(|e| RepoError::Database(e.to_string()))?;
@@ -433,7 +444,7 @@ impl GameRepository for GameRepositoryImpl {
             .bind(id)
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows.first().map(|row| Self::row_to_game(row, vec![])))
+        Ok(rows.first().map(|row| Self::row_to_game(row, vec![], vec![])))
     }
 
     async fn uses_rom(&self, rom_path: &str) -> Result<bool, RepoError> {
@@ -452,6 +463,11 @@ impl GameRepository for GameRepositoryImpl {
                     SELECT 1 FROM build_artifacts
                     WHERE game_id = games.id AND is_encrypted = 1
                       AND substr(file_path, 1, length(?1)) = ?1
+                )
+                OR EXISTS (
+                    SELECT 1 FROM cloud_packages
+                    WHERE game_id = games.id AND json_extract(build_json, '$.encrypted') = 1
+                      AND substr(uri_prefix, 1, length(?1)) = ?1
                 )",
         )
         .bind(uri_prefix)

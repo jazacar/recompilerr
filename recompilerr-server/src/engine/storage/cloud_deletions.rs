@@ -262,7 +262,7 @@ impl CloudDeletions {
     /// `error` is `None` if the file was not tried.
     async fn retry_later(&self, file: CloudDeletion, error: Option<CodedError>, now: DateTime<Utc>) {
         let attempts = file.attempts + u32::from(error.is_some());
-        let wait = WAITS_MINUTES[(attempts.max(1) as usize - 1).min(WAITS_MINUTES.len() - 1)];
+        let wait = minutes_to_wait(attempts);
         let uri = file.uri.clone();
         let reason = error.map(|e| e.message);
         let what_happened = match &reason {
@@ -301,6 +301,11 @@ impl GameFilesDeletion {
             self.owner.retry_later(file, None, Utc::now()).await;
         }
     }
+}
+
+/// How long something of the cloud waits after it failed this many times.
+pub fn minutes_to_wait(attempts: u32) -> i64 {
+    WAITS_MINUTES[(attempts.max(1) as usize - 1).min(WAITS_MINUTES.len() - 1)]
 }
 
 /// Only a file that never was in the library can be one that the server is still copying.

@@ -90,6 +90,7 @@ pub enum ErrorCode {
     BuildNotFound,
     BuildFileMissing,
     BuildLogNotFound,
+    PendingUploadNotFound,
     /// The link has expired, is for another file, or its user can no longer download it
     DownloadLinkInvalid,
 

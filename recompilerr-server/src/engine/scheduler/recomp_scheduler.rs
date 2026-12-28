@@ -49,13 +49,14 @@ use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::engine::scheduler::candidate_fallback::{replace_refused_project, BlockedTarget};
 use crate::engine::scheduler::job_game::JobGame;
 use crate::engine::scheduler::running_job::RunningJob;
+use crate::engine::scheduler::waiting_uploads::{show_ended_uploads, show_waiting};
 use crate::engine::scheduler::work_locks::{WorkLock, WorkLocks};
 use crate::engine::space::disk_place::DiskPlace;
 use crate::engine::space::space_manager::SpaceManager;
 use crate::engine::space::unfinished_file::UnfinishedFile;
 use crate::engine::storage::active_games::ActiveGames;
-use crate::engine::storage::cloud_builds::CloudBuilds;
 use crate::engine::storage::cloud_deletions::CloudDeletions;
+use crate::engine::storage::cloud_packages::CloudPackages;
 use crate::engine::storage::storage_gate::StorageGate;
 use crate::engine::storage::storage_scope::StorageScope;
 use crate::util::app_logger;
@@ -130,9 +131,11 @@ pub struct RecompScheduler {
     user_ai_repo: Arc<dyn UserAiSettingsRepository>,
     pub(super) active_games: Arc<ActiveGames>,
     pub(super) storage_gate: Arc<StorageGate>,
-    cloud_registry: Arc<CloudStorageRegistry>,
+    pub(super) cloud_registry: Arc<CloudStorageRegistry>,
     cloud_deletions: Arc<CloudDeletions>,
-    cloud_builds: CloudBuilds,
+    pub(super) cloud_packages: Arc<CloudPackages>,
+    /// Wakes `uploads_loop`
+    pub(super) uploads_wake: Notify,
     ai_provider: Arc<dyn AiProvider>,
     pub(super) discovery_service: Arc<DiscoveryService>,
     build_runner: Arc<dyn BuildRunner>,
@@ -167,6 +170,7 @@ impl RecompScheduler {
         storage_gate: Arc<StorageGate>,
         cloud_registry: Arc<CloudStorageRegistry>,
         cloud_deletions: Arc<CloudDeletions>,
+        cloud_packages: Arc<CloudPackages>,
         ai_provider: Arc<dyn AiProvider>,
         discovery_service: Arc<DiscoveryService>,
         build_runner: Arc<dyn BuildRunner>,
@@ -183,6 +187,7 @@ impl RecompScheduler {
             storage_gate,
             cloud_registry,
             cloud_deletions,
+            cloud_packages,
             ai_provider,
             discovery_service,
             build_runner,
@@ -203,6 +208,7 @@ impl RecompScheduler {
         storage_gate: Arc<StorageGate>,
         cloud_registry: Arc<CloudStorageRegistry>,
         cloud_deletions: Arc<CloudDeletions>,
+        cloud_packages: Arc<CloudPackages>,
         ai_provider: Arc<dyn AiProvider>,
         discovery_service: Arc<DiscoveryService>,
         build_runner: Arc<dyn BuildRunner>,
@@ -211,13 +217,8 @@ impl RecompScheduler {
         sse_tx: broadcast::Sender<SseEvent>,
     ) -> Self {
         let initial_cpu_total = cpu_count.available_cpus().max(1);
-        let cloud_builds = CloudBuilds::new(
-            Arc::clone(&cloud_registry),
-            Arc::clone(&cloud_deletions),
-            Arc::clone(&settings_repo),
-        );
         Self {
-            cloud_builds,
+            uploads_wake: Notify::new(),
             config,
             game_repo,
             artifact_repo,
@@ -227,6 +228,7 @@ impl RecompScheduler {
             storage_gate,
             cloud_registry,
             cloud_deletions,
+            cloud_packages,
             ai_provider,
             discovery_service,
             build_runner,
@@ -255,6 +257,8 @@ impl RecompScheduler {
         tokio::spawn(async move {
             periodic_sched.periodic_check_loop().await;
         });
+
+        tokio::spawn(Arc::clone(self).uploads_loop());
 
         let cpu_sched = Arc::clone(self);
         tokio::spawn(async move {
@@ -636,8 +640,12 @@ impl RecompScheduler {
                 self.forget_job(&job.game_id).await;
                 continue;
             };
-            games.remove(idx);
-            if job.starts >= MAX_JOB_INTERRUPTIONS {
+            let game = games.remove(idx);
+            if job.targets.as_ref().is_some_and(Vec::is_empty) {
+                // Everything was built, and only uploads were left
+                self.settle_after_builds(&game.id).await;
+                self.forget_job(&game.id).await;
+            } else if job.starts >= MAX_JOB_INTERRUPTIONS {
                 self.fail_interrupted_job(&job.game_id, job.targets.as_deref())
                     .await;
             } else {
@@ -1163,6 +1171,10 @@ impl RecompScheduler {
                 Vec::new()
             }
         };
+        if let Err(err) = self.cloud_packages.recover().await {
+            app_logger::warn("RecompScheduler::clean_leftovers", &format!("waiting packages: {err}"));
+        }
+        self.show_uploads_of_an_earlier_run(&games).await;
         let ids: Vec<String> = games.into_iter().map(|g| g.id).collect();
         let config = Arc::clone(&self.config);
         let _ = tokio::task::spawn_blocking(move || work_cleaner::clean_on_startup(&config, &ids))
@@ -1460,6 +1472,8 @@ impl RecompScheduler {
         let mut attempts_made = 0usize;
         let mut discarded_attempts: Vec<DiscardedAttempt> = Vec::new();
         let mut succeeded_targets = 0usize;
+        // Why the last upload failed, and the size of its package
+        let mut waiting_upload: Option<u64> = None;
         let mut skipped_targets = 0usize;
         let mut target_failures: Vec<String> = Vec::new();
         let mut blocked_targets: Vec<TargetOs> = Vec::new();
@@ -1765,11 +1779,26 @@ impl RecompScheduler {
                     staged_dir: output.staged_dir.clone(),
                     allow_stub: self.config.simulate_pipeline,
                 };
-                // Only for local storage: the file has no row in the database yet
-                let mut unregistered_file = None;
+                let new_build = |packaged: &PackagedArtifact, file_path: String| BuildArtifact {
+                    id: artifact_id.clone(),
+                    game_id: game_id.clone(),
+                    version: version.clone(),
+                    commit_hash: commit_hash.clone(),
+                    target_os,
+                    file_name: packaged.file_name.clone(),
+                    file_path,
+                    size_bytes: packaged.size_bytes,
+                    sha256: packaged.sha256.clone(),
+                    is_current: true,
+                    created_at: Utc::now().to_rfc3339(),
+                    encrypted: is_encrypted,
+                    repo_name: target_repo.as_ref().map(|r| r.name.clone()),
+                    repo_url: target_repo.as_ref().map(|r| r.url.clone()),
+                };
+                // The file has no row in the database yet
+                let unregistered_file;
 
-                let (final_file_name, final_file_path, final_size_bytes, final_sha256, skipped) =
-                    if cloud_provider.is_some() {
+                let packaged = if cloud_provider.is_some() {
                         let zip_pw = settings.cloud.zip_password().map(String::from);
                         let zip_pw = zip_pw.filter(|_| settings.cloud.encrypts_files());
                         if settings.cloud.encrypts_files() && zip_pw.is_none() {
@@ -1786,10 +1815,7 @@ impl RecompScheduler {
                         }
 
                         // The build has already run: do not write where it could have left a link
-                        let tmp_pkg_dir = self
-                            .config
-                            .uploads_dir()
-                            .join(format!("cloud_pkg_{}", Uuid::new_v4().simple()));
+                        let tmp_pkg_dir = self.cloud_packages.folder_of(&artifact_id);
                         let remove_tmp = RemoveOnDrop::new(Some(tmp_pkg_dir.clone()), job);
                         let file = space.start_file(DiskPlace::Work);
                         let packaging = package_in_background(
@@ -1799,7 +1825,7 @@ impl RecompScheduler {
                             remove_tmp,
                             file.progress().clone(),
                         );
-                        let (packaged, _remove_tmp) = match packaging.await {
+                        let (packaged, remove_tmp) = match packaging.await {
                             Ok(done) => done,
                             Err(_) if file.is_stopped() => {
                                 stop_reason = job.stop_reason();
@@ -1817,38 +1843,53 @@ impl RecompScheduler {
 
                         drop(file); // it stops growing, and goes away once it is uploaded
 
-                        let upload = self.cloud_builds.publish(
-                            &settings.cloud,
-                            &game.id,
-                            &artifact_id,
-                            &packaged.file_path,
-                            &packaged.file_name,
-                        );
-                        let uploaded_uri = match upload.await {
-                            Ok(uri) => uri,
-                            Err(err) => {
-                                let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
-                                for f in &temp_rom_cleanup {
-                                    let _ = std::fs::remove_file(f);
-                                }
-                                self.mark_job_failed(&mut game, err.message).await;
-                                return;
-                            }
-                        };
-
-                        // Remove temporary packaged zip so nothing stays on local disk!
-                        let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
                         if let Some(staged) = output.staged_dir.as_deref() {
                             let _ = std::fs::remove_dir_all(staged);
                         }
+                        if let Some(note) = describe_skipped(&packaged.skipped) {
+                            let note = format!("[Packager/{}] {}", target_os.short_label(), note);
+                            game.log("warn", note);
+                        }
+                        let build = new_build(&packaged, String::new());
+                        job.set_package(Some(build.id.clone()));
+                        if let Err(err) = self.keep_package(&packaged.file_path, &build, &game).await {
+                            job.set_package(None);
+                            let _ = std::fs::remove_dir_all(&tmp_pkg_dir);
+                            for f in &temp_rom_cleanup {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            self.mark_job_failed(&mut game, err.to_string()).await;
+                            return;
+                        }
+                        remove_tmp.keep();
+                        // From here on, a restart does not build this platform again
+                        self.mark_target_built(&game.id, target_os);
+                        self.persist_targets_left(&game.id, &target_oses, target_os).await;
 
-                        (
-                            packaged.file_name,
-                            uploaded_uri,
-                            packaged.size_bytes,
-                            packaged.sha256,
-                            packaged.skipped,
-                        )
+                        let stored = self.cloud_packages.store(&build.id, &settings.cloud).await;
+                        job.set_package(None);
+                        let error = match stored {
+                            Ok(Some(stored)) => {
+                                self.prune_builds(&game.id, &settings).await;
+                                let kind = if is_encrypted { ", AES-256 -> Cloud" } else { " -> Cloud" };
+                                show_built(&mut game, &stored, kind);
+                                succeeded_targets += 1;
+                                continue;
+                            }
+                            // The loop of the uploads was faster, or somebody discarded it
+                            Ok(None) => "Its upload has not ended.".to_string(),
+                            Err(err) => err.message,
+                        };
+                        let note = format!(
+                            "[Packager/{}] {} is ready, but it is not in the cloud yet: {}",
+                            target_os.short_label(),
+                            build.file_name,
+                            error
+                        );
+                        full_log.write("warn", &note).await;
+                        game.log("warn", note);
+                        waiting_upload = Some(build.size_bytes);
+                        continue;
                     } else {
                         let builds_dir = self.config.builds_dir.clone();
                         let remove_file = RemoveOnDrop::new(None, job);
@@ -1874,39 +1915,17 @@ impl RecompScheduler {
                         drop(file);
                         local_package_bytes += packaged.size_bytes;
                         space.set_written(DiskPlace::Builds, local_package_bytes);
-                        (
-                            packaged.file_name,
-                            packaged.file_path.to_string_lossy().to_string(),
-                            packaged.size_bytes,
-                            packaged.sha256,
-                            packaged.skipped,
-                        )
+                        packaged
                     };
 
-                if let Some(note) = describe_skipped(&skipped) {
+                if let Some(note) = describe_skipped(&packaged.skipped) {
                     game.log(
                         "warn",
                         format!("[Packager/{}] {}", target_os.short_label(), note),
                     );
                 }
 
-                let now_iso = Utc::now().to_rfc3339();
-                let artifact = BuildArtifact {
-                    id: artifact_id,
-                    game_id: game.id.clone(),
-                    version: version.clone(),
-                    commit_hash: commit_hash.clone(),
-                    target_os,
-                    file_name: final_file_name.clone(),
-                    file_path: final_file_path.clone(),
-                    size_bytes: final_size_bytes,
-                    sha256: final_sha256.clone(),
-                    is_current: true,
-                    created_at: now_iso.clone(),
-                    encrypted: is_encrypted,
-                    repo_name: target_repo.as_ref().map(|r| r.name.clone()),
-                    repo_url: target_repo.as_ref().map(|r| r.url.clone()),
-                };
+                let artifact = new_build(&packaged, packaged.file_path.to_string_lossy().to_string());
 
                 // The package is ready: record it even if the job is cancelled now. From here on, only
                 // this task decides what happens to the file.
@@ -1932,37 +1951,10 @@ impl RecompScheduler {
                     return;
                 }
 
-                if let Ok(pruned) = self
-                    .artifact_repo
-                    .enforce_retention(&game.id, &settings.retention)
-                    .await
-                {
-                    self.delete_pruned_files(&game.id, &pruned, &settings.cloud)
-                        .await;
-                    self.delete_old_full_logs(&game.id).await;
-                }
-
-                game.os_ready.set_os(target_os, true);
+                self.prune_builds(&game.id, &settings).await;
                 self.mark_target_built(&game.id, target_os);
                 succeeded_targets += 1;
-                game.has_build = true;
-                game.latest_build_size_bytes = final_size_bytes;
-                game.latest_build_at = Some(now_iso);
-                game.log(
-                    "ok",
-                    format!(
-                        "[Packager/{}] Created {} ({} bytes{}). SHA-256 {}.",
-                        target_os.short_label(),
-                        final_file_name,
-                        final_size_bytes,
-                        match (cloud_provider, is_encrypted) {
-                            (Some(_), true) => ", AES-256 -> Cloud",
-                            (Some(_), false) => " -> Cloud",
-                            (None, _) => "",
-                        },
-                        &final_sha256[..12.min(final_sha256.len())]
-                    ),
-                );
+                show_built(&mut game, &artifact, "");
             }
 
             pending.clear();
@@ -2071,6 +2063,15 @@ impl RecompScheduler {
         // Always remove temporary downloaded/decrypted ROM caches once compilation ends
         for f in &temp_rom_cleanup {
             let _ = std::fs::remove_file(f);
+        }
+
+        let has_failed = stop_reason.is_some() || !target_failures.is_empty();
+        if let Some(size_bytes) = waiting_upload.filter(|_| succeeded_targets == 0 && !has_failed) {
+            let is_full_job = total_targets >= settings.target_os.enabled_targets().len();
+            job.finished_all.store(is_full_job, Ordering::SeqCst);
+            show_waiting(&mut game, size_bytes, &settings.target_os);
+            self.save_build_state(&mut game).await;
+            return;
         }
 
         if let Some(reason) = stop_reason.filter(|_| succeeded_targets == 0) {
@@ -2194,6 +2195,39 @@ impl RecompScheduler {
             }
         }
         false
+    }
+
+    /// Moves a package to its final name, and writes down that it waits for its upload.
+    async fn keep_package(&self, file: &Path, build: &BuildArtifact, game: &Game) -> Result<(), RepoError> {
+        let named = self.cloud_packages.folder_of(&build.id).join(&build.file_name);
+        std::fs::rename(file, &named)
+            .map_err(|err| RepoError::Database(format!("could not keep the package {named:?}: {err}")))?;
+        let uri_prefix = StorageScope::of(game).uri_prefix().unwrap_or_default();
+        self.cloud_packages.add(build, uri_prefix).await
+    }
+
+    /// Stores the platforms that a running job still has to build, for a restart.
+    async fn persist_targets_left(&self, game_id: &str, all: &[TargetOs], built: TargetOs) {
+        let Some(job) = self.running_job(game_id) else {
+            return;
+        };
+        let mut left = job.request.targets.clone().unwrap_or_else(|| all.to_vec());
+        left.retain(|os| *os != built);
+        if let Some(job) = self.running.lock().unwrap().get_mut(game_id) {
+            job.request.targets = Some(left.clone());
+        }
+        self.persist_job(&QueuedJob { targets: Some(left), ..job.request }).await;
+        if let Err(err) = self.game_repo.mark_job_started(game_id).await {
+            app_logger::warn("RecompScheduler::persist_targets_left", &format!("game={game_id}: {err}"));
+        }
+    }
+
+    /// Deletes the builds that the retention does not keep, with their files and logs.
+    pub(super) async fn prune_builds(&self, game_id: &str, settings: &AppSettings) {
+        if let Ok(pruned) = self.artifact_repo.enforce_retention(game_id, &settings.retention).await {
+            self.delete_pruned_files(game_id, &pruned, &settings.cloud).await;
+            self.delete_old_full_logs(game_id).await;
+        }
     }
 
     fn mark_target_built(&self, game_id: &str, target_os: TargetOs) {
@@ -2321,8 +2355,10 @@ impl RecompScheduler {
     /// leave the game "recompiling" and drop its last logs.
     pub(super) async fn save_build_state(&self, game: &mut JobGame) {
         const MAX_ATTEMPTS: u32 = 30;
+        let enabled = self.enabled_platforms().await;
         let mut attempt = 1;
         loop {
+            let enabled = enabled.clone();
             // In its own task, so that it ends even if the job is cancelled, which waits for it
             let job = self.running_job(&game.id);
             let work = job.as_ref().map(|job| job.hold());
@@ -2339,6 +2375,7 @@ impl RecompScheduler {
                 game_repo
                     .update(&to_save.id, &mut |stored| {
                         to_save.apply_to(stored);
+                        show_ended_uploads(stored, &enabled);
                         true
                     })
                     .await
@@ -2557,6 +2594,25 @@ async fn package_in_background(
     })
     .await
     .unwrap_or_else(|e| Err(format!("packaging task failed: {}", e)))
+}
+
+/// `kind` says where its file is, if it is not on the server.
+fn show_built(game: &mut JobGame, build: &BuildArtifact, kind: &str) {
+    game.os_ready.set_os(build.target_os, true);
+    game.has_build = true;
+    game.latest_build_size_bytes = build.size_bytes;
+    game.latest_build_at = Some(build.created_at.clone());
+    game.log(
+        "ok",
+        format!(
+            "[Packager/{}] Created {} ({} bytes{}). SHA-256 {}.",
+            build.target_os.short_label(),
+            build.file_name,
+            build.size_bytes,
+            kind,
+            &build.sha256[..12.min(build.sha256.len())]
+        ),
+    );
 }
 
 /// Records a finished package, or deletes it if it could not be recorded.

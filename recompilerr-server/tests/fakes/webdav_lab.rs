@@ -16,6 +16,7 @@ use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::repo::artifact_repository_impl::ArtifactRepositoryImpl;
 use recompilerr_server::data::repo::cloud_deletion_repository_impl::CloudDeletionRepositoryImpl;
 use recompilerr_server::data::repo::cloud_import_repository_impl::CloudImportRepositoryImpl;
+use recompilerr_server::data::repo::cloud_package_repository_impl::CloudPackageRepositoryImpl;
 use recompilerr_server::data::repo::game_repository_impl::GameRepositoryImpl;
 use recompilerr_server::data::repo::in_memory_api_token_repository::InMemoryApiTokenRepository;
 use recompilerr_server::data::repo::in_memory_disk_usage_repository::InMemoryDiskUsageRepository;
@@ -150,6 +151,7 @@ impl WebdavLab {
             Arc::new(InMemoryDiskUsageRepository::default()),
             Arc::new(CloudDeletionRepositoryImpl::new(pool.clone())),
             Arc::new(CloudImportRepositoryImpl::new(pool.clone())),
+            Arc::new(CloudPackageRepositoryImpl::new(pool.clone())),
             Arc::new(UnknownDisks),
         )
     }
