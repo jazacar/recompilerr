@@ -259,8 +259,9 @@ def main():
                 if subprocess.run(command, cwd=PACKAGE, env=environment).returncode != 0:
                     failed.append(name)
                 if "WEBDAV_TAKES_PARTS" in settings:
-                    # The API of Nextcloud does not list them
-                    parts = Container.started[-1].execute(f"ls /var/www/html/data/{USER}/uploads")
+                    # The API of Nextcloud does not list them. Their folder only exists after the first one
+                    parts = Container.started[-1].execute(
+                        f"find /var/www/html/data/{USER} -path '*/{USER}/uploads/*'")
                     if parts:
                         print(f"  the parts of an upload stay on the server: {parts}")
                         failed.append(f"{name} (parts)")
