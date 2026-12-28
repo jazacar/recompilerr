@@ -119,6 +119,8 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::FileNotZip
         | ErrorCode::ZipInvalid
         | ErrorCode::ZipEmpty
+        | ErrorCode::ZipWithoutGame
+        | ErrorCode::RomFormatUnsupported
         | ErrorCode::ZipPasswordRequired
         | ErrorCode::ZipPasswordIncorrect
         | ErrorCode::UploadEmpty
@@ -187,6 +189,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         | ErrorCode::SetupAlreadyDone
         | ErrorCode::UsernameTaken
         | ErrorCode::GameBusy
+        | ErrorCode::ConsoleUndetermined
         | ErrorCode::TargetsAlreadyBuilt
         | ErrorCode::NoActiveBuild
         | ErrorCode::UploadAlreadyCompleting

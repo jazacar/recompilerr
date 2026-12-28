@@ -22,6 +22,16 @@ const N64_FORMATS: [&str; 3] = ["z64", "n64", "v64"];
 const XBOX360_FORMAT: &str = "xex";
 const UNSUPPORTED_FORMATS: [&str; 6] = ["3ds", "cia", "nds", "gba", "rvz", "wbfs"];
 
+/// Files that are never a game, nor a part of one outside the folders of its content
+const OTHER_FORMATS: [&str; 41] = [
+    "txt", "nfo", "diz", "md", "rtf", "pdf", "doc", "docx", "odt", "xls", "xlsx", "csv", "htm", "html",
+    "url", "webloc", "lnk", "log", "sfv", "md5", "sha1", "sha256", "torrent", "jpg", "jpeg", "png", "gif",
+    "webp", "bmp", "svg", "heic", "tif", "tiff", "mp3", "flac", "ogg", "wav", "mp4", "mkv", "avi", "mov",
+];
+/// Files that an operating system adds to a folder or an archive
+const SYSTEM_FILES: [&str; 3] = [".ds_store", "thumbs.db", "desktop.ini"];
+const MAC_FOLDER: &str = "__MACOSX";
+
 /// Deduces the console of a `.zip` from its name and the names of its files.
 pub fn detect_console<'a>(
     file_name: &'a str,
@@ -32,10 +42,14 @@ pub fn detect_console<'a>(
     let stem_len = file_name.len().saturating_sub(4);
     let is_zip = file_name.get(stem_len..).is_some_and(|end| end.eq_ignore_ascii_case(".zip"));
     evidence.read_path(if is_zip { &file_name[..stem_len] } else { file_name });
+    let mut has_entries = false;
+    let mut has_game = false;
     for name in entry_names {
         evidence.read_path(name);
+        has_entries = true;
+        has_game = has_game || can_be_of_a_game(name);
     }
-    evidence.decide()
+    ConsoleDetection { has_game: has_game || !has_entries, ..evidence.decide() }
 }
 
 #[derive(Default)]
@@ -151,6 +165,7 @@ impl Evidence {
             signals: self.signals,
             alternatives,
             unsupported_format,
+            has_game: true,
         }
     }
 
@@ -161,6 +176,24 @@ impl Evidence {
         self.switch2_ids.iter().all(|id| games.contains(&game_number(*id)))
             && self.switch2_ids.iter().copied().any(has_program_index)
     }
+}
+
+/// Any file that is not certainly something else, because a dump can have unusual names.
+fn can_be_of_a_game(path: &str) -> bool {
+    if path.ends_with(['/', '\\']) {
+        return false;
+    }
+    let mut parts: Vec<&str> = path.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+    let Some(file) = parts.pop() else { return false };
+    if parts.contains(&MAC_FOLDER) || SYSTEM_FILES.iter().any(|name| file.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    let is_content = |part: &&str| GAME_CONTENT_FOLDERS.iter().any(|name| part.eq_ignore_ascii_case(name));
+    if parts.iter().any(is_content) {
+        return true;
+    }
+    let format = file.rsplit_once('.').map(|(_, format)| format);
+    !format.is_some_and(|format| OTHER_FORMATS.iter().any(|other| format.eq_ignore_ascii_case(other)))
 }
 
 /// What the IDs of a game, its updates and its DLC share in both consoles.

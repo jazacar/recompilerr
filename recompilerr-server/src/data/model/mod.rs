@@ -28,6 +28,7 @@ pub mod cloud_picker_session;
 pub mod cloud_provider_id;
 pub mod cloud_provider_info;
 pub mod coded_error;
+pub mod console_choice;
 pub mod console_detection;
 pub mod console_id;
 pub mod console_info;

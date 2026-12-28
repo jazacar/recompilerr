@@ -17,6 +17,8 @@ pub struct ConsoleDetection {
     pub alternatives: Vec<ConsoleId>,
     /// Extension of the game file, if it is of a console that Recompilerr does not know
     pub unsupported_format: Option<String>,
+    /// False only if every file is certainly something else, such as a document or a picture
+    pub has_game: bool,
 }
 
 impl ConsoleDetection {

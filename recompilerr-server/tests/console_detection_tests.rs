@@ -127,7 +127,7 @@ fn only_a_strong_detection_or_an_unsupported_format_contradicts_a_choice() {
 
 #[test]
 fn signals_are_not_repeated_and_have_a_limit() {
-    let repeated = detect("dump.zip", &["04000000DEAD0000/a.txt", "04000000dead0000/b.txt"]);
+    let repeated = detect("dump.zip", &["04000000DEAD0000/a.bin", "04000000dead0000/b.bin"]);
     assert_eq!(repeated.signals.len(), 1);
     assert_eq!(
         serde_json::to_value(&repeated).unwrap(),
@@ -137,11 +137,39 @@ fn signals_are_not_repeated_and_have_a_limit() {
             "signals": [{ "kind": "title_id", "value": "04000000DEAD0000" }],
             "alternatives": [],
             "unsupported_format": null,
+            "has_game": true,
         })
     );
     let names: Vec<String> = (0..50).map(|n| format!("0400{n:08X}0000.nup")).collect();
     let many = detect_console("dump.zip", names.iter().map(String::as_str));
     assert_eq!(many.signals.len(), 8);
+}
+
+#[test]
+fn only_an_archive_of_other_files_has_no_game() {
+    for entries in [
+        &["notes.txt"][..],
+        &["Game [01000000DEAD0000]/", "Game [01000000DEAD0000]/Readme.TXT", "cover.jpg"],
+        &["__MACOSX/._game.nsp", "Folder/.DS_Store", "Thumbs.db"],
+        &["Folder/"],
+    ] {
+        assert!(!detect("Game [01000000DEAD0000].zip", entries).has_game, "{entries:?}");
+    }
+    for entries in [
+        &[][..],
+        &["readme.txt", "game.nsp"],
+        &["game"],
+        &["dump.001"],
+        &["Game v1.0"],
+        &["game.7z"],
+        &["game.3ds"],
+        &["a/b/c/d/e/data.bin"],
+        &["Game/RomFS/info.txt"],
+        &["exefs/notes.txt"],
+        &["a\\romfs\\text.txt"],
+    ] {
+        assert!(detect("dump.zip", entries).has_game, "{entries:?}");
+    }
 }
 
 #[test]

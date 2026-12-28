@@ -171,6 +171,7 @@ async fn test_full_auth_rbac_users_settings_consoles_and_openapi() {
         (Method::GET, "/api/v1/users"),
         (Method::GET, "/api/v1/settings"),
         (Method::POST, "/api/v1/uploads"),
+        (Method::GET, "/api/v1/uploads"),
         (Method::POST, "/api/v1/consoles/detect"),
     ] {
         let (st, _) = send_json(&app, method, path, Some(&user_token), None).await;

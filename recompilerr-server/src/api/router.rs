@@ -13,6 +13,7 @@ use crate::api::handlers::{
     downloads_handler, events_handler, games_handler, i18n_handler, settings_handler,
     upload_handler, user_ai_handler, users_handler, webdav_handler, webdav_import,
 };
+use crate::api::handlers::new_game::NewGameResponse;
 use crate::api::mcp::mcp_handler;
 use crate::config::APP_VERSION;
 use crate::data::model::ai_config::AiConfig;
@@ -128,6 +129,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         build_logs_handler::download_build_log,
         downloads_handler::download_build,
         upload_handler::create_upload,
+        upload_handler::list_uploads,
         upload_handler::upload_chunk,
         upload_handler::complete_upload,
         upload_handler::cancel_upload,
@@ -241,6 +243,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         games_handler::RecompileRequest,
         games_handler::GameDeletedResponse,
         upload_handler::CreateUploadRequest,
+        upload_handler::CompleteUploadRequest,
+        NewGameResponse,
         upload_handler::CancelUploadResponse,
         settings_handler::UpdateSettingsRequest,
         settings_handler::TestOpenCodeRequest,
@@ -419,7 +423,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cloud/import-rom", post(cloud_handler::import_rom_from_cloud))
         .route("/api/v1/cloud/imports", get(webdav_import::list_cloud_imports))
         // Chunked uploads
-        .route("/api/v1/uploads", post(upload_handler::create_upload))
+        .route("/api/v1/uploads", get(upload_handler::list_uploads).post(upload_handler::create_upload))
         .route(
             "/api/v1/uploads/{id}/complete",
             post(upload_handler::complete_upload),

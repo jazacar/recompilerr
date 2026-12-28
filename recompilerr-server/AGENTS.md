@@ -100,6 +100,7 @@ recompilerr-server/
 │   │   │   ├── console_registry.rs   # Extensible console registry, and the warning for a dump of another console
 │   │   │   ├── console_detector.rs   # Console of a ROM, from the names in its archive (the only rule for it)
 │   │   │   ├── console_evidence.rs   # Which console the texts of a repository are about
+│   │   │   ├── rom_intake.rs         # Whether an archive becomes a game, and of which console: uploads and imports
 │   │   │   ├── dump_match.rs         # How sure an adapter is that a dump is for its console
 │   │   │   └── switch_adapter.rs     # Nintendo Switch implementation (TitleID, .zip, prod.keys)
 │   │   ├── cover/
@@ -184,6 +185,7 @@ recompilerr-server/
     ├── webdav_servers_tests.rs       # The tests that run.py runs, ignored without it
     ├── webdav_connection_tests.rs    # WebDAV as a provider over HTTP: connection test, saved connections, storages and browsing
     ├── webdav_rom_tests.rs           # ROMs in WebDAV over HTTP: uploads, encryption, ZIP password, and what a failure or a restart leaves
+    ├── rom_intake_tests.rs           # Console of each upload and import, and archives without a game
     ├── webdav_import_tests.rs        # Imports from WebDAV over HTTP: copy or download, long ones, and what a failure or a restart leaves
     ├── webdav_tests.rs               # WebDAV client and storage, against a local server that also fails on purpose
     ├── webdav_memory_tests.rs        # A large upload and download never are in memory (Linux)
@@ -271,6 +273,7 @@ recompilerr-server/
 
 ### 4.6 Storage Modes (`src/engine/storage/`)
 - The server works with one storage at a time: the local disk, or the active cloud provider. `StorageScope` is the only code that decides where a game belongs (from its ROM path) and which storage is active. Never compare `storage_backend` or parse a cloud URI for that elsewhere.
+- **New ROMs:** every way to add one goes through `RomIntake::new` before it copies or stores the file. It refuses an archive only if all its files are certainly something else (`has_game`), never because the console is not known. A console that the user chose is always accepted, and a contradiction is only a warning.
 - **New games:** store one with `new_game::save`, which never replaces another game. Its ID can change until then, so nothing else may depend on it before: take the path of a local ROM with `claim_rom_path`, and find the file of a game by its `rom_path`, never by its ID.
 - **Games of the other storage are hidden, never changed.** Handlers and background tasks get games through `ActiveGames` (`list`, `require`), so that a hidden ID answers 404 like an unknown one. Use `GameRepository` directly only for a game already checked, or for what concerns every storage (unique IDs, leftover folders), and say why in a comment.
 - The builds of a game are stored where its ROM is.

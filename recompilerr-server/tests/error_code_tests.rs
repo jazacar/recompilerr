@@ -144,8 +144,12 @@ impl Server {
 
     /// Sends a whole ROM and completes the upload.
     async fn upload(&self, rom: Vec<u8>) -> (StatusCode, Value) {
+        self.upload_for("switch", rom).await
+    }
+
+    async fn upload_for(&self, console: &str, rom: Vec<u8>) -> (StatusCode, Value) {
         let body = json!({
-            "file_name": "sample.zip", "total_bytes": rom.len(), "console_id": "switch",
+            "file_name": "sample.zip", "total_bytes": rom.len(), "console_id": console,
             "game_name": "Sample", "auto_recompile": false,
         });
         let (_, session) = self.send(Method::POST, "/api/v1/uploads", body).await;
@@ -172,12 +176,16 @@ impl Server {
 }
 
 fn sample_zip(password: Option<&str>) -> Vec<u8> {
+    zip_with("0100000000010000/exefs/main.nso", password)
+}
+
+fn zip_with(name: &str, password: Option<&str>) -> Vec<u8> {
     let mut options = SimpleFileOptions::default();
     if let Some(password) = password {
         options = options.with_aes_encryption(AesMode::Aes256, password);
     }
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    zip.start_file("0100000000010000/exefs/main.nso", options).unwrap();
+    zip.start_file(name, options).unwrap();
     zip.write_all(b"synthetic test data").unwrap();
     zip.finish().unwrap().into_inner()
 }
@@ -316,6 +324,13 @@ async fn test_uploaded_archives() {
     server.check(server.upload(b"not a zip".to_vec()).await, 400, "zip_invalid", none.clone());
     let empty = ZipWriter::new(Cursor::new(Vec::new())).finish().unwrap().into_inner();
     server.check(server.upload(empty).await, 400, "zip_empty", none.clone());
+    for (name, status, code, params) in [
+        ("notes.txt", 400, "zip_without_game", none.clone()),
+        ("game.bin", 409, "console_undetermined", none.clone()),
+        ("game.3ds", 400, "rom_format_unsupported", json!({ "format": "3ds" })),
+    ] {
+        server.check(server.upload_for("auto", zip_with(name, None)).await, status, code, params);
+    }
     let encrypted = sample_zip(Some(ZIP_PASSWORD));
     server.check(server.upload(encrypted.clone()).await, 400, "zip_password_required", none.clone());
     let password = json!({ "cloud_zip_password": "Another99!" });

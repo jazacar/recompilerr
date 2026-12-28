@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -169,22 +168,6 @@ fn keep_main_project_where_infeasible(
     }
 }
 
-fn enabled_console(
-    state: &AppState,
-    console_id: ConsoleId,
-) -> Result<Arc<dyn ConsoleAdapter>, ApiError> {
-    let adapter = state.console_registry.get(console_id).ok_or_else(|| {
-        let message = format!("console '{}' not registered", console_id);
-        ApiError::new(ErrorCode::ConsoleUnsupported, message)
-    })?;
-    if !adapter.enabled() {
-        let message = format!("{} is not enabled yet", adapter.name());
-        return Err(ApiError::new(ErrorCode::ConsoleNotEnabled, message)
-            .with("console", adapter.name()));
-    }
-    Ok(adapter)
-}
-
 fn move_to_console(
     state: &AppState,
     game: &mut Game,
@@ -235,7 +218,7 @@ pub async fn perform_update_game(
             "selected_candidate_url cannot be empty",
         ));
     }
-    let new_console = console_id.map(|id| enabled_console(state, id)).transpose()?;
+    let new_console = console_id.map(|id| state.console_registry.enabled(id)).transpose()?;
     if new_console.is_some() && selected_candidate_url.is_some() {
         return Err(ApiError::invalid_request(
             "console_id and selected_candidate_url cannot be changed together",
