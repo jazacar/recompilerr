@@ -10,6 +10,7 @@ import type { UpdateGameRequest } from '../../src/data/model/UpdateGameRequest';
 import type { UploadSession } from '../../src/data/model/UploadSession';
 import type { UploadSessionInitRequest } from '../../src/data/model/UploadSessionInitRequest';
 import { ApiError } from '../../src/data/remote/ApiError';
+import type { RequestOptions } from '../../src/data/remote/RequestOptions';
 import type { GameRepository } from '../../src/data/repo/GameRepository';
 
 export class FakeGameRepository implements GameRepository {
@@ -34,6 +35,8 @@ export class FakeGameRepository implements GameRepository {
   cancelError: Error | null = null;
   /** The next cancellations wait for it. */
   cancelGate: Promise<void> | null = null;
+  /** Options of each request of the list of games. */
+  listOptions: (RequestOptions | undefined)[] = [];
   private listeners = new Set<(event: ServerEvent) => void>();
   private uploads = new Map<string, UploadSession>();
 
@@ -88,7 +91,8 @@ export class FakeGameRepository implements GameRepository {
     return { ...target };
   }
 
-  async listGames(_params?: GameQueryParams): Promise<Game[]> {
+  async listGames(_params?: GameQueryParams, options?: RequestOptions): Promise<Game[]> {
+    this.listOptions.push(options);
     return [...this.games];
   }
 

@@ -12,6 +12,7 @@ import type { UploadSession } from '../model/UploadSession';
 import type { UploadSessionInitRequest } from '../model/UploadSessionInitRequest';
 import type { ApiClient } from '../remote/ApiClient';
 import type { EventStreamClient } from '../remote/EventStreamClient';
+import type { RequestOptions } from '../remote/RequestOptions';
 import type { GameRepository } from './GameRepository';
 
 const TAG = 'GameRepositoryImpl';
@@ -25,9 +26,9 @@ export class GameRepositoryImpl implements GameRepository {
     this.eventStreamClient = eventStreamClient;
   }
 
-  async listConsoles(): Promise<ConsoleInfo[]> {
+  async listConsoles(options?: RequestOptions): Promise<ConsoleInfo[]> {
     AppLogger.debug(TAG, 'listConsoles - loading consoles');
-    return this.apiClient.requestJson<ConsoleInfo[]>('/api/v1/consoles');
+    return this.apiClient.requestJson<ConsoleInfo[]>('/api/v1/consoles', options);
   }
 
   async uploadConsoleKeys(consoleId: string, file: File): Promise<ConsoleInfo> {
@@ -40,7 +41,7 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
-  async listGames(params?: GameQueryParams): Promise<Game[]> {
+  async listGames(params?: GameQueryParams, options?: RequestOptions): Promise<Game[]> {
     const query = new URLSearchParams();
     if (params?.console) query.set('console', params.console);
     if (params?.status) query.set('status', params.status);
@@ -49,12 +50,15 @@ export class GameRepositoryImpl implements GameRepository {
     const qs = query.toString();
     const path = qs ? `/api/v1/games?${qs}` : '/api/v1/games';
     AppLogger.debug(TAG, `listGames - path=${path}`);
-    return this.apiClient.requestJson<Game[]>(path);
+    return this.apiClient.requestJson<Game[]>(path, options);
   }
 
-  async getGame(id: string): Promise<Game> {
+  async getGame(id: string, options?: RequestOptions): Promise<Game> {
     AppLogger.debug(TAG, `getGame - id=${id}`);
-    return this.apiClient.requestJson<Game>(`/api/v1/games/${encodeURIComponent(id)}`);
+    return this.apiClient.requestJson<Game>(
+      `/api/v1/games/${encodeURIComponent(id)}`,
+      options,
+    );
   }
 
   async updateGame(id: string, req: UpdateGameRequest): Promise<Game> {
