@@ -196,7 +196,7 @@
   "main_shell_sign_out": "Sign out",
   "main_shell_account_menu_aria": "Account menu",
   "main_shell_server_idle": "Idle",
-  "main_shell_server_compiling": "Compiling ({{concurrency}}/{{concurrency}})",
+  "main_shell_server_compiling": "Compiling ({{running}}/{{concurrency}})",
   "main_shell_server_quiet": "Paused · Quiet hours (until {{time}})",
   "main_shell_server_user_compiling": "Server build in progress",
   "main_shell_server_user_online": "Server online · Ready",

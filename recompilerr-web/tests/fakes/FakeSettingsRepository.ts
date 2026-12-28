@@ -80,6 +80,7 @@ export class FakeSettingsRepository implements SettingsRepository {
       cpu_total: 8,
       concurrency: 1,
       queue_count: 0,
+      active_jobs: 0,
       quiet_active: false,
       quiet_resume_time: '23:00',
       runner_mode: 'local',

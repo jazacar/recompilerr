@@ -22,6 +22,7 @@ export function ServerStatusPill({
       ? Math.max(1, Math.min(serverStatus.cpu_assigned, cpuTotal))
       : 0;
   const concurrency = serverStatus?.concurrency ?? 1;
+  const running = serverStatus?.active_jobs ?? 0;
   const queueCount = serverStatus?.queue_count ?? 0;
   const resumeTime = serverStatus?.quiet_resume_time || '23:00';
 
@@ -50,7 +51,7 @@ export function ServerStatusPill({
     : t('main_shell_storage_local');
   const adminLabel =
     mode === 'compiling'
-      ? t('main_shell_server_compiling', { concurrency })
+      ? t('main_shell_server_compiling', { running, concurrency })
       : mode === 'quiet'
         ? t('main_shell_server_quiet', { time: resumeTime })
         : t('main_shell_server_idle');
