@@ -115,7 +115,7 @@ fn validate_tool_args<'a>(
     Ok(Some(map))
 }
 
-fn tool_definitions() -> Value {
+fn tool_definitions(consoles: &[ConsoleId]) -> Value {
     json!([
         {
             "name": "get_server_status",
@@ -237,7 +237,7 @@ fn tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "clear_cover": { "type": "boolean" },
                     "selected_candidate_url": { "type": "string", "description": "Repository URL of a candidate in game.candidates to select as the active project" },
-                    "console_id": { "type": "string", "enum": ["switch", "switch2"], "description": "Console of the game. Builds made for the old console stay, but may not work. Not possible while the game is being searched or built" }
+                    "console_id": { "type": "string", "enum": consoles, "description": "Console of the game. Builds made for the old console stay, but may not work. Not possible while the game is being searched or built" }
                 },
                 "additionalProperties": false
             },
@@ -348,7 +348,7 @@ pub async fn mcp_post(
             }),
         )),
         "ping" => Ok(rpc_ok(id, json!({}))),
-        "tools/list" => Ok(rpc_ok(id, json!({ "tools": tool_definitions() }))),
+        "tools/list" => Ok(rpc_ok(id, json!({ "tools": tool_definitions(&state.console_registry.enabled_ids()) }))),
         "resources/list" => Ok(rpc_ok(id, json!({ "resources": resource_definitions() }))),
         "resources/read" => {
             let uri = req

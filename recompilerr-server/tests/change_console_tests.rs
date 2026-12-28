@@ -304,6 +304,13 @@ async fn an_mcp_client_can_change_the_console() {
     }
     assert_eq!(lab.stored().await.console_id, ConsoleId::Switch);
 
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let (_, reply) = lab.send(Method::POST, "/api/v1/mcp", body).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|tool| tool["name"] == "update_game").unwrap();
+    let offered = &tool["inputSchema"]["properties"]["console_id"]["enum"];
+    assert_eq!(offered, &json!(["switch", "switch2"]));
+
     let (_, reply) = call(json!("switch2")).await;
     assert_eq!(reply["result"]["structuredContent"]["console_id"], "switch2", "{reply}");
     assert!(!lab.stored().await.has_any_project());

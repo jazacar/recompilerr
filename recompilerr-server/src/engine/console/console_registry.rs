@@ -124,6 +124,11 @@ impl ConsoleRegistry {
         self.adapters.iter().find(|a| a.id() == id).cloned()
     }
 
+    /// The consoles that a game can be for.
+    pub fn enabled_ids(&self) -> Vec<ConsoleId> {
+        self.adapters.iter().filter(|a| a.enabled()).map(|a| a.id()).collect()
+    }
+
     pub async fn list_console_infos(
         &self,
         active_games: &ActiveGames,
