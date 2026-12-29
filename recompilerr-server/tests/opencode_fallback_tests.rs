@@ -788,17 +788,57 @@ fn the_prompt_says_what_to_do_with_system_data() {
     let mut req = build_request(Path::new("/work"), "opencode/big-pickle", "none");
     let without = system_data_prompt(&req);
     assert!(without.contains("No Nintendo Switch firmware is configured"), "{without}");
+    assert!(!without.contains("MUST try to extract"), "{without}");
     req.firmware_path = Some(PathBuf::from("/saved/firmware.zip"));
     let with = system_data_prompt(&req);
-    assert!(with.contains("/saved/firmware.zip") && !with.contains("is configured,"), "{with}");
+    for text in [
+        "/saved/firmware.zip",
+        "you MUST try to extract it before you choose a mode without it",
+        "$RECOMPILERR_KEYS_DIR",
+        "the project itself advises against it",
+    ] {
+        assert!(with.contains(text), "{text}");
+    }
+    assert!(!with.contains("is configured,"), "{with}");
     for prompt in [without, with] {
         for text in [
+            "also if it is optional",
+            "Most projects use none: then unpack nothing",
             "BUILD_BLOCKED: SYSTEM_DATA:",
-            "SYSTEM_DATA_MISSING:",
-            "matching versions",
             "Never download firmware",
         ] {
             assert!(prompt.contains(text), "{text}");
+        }
+    }
+}
+
+/// The agent forgets a rule in the middle of the prompt, so what the user must know is asked for at
+/// the end.
+#[tokio::test]
+async fn the_last_answer_asks_what_happened_with_the_configured_firmware() {
+    const WITH_FIRMWARE: [&str; 5] = [
+        "you did not try to extract it from there, do it now",
+        "what happened when you tried to use it",
+        "must be of matching versions",
+        "The firmware does not have that data",
+        "the project advises against that data",
+    ];
+    const WITHOUT_FIRMWARE: &str = "can upload the firmware dumped from their own console";
+    for firmware in [None, Some(PathBuf::from("/saved/firmware.zip"))] {
+        let has_firmware = firmware.is_some();
+        let saved = TempDir::new().unwrap();
+        let copy = saved.path().join("prompt.txt");
+        let commands = format!("cp \"$PROMPT\" '{}'", copy.display());
+        let (result, ..) = build_that_runs(&commands, |req| req.firmware_path = firmware).await;
+        assert!(result.is_ok(), "{result:?}");
+        let prompt = std::fs::read_to_string(&copy).unwrap();
+        let (_, last_answer) = prompt.split_once("LAST ANSWER (mandatory").unwrap();
+        for text in WITH_FIRMWARE {
+            assert_eq!(last_answer.contains(text), has_firmware, "{text}");
+        }
+        assert_eq!(last_answer.contains(WITHOUT_FIRMWARE), !has_firmware);
+        for text in ["SYSTEM_DATA_MISSING:", "SYSTEM_DATA_NONE:", "Settings -> Consoles & Target OS"] {
+            assert!(last_answer.contains(text), "{text}");
         }
     }
 }

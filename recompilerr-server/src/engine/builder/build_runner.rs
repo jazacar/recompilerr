@@ -742,24 +742,23 @@ fn work_folders_prompt(staged_dir: &Path) -> String {
 }
 
 /// Data of the console itself, apart from the game: only some projects use it, and not all of those
-/// need it.
+/// need it. What to tell the user about it is in `SystemDataCheck::prompt`, at the end.
 pub fn system_data_prompt(req: &BuildRequest) -> String {
     let console = req.console_id.display_name();
     let firmware = match &req.firmware_path {
         Some(path) => format!(
-            "The user's own {} firmware is the read-only `.zip` {} (also in $RECOMPILERR_FIRMWARE_PATH). \
-             If the project uses system data, unpack the archive in `$RECOMPILERR_TMP_DIR`, extract with the console keys only what the game needs, check that the extracted files exist and are not empty (some tools, such as hactool, exit with 0 when they cannot decrypt), and put that where the game looks for it in the final package.",
-            console,
+            "The user uploaded their own {console} firmware for this: the read-only `.zip` {} (also in $RECOMPILERR_FIRMWARE_PATH). If the project can use system data, you MUST try to extract it before you choose a mode without it. Unpack the archive in `$RECOMPILERR_TMP_DIR`, extract only what the game needs with the console keys in `$RECOMPILERR_KEYS_DIR`, and put that where the game looks for it in the final package. No tool for this is installed: get the one that the project uses, or build one such as hactool, in `$RECOMPILERR_CACHE_DIR`. Check that the extracted files exist and are not empty, because some tools exit with 0 when they cannot decrypt.\n\
+             - Use a mode without that data only if you cannot extract it, the project itself advises against it, or the game does not work with it.",
             path.display()
         ),
-        None => format!("No {} firmware is configured, so $RECOMPILERR_FIRMWARE_PATH is not set.", console),
+        None => format!("No {console} firmware is configured, so $RECOMPILERR_FIRMWARE_PATH is not set."),
     };
     format!(
         "\n\nCONSOLE SYSTEM DATA:\n\
+         - Check in the documentation, the setup scripts and the code of the project whether the game can use data of the console's own system at run time (for example system titles, Mii data or shared fonts), also if it is optional or there is another mode without it, and whether it can START without it. Most projects use none: then unpack nothing, and only the LAST ANSWER below is left to do.\n\
          - {firmware}\n\
-         - Check in the documentation, the setup scripts and the code of the project whether the game reads data of the console's own system at run time (for example system titles, Mii data or shared fonts), and whether it can START without it. Most projects need none: then only the LAST ANSWER below is left to do.\n\
-         - The game CANNOT start without that data, and it is missing or cannot be extracted: do not package it. Print ONE line `BUILD_BLOCKED: SYSTEM_DATA: <reason>` and exit with non-zero status (`exit 1`). If the firmware is not configured, the reason says which data is needed and to upload the firmware dumped from the user's own console in Settings -> Consoles & Target OS. If the keys cannot open the firmware, the reason says that the prod.keys and the firmware must be of matching versions, and to upload both from the same console there.\n\
-         - The game starts without that data, but something does not work: build it anyway, say in the README of the package what will not work and why, and say the same with `SYSTEM_DATA_MISSING:` in the LAST ANSWER below.\n\
+         - The game CANNOT start without that data, and you do not have it: do not package it. Print ONE line `BUILD_BLOCKED: SYSTEM_DATA: <reason>`, with the reason that the LAST ANSWER asks for, and exit with non-zero status (`exit 1`).\n\
+         - The game starts without that data, but something does not work or works in another way: build it anyway, and say it in the README of the package and in the LAST ANSWER.\n\
          - NEVER put the firmware archive, its original system files or any key in `$RECOMPILERR_OUT_DIR`, `$RECOMPILERR_CACHE_DIR` or the repository, and never print their content. Never download firmware or keys, and never say where to download them.",
     )
 }
@@ -1356,7 +1355,7 @@ impl LocalSubprocessRunner {
             + &work_folders_prompt(&staged_dir)
             + &system_data_prompt(&req)
             + start_check_prompt(req.target_os)
-            + &system_data.prompt();
+            + &system_data.prompt(req.firmware_path.is_some());
         let mut agent_ran = true;
 
         if req.ai_transport == AiTransportMode::Api && has_api_key {
