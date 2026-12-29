@@ -8,6 +8,7 @@ pub mod file_storage;
 pub mod gigabytes;
 pub mod limited_reader;
 pub mod nup_header;
+pub mod outside_text;
 pub mod password_worker;
 pub mod prompt_input;
 pub mod secret;

@@ -38,6 +38,7 @@ use crate::engine::ai::opencode_fallback::{
 use crate::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
 use crate::engine::console::console_evidence::{console_evidence, ConsoleEvidence};
 use crate::util::app_logger;
+use crate::util::outside_text::{one_line, quoted, repo_description};
 use crate::util::prompt_input::output_with_prompt;
 use crate::util::terminal_text::command_text;
 
@@ -57,6 +58,19 @@ const OPENCODE_GO_USAGE_URLS: [&str; 2] = [
 /// of its own, and a line is a row of its table: about 500 characters in the longest ones.
 const MAX_CATALOG_LINES: usize = 80;
 const MAX_CATALOG_LINE_CHARS: usize = 1000;
+
+/// Limits of the other texts in a prompt, above what GitHub accepts for each one. With the ones of
+/// the catalog and the number of candidates, they also limit the whole prompt.
+const MAX_NAME_CHARS: usize = 200;
+const MAX_URL_CHARS: usize = 300;
+const MAX_TAG_OR_FILE_CHARS: usize = 255;
+const MAX_SHORT_FIELD_CHARS: usize = 50;
+const MAX_TOPICS: usize = 20;
+const MAX_README_CHARS: usize = 1200;
+/// The end of a build log for a diagnosis. A line of a command has at most 400 characters, but an
+/// error can have the whole output of one.
+const MAX_DIAGNOSIS_LINES: usize = 35;
+const MAX_DIAGNOSIS_LINE_CHARS: usize = 2000;
 
 pub struct OpenCodeProvider {
     http: Client,
@@ -403,7 +417,7 @@ impl OpenCodeProvider {
                     || line_mentions_switch2(&line.to_ascii_lowercase()));
             if in_table || kw_hit {
                 if matched_lines.len() < MAX_CATALOG_LINES {
-                    matched_lines.push(line.chars().take(MAX_CATALOG_LINE_CHARS).collect::<String>());
+                    matched_lines.push(one_line(line, MAX_CATALOG_LINE_CHARS));
                 }
                 if kw_hit {
                     for repo in extract_github_repo_slugs(line) {
@@ -1248,7 +1262,7 @@ impl OpenCodeProvider {
                         );
                         descriptions.insert(
                             ProjectCandidate::normalize_url(&cand.html_url),
-                            cand.description.clone(),
+                            repo_description(&cand.description),
                         );
                         let releases_url = ProjectCandidate::default_releases_url(&repo_info.url);
                         let meta = CandidateMeta {
@@ -1638,24 +1652,29 @@ fn build_candidate_evaluation_prompt_inner(
 ) -> String {
     let mut candidate_summary = String::new();
     for (idx, c) in candidates.iter().enumerate() {
+        let topics: Vec<String> =
+            c.topics.iter().take(MAX_TOPICS).map(|t| one_line(t, MAX_SHORT_FIELD_CHARS)).collect();
+        let release_tag = c.release_tag.as_deref().map(|t| one_line(t, MAX_TAG_OR_FILE_CHARS));
+        let release_assets: Vec<String> =
+            c.release_assets.iter().map(|a| one_line(a, MAX_TAG_OR_FILE_CHARS)).collect();
         candidate_summary.push_str(&format!(
             "\n--- Candidate {} ---\nRepo: {}\nURL: {}\nLanguage: {} | Stars: {} | Pushed: {} | Commit: {} | Latest Release: {:?}\nRelease Assets: {:?}\nDescription: {}\nTopics: {}\nREADME excerpt:\n{}\n",
             idx + 1,
-            c.full_name,
-            c.html_url,
-            c.language,
+            one_line(&c.full_name, MAX_NAME_CHARS),
+            one_line(&c.html_url, MAX_URL_CHARS),
+            one_line(&c.language, MAX_SHORT_FIELD_CHARS),
             c.stars,
-            c.pushed_at.as_deref().unwrap_or("unknown"),
+            one_line(c.pushed_at.as_deref().unwrap_or("unknown"), MAX_SHORT_FIELD_CHARS),
             if c.commit_sha.is_empty() {
                 "unknown"
             } else {
                 c.commit_sha.as_str()
             },
-            c.release_tag,
-            c.release_assets,
-            c.description,
-            c.topics.join(", "),
-            c.readme_excerpt.chars().take(1200).collect::<String>(),
+            release_tag,
+            release_assets,
+            repo_description(&c.description),
+            topics.join(", "),
+            quoted(&c.readme_excerpt, MAX_README_CHARS),
         ));
     }
 
@@ -1709,9 +1728,12 @@ fn build_candidate_evaluation_prompt_inner(
         console_id = game.console_id.as_str(),
         console_rule = console_rule,
         platform_line = platform_line,
-        title = game.title,
+        title = one_line(&game.title, MAX_NAME_CHARS),
         title_id = game.title_id,
-        rom_name = game.rom_file_name.as_deref().unwrap_or("unknown.zip"),
+        rom_name = one_line(
+            game.rom_file_name.as_deref().unwrap_or("unknown.zip"),
+            MAX_TAG_OR_FILE_CHARS
+        ),
         env_summary = SERVER_BUILD_ENVIRONMENT_SUMMARY,
         catalog = if catalog_excerpt.is_empty() {
             "(unavailable)"
@@ -1724,6 +1746,16 @@ fn build_candidate_evaluation_prompt_inner(
             &candidate_summary
         },
     )
+}
+
+/// The end of the log of a failed build, one line for each entry.
+fn diagnosis_log(error_logs: &[JobLog]) -> String {
+    let start = error_logs.len().saturating_sub(MAX_DIAGNOSIS_LINES);
+    let lines: Vec<String> = error_logs[start..]
+        .iter()
+        .map(|l| format!("[{}] {} {}", l.level, l.ts, one_line(&l.msg, MAX_DIAGNOSIS_LINE_CHARS)))
+        .collect();
+    lines.join("\n")
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3311,16 +3343,6 @@ impl AiProvider for OpenCodeProvider {
         opencode_fallback_model: Option<&str>,
     ) -> DiagnosisResult {
         let mut logs = Vec::new();
-        let tail: Vec<String> = error_logs
-            .iter()
-            .rev()
-            .take(35)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(|l| format!("[{}] {} {}", l.level, l.ts, l.msg))
-            .collect();
-
         if !self.simulate_mode {
             if let Some(tok) = opencode_token.filter(|t| !t.trim().is_empty()) {
                 let prompt = format!(
@@ -3331,7 +3353,7 @@ impl AiProvider for OpenCodeProvider {
                         .as_ref()
                         .map(|r| r.name.as_str())
                         .unwrap_or("unknown"),
-                    tail.join("\n")
+                    diagnosis_log(error_logs)
                 );
                 let fallback_setting = opencode_fallback_model.unwrap_or(FALLBACK_AUTO);
                 if let Ok(reply) = self
@@ -3457,20 +3479,11 @@ impl AiProvider for OpenCodeProvider {
                 .await;
         }
         if !self.simulate_mode {
-            let tail: Vec<String> = error_logs
-                .iter()
-                .rev()
-                .take(35)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .map(|l| format!("[{}] {} {}", l.level, l.ts, l.msg))
-                .collect();
             let prompt = format!(
                 "Explain in 2-3 clear English sentences why this static recompilation build failed for {} ({}) and what the user should do. No markdown headings.\n\nLOGS:\n{}",
                 game.title,
                 game.title_id,
-                tail.join("\n")
+                diagnosis_log(error_logs)
             );
             let registry = AiProviderRegistry::new(
                 cfg.agent_home_dir.clone(),
