@@ -101,7 +101,7 @@ fn without_enough_to_compare_it_is_unknown() {
 
     assert_eq!(check(&files, &without_line(&keys, "header_key")), Unknown);
     assert_eq!(check(&files, &without_line(&keys, "master_key")), Unknown);
-    let other = keys.replace(&hex::encode(HEADER_KEY), &"77".repeat(32));
+    let other = keys.replace(&hex::encode(*HEADER_KEY), &"77".repeat(32));
     assert_eq!(check(&files, &other), Unknown);
     assert_eq!(check(&files, "made-up = \u{0}=\nheader_key = short\n===\nmaster_key_ = 1"), Unknown);
     let zip = zip_with(&files);
@@ -198,8 +198,8 @@ fn debug_hides_the_keys() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("prod.keys"), keys_up_to(3)).unwrap();
     let keys = SwitchKeys::read(dir.path());
-    assert_eq!(keys.header_key().as_ref(), Some(HEADER_KEY));
+    assert_eq!(keys.header_key().as_ref(), Some(&*HEADER_KEY));
     let text = format!("{keys:?}");
-    assert!(text.contains("[REDACTED]") && !text.contains(&hex::encode(HEADER_KEY)[..8]), "{text}");
+    assert!(text.contains("[REDACTED]") && !text.contains(&hex::encode(*HEADER_KEY)[..8]), "{text}");
     assert!(!text.contains(&master_key(3)[..8]), "{text}");
 }

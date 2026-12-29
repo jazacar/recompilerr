@@ -1,9 +1,12 @@
 //! The start of a made-up NCA, encrypted with made-up keys.
 
+use std::sync::LazyLock;
+
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Block};
 
-pub const HEADER_KEY: &[u8; 32] = b"made-up data keymade-up tweakkey";
+/// Another one in each process
+pub static HEADER_KEY: LazyLock<[u8; 32]> = LazyLock::new(rand::random);
 /// Of the header, which has two generations: the first consoles only knew the old one
 pub const SYSTEM_AREA: u8 = 2;
 
@@ -18,7 +21,7 @@ pub fn nca_with(magic: &[u8; 4], old_generation: u8, generation: u8, key_area: u
     nca[0x207] = key_area;
     nca[0x220] = generation;
     for (number, sector) in nca.chunks_mut(0x200).enumerate() {
-        encrypt_sector(HEADER_KEY, number as u8, sector);
+        encrypt_sector(&HEADER_KEY, number as u8, sector);
     }
     nca
 }
@@ -50,7 +53,7 @@ fn encrypt_sector(key: &[u8; 32], number: u8, data: &mut [u8]) {
 
 /// A keys file with a made-up value for each master key up to one.
 pub fn keys_up_to(revision: u8) -> String {
-    let mut text = format!("; made-up keys\nheader_key = {}\n", hex::encode(HEADER_KEY));
+    let mut text = format!("; made-up keys\nheader_key = {}\n", hex::encode(*HEADER_KEY));
     for number in 0..=revision {
         text += &format!("master_key_{number:02x} = {}\n", master_key(number));
     }

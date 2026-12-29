@@ -55,7 +55,7 @@ async fn no_key_is_in_the_logs() {
     let build_log = texts_in(&server.lab.state.config.logs_dir());
     assert!(build_log.contains("it needs master_key_08"), "{build_log}");
     let all = [log, build_log, server.lab.log_of("game").await, console.to_string()].concat();
-    let header_key = hex::encode(HEADER_KEY);
+    let header_key = hex::encode(*HEADER_KEY);
     for key in (1..=5).map(master_key).chain([header_key[..32].into(), header_key[32..].into()]) {
         assert!(!all.contains(&key[..12]), "a key is in the logs");
     }

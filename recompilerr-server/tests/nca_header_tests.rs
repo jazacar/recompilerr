@@ -7,7 +7,7 @@ use fakes::sample_nca::{nca_with, sample_nca, HEADER_KEY};
 use recompilerr_server::util::nca_header::{decrypt_xts, NcaHeader};
 
 fn read(nca: &[u8]) -> Option<(u8, u8)> {
-    let header = NcaHeader::read(nca.first_chunk().unwrap(), HEADER_KEY)?;
+    let header = NcaHeader::read(nca.first_chunk().unwrap(), &HEADER_KEY)?;
     Some((header.key_revision, header.key_area))
 }
 
