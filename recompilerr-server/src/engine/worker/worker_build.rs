@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::data::model::app_settings::DEFAULT_OPENCODE_FALLBACK_MODEL;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
 use crate::data::model::target_os::TargetOs;
 
 fn default_opencode_fallback_model() -> String {
@@ -27,6 +28,8 @@ pub struct WorkerBuild {
     pub keys_dir: Option<PathBuf>,
     #[serde(default)]
     pub firmware_path: Option<PathBuf>,
+    #[serde(default)]
+    pub firmware_keys: FirmwareKeysCheck,
     /// Socket of the model gateway. Without it there is no agent.
     pub model_socket: Option<PathBuf>,
     pub opencode_model: String,

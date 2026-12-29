@@ -464,6 +464,7 @@ fn build_request(work_dir: &Path, main_model: &str, fallback_model: &str) -> Bui
         rom_path: None,
         keys_dir: None,
         firmware_path: None,
+        firmware_keys: Default::default(),
         work_dir: work_dir.to_path_buf(),
         opencode_home: work_dir.join("opencode-home"),
         opencode_token: Some("tok_test_123456".to_string()),

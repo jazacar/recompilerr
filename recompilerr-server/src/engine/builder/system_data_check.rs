@@ -3,6 +3,8 @@
 
 use uuid::Uuid;
 
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
+use crate::data::model::firmware_keys_status::FirmwareKeysStatus;
 use crate::data::model::job_log::JobLog;
 
 /// The game works without some data of the console, but not completely
@@ -37,20 +39,30 @@ impl Default for SystemDataCheck {
 }
 
 impl SystemDataCheck {
-    /// Goes after the other tasks of the agent. No line of it may start with a marker.
-    pub fn prompt(&self, has_firmware: bool) -> String {
-        let (task, reason) = if has_firmware {
+    /// Goes after the other tasks of the agent. No line of it may start with a marker. `firmware` is what
+    /// is known about the keys of the configured one, if there is one.
+    pub fn prompt(&self, firmware: Option<&FirmwareKeysCheck>) -> String {
+        let (task, reason) = if let Some(keys) = firmware {
+            let keys_reason = if keys.status == FirmwareKeysStatus::Match {
+                "You could not extract it: what failed. Never tell the user to replace the keys only because a tool failed: none is missing.".to_string()
+            } else {
+                let missing = keys.needed_key.as_ref().map(|key| format!(" (`{key}` is missing)"));
+                format!(
+                    "The keys do not open it{}: the prod.keys and the firmware must be of matching versions, and the user has to upload both from the same console in Settings -> Consoles & Target OS.",
+                    missing.unwrap_or_default()
+                )
+            };
             (
                 "- A firmware is configured. If the project can use system data and you did not try to extract it from there, do it now, before you answer.\n",
-                "The reason must also say that a firmware is configured and what happened when you tried to use it:\n\
-                 \x20 - The keys do not open it: the prod.keys and the firmware must be of matching versions, and the user has to upload both from the same console in Settings -> Consoles & Target OS.\n\
+                format!("The reason must also say that a firmware is configured and what happened when you tried to use it:\n\
+                 \x20 - {keys_reason}\n\
                  \x20 - The firmware does not have that data: which data (name and title ID) is not there.\n\
-                 \x20 - Anything else (the project advises against that data, the game does not work with it, no tool could extract it): what it was.",
+                 \x20 - Anything else (the project advises against that data, the game does not work with it, no tool could extract it): what it was."),
             )
         } else {
             (
                 "",
-                "The reason must also say which data is needed, and that the user can upload the firmware dumped from their own console in Settings -> Consoles & Target OS.",
+                "The reason must also say which data is needed, and that the user can upload the firmware dumped from their own console in Settings -> Consoles & Target OS.".to_string(),
             )
         };
         format!(
@@ -70,7 +82,13 @@ impl SystemDataCheck {
     }
 
     /// The line for the log of a finished build. `None` if the agent already said what is missing.
-    pub fn report(&self, logs: &[JobLog], agent_ran: bool, has_firmware: bool) -> Option<JobLog> {
+    /// `firmware` is the same as in `prompt`.
+    pub fn report(
+        &self,
+        logs: &[JobLog],
+        agent_ran: bool,
+        firmware: Option<&FirmwareKeysCheck>,
+    ) -> Option<JobLog> {
         let answers = || logs.iter().filter_map(|log| system_data_line(&log.msg));
         if answers().any(|line| line.starts_with(SYSTEM_DATA_MISSING_MARKER)) {
             return None;
@@ -89,11 +107,18 @@ impl SystemDataCheck {
         } else {
             "[Build] No agent checked whether the game needs data of the console."
         };
-        // With a firmware too: the keys may be of another version, and only the agent could see it
-        let risk = if has_firmware {
-            "If the keys do not open the configured firmware, some features may not work."
-        } else {
-            "No firmware is configured, so some features may not work."
+        let risk = match firmware.map(|keys| (keys.status, &keys.needed_key)) {
+            None => "No firmware is configured, so some features may not work.".to_string(),
+            Some((FirmwareKeysStatus::Match, _)) => {
+                "No key of the configured firmware is missing, but if the game did not get its data, some features may not work.".to_string()
+            }
+            Some((FirmwareKeysStatus::Mismatch, key)) => format!(
+                "The keys do not open the configured firmware ({} is missing), so some features may not work.",
+                key.as_deref().unwrap_or("one")
+            ),
+            Some((FirmwareKeysStatus::Unknown, _)) => {
+                "If the keys do not open the configured firmware, some features may not work.".to_string()
+            }
         };
         Some(JobLog::now("warn", format!("{unknown} {risk}")))
     }

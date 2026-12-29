@@ -78,6 +78,7 @@ impl Lab {
             rom_path: Some(rom),
             keys_dir: None,
             firmware_path: None,
+            firmware_keys: Default::default(),
             work_dir: self.tmp.path().join("work"),
             opencode_home: self.tmp.path().join("opencode"),
             opencode_token: None,
@@ -149,8 +150,17 @@ async fn a_job_gets_a_copy_of_the_firmware_that_ends_with_it() {
     std::fs::write(&firmware, "firmware").unwrap();
     let mut request = lab.request("a");
     request.firmware_path = Some(firmware.clone());
+    request.firmware_keys = FirmwareKeysCheck {
+        status: FirmwareKeysStatus::Mismatch,
+        needed_key: Some("master_key_16".to_string()),
+        newest_key: None,
+    };
+    let keys = request.firmware_keys.clone();
     lab.build(request).await.0.unwrap();
     let build = lab.worker.last_build.lock().unwrap().clone().unwrap();
+    // Through the text that the process of the worker gets
+    let build: WorkerBuild = serde_json::from_str(&serde_json::to_string(&build).unwrap()).unwrap();
+    assert_eq!(build.firmware_keys, keys);
     let copy = build.firmware_path.unwrap();
     assert!(copy.starts_with(lab.tmp.path().join("worker/input")));
     assert_eq!(std::fs::read(&copy).unwrap(), b"firmware");

@@ -348,6 +348,7 @@ fn make_agent_build_request(
         rom_path: None,
         keys_dir: None,
         firmware_path: None,
+        firmware_keys: Default::default(),
         work_dir: tmp.path().to_path_buf(),
         opencode_home: tmp.path().join(".ai"),
         opencode_token: Some(api_key.to_string()),
@@ -606,7 +607,7 @@ async fn the_direct_api_agent_answers_what_is_missing_in_the_finished_game() {
         while let Some(step) = rx.recv().await {
             shown.extend(step.log);
         }
-        shown.extend(check.report(&logs, true, false));
+        shown.extend(check.report(&logs, true, None));
         let warnings = shown.iter().filter(|log| log.level == "warn").count();
         assert_eq!(warnings, usize::from(expected.0 == "warn"), "{shown:?}");
         let last = shown.last().unwrap();

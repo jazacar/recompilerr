@@ -19,6 +19,7 @@ use crate::data::model::check_frequency::CheckFrequency;
 use crate::data::model::app_settings::AppSettings;
 use crate::data::model::cloud_config::CloudConfig;
 use crate::data::model::coded_error::CodedError;
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
 use crate::data::model::firmware_keys_status::FirmwareKeysStatus;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
@@ -1490,7 +1491,8 @@ impl RecompScheduler {
         let mut user_files: Vec<(TargetOs, BuildRefusal)> = Vec::new();
         // Refusals that hold for every platform, by project, so that the agent only runs once
         let mut refused_projects: HashMap<String, BuildRefusal> = HashMap::new();
-        let mut warned_about_keys = false;
+        // The same for the whole job, also if the user uploads other files meanwhile
+        let mut firmware_keys: Option<FirmwareKeysCheck> = None;
         let mut stop_reason: Option<String> = None;
         let mut local_package_bytes = 0u64;
 
@@ -1614,20 +1616,24 @@ impl RecompScheduler {
 
                 let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
                 let (store, console_id) = (self.config.firmware(), game.console_id);
-                let (firmware, firmware_keys) = tokio::task::spawn_blocking(move || {
+                let is_first_check = firmware_keys.is_none();
+                let known_keys = firmware_keys.take();
+                let (firmware, keys_check) = tokio::task::spawn_blocking(move || {
                     let adapter = ConsoleRegistry::new_default().get(console_id)?;
-                    Some((store.find(adapter.as_ref()), store.check_keys(adapter.as_ref())))
+                    let keys = known_keys.unwrap_or_else(|| store.check_keys(adapter.as_ref()));
+                    Some((store.find(adapter.as_ref()), keys))
                 })
                 .await
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-                if firmware_keys.status == FirmwareKeysStatus::Mismatch && !warned_about_keys {
-                    warned_about_keys = true;
-                    let newest = firmware_keys.newest_key.map(|key| format!(", and the newest key is {key}"));
+                let keys_check = firmware_keys.insert(keys_check).clone();
+                if keys_check.status == FirmwareKeysStatus::Mismatch && is_first_check {
+                    let newest =
+                        keys_check.newest_key.as_ref().map(|key| format!(", and the newest key is {key}"));
                     let msg = format!(
                         "[Scheduler] The console keys do not open the configured firmware: it needs {}{}. A game that needs data of the firmware may fail or miss some features. Upload both from the same console and version in Settings → Consoles & Target OS.",
-                        firmware_keys.needed_key.as_deref().unwrap_or("another key"),
+                        keys_check.needed_key.as_deref().unwrap_or("another key"),
                         newest.unwrap_or_default(),
                     );
                     full_log.write("warn", &msg).await;
@@ -1723,6 +1729,7 @@ impl RecompScheduler {
                     rom_path: resolved_rom_for_build.clone(),
                     keys_dir: keys_dir.exists().then_some(keys_dir),
                     firmware_path: firmware.as_ref().map(|(path, _)| path.clone()),
+                    firmware_keys: keys_check,
                     work_dir: self.config.work_dir.clone(),
                     opencode_home: ai_cfg.agent_home_dir,
                     opencode_token: ai_cfg.api_key,
