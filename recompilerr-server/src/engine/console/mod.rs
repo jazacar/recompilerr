@@ -8,6 +8,7 @@ pub mod firmware_archive;
 pub mod firmware_store;
 pub mod rom_intake;
 pub mod switch2_adapter;
+pub mod key_line;
 pub mod switch_adapter;
 pub mod switch_firmware_keys;
 pub mod switch_key_lines;

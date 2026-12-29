@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use crate::engine::console::console_adapter::ConsoleAdapter;
+use crate::engine::console::key_line::KeyLine;
 
 /// Copies the files of a folder to a new one, without the lines of the `.keys` files that no tool can
-/// use: some tools stop at the first one. Returns the names of the keys that it leaves out.
+/// use, and without comments after a value: some tools stop at the first one. Returns the names of the keys that it leaves out.
 pub fn copy_build_keys(
     from: &Path,
     to: &Path,
@@ -24,9 +25,15 @@ pub fn copy_build_keys(
         if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("keys")) {
             let mut kept = Vec::with_capacity(content.len());
             for line in content.split_inclusive(|byte| *byte == b'\n') {
-                match adapter.unusable_key_name(&String::from_utf8_lossy(line)) {
-                    Some(name) => left_out.push(name),
-                    None => kept.extend_from_slice(line),
+                match adapter.check_key_line(&String::from_utf8_lossy(line)) {
+                    KeyLine::Keep => kept.extend_from_slice(line),
+                    KeyLine::CutAt(end) => {
+                        // The key is ASCII, so its place is the same in the bytes
+                        kept.extend_from_slice(&line[..end]);
+                        let ending = line.iter().rev().take_while(|byte| b"\r\n".contains(byte)).count();
+                        kept.extend_from_slice(&line[line.len() - ending..]);
+                    }
+                    KeyLine::LeaveOut(name) => left_out.push(name),
                 }
             }
             content = kept;

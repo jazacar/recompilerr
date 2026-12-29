@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use crate::engine::console::switch_key_lines::without_comment;
 use crate::util::nca_header::NcaHeader;
 use crate::util::secret::Secret;
 
@@ -53,8 +54,8 @@ impl SwitchKeys {
     }
 
     fn add(&mut self, text: &str) {
-        for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
-            let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        for (name, value) in text.lines().filter_map(|line| line.split_once(['=', ','])) {
+            let (name, value) = (name.trim().to_ascii_lowercase(), without_comment(value).trim());
             let is_key = |digits| value.len() == digits && value.bytes().all(|b| b.is_ascii_hexdigit());
             if name == "header_key" {
                 if is_key(64) && self.header_key.is_none() {

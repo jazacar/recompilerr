@@ -2,6 +2,8 @@
 //! hactool reads (`extkeys.c` and `settings.h` in <https://github.com/SciresM/hactool>), which stops at
 //! the first value with another length, also if nothing needs that key.
 
+use crate::engine::console::key_line::KeyLine;
+
 /// 16 bytes. The names that end in `_` have a revision of two hexadecimal digits after it.
 const KEYS_OF_32_DIGITS: [&str; 39] = [
     "aes_kek_generation_source",
@@ -56,24 +58,37 @@ const OTHER_KEYS: [(&str, usize); 7] = [
 /// A title key has the ID of its rights as name, which says the game
 const TITLE_KEY_NAME: &str = "a title key";
 
-/// The name of the key in a line that no tool can use, or `None` if the line has to stay: also
-/// comments, names that are not known, and everything that is not clear.
-pub fn unusable_key_name(line: &str) -> Option<String> {
-    let (name, value) = line.split_once(['=', ','])?;
+/// Comments, names that are not known, and everything that is not clear stay as they are.
+pub fn check_key_line(line: &str) -> KeyLine {
+    let Some((name, value)) = line.split_once(['=', ',']) else {
+        return KeyLine::Keep;
+    };
+    let value_start = line.len() - value.len();
     let name = name.trim().to_ascii_lowercase();
     // With another kind of line ending, this could be more than one line
     let value = value.trim_end();
     if value.contains('\r') {
-        return None;
+        return KeyLine::Keep;
     }
-    // Some files have a comment after the value
-    let value = value.split([';', '#']).next().unwrap_or_default().trim();
     let is_title_key = is_hex(&name, 32);
-    let digits = if is_title_key { 32 } else { digits_of(&name)? };
-    if is_hex(value, digits) {
-        return None;
+    let Some(digits) = (if is_title_key { Some(32) } else { digits_of(&name) }) else {
+        return KeyLine::Keep;
+    };
+    if is_hex(value.trim(), digits) {
+        return KeyLine::Keep;
     }
-    Some(if is_title_key { TITLE_KEY_NAME.to_string() } else { name })
+    // hactool takes a comment after the value as a part of it, but the key is good
+    let without_comment = without_comment(value);
+    if is_hex(without_comment.trim(), digits) {
+        return KeyLine::CutAt(value_start + without_comment.len());
+    }
+    KeyLine::LeaveOut(if is_title_key { TITLE_KEY_NAME.to_string() } else { name })
+}
+
+/// A value without the comment that some files have after it. The check of the firmware uses it too, so
+/// that it sees the same keys as a build.
+pub fn without_comment(value: &str) -> &str {
+    value.split([';', '#']).next().unwrap_or_default().trim_end()
 }
 
 /// How many digits the value of a known key has.

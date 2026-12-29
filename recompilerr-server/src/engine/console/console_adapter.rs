@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::engine::console::key_line::KeyLine;
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
@@ -60,10 +61,9 @@ pub trait ConsoleAdapter: Send + Sync {
     fn is_firmware_file(&self, _name: &str) -> bool {
         false
     }
-    /// The name of the key in a line of a `.keys` file that no tool can use. Builds get the keys without
-    /// it. `None` for a line that is right or that the server does not know.
-    fn unusable_key_name(&self, _line: &str) -> Option<String> {
-        None
+    /// What builds get of a line of a `.keys` file.
+    fn check_key_line(&self, _line: &str) -> KeyLine {
+        KeyLine::Keep
     }
     /// Whether the keys in a folder open a firmware archive. It is unknown for a format that the server
     /// does not know.
