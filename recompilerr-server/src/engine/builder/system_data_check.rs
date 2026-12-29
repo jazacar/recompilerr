@@ -74,12 +74,12 @@ impl SystemDataCheck {
         } else {
             "[Build] No agent checked whether the game needs data of the console."
         };
-        Some(if has_firmware {
-            // The build had the data, and the user has nothing to add: a warning would be noise
-            JobLog::now("info", unknown)
+        // With a firmware too: the keys may be of another version, and only the agent could see it
+        let risk = if has_firmware {
+            "If the keys do not open the configured firmware, some features may not work."
         } else {
-            let risk = "No firmware is configured, so some features may not work.";
-            JobLog::now("warn", format!("{unknown} {risk}"))
-        })
+            "No firmware is configured, so some features may not work."
+        };
+        Some(JobLog::now("warn", format!("{unknown} {risk}")))
     }
 }

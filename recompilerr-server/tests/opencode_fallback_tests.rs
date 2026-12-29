@@ -686,13 +686,15 @@ async fn a_ready_build_always_says_what_is_known_about_system_data() {
     }
 }
 
-/// With a firmware the build had the data, so only a note is left.
+/// The keys may not open the firmware, and then the build had no data either.
 #[tokio::test]
-async fn a_build_with_a_firmware_and_no_answer_has_no_warning() {
+async fn a_build_with_a_firmware_and_no_answer_has_its_own_warning() {
     let (result, _, logs) = build_that_says("The game is ready.").await;
     assert!(result.is_ok(), "{result:?}");
-    assert_eq!(system_data_steps(&logs), [("info", NO_ANSWER)]);
-    assert!(warnings(&logs).is_empty(), "{logs:?}");
+    let warning = format!(
+        "{NO_ANSWER} If the keys do not open the configured firmware, some features may not work."
+    );
+    assert_eq!(warnings(&logs), [warning.as_str()]);
 }
 
 #[tokio::test]
