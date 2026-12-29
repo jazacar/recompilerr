@@ -36,6 +36,7 @@ use crate::engine::builder::docker_containers::{
     remove_leftover_containers,
 };
 use crate::engine::builder::staged_files::{create_staged_dir, describe_skipped, list_staged_files};
+use crate::engine::builder::system_data_check::SystemDataCheck;
 use crate::engine::builder::work_cleaner::{self, CACHE_DIR, REPO_DIR, REPOS_DIR, TMP_DIR};
 use crate::engine::builder::process_tree::ProcessTree;
 use crate::util::app_logger;
@@ -663,12 +664,7 @@ async fn execute_logged_command(
         String::new()
     };
 
-    logs.extend(out_logs);
-    logs.extend(err_logs);
-    if logs.len() > 500 {
-        let excess = logs.len() - 500;
-        logs.drain(0..excess);
-    }
+    JobLog::append_capped(logs, out_logs.into_iter().chain(err_logs));
 
     if !status.success() {
         return Err(format!("build failed ({}): {}", status, detail));
@@ -761,9 +757,9 @@ pub fn system_data_prompt(req: &BuildRequest) -> String {
     format!(
         "\n\nCONSOLE SYSTEM DATA:\n\
          - {firmware}\n\
-         - Check in the documentation, the setup scripts and the code of the project whether the game reads data of the console's own system at run time (for example system titles, Mii data or shared fonts), and whether it can START without it. Most projects need none: then ignore this section.\n\
+         - Check in the documentation, the setup scripts and the code of the project whether the game reads data of the console's own system at run time (for example system titles, Mii data or shared fonts), and whether it can START without it. Most projects need none: then only the LAST ANSWER below is left to do.\n\
          - The game CANNOT start without that data, and it is missing or cannot be extracted: do not package it. Print ONE line `BUILD_BLOCKED: SYSTEM_DATA: <reason>` and exit with non-zero status (`exit 1`). If the firmware is not configured, the reason says which data is needed and to upload the firmware dumped from the user's own console in Settings -> Consoles & Target OS. If the keys cannot open the firmware, the reason says that the prod.keys and the firmware must be of matching versions, and to upload both from the same console there.\n\
-         - The game starts without that data, but something does not work: build it anyway, print a line `SYSTEM_DATA_MISSING: <what will not work, and why>` and say the same in the README of the package.\n\
+         - The game starts without that data, but something does not work: build it anyway, say in the README of the package what will not work and why, and say the same with `SYSTEM_DATA_MISSING:` in the LAST ANSWER below.\n\
          - NEVER put the firmware archive, its original system files or any key in `$RECOMPILERR_OUT_DIR`, `$RECOMPILERR_CACHE_DIR` or the repository, and never print their content. Never download firmware or keys, and never say where to download them.",
     )
 }
@@ -1355,10 +1351,13 @@ impl LocalSubprocessRunner {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(none)".to_string());
+        let system_data = SystemDataCheck::default();
         let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir)
             + &work_folders_prompt(&staged_dir)
             + &system_data_prompt(&req)
-            + start_check_prompt(req.target_os);
+            + start_check_prompt(req.target_os)
+            + &system_data.prompt();
+        let mut agent_ran = true;
 
         if req.ai_transport == AiTransportMode::Api && has_api_key {
             if let Err(err) = run_api_build_agent(
@@ -1453,6 +1452,7 @@ impl LocalSubprocessRunner {
                     return Err(err);
                 }
             } else {
+                agent_ran = false;
                 let fallback_cmd = detect_deterministic_fallback_command(work_cwd, req.target_os)?;
                 let _ = progress_tx
                     .send(BuildProgress {
@@ -1572,6 +1572,7 @@ impl LocalSubprocessRunner {
                                         "LocalSubprocessRunner::run_build",
                                         &warn_msg,
                                     );
+                                    system_data.forget_answers(&mut logs);
                                     let warn_log = JobLog::now("warn", warn_msg);
                                     logs.push(warn_log.clone());
                                     let _ = progress_tx
@@ -1599,6 +1600,7 @@ impl LocalSubprocessRunner {
                     return Err(err);
                 }
             } else {
+                agent_ran = false;
                 let fallback_cmd = detect_deterministic_fallback_command(work_cwd, req.target_os)?;
                 let _ = progress_tx
                     .send(BuildProgress {
@@ -1645,16 +1647,19 @@ impl LocalSubprocessRunner {
                 staged_files
             ),
         );
-        logs.push(ok_log.clone());
-        let _ = progress_tx
-            .send(BuildProgress {
-                progress: 92,
-                phase_index: 4,
-                label: "Packaging portable .zip...".to_string(),
-                indeterminate: false,
-                log: Some(ok_log),
-            })
-            .await;
+        let data_log = system_data.report(&logs, agent_ran, req.firmware_path.is_some());
+        for log in data_log.into_iter().chain([ok_log]) {
+            logs.push(log.clone());
+            let _ = progress_tx
+                .send(BuildProgress {
+                    progress: 92,
+                    phase_index: 4,
+                    label: "Packaging portable .zip...".to_string(),
+                    indeterminate: false,
+                    log: Some(log),
+                })
+                .await;
+        }
 
         Ok(BuildOutput {
             staged_dir: Some(staged_dir),

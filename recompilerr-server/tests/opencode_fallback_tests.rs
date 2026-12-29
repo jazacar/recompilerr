@@ -532,22 +532,40 @@ async fn local_build_uses_custom_fallback_on_quota_error_and_logs_reason() {
 
 /// Runs a build whose agent leaves a valid package and ends well after it writes `output`.
 async fn build_that_says(output: &str) -> (Result<BuildOutput, String>, String, Vec<JobLog>) {
+    build_that_runs(&format!("echo '{output}'"), |req| {
+        req.firmware_path = Some(PathBuf::from("/saved/firmware.zip"));
+    })
+    .await
+}
+
+/// The same with shell commands. `$PROMPT` is a file with the prompt, and `$CODE` the code that it
+/// asks for if no data of the console is missing.
+async fn build_that_runs(
+    commands: &str,
+    change: impl FnOnce(&mut BuildRequest),
+) -> (Result<BuildOutput, String>, String, Vec<JobLog>) {
     let tmp = TempDir::new().unwrap();
     let body = format!(
-        "echo \"$RECOMPILERR_FIRMWARE_PATH\" > {}\n{}\necho '{}'\nexit 0",
+        "echo \"$RECOMPILERR_FIRMWARE_PATH\" > {}\n{}\n\
+         cp \"$RECOMPILERR_OUT_DIR/game\" \"$RECOMPILERR_OUT_DIR/game.exe\"\n\
+         printf MZ | dd of=\"$RECOMPILERR_OUT_DIR/game.exe\" conv=notrunc 2>/dev/null\n\
+         PROMPT={}\ncat > \"$PROMPT\"\n\
+         CODE=$(sed -n 's/.*SYSTEM_DATA_NONE: \\([0-9a-f]*\\).*/\\1/p' \"$PROMPT\")\n\
+         {}\nexit 0",
         tmp.path().join("firmware.txt").display(),
         fake_elf_writer_snippet(),
-        output
+        tmp.path().join("prompt.txt").display(),
+        commands
     );
     let script = write_fake_opencode_script(tmp.path(), &tmp.path().join("calls.txt"), &body);
-    let (tx, mut rx) = mpsc::channel(128);
+    let (tx, mut rx) = mpsc::channel(4096);
     let mut req = build_request(&tmp.path().join("work"), "opencode/big-pickle", "none");
-    req.firmware_path = Some(PathBuf::from("/saved/firmware.zip"));
+    change(&mut req);
     let result = LocalSubprocessRunner
         .run_build_with_opencode_bin(req, tx, script.to_str().unwrap())
         .await;
     let mut logs = Vec::new();
-    while let Ok(step) = rx.try_recv() {
+    while let Some(step) = rx.recv().await {
         logs.extend(step.log);
     }
     let firmware = std::fs::read_to_string(tmp.path().join("firmware.txt")).unwrap();
@@ -626,6 +644,141 @@ async fn a_game_that_starts_without_system_data_is_ready_and_says_what_is_missin
     assert!(result.is_ok(), "{result:?}");
     let log = logs.iter().find(|log| log.msg.contains(warning)).unwrap();
     assert_eq!((log.level.as_str(), log.detail), ("warn", false));
+}
+
+/// Main steps about the data of the console, as `(level, text)`.
+fn system_data_steps(logs: &[JobLog]) -> Vec<(&str, &str)> {
+    logs.iter()
+        .filter(|log| !log.detail && log.msg.contains("data of the console"))
+        .map(|log| (log.level.as_str(), log.msg.as_str()))
+        .collect()
+}
+
+fn warnings(logs: &[JobLog]) -> Vec<&str> {
+    logs.iter().filter(|log| log.level == "warn").map(|log| log.msg.as_str()).collect()
+}
+
+const NOTHING_MISSING: &str = "[Build] The agent says that the game needs no more data of the console.";
+const NO_ANSWER: &str =
+    "[Build] The agent did not say whether the game needs more data of the console.";
+
+#[tokio::test]
+async fn a_ready_build_always_says_what_is_known_about_system_data() {
+    let no_answer = format!("{NO_ANSWER} No firmware is configured, so some features may not work.");
+    for target in [TargetOs::Linux, TargetOs::Steamdeck, TargetOs::Windows, TargetOs::Macos] {
+        let set_target = |req: &mut BuildRequest| req.target_os = target;
+        for answer in ["echo \"SYSTEM_DATA_NONE: $CODE\"", "echo \"**\\`SYSTEM_DATA_NONE: $CODE\\`**\""] {
+            let (result, _, logs) = build_that_runs(answer, set_target).await;
+            assert!(result.is_ok(), "{target:?}: {result:?}");
+            assert_eq!(system_data_steps(&logs), [("info", NOTHING_MISSING)], "{target:?}");
+            assert!(warnings(&logs).is_empty(), "{target:?}: {logs:?}");
+        }
+
+        let missing = "SYSTEM_DATA_MISSING: the characters have no face";
+        let (result, _, logs) = build_that_runs(&format!("echo '**{missing}**'"), set_target).await;
+        assert!(result.is_ok(), "{target:?}: {result:?}");
+        assert_eq!(warnings(&logs), [missing], "{target:?}");
+        assert!(system_data_steps(&logs).is_empty(), "{target:?}: {logs:?}");
+
+        let (result, _, logs) = build_that_runs("echo 'The game is ready.'", set_target).await;
+        assert!(result.is_ok(), "{target:?}: {result:?}");
+        assert_eq!(warnings(&logs), [no_answer.as_str()], "{target:?}");
+    }
+}
+
+/// With a firmware the build had the data, so only a note is left.
+#[tokio::test]
+async fn a_build_with_a_firmware_and_no_answer_has_no_warning() {
+    let (result, _, logs) = build_that_says("The game is ready.").await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(system_data_steps(&logs), [("info", NO_ANSWER)]);
+    assert!(warnings(&logs).is_empty(), "{logs:?}");
+}
+
+#[tokio::test]
+async fn only_the_answer_of_this_build_counts() {
+    for output in [
+        "cat \"$PROMPT\"",
+        // Files, and a command that the agent only shows
+        "echo 'SYSTEM_DATA_NONE: 0000aaaa'",
+        "echo 'SYSTEM_DATA_NONE:'",
+        "echo \"README.md:3: SYSTEM_DATA_NONE: $CODE\"",
+        "echo \"$ echo SYSTEM_DATA_NONE: $CODE\"",
+        "echo '// prints SYSTEM_DATA_MISSING: text'",
+        "echo 'SYSTEM_DATA_MISSING: <what will not work, and why>'",
+    ] {
+        let (result, _, logs) = build_that_runs(output, |_| {}).await;
+        assert!(result.is_ok(), "{output}: {result:?}");
+        let steps = system_data_steps(&logs);
+        assert!(matches!(steps[..], [("warn", msg)] if msg.starts_with(NO_ANSWER)), "{output}: {steps:?}");
+    }
+}
+
+/// The runner only keeps the last lines of the output.
+#[tokio::test]
+async fn an_answer_before_a_long_output_counts() {
+    let long_output = "seq 1 1500; seq 1 1500 >&2";
+    let none = format!("echo \"SYSTEM_DATA_NONE: $CODE\"; {long_output}");
+    let (_, _, logs) = build_that_runs(&none, |_| {}).await;
+    assert_eq!(system_data_steps(&logs), [("info", NOTHING_MISSING)]);
+
+    let missing = format!("echo 'SYSTEM_DATA_MISSING: no faces'; {long_output}");
+    let (_, _, logs) = build_that_runs(&missing, |_| {}).await;
+    assert_eq!(warnings(&logs), ["SYSTEM_DATA_MISSING: no faces"]);
+}
+
+/// It did not finish the game that the user gets.
+#[tokio::test]
+async fn the_answer_of_a_model_that_failed_does_not_count() {
+    let commands = "echo \"SYSTEM_DATA_NONE: $CODE\"\n\
+                    [ \"$MODEL\" = opencode/other ] || { echo 'Error: HTTP 429 quota exceeded' >&2; exit 1; }";
+    let with_fallback = |answers: &str| {
+        let commands = commands.replace("echo \"SYSTEM_DATA_NONE", &format!("{answers} echo \"SYSTEM_DATA_NONE"));
+        async move {
+            build_that_runs(&commands, |req| {
+                req.opencode_fallback_model = "opencode/other".to_string();
+            })
+            .await
+        }
+    };
+    let (result, _, logs) = with_fallback("[ \"$MODEL\" = opencode/other ] ||").await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(warnings(&logs).iter().any(|msg| msg.starts_with(NO_ANSWER)), "{logs:?}");
+
+    let (result, _, logs) = with_fallback("").await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(system_data_steps(&logs), [("info", NOTHING_MISSING)]);
+}
+
+/// In the build worker, the output goes to the server as it is and only the steps are left here.
+#[tokio::test]
+async fn the_worker_sends_the_warning_of_a_build_without_an_answer() {
+    let forward = |req: &mut BuildRequest| {
+        let (raw_tx, mut raw_rx) = mpsc::channel(128);
+        tokio::spawn(async move { while raw_rx.recv().await.is_some() {} });
+        req.full_log = Arc::new(BuildLog::forwarding(raw_tx));
+    };
+    let (result, _, logs) = build_that_runs("echo done", forward).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(warnings(&logs)[0].starts_with(NO_ANSWER), "{logs:?}");
+
+    let (_, _, logs) = build_that_runs("echo \"SYSTEM_DATA_NONE: $CODE\"", forward).await;
+    assert_eq!(system_data_steps(&logs), [("info", NOTHING_MISSING)]);
+}
+
+#[tokio::test]
+async fn a_build_without_an_agent_says_that_nobody_checked_the_system_data() {
+    let tmp = TempDir::new().unwrap();
+    let mut req = build_request(&tmp.path().join("work"), "opencode/big-pickle", "none");
+    req.opencode_token = None;
+    let repo = tmp.path().join("work/g-build/repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("build.sh"), fake_elf_writer_snippet()).unwrap();
+    std::fs::write(repo.join("Makefile"), "all:\n\tsh build.sh\n").unwrap();
+    let (tx, _rx) = mpsc::channel(128);
+    let output = LocalSubprocessRunner.run_build_with_opencode_bin(req, tx, "opencode").await.unwrap();
+    let steps = system_data_steps(&output.logs);
+    assert!(matches!(steps[..], [("warn", msg)] if msg.contains("No agent checked")), "{steps:?}");
 }
 
 #[test]
