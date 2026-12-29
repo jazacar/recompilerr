@@ -5,7 +5,9 @@ use sha2::{Digest, Sha256};
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
 use crate::engine::console::console_adapter::{ConsoleAdapter, RomInspection};
+use crate::engine::console::switch_firmware_keys::check_switch_firmware_keys;
 use crate::util::zip_crypto::ZipInspectSummary;
 
 /// A system title of a firmware: a `.nca` file or, in some dumps, a folder with that name and its
@@ -198,6 +200,10 @@ impl ConsoleAdapter for SwitchAdapter {
 
     fn is_firmware_file(&self, name: &str) -> bool {
         is_system_archive(name)
+    }
+
+    fn check_firmware_keys(&self, firmware: &Path, keys_dir: &Path) -> FirmwareKeysCheck {
+        check_switch_firmware_keys(firmware, keys_dir)
     }
 
     fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError> {

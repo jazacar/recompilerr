@@ -137,6 +137,7 @@ recompilerr-web/
 - In `nginx.conf`, keep `proxy_buffering off` for `/api/v1/events` and a `client_max_body_size` large enough for chunks of up to 64 MB.
 - A build download can be paused or resumed: keep `send_timeout` long, `proxy_buffering off`, and no `proxy_cache`, which removes `Range` and `If-Range`.
 - The access log of `nginx.conf` has no query strings. The error log cannot be formatted, so the routes that the browser opens with a query string (events, build downloads and build logs) have a nested location without it: add any new one there. `node --test tests/nginx/logs.mjs` checks it with the nginx image (it needs Docker, and Web CI runs it).
+- `firmware_keys` of a console is only a warning: show it for `mismatch`, and nothing for any other value or without the field (older servers). Uploads of keys and firmware are never blocked because of it.
 
 ### 4.6 Loading and Pending States
 - **Global bar:** `ApiClient` counts every request in flight and `TopLoadingBar` shows it after 150 ms. Pass `background: true` for requests that the user did not ask for (reloads caused by an SSE event) or that show their own progress (ROM uploads).

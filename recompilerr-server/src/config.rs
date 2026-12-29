@@ -333,7 +333,7 @@ impl ServerConfig {
 
     /// The firmware archive of each console
     pub fn firmware(&self) -> FirmwareStore {
-        FirmwareStore::new(self.firmware_dir())
+        FirmwareStore::new(self.firmware_dir(), self.keys_dir())
     }
 
     pub fn uploads_dir(&self) -> PathBuf {

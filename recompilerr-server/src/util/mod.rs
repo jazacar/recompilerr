@@ -7,6 +7,7 @@ pub mod file_progress;
 pub mod file_storage;
 pub mod gigabytes;
 pub mod limited_reader;
+pub mod nca_header;
 pub mod nup_header;
 pub mod outside_text;
 pub mod password_worker;

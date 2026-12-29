@@ -51,6 +51,8 @@ use crate::data::model::console_info::ConsoleInfo;
 use crate::data::model::create_api_token_request::CreateApiTokenRequest;
 use crate::data::model::create_api_token_response::CreateApiTokenResponse;
 use crate::data::model::detection_confidence::DetectionConfidence;
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
+use crate::data::model::firmware_keys_status::FirmwareKeysStatus;
 use crate::data::model::detection_signal::DetectionSignal;
 use crate::data::model::detection_signal_kind::DetectionSignalKind;
 use crate::data::model::download_link::DownloadLink;
@@ -183,6 +185,8 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         UserRole,
         ConsoleId,
         ConsoleInfo,
+        FirmwareKeysCheck,
+        FirmwareKeysStatus,
         GameStatus,
         TargetOs,
         TargetOsFlags,

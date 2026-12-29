@@ -167,7 +167,9 @@ impl ConsoleRegistry {
             };
 
             let (store, reader) = (firmware.clone(), Arc::clone(adapter));
-            let firmware_summary = tokio::task::spawn_blocking(move || store.summary(reader.as_ref()))
+            let (firmware_summary, firmware_keys) = tokio::task::spawn_blocking(move || {
+                (store.summary(reader.as_ref()), store.check_keys(reader.as_ref()))
+            })
                 .await
                 .unwrap_or_default();
             let firmware_status = match &firmware_summary {
@@ -186,6 +188,7 @@ impl ConsoleRegistry {
                 aux_file_summary,
                 firmware_status: firmware_status.to_string(),
                 firmware_summary,
+                firmware_keys,
                 game_count,
             });
         }

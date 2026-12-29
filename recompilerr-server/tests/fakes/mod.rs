@@ -12,6 +12,8 @@ pub mod fake_cpu_count;
 pub mod fake_disk_meter;
 pub mod fake_game_repository;
 pub mod fake_isolated_runner;
+#[allow(dead_code)]
+pub mod firmware_lab;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod fake_script;
@@ -27,6 +29,8 @@ pub mod sample_game;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 pub mod send_limits;
+#[allow(dead_code)]
+pub mod sample_nca;
 #[allow(dead_code)]
 pub mod sample_nup;
 #[allow(dead_code)]

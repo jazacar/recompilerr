@@ -6,6 +6,7 @@ import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { AppButton } from '../../../components/AppButton';
 import { ConfirmDialog } from '../../../components/ConfirmDialog';
 import { ProgressBar } from '../../../components/ProgressBar';
+import { FirmwareKeysWarning } from './FirmwareKeysWarning';
 
 /** Firmware of a console, which only some games need. */
 export function ConsoleFirmwareField({
@@ -38,6 +39,10 @@ export function ConsoleFirmwareField({
       style={{ '--od-gap': '8px', marginTop: '12px' } as React.CSSProperties}
       data-testid={`${RecompilerrTestTags.MAIN_SETTINGS_FIRMWARE_PREFIX}${consoleInfo.id}`}
     >
+      {/* First, so that it is between the keys and the firmware */}
+      {consoleInfo.firmware_keys?.status === 'mismatch' ? (
+        <FirmwareKeysWarning check={consoleInfo.firmware_keys} />
+      ) : null}
       <div
         className="od-row"
         style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}

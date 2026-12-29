@@ -193,7 +193,7 @@ When you open `http://<server-ip>:3000` for the first time on a fresh server, Re
 
 1. **Create the Administrator Account (`ADMIN`)** — Choose a username, display name, and strong password (hashed with Argon2id).
 2. **Connect OpenCode AI** — Paste your **OpenCode Zen** or **OpenCode Go** API token (or click *Skip* and configure it later under **Settings → AI Agent & Repositories**).
-3. **Configure Consoles & Targets (Optional)** — In **Settings → Consoles & Target OS**, enable the operating systems you want built (Windows, Linux, Steam Deck) and upload your own legally dumped console keys (such as `prod.keys` for Switch). A few games also need data of the console's own system: for them, upload a `.zip` with the firmware dumped from your own console, of a version that matches your keys. A build that needs it says so, and all the others work without it.
+3. **Configure Consoles & Targets (Optional)** — In **Settings → Consoles & Target OS**, enable the operating systems you want built (Windows, Linux, Steam Deck) and upload your own legally dumped console keys (such as `prod.keys` for Switch). A few games also need data of the console's own system: for them, upload a `.zip` with the firmware dumped from your own console, of a version that matches your keys (Settings warns you if the keys of a Switch do not open it). A build that needs it says so, and all the others work without it.
 4. **Add Your First Backup** — Click **+ Add game** to upload a legal `.zip` backup via resumable chunked upload (or import one from Google Drive or WebDAV) and let Recompilerr discover and build the open-source recompilation automatically.
 
 ### 2. Roles at a Glance (`ADMIN` vs `USER`)
