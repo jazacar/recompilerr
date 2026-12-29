@@ -348,6 +348,7 @@ fn make_agent_build_request(
         rom_path: None,
         keys_dir: None,
         firmware_path: None,
+        firmware_keys: Default::default(),
         work_dir: tmp.path().to_path_buf(),
         opencode_home: tmp.path().join(".ai"),
         opencode_token: Some(api_key.to_string()),
@@ -554,7 +555,7 @@ async fn the_logs_of_the_direct_api_agent_have_no_key_values() {
 #[tokio::test]
 async fn the_direct_api_agent_answers_what_is_missing_in_the_finished_game() {
     let check = SystemDataCheck::default();
-    let prompt = check.prompt(false);
+    let prompt = check.prompt(None);
     let code = prompt.split("SYSTEM_DATA_NONE: ").nth(1).unwrap().split('`').next().unwrap();
     let nothing_missing = format!("SYSTEM_DATA_NONE: {code}");
     let missing = "SYSTEM_DATA_MISSING: the characters have no face";
@@ -606,7 +607,7 @@ async fn the_direct_api_agent_answers_what_is_missing_in_the_finished_game() {
         while let Some(step) = rx.recv().await {
             shown.extend(step.log);
         }
-        shown.extend(check.report(&logs, true, false));
+        shown.extend(check.report(&logs, true, None));
         let warnings = shown.iter().filter(|log| log.level == "warn").count();
         assert_eq!(warnings, usize::from(expected.0 == "warn"), "{shown:?}");
         let last = shown.last().unwrap();

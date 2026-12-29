@@ -17,6 +17,8 @@ use crate::data::model::ai_transport_mode::AiTransportMode;
 use crate::data::model::build_metrics::BuildMetrics;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
+use crate::data::model::firmware_keys_status::FirmwareKeysStatus;
 use crate::data::model::game::Game;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
@@ -58,6 +60,8 @@ pub struct BuildRequest {
     pub keys_dir: Option<PathBuf>,
     /// `.zip` with the firmware of the console. Builds only read it.
     pub firmware_path: Option<PathBuf>,
+    /// Whether the keys open that firmware
+    pub firmware_keys: FirmwareKeysCheck,
     pub work_dir: PathBuf,
     pub opencode_home: PathBuf,
     pub opencode_token: Option<String>,
@@ -745,9 +749,18 @@ fn work_folders_prompt(staged_dir: &Path) -> String {
 /// need it. What to tell the user about it is in `SystemDataCheck::prompt`, at the end.
 pub fn system_data_prompt(req: &BuildRequest) -> String {
     let console = req.console_id.display_name();
+    let keys = match (req.firmware_keys.status, &req.firmware_keys.needed_key) {
+        (FirmwareKeysStatus::Match, _) => {
+            "\n- The server checked that the keys file has every key that this firmware needs, but not that their values are right. If a tool or a script says that the keys are wrong, or extracts nothing, the likely cause is the tool, how it is used or a line of the file that it does not accept, not the version of the keys. Look for it there, and try another version or another tool.".to_string()
+        }
+        (FirmwareKeysStatus::Mismatch, Some(key)) => format!(
+            "\n- The server checked the keys file: `{key}` is missing, so a part of this firmware cannot be opened. Use what the other keys open."
+        ),
+        _ => String::new(),
+    };
     let firmware = match &req.firmware_path {
         Some(path) => format!(
-            "The user uploaded their own {console} firmware for this: the read-only `.zip` {} (also in $RECOMPILERR_FIRMWARE_PATH). If the project can use system data, you MUST try to extract it before you choose a mode without it. Unpack the archive in `$RECOMPILERR_TMP_DIR`, extract only what the game needs with the console keys in `$RECOMPILERR_KEYS_DIR`, and put that where the game looks for it in the final package. No tool for this is installed: get the one that the project uses, or build one such as hactool, in `$RECOMPILERR_CACHE_DIR`. Check that the extracted files exist and are not empty, because some tools exit with 0 when they cannot decrypt.\n\
+            "The user uploaded their own {console} firmware for this: the read-only `.zip` {} (also in $RECOMPILERR_FIRMWARE_PATH). If the project can use system data, you MUST try to extract it before you choose a mode without it. Unpack the archive in `$RECOMPILERR_TMP_DIR`, extract only what the game needs with the console keys in `$RECOMPILERR_KEYS_DIR`, and put that where the game looks for it in the final package. No tool for this is installed: get the one that the project uses, or build one such as hactool, in `$RECOMPILERR_CACHE_DIR`. Check that the extracted files exist and are not empty, because some tools exit with 0 when they cannot decrypt.{keys}\n\
              - Use a mode without that data only if you cannot extract it, the project itself advises against it, or the game does not work with it.",
             path.display()
         ),
@@ -1351,11 +1364,12 @@ impl LocalSubprocessRunner {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(none)".to_string());
         let system_data = SystemDataCheck::default();
+        let firmware_keys = req.firmware_path.is_some().then(|| req.firmware_keys.clone());
         let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir)
             + &work_folders_prompt(&staged_dir)
             + &system_data_prompt(&req)
             + start_check_prompt(req.target_os)
-            + &system_data.prompt(req.firmware_path.is_some());
+            + &system_data.prompt(firmware_keys.as_ref());
         let mut agent_ran = true;
 
         if req.ai_transport == AiTransportMode::Api && has_api_key {
@@ -1646,7 +1660,7 @@ impl LocalSubprocessRunner {
                 staged_files
             ),
         );
-        let data_log = system_data.report(&logs, agent_ran, req.firmware_path.is_some());
+        let data_log = system_data.report(&logs, agent_ran, firmware_keys.as_ref());
         for log in data_log.into_iter().chain([ok_log]) {
             logs.push(log.clone());
             let _ = progress_tx

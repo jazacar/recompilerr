@@ -177,6 +177,7 @@ impl WorkerRunner {
             rom_path: job.files.rom_path.clone(),
             keys_dir: job.files.keys_dir.clone(),
             firmware_path: job.files.firmware_path.clone(),
+            firmware_keys: req.firmware_keys.clone(),
             model_socket: job.model_socket.clone(),
             opencode_model: req.opencode_model.clone(),
             opencode_fallback_model: req.opencode_fallback_model.clone(),

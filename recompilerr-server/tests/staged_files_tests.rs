@@ -303,6 +303,7 @@ fn request(dir: &Path) -> BuildRequest {
         rom_path: None,
         keys_dir: None,
         firmware_path: None,
+        firmware_keys: Default::default(),
         work_dir: dir.join("work"),
         opencode_home: dir.join("opencode"),
         opencode_token: None,

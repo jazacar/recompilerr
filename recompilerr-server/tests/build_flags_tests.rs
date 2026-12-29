@@ -31,6 +31,7 @@ fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
         rom_path: None,
         keys_dir: None,
         firmware_path: None,
+        firmware_keys: Default::default(),
         work_dir: work_dir.to_path_buf(),
         opencode_home: work_dir.join("opencode"),
         opencode_token: None,

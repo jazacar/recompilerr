@@ -96,6 +96,7 @@ fn run_build(
         rom_path: build.rom_path,
         keys_dir: build.keys_dir,
         firmware_path: build.firmware_path,
+        firmware_keys: build.firmware_keys,
         work_dir: root.dir,
         opencode_home,
         opencode_token: model_port.map(|_| PLACEHOLDER_TOKEN.to_string()),
