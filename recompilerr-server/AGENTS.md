@@ -186,6 +186,7 @@ recompilerr-server/
 │       ├── nup_header.rs             # Title IDs in the header of a .nup file
 │       ├── limited_reader.rs         # A reader that stops after some bytes, for hostile files
 │       ├── password_worker.rs        # Runs Argon2 outside the async threads, two at a time
+│       ├── prompt_input.rs           # Gives a prompt to an AI CLI through its standard input
 │       ├── crypto.rs                 # Argon2id, JWT HS256, token masking, jwt.secret
 │       ├── file_storage.rs           # Streaming SHA-256 and real disk statistics (sysinfo)
 │       ├── gigabytes.rs              # Sizes in messages
@@ -243,6 +244,7 @@ recompilerr-server/
 
 ### 4.2 AI Engine and OpenCode (`src/engine/ai/`)
 - Always invoke OpenCode CLI v2 with **`--standalone`** (avoids collisions with the managed service port `49374`) and with isolated `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` directories under `<WORK_DIR>/.opencode/`.
+- Give a prompt to an AI CLI only through its standard input (`prompt_input.rs`), never as an argument: Linux refuses an argument over 128 KiB, and every user can read it.
 - Read the output of every AI CLI with `command_text` (`terminal_text.rs`): it has terminal codes, and its errors end in the log of the game.
 - Pass both `OPENCODE_API_KEY` and `OPENCODE_GO_API_KEY` to transparently support OpenCode Zen and OpenCode Go accounts.
 - **Strict discovery:** combine `awesome-switch-recomp` + smart GitHub searches + OpenCode evaluation. The deterministic filter (`text_matches_game`) must never produce false positives from generic franchise words (e.g. do not confuse *Mario Kart World* with *Mario Kart 8 Deluxe* or *Super Mario Party Jamboree*).

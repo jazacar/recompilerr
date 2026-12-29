@@ -9,6 +9,7 @@ pub mod gigabytes;
 pub mod limited_reader;
 pub mod nup_header;
 pub mod password_worker;
+pub mod prompt_input;
 pub mod secret;
 pub mod secret_redactor;
 pub mod system_clock;

@@ -251,7 +251,7 @@ async fn discovery_keeps_the_verdict_of_each_platform() {
     let tmp = TempDir::new().unwrap();
     // The prompt of each platform names it. macOS does not list the project at all.
     let body = format!(
-        "case \"$*\" in\n\
+        "case \"$(cat)\" in\n\
            *'Target OS: Windows x64'*) {} ;;\n\
            *'Target OS: Native Linux'*) {} ;;\n\
            *) echo '{{\"found\":false,\"candidates\":[]}}' ;;\n\

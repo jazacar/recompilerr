@@ -38,6 +38,7 @@ use crate::engine::ai::opencode_fallback::{
 use crate::engine::ai::upstream_enrichment::build_simulated_upstream_metadata;
 use crate::engine::console::console_evidence::{console_evidence, ConsoleEvidence};
 use crate::util::app_logger;
+use crate::util::prompt_input::output_with_prompt;
 use crate::util::terminal_text::command_text;
 
 const DEFAULT_AWESOME_SWITCH_RECOMP_URL: &str =
@@ -51,6 +52,11 @@ const OPENCODE_GO_USAGE_URLS: [&str; 2] = [
     "https://opencode.ai/inference/go/v1/usage",
     "https://opencode.ai/zen/go/v1/usage",
 ];
+
+/// Part of the community catalog that the AI gets. The catalog is a file of others without any limit
+/// of its own, and a line is a row of its table: about 500 characters in the longest ones.
+const MAX_CATALOG_LINES: usize = 80;
+const MAX_CATALOG_LINE_CHARS: usize = 1000;
 
 pub struct OpenCodeProvider {
     http: Client,
@@ -213,12 +219,13 @@ impl OpenCodeProvider {
         let mut last_err = String::from("OpenCode execution failed");
         for (idx, model) in models_to_try.iter().enumerate() {
             let mut cmd = Command::new(&self.opencode_bin);
-            cmd.args(["run", "--standalone", "--auto", "--model", model, prompt]);
+            cmd.args(["run", "--standalone", "--auto", "--model", model]);
             cmd.kill_on_drop(true);
             Self::apply_opencode_env(&mut cmd, opencode_home, token);
 
+            let output = output_with_prompt(&mut cmd, prompt);
             let err_detail =
-                match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
+                match tokio::time::timeout(Duration::from_secs(timeout_secs), output).await {
                     Ok(Ok(out)) if out.status.success() => {
                         let stdout = command_text(&out.stdout);
                         if !stdout.is_empty() {
@@ -395,8 +402,8 @@ impl OpenCodeProvider {
                 && (game.console_id != ConsoleId::Switch2
                     || line_mentions_switch2(&line.to_ascii_lowercase()));
             if in_table || kw_hit {
-                if matched_lines.len() < 80 {
-                    matched_lines.push(line.to_string());
+                if matched_lines.len() < MAX_CATALOG_LINES {
+                    matched_lines.push(line.chars().take(MAX_CATALOG_LINE_CHARS).collect::<String>());
                 }
                 if kw_hit {
                     for repo in extract_github_repo_slugs(line) {
