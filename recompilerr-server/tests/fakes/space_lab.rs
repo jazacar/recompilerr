@@ -66,6 +66,8 @@ pub struct SpaceRunner {
     pub firmware: Mutex<Vec<Option<PathBuf>>>,
     /// What each build knows about the keys of the firmware
     pub firmware_keys: Mutex<Vec<FirmwareKeysCheck>>,
+    /// The keys folder that each build got
+    pub keys: Mutex<Vec<Option<PathBuf>>>,
     /// Another file for the output of the builds
     pub extra_file: Mutex<Option<Vec<u8>>>,
     pub permits: Semaphore,
@@ -114,6 +116,7 @@ impl BuildRunner for SpaceRunner {
         self.platforms.lock().unwrap().push(req.target_os);
         self.firmware.lock().unwrap().push(req.firmware_path.clone());
         self.firmware_keys.lock().unwrap().push(req.firmware_keys.clone());
+        self.keys.lock().unwrap().push(req.keys_dir.clone());
         self.started.lock().unwrap().push(req.game_id.clone());
         let is_released = tokio::select! {
             permit = self.permits.acquire() => { permit.unwrap().forget(); true }
@@ -201,6 +204,7 @@ impl SpaceLab {
             output_bytes: AtomicU64::new(0),
             firmware: Mutex::default(),
             firmware_keys: Mutex::default(),
+            keys: Mutex::default(),
             extra_file: Mutex::default(),
             permits: Semaphore::new(0),
             started: Mutex::default(),

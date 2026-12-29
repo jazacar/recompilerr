@@ -20,7 +20,7 @@ pub const REPO_DIR: &str = "repo";
 pub const REPOS_DIR: &str = "repos";
 pub const CACHE_DIR: &str = "cache";
 pub const TMP_DIR: &str = "tmp";
-/// Downloaded or decrypted copies of the ROM. Not in `tmp`, which a build may empty between targets.
+/// Downloaded or decrypted copies of the ROM, and a copy of the console keys. Not in `tmp`, which a build may empty between targets.
 pub const ROM_DIR: &str = "rom";
 
 /// The folder that holds the work folder of each game.

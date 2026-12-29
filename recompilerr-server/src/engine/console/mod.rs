@@ -1,3 +1,4 @@
+pub mod build_keys;
 pub mod console_adapter;
 pub mod console_detector;
 pub mod console_evidence;
@@ -9,4 +10,5 @@ pub mod rom_intake;
 pub mod switch2_adapter;
 pub mod switch_adapter;
 pub mod switch_firmware_keys;
+pub mod switch_key_lines;
 pub mod switch_keys;

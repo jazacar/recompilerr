@@ -261,6 +261,7 @@ fn test_startup_removes_orphans_only() {
     // A job that the server did not see end is cleaned the next time
     prepare_job(c, GAME).unwrap();
     put(f.game.join("tmp/program.nca"), b"x");
+    put(f.game.join("rom/keys/prod.keys"), b"x");
     clean_on_startup(c, &[GAME.to_string()]);
     assert_eq!(files_under(&f.game), ["cache/a.o"]);
 }
