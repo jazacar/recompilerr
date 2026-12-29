@@ -203,12 +203,37 @@ def restarted_server(probe):
     probe.check_clean("hanging-game", "after a server restart")
 
 
+def out_of_memory(probe):
+    def warnings(game):
+        return [log["msg"] for log in game["logs"] if log["level"] == "warn" and "Out of memory" in log["msg"]]
+
+    probe.start("deadlocked-game")
+    game = probe.wait_for_end("deadlocked-game")
+    error = game["error_diagnosis"] or ""
+    check("a build that waits for a killed process ends as failed", game["status"] == "failed", game["status"])
+    expected = ("for lack of memory", "stopped moving", "512 MB", "RECOMPILERR_WORKER_MEMORY")
+    check("its error says the cause, the limit and what to do", all(text in error for text in expected), error)
+    check("its log has one warning", len(warnings(game)) == 1 and "512 MB" in warnings(game)[0], warnings(game))
+    probe.check_clean("deadlocked-game", "after running out of memory")
+
+    probe.start("recovers-game")
+    game = probe.wait_for_end("recovers-game")
+    check("the next build recovers with less memory", game["status"] == "ready", game["error_diagnosis"])
+    check("its warning stays", len(warnings(game)) == 1, warnings(game))
+    check("the tools know the limit", any("PROBE-LIMIT 512" in log["msg"] for log in game["logs"]))
+
+
 SCENARIOS = {
     hostile_projects: ["hostile-first", "hostile-second", "normal-game"],
     cancelled_build: ["hanging-game", "normal-game"],
     build_with_timeout: ["hanging-game"],
     dead_worker: ["hanging-game", "normal-game"],
     restarted_server: ["hanging-game"],
+    out_of_memory: ["deadlocked-game", "recovers-game"],
+}
+# Read by docker-compose.yml. The window must end before RECOMPILERR_BUILD_TIMEOUT_SECS
+ENVIRONMENTS = {
+    out_of_memory: {"RECOMPILERR_WORKER_MEMORY": "512m", "RECOMPILERR_OOM_STALL_SECS": "6"},
 }
 
 
@@ -216,6 +241,7 @@ def run(scenario, games, image, number):
     failed_before = len(failures)
     with tempfile.TemporaryDirectory(prefix="recompilerr-probe-", ignore_cleanup_errors=True) as folder:
         probe = Probe(image, folder, number)
+        probe.env.update(ENVIRONMENTS.get(scenario, {}))
         try:
             start_containers(probe, games)
             scenario(probe)

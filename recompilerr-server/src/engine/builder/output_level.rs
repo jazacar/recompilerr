@@ -1,4 +1,5 @@
 use crate::engine::builder::build_output_reader::START_NOT_CHECKED_MARKER;
+use crate::engine::builder::out_of_memory::OUT_OF_MEMORY_MARKER;
 use crate::engine::builder::system_data_check::SYSTEM_DATA_MISSING_MARKER;
 
 /// Level of a line printed by a build tool or by the agent. It only looks at the text: most tools
@@ -28,12 +29,13 @@ fn known_message(line: &str) -> Option<&'static str> {
         "WRONG_DUMP:",
         "ninja: build stopped",
     ];
-    const WARNINGS: [&str; 5] = [
+    const WARNINGS: [&str; 6] = [
         "CMake Warning",
         "CMake Deprecation Warning",
         "npm warn ",
         SYSTEM_DATA_MISSING_MARKER,
         START_NOT_CHECKED_MARKER,
+        OUT_OF_MEMORY_MARKER,
     ];
 
     let is_make_failure = (line.starts_with("make") || line.starts_with("gmake"))

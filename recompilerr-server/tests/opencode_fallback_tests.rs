@@ -476,6 +476,7 @@ fn build_request(work_dir: &Path, main_model: &str, fallback_model: &str) -> Bui
         ai_transport: Default::default(),
         target_os: TargetOs::Linux,
         cpu_cores: 1,
+        memory_limit_mb: None,
         simulate: false,
         cancel: Default::default(),
         full_log: Default::default(),

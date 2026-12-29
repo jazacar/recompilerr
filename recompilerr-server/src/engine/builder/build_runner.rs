@@ -71,6 +71,8 @@ pub struct BuildRequest {
     pub ai_transport: AiTransportMode,
     pub target_os: TargetOs,
     pub cpu_cores: u32,
+    /// Of all the processes of the build together. Only known in the build worker.
+    pub memory_limit_mb: Option<u64>,
     pub simulate: bool,
     /// Stops the build with all its processes.
     pub cancel: CancellationToken,
@@ -812,6 +814,9 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
     cmd.env("RECOMPILERR_TMP_DIR", tmp_dir)
         .env("RECOMPILERR_CACHE_DIR", cache_dir);
 
+    if let Some(limit) = req.memory_limit_mb {
+        cmd.env("RECOMPILERR_MEMORY_LIMIT_MB", limit.to_string());
+    }
     if let Some(rom) = &req.rom_path {
         cmd.env("RECOMPILERR_ROM_PATH", rom);
         cmd.env("RECOMPILERR_ROM_ZIP", rom);
@@ -981,6 +986,18 @@ Generated recompilation code has huge functions that can take hours to compile a
 Use a lower optimization level ONLY for a single file that fails to compile or takes too long, and keep the project's level for all other files. \
 Whenever you deviate from the project's flags for any reason, print a line `BUILD_FLAGS_CHANGED: <file or target>: <old flags> -> <new flags>: <reason>`.";
 
+/// A line of the prompt, or nothing if the limit is not known.
+fn memory_limit_line(req: &BuildRequest) -> String {
+    let Some(limit) = req.memory_limit_mb else {
+        return String::new();
+    };
+    format!(
+        "MEMORY LIMIT: {limit} MB (also in $RECOMPILERR_MEMORY_LIMIT_MB), shared by ALL the processes of the build, and there may be no swap. \
+         The CPU thread limit is a maximum: use fewer jobs for steps that need a lot of memory each (lifters or generators that fork, big links, LTO). \
+         Exit code 137, `Killed` or a parallel tool that stops moving usually means that memory ran out: end what is left of that tool and retry with fewer jobs, NEVER the same command again.\n"
+    )
+}
+
 pub fn build_opencode_target_prompt(
     req: &BuildRequest,
     rom_info: &str,
@@ -990,6 +1007,7 @@ pub fn build_opencode_target_prompt(
     let slug = Game::slugify(&req.game_title);
     let console_name = req.console_id.display_name();
     let console_id = req.console_id.as_str();
+    let memory_limit = memory_limit_line(req);
     match req.target_os {
         TargetOs::Windows => format!(
             "You are building a real plug-and-play {target} portable game package inside a Linux server container.\n\
@@ -999,7 +1017,7 @@ pub fn build_opencode_target_prompt(
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
              FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
              CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
-             \n\
+             {memory_limit}\n\
              INSTRUCTIONS:\n\
              1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases) and match the build/decompilation/recompilation pipeline expected for {console_name}.\n\
              2. Verify whether this repository actually matches the user's {console_name} game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
@@ -1028,7 +1046,7 @@ pub fn build_opencode_target_prompt(
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
              FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
              CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
-             \n\
+             {memory_limit}\n\
              INSTRUCTIONS (GENERIC PORTABLE LINUX x86_64):\n\
              1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases) and match the build/decompilation/recompilation pipeline expected for {console_name}.\n\
              2. Verify whether this repository actually matches the user's {console_name} game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
@@ -1060,7 +1078,7 @@ pub fn build_opencode_target_prompt(
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
              FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
              CPU THREAD LIMIT: {cores} (respect $CARGO_BUILD_JOBS / $CMAKE_BUILD_PARALLEL_LEVEL)\n\
-             \n\
+             {memory_limit}\n\
              INSTRUCTIONS (STEAM DECK / STEAMOS):\n\
              1. Inspect this cloned repository (README.md, Cargo.toml, CMakeLists.txt, scripts/, GitHub releases) and match the build/decompilation/recompilation pipeline expected for {console_name}.\n\
              2. Verify whether this repository actually matches the user's {console_name} game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\

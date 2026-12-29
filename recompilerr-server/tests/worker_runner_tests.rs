@@ -17,6 +17,9 @@ use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::{
     create_build_runner, BuildOutput, BuildProgress, BuildRequest, BuildRunner, BUILD_CANCELLED,
 };
+use recompilerr_server::engine::builder::out_of_memory::{
+    out_of_memory_warning, with_out_of_memory_cause,
+};
 use recompilerr_server::engine::worker::worker_build::WorkerBuild;
 use recompilerr_server::engine::worker::worker_event::WorkerEvent;
 use recompilerr_server::engine::worker::worker_layout::WorkerLayout;
@@ -91,6 +94,7 @@ impl Lab {
             ai_transport: Default::default(),
             target_os: TargetOs::Linux,
             cpu_cores: 1,
+            memory_limit_mb: None,
             simulate: false,
             cancel: Default::default(),
             full_log: Default::default(),
@@ -459,4 +463,45 @@ async fn startup_cleans_legacy_repo_without_following_symlinks() {
 
     assert_eq!(lab.received(), ["clean a"]);
     assert!(lab.layout.unclean_games().is_empty());
+}
+
+#[tokio::test]
+async fn a_memory_warning_is_a_main_step_that_does_not_move_the_build() {
+    let lab = Lab::started().await;
+    let step = BuildProgress {
+        progress: 60,
+        phase_index: 3,
+        label: "Compiling...".into(),
+        indeterminate: false,
+        log: None,
+    };
+    let warning = out_of_memory_warning(1, Some(12 << 30));
+    lab.next_build(FakeBuild::Sends(vec![
+        WorkerMessage::Event(WorkerEvent::Step(step)),
+        WorkerMessage::Event(WorkerEvent::Output(warning.clone())),
+        WorkerMessage::Ended { error: None },
+    ]));
+    let (result, steps) = lab.build(lab.request("a")).await;
+
+    result.unwrap();
+    let shown = steps.last().unwrap();
+    assert_eq!((shown.progress, shown.phase_index, shown.label.as_str()), (60, 3, "Compiling..."));
+    let log = shown.log.as_ref().unwrap();
+    assert_eq!((log.level.as_str(), log.msg.as_str()), ("warn", warning.as_str()));
+    // Raw output is the first thing that a full log loses, and only main steps go to the complete
+    // log through the scheduler
+    assert!(!log.detail);
+}
+
+#[tokio::test]
+async fn the_memory_cause_survives_a_long_error() {
+    let lab = Lab::started().await;
+    let error = with_out_of_memory_cause(&format!("build failed {}", "y".repeat(9000)), Some(12 << 30));
+    lab.next_build(FakeBuild::Sends(vec![WorkerMessage::Ended { error: Some(error) }]));
+
+    let error = lab.build(lab.request("a")).await.0.unwrap_err();
+    assert!(error.starts_with("build failed y") && error.chars().count() <= 2000);
+    for text in ["for lack of memory (memory limit: 12 GB)", "RECOMPILERR_WORKER_MEMORY", "CPU cores to the job."] {
+        assert!(error.contains(text), "no {text} in {error}");
+    }
 }

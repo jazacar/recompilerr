@@ -42,6 +42,7 @@ use crate::engine::ai::ai_runtime_config::AiRuntimeConfig;
 use crate::engine::ai::discovery_service::{DiscoveryFollowUp, DiscoveryService};
 use crate::engine::builder::build_refusal::BuildRefusal;
 use crate::engine::builder::build_runner::{BuildProgress, BuildRequest, BuildRunner};
+use crate::engine::builder::out_of_memory::is_out_of_memory_stall;
 use crate::engine::builder::portable_packager::{package_portable_zip, PackagedArtifact};
 use crate::engine::builder::staged_files::describe_skipped;
 use crate::engine::builder::work_cleaner;
@@ -1756,6 +1757,7 @@ impl RecompScheduler {
                     ai_transport: ai_cfg.transport,
                     target_os,
                     cpu_cores,
+                    memory_limit_mb: None,
                     simulate: self.config.simulate_pipeline,
                     cancel: job.cancel_build.clone(),
                     full_log: Arc::clone(&full_log),
@@ -2190,6 +2192,15 @@ impl RecompScheduler {
                 .await;
             game.log("error", format!("[Scheduler] {}", summary));
             self.save_failed(&mut game, summary).await;
+            return;
+        }
+
+        if succeeded_targets == 0
+            && !target_failures.is_empty()
+            && target_failures.iter().all(|failure| is_out_of_memory_stall(failure))
+        {
+            // It says the cause and the setting to change, which the AI could leave out
+            self.save_failed(&mut game, target_failures.join(" | ")).await;
             return;
         }
 

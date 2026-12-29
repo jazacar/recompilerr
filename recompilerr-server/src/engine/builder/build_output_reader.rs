@@ -8,6 +8,7 @@ use crate::data::model::job_log::JobLog;
 use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_phase::BuildPhase;
 use crate::engine::builder::build_runner::BuildProgress;
+use crate::engine::builder::out_of_memory::OUT_OF_MEMORY_MARKER;
 use crate::engine::builder::output_level::output_level;
 use crate::engine::builder::system_data_check::system_data_line;
 use crate::engine::worker::message_io::cut_line;
@@ -99,7 +100,7 @@ impl BuildOutputReader {
             let line = answer.unwrap_or(line);
             let level = output_level(line);
             let is_step = answer.is_some()
-                || [FLAGS_CHANGED_MARKER, START_NOT_CHECKED_MARKER]
+                || [FLAGS_CHANGED_MARKER, START_NOT_CHECKED_MARKER, OUT_OF_MEMORY_MARKER]
                     .iter()
                     .any(|marker| line.starts_with(marker));
             // Without secrets before anything else, so that a cut cannot leave half of one

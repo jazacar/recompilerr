@@ -11,6 +11,8 @@ services:
   recompilerr-build-worker:
     image: ${PROBE_IMAGE:?}
     container_name: !reset null
+    # Without swap, so that the limit of the memory is a real one
+    memswap_limit: ${RECOMPILERR_WORKER_MEMORY:-12g}
 
   recompilerr-build-proxy:
     image: ${PROBE_IMAGE:?}

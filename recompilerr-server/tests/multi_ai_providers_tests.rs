@@ -358,6 +358,7 @@ fn make_agent_build_request(
         ai_transport: AiTransportMode::Api,
         target_os: TargetOs::Linux,
         cpu_cores: 2,
+        memory_limit_mb: None,
         simulate: false,
         cancel: Default::default(),
         full_log: Arc::new(BuildLog::forwarding(log_tx)),
