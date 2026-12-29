@@ -205,7 +205,8 @@ recompilerr-server/
     ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
     ├── delete_build_tests.rs         # Deletion of one build: storages, what stays, what refuses it, and the automatic update
-    ├── download_link_tests.rs        # Links to download builds and logs: file, user, time and logs
+    ├── download_link_tests.rs        # Links to download builds and logs: file, user and time
+    ├── request_log_tests.rs          # What the log says about a request, alone in its process because of the cache of `tracing`
     ├── download_resume_tests.rs      # Downloads that go on after a cut: parts, changed files, Google Drive, WebDAV and how long links last
     ├── error_code_tests.rs           # Code, status and values of the API errors, and their documentation
     ├── gdrive_oauth_broker_tests.rs  # One-click Google Drive broker OAuth, token refresh, Picker session, and BYOC fallback tests
