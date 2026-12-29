@@ -203,6 +203,144 @@ async fn a_guess_warns_but_does_not_stop_a_build() {
     assert_eq!(refusal.reason, RefusalReason::NeverFits);
 }
 
+/// A build of 40 GB, which is only a guess, on a disk that has 19 GB for it.
+fn large_guess() -> Sizes {
+    Sizes { plan: 40 * GB, plan_without_cache: 40 * GB, known: GB }
+}
+
+#[tokio::test]
+async fn a_guess_waits_only_for_files_that_make_a_difference() {
+    const MB: u64 = 1 << 20;
+    // Sizes of the files that hold space, and whether the build waits for them
+    let cases = [
+        (vec![MB], false),
+        (vec![GB, GB, GB], false),
+        (vec![2 * GB, 2 * GB], true), // not enough, but a tenth of the build
+        (vec![15 * GB], true),
+    ];
+    for (files, waits) in cases {
+        let lab = SpaceLab::new(20 * GB).await;
+        lab.add_game("a").await;
+        let mut held = Vec::new();
+        for bytes in &files {
+            held.push(reserve_file(&lab, *bytes).await.unwrap());
+        }
+        let result = reserve_build(&lab, "a", large_guess()).await;
+        if waits {
+            let refusal = result.unwrap_err();
+            assert_eq!(refusal.reason, RefusalReason::InUse, "{files:?}");
+            assert_eq!(refusal.holders.len(), files.len());
+            drop(held);
+            let space = reserve_build(&lab, "a", large_guess()).await.unwrap();
+            assert!(space.warning().is_some());
+        } else {
+            let space = result.unwrap();
+            assert!(space.warning().unwrap().contains("tried anyway"), "{files:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_guess_waits_for_a_small_file_that_is_enough() {
+    let lab = SpaceLab::new(42 * GB).await;
+    lab.add_game("a").await;
+    // Less than a tenth of the build
+    let file = reserve_file(&lab, 2 * GB).await.unwrap();
+    let refusal = reserve_build(&lab, "a", large_guess()).await.unwrap_err();
+    assert_eq!((refusal.reason, refusal.missing_bytes / GB), (RefusalReason::InUse, 1));
+    drop(file);
+    let space = reserve_build(&lab, "a", large_guess()).await.unwrap();
+    assert_eq!(space.warning(), None);
+}
+
+#[tokio::test]
+async fn a_known_size_waits_for_any_file() {
+    const MB: u64 = 1 << 20;
+    let nearly_all = 19 * GB - MB; // the lab itself has a few small files
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_game("a").await;
+    let file = reserve_file(&lab, 2 * MB).await.unwrap();
+    let refusal = reserve_build(&lab, "a", Sizes::known(nearly_all)).await.unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::InUse);
+    drop(file);
+    // The part of a guess that is known, too
+    let guess = || Sizes { known: nearly_all, ..large_guess() };
+    let file = reserve_file(&lab, 2 * MB).await.unwrap();
+    assert!(reserve_build(&lab, "a", guess()).await.is_err());
+    drop(file);
+    reserve_build(&lab, "a", guess()).await.unwrap();
+}
+
+#[tokio::test]
+async fn two_guesses_that_would_be_tried_alone_never_run_at_once() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_game("a").await;
+    lab.add_game("b").await;
+    let _file = reserve_file(&lab, 1 << 20).await.unwrap();
+    let (a, b) = tokio::join!(
+        reserve_build(&lab, "a", large_guess()),
+        reserve_build(&lab, "b", large_guess())
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let first = a.or(b).unwrap();
+    assert!(first.warning().is_some());
+    drop(first);
+    reserve_build(&lab, "b", large_guess()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_guess_waits_for_a_running_build_of_any_size() {
+    let lab = SpaceLab::new(20 * GB).await;
+    lab.add_game("small").await;
+    lab.add_game("a").await;
+    // It can still grow
+    let small = reserve_build(&lab, "small", Sizes::known(GB)).await.unwrap();
+    let refusal = reserve_build(&lab, "a", large_guess()).await.unwrap_err();
+    assert_eq!(refusal.reason, RefusalReason::InUse);
+    drop(small);
+    reserve_build(&lab, "a", large_guess()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_guess_looks_at_the_files_of_each_disk_that_is_short() {
+    let lab = worker_lab().await;
+    lab.add_game("a").await;
+    let plan = || {
+        let bytes = PlaceBytes::of(DiskPlace::Work, 30 * GB).plus(DiskPlace::Worker, 100 * GB);
+        SpacePlan::single(bytes)
+    };
+    let lock = lab.state.space.work_locks().try_lock("a").unwrap();
+    let nobody = HashSet::new();
+    let build = || {
+        lab.state.space.reserve(SpaceRequest {
+            holder: SpaceHolder::Build { title: "Game a".to_string() },
+            plan: plan(),
+            known: work(GB),
+            build: Some(BuildDetails {
+                game_id: "a",
+                lock: &lock,
+                place: DiskPlace::Worker,
+                ahead: &nobody,
+                plan_without_cache: plan(),
+                known_without_cache: work(GB),
+            }),
+        })
+    };
+    // Nothing uses the disk that lacks the most, but the other one gets better
+    let file = reserve_file(&lab, 15 * GB).await.unwrap();
+    let refusal = build().await.unwrap_err();
+    assert_eq!((refusal.place, refusal.holders.len()), (DiskPlace::Work, 1));
+    drop(file);
+
+    // A large file on a disk that is not short changes nothing
+    lab.meter.mount(&lab.state.config.roms_dir, 50 * GB);
+    let rom = SpaceRequest::temporary(upload("rom.zip"), DiskPlace::Roms, 40 * GB);
+    let _rom = lab.state.space.reserve(rom).await.unwrap();
+    let _small = reserve_file(&lab, 1 << 20).await.unwrap();
+    let space = build().await.unwrap();
+    assert!(space.warning().unwrap().contains("build worker"), "{:?}", space.warning());
+}
+
 #[tokio::test]
 async fn two_reservations_never_count_on_the_same_bytes() {
     let lab = SpaceLab::new(20 * GB).await;
