@@ -38,12 +38,27 @@ impl Default for SystemDataCheck {
 
 impl SystemDataCheck {
     /// Goes after the other tasks of the agent. No line of it may start with a marker.
-    pub fn prompt(&self) -> String {
+    pub fn prompt(&self, has_firmware: bool) -> String {
+        let (task, reason) = if has_firmware {
+            (
+                "- A firmware is configured. If the project can use system data and you did not try to extract it from there, do it now, before you answer.\n",
+                "The reason must also say that a firmware is configured and what happened when you tried to use it:\n\
+                 \x20 - The keys do not open it: the prod.keys and the firmware must be of matching versions, and the user has to upload both from the same console in Settings -> Consoles & Target OS.\n\
+                 \x20 - The firmware does not have that data: which data (name and title ID) is not there.\n\
+                 \x20 - Anything else (the project advises against that data, the game does not work with it, no tool could extract it): what it was.",
+            )
+        } else {
+            (
+                "",
+                "The reason must also say which data is needed, and that the user can upload the firmware dumped from their own console in Settings -> Consoles & Target OS.",
+            )
+        };
         format!(
             "\n\nLAST ANSWER (mandatory, for every package that you finish):\n\
-             - Say whether something in the finished game does not work, or works in another way, because data of the console's own system is missing. Look at what you found for CONSOLE SYSTEM DATA, at the setup scripts and the launcher of the project, and at the log of the start check if you could start the game. A mode that a launcher or a build option turns on because that data is missing counts as missing data.\n\
+             {task}\
+             - Say whether something in the finished game does not work, or works in another way, because it does not have data of the console's own system. Look at what you found for CONSOLE SYSTEM DATA, at the setup scripts and the launcher of the project, and at the log of the start check if you could start the game. A mode without that data counts as missing data, also if you, a launcher or a build option chose it.\n\
              - Your final message must have exactly ONE of these two answers, once, as plain text in a line of its own:\n\
-             - If something is missing: `{SYSTEM_DATA_MISSING_MARKER} <what will not work, and why>`. If you are not sure, use this one and say what you do not know.\n\
+             - If something is missing: `{SYSTEM_DATA_MISSING_MARKER} <what will not work, and why>`, in at most 350 characters that a user without technical knowledge understands. If you are not sure, use this one and say what you do not know. {reason}\n\
              - If the game needs no more data of the console: `{SYSTEM_DATA_NONE_MARKER} {code}`. Copy that code as it is, and never write this answer to a file.",
             code = self.code,
         )
