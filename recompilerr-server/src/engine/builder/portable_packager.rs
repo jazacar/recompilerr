@@ -12,6 +12,9 @@ use zip::{AesMode, CompressionMethod, ZipWriter};
 use crate::data::model::game::Game;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::builder::staged_files::{describe_skipped, list_staged_files};
+use crate::engine::builder::system_libraries::{
+    keep_system_libraries, with_start_line, LibraryChanges, MAX_SCRIPT_BYTES,
+};
 use crate::util::app_logger;
 use crate::util::file_progress::FileProgress;
 use crate::util::file_storage::sha256_file;
@@ -26,6 +29,8 @@ pub struct PackagedArtifact {
     pub sha256: String,
     /// Entries of the output folder left out, with the reason.
     pub skipped: Vec<String>,
+    /// What changed in the libraries of a Linux package: level and text of each line for the log.
+    pub library_notes: Vec<(&'static str, String)>,
 }
 
 /// Removes an unfinished archive on any early return. After the final rename there is nothing left
@@ -97,8 +102,14 @@ pub fn package_portable_zip(
 
     let mut wrote_from_staged = false;
     let mut skipped = Vec::new();
+    let mut library_notes = Vec::new();
     if let Some(dir) = staged_dir {
-        let staged = list_staged_files(dir)?;
+        let mut staged = list_staged_files(dir)?;
+        let changes = if target_os.is_linux_based() {
+            keep_system_libraries(&mut staged)?
+        } else {
+            LibraryChanges::default()
+        };
         for file in &staged.files {
             let copy_error = |e| format!("zip stream copy error for {:?}: {}", file.name, e);
             let mut src = file.open()?;
@@ -106,8 +117,21 @@ pub fn package_portable_zip(
                 resolve_entry_permissions(&file.name, &mut src, options).map_err(copy_error)?;
             zip.start_file(file.name.as_str(), entry_opts)
                 .map_err(|e| format!("zip start_file error: {}", e))?;
+            if changes.is_start_script(&file.name) {
+                let mut script = Vec::new();
+                src.take(MAX_SCRIPT_BYTES).read_to_end(&mut script).map_err(copy_error)?;
+                zip.write_all(&with_start_line(&script)).map_err(copy_error)?;
+                continue;
+            }
             progress.copy(&mut src, &mut zip, &partial.0).map_err(copy_error)?;
         }
+        for (name, content) in &changes.added {
+            zip.start_file(name.as_str(), options.unix_permissions(0o644))
+                .map_err(|e| format!("zip entry error: {}", e))?;
+            zip.write_all(content.as_bytes())
+                .map_err(|e| format!("zip write error: {}", e))?;
+        }
+        library_notes = changes.notes;
         wrote_from_staged = !staged.files.is_empty();
         skipped = staged.skipped;
     }
@@ -223,6 +247,7 @@ pub fn package_portable_zip(
         size_bytes: meta.len(),
         sha256,
         skipped,
+        library_notes,
     })
 }
 
