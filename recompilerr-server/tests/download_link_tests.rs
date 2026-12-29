@@ -1,10 +1,10 @@
-//! Links to download builds and logs without the session: file, user, time and what is written about them.
+//! Links to download builds and logs without the session: file, user and time. What is written about
+//! them is in `request_log_tests.rs`.
 
 #[allow(dead_code)]
 mod fakes;
 
-use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
@@ -144,38 +144,4 @@ fn test_each_user_has_a_limited_number_of_links() {
     assert_eq!(links.find(&tickets[1]), Some(("user".to_string(), target(1))));
     assert_eq!(links.find(&tickets[100]), Some(("user".to_string(), target(100))));
     assert!(links.find(&other).is_some());
-}
-
-#[derive(Clone, Default)]
-struct Output(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Output {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(data)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn test_the_log_has_the_path_of_a_request_without_its_query() {
-    let server = DownloadLab::new().await;
-    let url = server.link("/api/v1/games/game/download?os=linux", &server.player).await;
-    let (path, ticket) = url.split_once("?ticket=").unwrap();
-    let output = Output::default();
-    let writer = output.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
-    assert_eq!(server.open(&url).await.0, StatusCode::OK);
-    drop(guard);
-
-    let text = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-    assert!(text.contains(&format!("path=\"{}\"", path)), "{}", text);
-    assert!(!text.contains(ticket), "{}", text);
 }
