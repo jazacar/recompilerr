@@ -80,6 +80,24 @@ fn test_secrets_are_redacted() {
     }
 }
 
+/// Builds do not get an entry with the wrong length, but a tool that read the file elsewhere, or an
+/// error of one, could print it.
+#[test]
+fn a_key_with_a_wrong_length_is_redacted_too() {
+    let tmp = TempDir::new().unwrap();
+    let console = tmp.path().join("switch");
+    std::fs::create_dir_all(&console).unwrap();
+    for odd in ["fedcba98765432100123456789abcdef0f", "fedcba98765432100123456789abcde"] {
+        std::fs::write(console.join("prod.keys"), format!("master_kek_source_0e = {odd}\n")).unwrap();
+        let mut redactor = SecretRedactor::default();
+        redactor.add_key_files(tmp.path());
+        for text in [format!("({odd}) must be 32 hex digits"), format!("cut: {}", &odd[..20])] {
+            let clean = redactor.redact(&text);
+            assert!(clean.contains("[REDACTED]") && !clean.contains("fedcba98"), "{clean}");
+        }
+    }
+}
+
 fn wait_for(what: &str, check: impl Fn() -> bool) {
     let started = Instant::now();
     while !check() {
