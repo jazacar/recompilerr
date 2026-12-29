@@ -362,6 +362,12 @@ impl LedgerState {
         sum(others.map(|(_, entry)| entry.returned_on(places)))
     }
 
+    /// Whether a running build uses these places.
+    pub fn has_build_on(&self, places: &[DiskPlace], own: Option<u64>) -> bool {
+        let mut others = self.entries.iter().filter(|(id, _)| Some(**id) != own);
+        others.any(|(_, entry)| entry.build.is_some() && entry.uses(places))
+    }
+
     /// Who uses these places, with the bytes of each one. The largest goes first.
     pub fn holders(&self, places: &[DiskPlace], own: Option<u64>) -> Vec<(String, u64)> {
         let mut holders: Vec<(String, u64)> = self

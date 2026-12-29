@@ -331,6 +331,31 @@ async fn a_job_that_waits_does_not_stop_one_that_uses_another_disk() {
 }
 
 #[tokio::test]
+async fn a_large_new_game_does_not_wait_for_a_tiny_upload_that_failed() {
+    let lab = SpaceLab::with_config(78 * GB, |config| config.build_size_bytes = None).await;
+    let holder = SpaceHolder::Upload { file_name: "tiny.zip".to_string() };
+    let upload = SpaceRequest::temporary(holder, DiskPlace::Work, 300 * 1024);
+    let _upload = lab.state.space.reserve(upload).await.unwrap();
+    lab.add_game_with("large", |game| {
+        game.rom_path = Some("missing.zip".to_string());
+        game.rom_size_bytes = 22 * GB;
+    })
+    .await;
+    lab.add_game("next").await;
+    lab.state.scheduler.start_background_loops();
+    lab.enqueue("large").await;
+    lab.wait_until_started(1).await;
+    let log = lab.log_of("large").await;
+    assert!(log.contains("Disk space may not be enough"), "{log}");
+    assert!(!log.contains("Waiting for disk space"), "{log}");
+
+    // Another guess still waits for this one
+    lab.enqueue("next").await;
+    lab.wait_until_waiting("next").await;
+    assert_eq!(lab.started(), ["large"]);
+}
+
+#[tokio::test]
 async fn the_log_says_which_package_a_build_waits_for() {
     let lab = SpaceLab::new(15 * GB).await;
     lab.add_game("a").await;

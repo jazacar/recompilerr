@@ -46,6 +46,9 @@ const FREED_SPACE_CHECK: Duration = Duration::from_millis(100);
 const MAX_COMPARISONS_AGAIN: u32 = 3;
 /// A folder with less than this has no cache, only empty folders.
 const NO_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+/// A build whose size is a guess waits for files that free at least this part of it, even if that is
+/// not enough. Less than that is nothing compared with the error of the guess.
+const WORTH_WAITING_PART: u64 = 10;
 
 pub struct SpaceManager {
     config: Arc<ServerConfig>,
@@ -93,7 +96,8 @@ enum NextStep {
     Delete(usize),
     /// Delete the cache of the game that asks
     DeleteOwn,
-    Impossible(Shortage),
+    /// The disks where not even the caches are enough, the worst one first. Never empty.
+    Impossible(Vec<Shortage>),
 }
 
 /// Plans that are alternatives: with the cache of the game that asks, or deleting it.
@@ -543,7 +547,11 @@ impl SpaceManager {
                 ..options
             };
             let mut step = self.next_step(&disks, &options, &caches);
-            if let NextStep::Impossible(shortage) = &step {
+            if let NextStep::Impossible(short) = &step {
+                let is_guess = known != plan;
+                let worth_waiting =
+                    short.iter().find(|s| is_guess && is_worth_waiting(&options, &caches, s));
+                let shortage = worth_waiting.unwrap_or(&short[0]);
                 let has_changed = self.ledger.needs_less_than(&ledger);
                 if has_changed && can_compare_again() {
                     continue;
@@ -558,14 +566,10 @@ impl SpaceManager {
                     };
                     return Err(refusal);
                 }
-                let is_alone = refusal.holders.is_empty()
-                    && caches
-                        .iter()
-                        .all(|cache| cache.can_delete || cache.bytes_on(&shortage.disk.places) == 0);
-                if known == plan || !is_alone || !refusal.can_fit_later() {
+                if !is_guess || worth_waiting.is_some() || !refusal.can_fit_later() {
                     return Err(refusal);
                 }
-                // Nothing else will free space, and the size is only a guess: try it
+                // Nothing else will free enough space, and the size is only a guess: try it
                 let missing = shortage.missing_bytes;
                 let deletable = sum_on(&caches, &shortage.disk.places);
                 room.warning = Some(format!(
@@ -635,7 +639,8 @@ impl SpaceManager {
         options: &Options<'_>,
         caches: &[IdleCache],
     ) -> NextStep {
-        let short = self.shortages(options.ledger, disks, options.plan, options.own_entry, options.first);
+        let mut short =
+            self.shortages(options.ledger, disks, options.plan, options.own_entry, options.first);
         let is_enough = |short: &[Shortage]| {
             short.iter().all(|s| sum_on(caches, &s.disk.places) >= s.missing_bytes)
         };
@@ -655,10 +660,9 @@ impl SpaceManager {
                 return NextStep::DeleteOwn;
             }
         }
-        match short.into_iter().max_by_key(|s| s.missing_bytes) {
-            Some(shortage) => NextStep::Impossible(shortage),
-            None => NextStep::Fits,
-        }
+        short.retain(|s| sum_on(caches, &s.disk.places) < s.missing_bytes);
+        short.sort_by_key(|s| std::cmp::Reverse(s.missing_bytes));
+        NextStep::Impossible(short)
     }
 
     /// Says why a request does not fit in `shortage.disk`, and whether it can fit later.
@@ -761,6 +765,25 @@ fn wait_for_changes(disks: &[DiskState], plan: &SpacePlan) -> SpaceRefusal {
 fn sum_on(caches: &[IdleCache], places: &[DiskPlace]) -> u64 {
     let deletable = caches.iter().filter(|cache| cache.can_delete);
     deletable.fold(0, |sum, cache| sum.saturating_add(cache.bytes_on(places)))
+}
+
+/// Whether a build whose size is a guess should wait for what uses this disk, instead of being tried.
+fn is_worth_waiting(options: &Options<'_>, caches: &[IdleCache], shortage: &Shortage) -> bool {
+    let places = shortage.disk.places.as_slice();
+    let is_cache_in_use =
+        caches.iter().any(|cache| !cache.can_delete && cache.bytes_on(places) > 0);
+    // A running build counts whatever its size: it can write more than planned, and it always ends.
+    // A file can stay for hours, so it counts only for its bytes.
+    if is_cache_in_use
+        || options.ledger.has_build_on(places, options.own_entry)
+        || options.ledger.waiting_title(places, options.first).is_some()
+    {
+        return true;
+    }
+    let returned = options.ledger.returned(places, options.own_entry);
+    let missing = shortage.missing_bytes.saturating_sub(sum_on(caches, places));
+    returned > 0
+        && (returned >= missing || returned >= shortage.needed_bytes / WORTH_WAITING_PART)
 }
 
 async fn delete_folders(
