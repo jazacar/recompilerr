@@ -131,6 +131,16 @@ describe('Firmware of a console', () => {
     await waitFor(() => expect(within(field).queryByRole('alert')).toBeNull());
   });
 
+  it('names only the missing key when the newest one does not explain it', async () => {
+    const games = new FakeGameRepository();
+    const field = await openConsoles(games);
+    games.firmwareKeys = { status: 'mismatch', needed_key: 'master_key_03', newest_key: null };
+    choose(field);
+    const warning = await within(field).findByRole('alert');
+    expect(warning).toHaveTextContent('needs master_key_03, which is not in your keys');
+    expect(warning).not.toHaveTextContent('newest');
+  });
+
   it.each([
     ['an unknown result', { status: 'unknown', needed_key: null, newest_key: null }],
     ['an older server', undefined],

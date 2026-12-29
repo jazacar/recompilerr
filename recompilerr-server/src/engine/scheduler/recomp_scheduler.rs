@@ -1624,10 +1624,11 @@ impl RecompScheduler {
                 .unwrap_or_default();
                 if firmware_keys.status == FirmwareKeysStatus::Mismatch && !warned_about_keys {
                     warned_about_keys = true;
+                    let newest = firmware_keys.newest_key.map(|key| format!(", and the newest key is {key}"));
                     let msg = format!(
-                        "[Scheduler] The console keys do not open the configured firmware: it needs {}, and the newest key is {}. A game that needs data of the firmware may fail or miss some features. Upload both from the same console and version in Settings → Consoles & Target OS.",
-                        firmware_keys.needed_key.as_deref().unwrap_or("a newer key"),
-                        firmware_keys.newest_key.as_deref().unwrap_or("older"),
+                        "[Scheduler] The console keys do not open the configured firmware: it needs {}{}. A game that needs data of the firmware may fail or miss some features. Upload both from the same console and version in Settings → Consoles & Target OS.",
+                        firmware_keys.needed_key.as_deref().unwrap_or("another key"),
+                        newest.unwrap_or_default(),
                     );
                     full_log.write("warn", &msg).await;
                     game.log("warn", msg);

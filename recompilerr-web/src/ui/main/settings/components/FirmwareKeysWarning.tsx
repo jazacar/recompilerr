@@ -18,12 +18,16 @@ export function FirmwareKeysWarning({ check }: { check: FirmwareKeysCheck }) {
         <div className="od-field od-fill" style={{ overflowWrap: 'anywhere' }}>
           <span className="t-title">{t('main_settings_consoles_firmware_keys_mismatch')}</span>
           <span className="t-caption">{t('main_settings_consoles_firmware_keys_mismatch_fix')}</span>
-          {check.needed_key && check.newest_key ? (
+          {check.needed_key ? (
             <span className="t-caption">
-              {t('main_settings_consoles_firmware_keys_mismatch_detail', {
-                needed: check.needed_key,
-                newest: check.newest_key,
-              })}
+              {check.newest_key
+                ? t('main_settings_consoles_firmware_keys_mismatch_detail', {
+                    needed: check.needed_key,
+                    newest: check.newest_key,
+                  })
+                : t('main_settings_consoles_firmware_keys_mismatch_missing', {
+                    needed: check.needed_key,
+                  })}
             </span>
           ) : null}
         </div>

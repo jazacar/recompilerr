@@ -67,6 +67,27 @@ fn the_newest_key_of_the_firmware_has_to_be_there() {
     assert_eq!(check(0x17, 0x15), older);
 }
 
+/// The newest key opens nothing of the older files.
+#[test]
+fn a_gap_in_the_older_keys_is_a_mismatch() {
+    let check = |missing: &[&str]| {
+        let keys = missing.iter().fold(keys_up_to(0x16), |keys, name| without_line(&keys, name));
+        check_files(ConsoleId::Switch, &firmware_of(0x17), &[("prod.keys", &keys)])
+    };
+    assert_eq!(check(&["master_key_05"]).status, Match);
+    // The newest key that is there would not explain it
+    let gap = |name: &str| FirmwareKeysCheck {
+        status: Mismatch,
+        needed_key: Some(name.to_string()),
+        newest_key: None,
+    };
+    assert_eq!(check(&["master_key_03"]), gap("master_key_03"));
+    assert_eq!(check(&["master_key_00", "master_key_03"]), gap("master_key_03"));
+    let both = check(&["master_key_03", "master_key_16"]);
+    assert_eq!(both.needed_key.as_deref(), Some("master_key_16"));
+    assert_eq!(both.newest_key.as_deref(), Some("master_key_15"));
+}
+
 #[test]
 fn other_ways_to_write_the_same_are_accepted() {
     let nca = sample_nca(2, 0x0b);
@@ -84,7 +105,10 @@ fn other_ways_to_write_the_same_are_accepted() {
     assert_eq!(check(&[("0a.nca", &nca)], &area("system")), Match);
     assert_eq!(check(&[("0a.nca", &nca)], &area("ocean")), Mismatch);
     let both = [("0a.nca", &nca[..]), ("0b.nca", &nca_with(b"NCA3", 2, 0x0b, 0))];
-    assert_eq!(check(&both, &area("system")), Mismatch);
+    let result = check_files(ConsoleId::Switch, &zip_with(&both), &[("a.keys", &area("system"))]);
+    assert_eq!(result.status, Mismatch);
+    assert_eq!(result.needed_key.as_deref(), Some("master_key_0a"));
+    assert_eq!(result.newest_key.as_deref(), Some("master_key_09"));
 
     // Builds get all the files of the folder
     let split = [("a.keys", keys_up_to(9)), ("b.keys", format!("master_key_0a={}", master_key(1)))];

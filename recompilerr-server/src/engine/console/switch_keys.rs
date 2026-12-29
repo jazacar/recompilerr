@@ -86,10 +86,14 @@ impl SwitchKeys {
             || self.key_area_keys.contains(&(header.key_area, header.key_revision))
     }
 
-    /// The highest revision with a key.
-    pub fn newest_revision(&self) -> Option<u8> {
-        let key_areas = self.key_area_keys.iter().map(|(_, revision)| revision);
-        self.master_keys.iter().chain(key_areas).max().copied()
+    /// Whether there is any key that `open` uses.
+    pub fn has_revisions(&self) -> bool {
+        !self.master_keys.is_empty() || !self.key_area_keys.is_empty()
+    }
+
+    /// The highest revision with a master key.
+    pub fn newest_master_key(&self) -> Option<u8> {
+        self.master_keys.last().copied()
     }
 }
 

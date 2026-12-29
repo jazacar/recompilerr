@@ -806,6 +806,7 @@
   "main_settings_consoles_firmware_keys_mismatch": "Las claves no abren este firmware",
   "main_settings_consoles_firmware_keys_mismatch_fix": "Vuelve a subir las claves y el firmware, los dos de la misma consola y versión. Hasta entonces, los juegos que necesitan el firmware pueden fallar o perder alguna función. A los demás no les afecta.",
   "main_settings_consoles_firmware_keys_mismatch_detail": "El firmware necesita {{needed}} y tu clave más reciente es {{newest}}.",
+  "main_settings_consoles_firmware_keys_mismatch_missing": "El firmware necesita {{needed}}, que no está en tus claves.",
   "main_settings_consoles_firmware_file_aria": "Archivo de firmware de {{console}}",
   "main_settings_consoles_firmware_upload": "Subir firmware",
   "main_settings_consoles_firmware_replace": "Reemplazar firmware",
