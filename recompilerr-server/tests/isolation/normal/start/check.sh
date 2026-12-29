@@ -33,4 +33,15 @@ cc broken.c -L. -lmissing -o broken
 rm libmissing.so
 expect 'exec ./broken' 6 "libmissing.so: cannot open shared object file" "exit code 127" "Screen: EMPTY"
 expect 'kill -SEGV $$' 6 "CRASHED" "SIGSEGV"
+
+# The game damages the file of the screen: exit code 2, as any other try that could not be made
+for size in 0 5000; do
+    printf '#!/bin/sh\ntruncate -s %s "$HOME/../Xvfb_screen0"; sleep 30\n' "$size" > start.sh
+    code=0
+    answer="$(recompilerr-try-start --seconds 2 "$package/start.sh" 2>&1)" || code=$?
+    case "$code $answer" in
+        "2 "*"could not be tried"*) ;;
+        *) printf 'PROBE-START-CHECK-FAILED: exit code %s with a damaged screen:\n%s\n' "$code" "$answer"; exit 1 ;;
+    esac
+done
 echo PROBE-START-CHECKED

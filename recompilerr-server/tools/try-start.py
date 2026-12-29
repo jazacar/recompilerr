@@ -86,10 +86,14 @@ class Screen:
 
     def look(self):
         data = self.file.read_bytes()
+        if len(data) < 100:
+            raise RuntimeError("the file of the virtual display is not complete")
         header = struct.unpack(">25I", data[:100])
         header_size, width, height, line_bytes, colors = header[0], header[4], header[5], header[12], header[19]
         start = header_size + colors * 12
         pixels = data[start:start + line_bytes * height]
+        if not pixels or len(pixels) != line_bytes * height or line_bytes < width * 4 or line_bytes % 4:
+            raise RuntimeError("the file of the virtual display has an unexpected format")
         count = len(set(memoryview(pixels).cast("I")))
         if count > self.best_colors:
             self.best_colors, self.best = count, (width, height, line_bytes, pixels)
