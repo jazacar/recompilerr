@@ -107,6 +107,8 @@ pub async fn detect_archive_console(
     Ok(Json(detect_console(&req.file_name, entry_names)))
 }
 
+/// Saves a `.keys` file of a console. It is saved also if it does not open the firmware:
+/// `firmware_keys` of the answer says so.
 #[utoipa::path(
     post,
     path = "/api/v1/consoles/{id}/keys",
@@ -230,7 +232,8 @@ async fn console_info(state: &AppState, id: ConsoleId) -> Result<Json<ConsoleInf
 }
 
 /// Saves the firmware of a console, which replaces the earlier one only if the whole archive is
-/// valid. The user must dump it from their own console.
+/// valid. The user must dump it from their own console. It is saved also if the keys do not open it:
+/// `firmware_keys` of the answer says so.
 #[utoipa::path(
     post,
     path = "/api/v1/consoles/{id}/firmware",

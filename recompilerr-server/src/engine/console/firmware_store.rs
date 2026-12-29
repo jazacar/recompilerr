@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
 use crate::data::model::firmware_summary::FirmwareSummary;
 use crate::engine::console::console_adapter::ConsoleAdapter;
 use crate::engine::console::firmware_archive::FirmwareArchive;
@@ -20,6 +21,8 @@ const UNFINISHED: &str = "part";
 #[derive(Debug, Clone)]
 pub struct FirmwareStore {
     dir: PathBuf,
+    /// Keys of each console
+    keys_dir: PathBuf,
 }
 
 /// An archive that is arriving. It is deleted unless it is committed.
@@ -34,8 +37,8 @@ fn io_error(action: &str, err: std::io::Error) -> CodedError {
 }
 
 impl FirmwareStore {
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub fn new(dir: PathBuf, keys_dir: PathBuf) -> Self {
+        Self { dir, keys_dir }
     }
 
     fn path(&self, console: ConsoleId) -> PathBuf {
@@ -66,6 +69,13 @@ impl FirmwareStore {
             size_bytes: archive.size_bytes,
             uploaded_at: DateTime::<Utc>::from(modified).to_rfc3339(),
         })
+    }
+
+    /// Whether the saved keys open the saved firmware. It is not stored, so that it is still right when
+    /// one of the two changes.
+    pub fn check_keys(&self, adapter: &dyn ConsoleAdapter) -> FirmwareKeysCheck {
+        let console = adapter.id();
+        adapter.check_firmware_keys(&self.path(console), &self.keys_dir.join(console.as_str()))
     }
 
     /// Size of the saved archive, or 0.

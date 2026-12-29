@@ -6,6 +6,7 @@ import type { ConsoleDetection } from '../../src/data/model/ConsoleDetection';
 import type { ConsoleInfo } from '../../src/data/model/ConsoleInfo';
 import type { DetectConsoleRequest } from '../../src/data/model/DetectConsoleRequest';
 import type { BuildLogInfo } from '../../src/data/model/BuildLogInfo';
+import type { FirmwareKeysCheck } from '../../src/data/model/FirmwareKeysCheck';
 import type { Game } from '../../src/data/model/Game';
 import type { GameQueryParams } from '../../src/data/model/GameQueryParams';
 import type { NewGame } from '../../src/data/model/NewGame';
@@ -71,6 +72,8 @@ export class FakeGameRepository implements GameRepository {
   firmwareError: Error | null = null;
   /** Tells the last firmware upload how much was sent. */
   firmwareProgress: (percent: number) => void = () => {};
+  /** What the server says after the next uploads of keys or firmware. An older one does not say it. */
+  firmwareKeys: FirmwareKeysCheck | undefined;
   canceledUploads: string[] = [];
   /** Error of the next cancellations of an upload. */
   cancelError: Error | null = null;
@@ -151,6 +154,7 @@ export class FakeGameRepository implements GameRepository {
     if (!target) throw new ApiError(404, 'Console not found');
     target.aux_status = 'configured';
     target.aux_file_summary = file.name;
+    target.firmware_keys = this.firmwareKeys;
     return { ...target };
   }
 
@@ -170,6 +174,7 @@ export class FakeGameRepository implements GameRepository {
       size_bytes: file.size,
       uploaded_at: '2026-01-15T12:00:00Z',
     };
+    target.firmware_keys = this.firmwareKeys;
     return { ...target };
   }
 
@@ -178,6 +183,7 @@ export class FakeGameRepository implements GameRepository {
     if (!target) throw new ApiError(404, 'Console not found');
     target.firmware_status = 'missing';
     target.firmware_summary = null;
+    target.firmware_keys = undefined;
     return { ...target };
   }
 

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::data::model::coded_error::CodedError;
 use crate::data::model::console_id::ConsoleId;
+use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
 use crate::engine::console::dump_match::DumpMatch;
 use crate::util::zip_crypto::{inspect_zip_archive, ZipInspectSummary};
 
@@ -58,6 +59,11 @@ pub trait ConsoleAdapter: Send + Sync {
     /// Whether a file in a firmware archive is a system file of this console, by its path there.
     fn is_firmware_file(&self, _name: &str) -> bool {
         false
+    }
+    /// Whether the keys in a folder open a firmware archive. It is unknown for a format that the server
+    /// does not know.
+    fn check_firmware_keys(&self, _firmware: &Path, _keys_dir: &Path) -> FirmwareKeysCheck {
+        FirmwareKeysCheck::default()
     }
     fn validate_aux_key_file(&self, file_name: &str, bytes: &[u8]) -> Result<String, CodedError>;
 }

@@ -223,6 +223,7 @@ export const RecompilerrTestTags = {
   MAIN_SETTINGS_OS_STEAMDECK: 'main_settings_os_steamdeck',
   MAIN_SETTINGS_OS_ENABLED_NOTICE: 'main_settings_os_enabled_notice',
   MAIN_SETTINGS_FIRMWARE_PREFIX: 'main_settings_firmware_',
+  MAIN_SETTINGS_FIRMWARE_KEYS_WARNING: 'main_settings_firmware_keys_warning',
   MAIN_SETTINGS_USERS_NEW_BTN: 'main_settings_users_new_btn',
   MAIN_SETTINGS_USER_ROLE_PREFIX: 'main_settings_user_role_',
   MAIN_SETTINGS_USER_ACTIVE_PREFIX: 'main_settings_user_active_',

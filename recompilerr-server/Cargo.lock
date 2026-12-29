@@ -1525,6 +1525,7 @@ dependencies = [
 name = "recompilerr-server"
 version = "0.0.0-dev"
 dependencies = [
+ "aes",
  "argon2",
  "async-trait",
  "axum",

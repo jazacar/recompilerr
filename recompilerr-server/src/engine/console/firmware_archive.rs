@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use zip::ZipArchive;
 
@@ -14,7 +15,7 @@ use crate::data::model::coded_error::CodedError;
 use crate::data::model::error_code::ErrorCode;
 use crate::engine::builder::staged_files::list_staged_files;
 use crate::engine::console::console_adapter::ConsoleAdapter;
-use crate::util::limited_reader::LimitedReader;
+use crate::util::limited_reader::{LimitedReader, ReadBudget};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Several times the largest firmware
@@ -23,6 +24,10 @@ pub const MAX_UNPACKED_BYTES: u64 = 8 * GIB;
 pub const MAX_FIRMWARE_ENTRIES: usize = 10_000;
 /// Enough for the list of files of that many entries. A larger one could fill the memory.
 const MAX_LIST_BYTES: u64 = 8 * 1024 * 1024;
+/// Several times what the starts of the files of the largest firmware need
+const MAX_STARTS_BYTES: u64 = 32 * 1024 * 1024;
+/// The settings screen waits for it
+const MAX_STARTS_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 pub struct FirmwareArchive {
@@ -48,7 +53,7 @@ impl FirmwareArchive {
     /// Reads only the list of files, and checks it.
     pub fn read(path: &Path, adapter: &dyn ConsoleAdapter) -> Result<Self, CodedError> {
         let size_bytes = std::fs::metadata(path).map_err(cannot_read)?.len();
-        let archive = open_list(path).map_err(invalid_zip)?;
+        let archive = open_list(path, list_budget()).map_err(invalid_zip)?;
         if archive.len() > MAX_FIRMWARE_ENTRIES || archive.has_duplicate_names() {
             return Err(unsafe_archive(format!(
                 "the firmware archive has repeated names or more than {} files",
@@ -163,17 +168,48 @@ fn crc32(file: &mut File) -> std::io::Result<u32> {
     }
 }
 
+fn list_budget() -> ReadBudget {
+    Rc::new(Cell::new(MAX_LIST_BYTES))
+}
+
 /// Opens an archive without reading more than the list of files of a normal one.
-fn open_list(path: &Path) -> Result<ZipArchive<LimitedReader<File>>, String> {
+fn open_list(path: &Path, budget: ReadBudget) -> Result<ZipArchive<LimitedReader<File>>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
-    let budget = Rc::new(Cell::new(MAX_LIST_BYTES));
     ZipArchive::new(LimitedReader::new(file, budget)).map_err(|e| e.to_string())
 }
 
 /// Whether a file is an archive with files that `is_wanted` accepts by their name.
 pub fn is_archive_with(path: &Path, is_wanted: impl Fn(&str) -> bool) -> bool {
-    open_list(path).is_ok_and(|archive| {
+    open_list(path, list_budget()).is_ok_and(|archive| {
         let mut names = archive.file_names();
         names.any(|name| name.is_ok_and(|name| is_wanted(&name)))
     })
+}
+
+/// Gives the first `N` bytes of each file that `is_wanted` accepts by its path, and `None` for one that
+/// cannot be read. After too many bytes or too much time it gives a last `None`.
+pub fn read_file_starts<const N: usize>(
+    path: &Path,
+    is_wanted: impl Fn(&str) -> bool,
+    mut each: impl FnMut(Option<&[u8; N]>),
+) {
+    let deadline = Instant::now() + MAX_STARTS_TIME;
+    let budget = list_budget();
+    let Ok(mut archive) = open_list(path, Rc::clone(&budget)) else {
+        return each(None);
+    };
+    budget.set(MAX_STARTS_BYTES);
+    for i in 0..archive.len() {
+        if budget.get() == 0 || Instant::now() >= deadline {
+            return each(None);
+        }
+        let is_file = archive.by_index_data(i).is_ok_and(|entry| {
+            entry.size() > 0 && !entry.is_dir() && entry.name().is_ok_and(|name| is_wanted(&name))
+        });
+        if is_file {
+            let mut start = [0; N];
+            let read = archive.by_index(i).is_ok_and(|mut e| e.read_exact(&mut start).is_ok());
+            each(read.then_some(&start));
+        }
+    }
 }
