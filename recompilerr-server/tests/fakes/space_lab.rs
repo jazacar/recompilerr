@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
+use recompilerr_server::data::model::firmware_keys_check::FirmwareKeysCheck;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_disk_usage::GameDiskUsage;
 use recompilerr_server::data::model::game_status::GameStatus;
@@ -63,6 +64,8 @@ pub struct SpaceRunner {
     pub output_bytes: AtomicU64,
     /// The firmware that each build got
     pub firmware: Mutex<Vec<Option<PathBuf>>>,
+    /// What each build knows about the keys of the firmware
+    pub firmware_keys: Mutex<Vec<FirmwareKeysCheck>>,
     /// The keys folder that each build got
     pub keys: Mutex<Vec<Option<PathBuf>>>,
     /// Another file for the output of the builds
@@ -112,6 +115,7 @@ impl BuildRunner for SpaceRunner {
         }
         self.platforms.lock().unwrap().push(req.target_os);
         self.firmware.lock().unwrap().push(req.firmware_path.clone());
+        self.firmware_keys.lock().unwrap().push(req.firmware_keys.clone());
         self.keys.lock().unwrap().push(req.keys_dir.clone());
         self.started.lock().unwrap().push(req.game_id.clone());
         let is_released = tokio::select! {
@@ -199,6 +203,7 @@ impl SpaceLab {
             inputs: Mutex::default(),
             output_bytes: AtomicU64::new(0),
             firmware: Mutex::default(),
+            firmware_keys: Mutex::default(),
             keys: Mutex::default(),
             extra_file: Mutex::default(),
             permits: Semaphore::new(0),
