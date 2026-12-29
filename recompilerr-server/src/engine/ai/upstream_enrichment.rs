@@ -15,6 +15,7 @@ use crate::data::model::upstream_project_metadata::UpstreamProjectMetadata;
 use crate::data::model::upstream_social_link::UpstreamSocialLink;
 use crate::data::repo::upstream_metadata_repository::UpstreamMetadataRepository;
 use crate::util::app_logger;
+use crate::util::outside_text::repo_description;
 
 const CACHE_TTL_SECS: i64 = 24 * 60 * 60;
 const MAX_README_HTML_CHARS: usize = 40_000;
@@ -177,7 +178,10 @@ impl UpstreamEnrichmentService {
         Some(UpstreamProjectMetadata {
             full_name: repo_data.full_name,
             html_url: repo_data.html_url,
-            description: repo_data.description.filter(|d| !d.trim().is_empty()),
+            description: repo_data
+                .description
+                .map(|d| repo_description(&d))
+                .filter(|d| !d.is_empty()),
             homepage,
             homepage_embeddable,
             language: repo_data.language.filter(|l| !l.trim().is_empty()),
