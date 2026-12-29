@@ -2,58 +2,64 @@
 //! hactool reads (`extkeys.c` and `settings.h` in <https://github.com/SciresM/hactool>), which stops at
 //! the first value with another length, also if nothing needs that key.
 
+use std::ops::RangeInclusive;
+
 use crate::engine::console::key_line::KeyLine;
 
-/// 16 bytes. The names that end in `_` have a revision of two hexadecimal digits after it.
-const KEYS_OF_32_DIGITS: [&str; 39] = [
+/// 16 bytes
+const KEYS_OF_32_DIGITS: [&str; 22] = [
     "aes_kek_generation_source",
     "aes_key_generation_source",
     "header_kek_source",
-    "key_area_key_application_",
     "key_area_key_application_source",
-    "key_area_key_ocean_",
     "key_area_key_ocean_source",
-    "key_area_key_system_",
     "key_area_key_system_source",
-    "keyblob_key_",
-    "keyblob_key_source_",
-    "keyblob_mac_key_",
     "keyblob_mac_key_source",
-    "mariko_aes_class_key_",
     "mariko_bek",
     "mariko_kek",
-    "mariko_master_kek_source_",
-    "master_kek_",
-    "master_kek_source_",
-    "master_key_",
     "master_key_source",
     "package1_kek",
-    "package1_key_",
     "package1_mac_kek",
-    "package1_mac_key_",
-    "package2_key_",
     "package2_key_source",
     "per_console_key_source",
     "save_mac_kek_source",
     "save_mac_key_source",
     "sd_card_kek_source",
     "secure_boot_key",
-    "titlekek_",
     "titlekek_source",
-    "tsec_auth_signature_",
     "tsec_key",
     "tsec_root_kek",
-    "tsec_root_key_",
     "xci_header_key",
 ];
-const OTHER_KEYS: [(&str, usize); 7] = [
+const OTHER_KEYS: [(&str, usize); 5] = [
     ("header_key", 64),
     ("header_key_source", 64),
     ("sd_card_nca_key_source", 64),
     ("sd_card_save_key_source", 64),
-    ("keyblob_", 288),
-    ("encrypted_keyblob_", 352),
     ("beta_nca0_exponent", 512),
+];
+/// Keys with a revision of two hexadecimal digits after the name: the digits of the value, and the
+/// revisions that hactool reads. It ignores the others, so they stop nothing.
+const KEYS_BY_REVISION: [(&str, usize, RangeInclusive<u8>); 19] = [
+    ("encrypted_keyblob_", 352, 0x00..=0x05),
+    ("key_area_key_application_", 32, 0x00..=0x1f),
+    ("key_area_key_ocean_", 32, 0x00..=0x1f),
+    ("key_area_key_system_", 32, 0x00..=0x1f),
+    ("keyblob_", 288, 0x00..=0x05),
+    ("keyblob_key_", 32, 0x00..=0x05),
+    ("keyblob_key_source_", 32, 0x00..=0x05),
+    ("keyblob_mac_key_", 32, 0x00..=0x05),
+    ("mariko_aes_class_key_", 32, 0x00..=0x0b),
+    ("mariko_master_kek_source_", 32, 0x00..=0x1f),
+    ("master_kek_", 32, 0x00..=0x1f),
+    ("master_kek_source_", 32, 0x06..=0x1f),
+    ("master_key_", 32, 0x00..=0x1f),
+    ("package1_key_", 32, 0x00..=0x1f),
+    ("package1_mac_key_", 32, 0x06..=0x1f),
+    ("package2_key_", 32, 0x00..=0x1f),
+    ("titlekek_", 32, 0x00..=0x1f),
+    ("tsec_auth_signature_", 32, 0x00..=0x19),
+    ("tsec_root_key_", 32, 0x00..=0x19),
 ];
 /// A title key has the ID of its rights as name, which says the game
 const TITLE_KEY_NAME: &str = "a title key";
@@ -93,15 +99,16 @@ pub fn without_comment(value: &str) -> &str {
 
 /// How many digits the value of a known key has.
 fn digits_of(name: &str) -> Option<usize> {
-    // Without its revision, if it has one
-    let kind = match name.rsplit_once('_') {
-        Some((kind, revision)) if is_hex(revision, 2) => &name[..=kind.len()],
-        _ => name,
-    };
-    if KEYS_OF_32_DIGITS.contains(&kind) {
+    if KEYS_OF_32_DIGITS.contains(&name) {
         return Some(32);
     }
-    OTHER_KEYS.iter().find(|(name, _)| *name == kind).map(|(_, digits)| *digits)
+    if let Some((_, digits)) = OTHER_KEYS.iter().find(|(known, _)| *known == name) {
+        return Some(*digits);
+    }
+    KEYS_BY_REVISION.iter().find_map(|(kind, digits, revisions)| {
+        let revision = name.strip_prefix(kind).filter(|revision| is_hex(revision, 2))?;
+        revisions.contains(&u8::from_str_radix(revision, 16).ok()?).then_some(*digits)
+    })
 }
 
 fn is_hex(text: &str, digits: usize) -> bool {
