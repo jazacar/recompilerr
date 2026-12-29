@@ -1610,7 +1610,7 @@ pub struct CandidateDossier {
 pub const SERVER_BUILD_ENVIRONMENT_SUMMARY: &str = "\
 - OS/Arch: Debian Linux x86_64 container (no Windows host, no Wine, no macOS).\n\
 - Installed toolchains: clang, lld, gcc/g++, CMake, Ninja, Make, MinGW-w64 (x86_64-w64-mingw32), Rust + Cargo with x86_64-pc-windows-gnu target, Python 3.\n\
-- Installed dev libraries: SDL2, Vulkan, OpenGL/Mesa, X11, Wayland, ALSA, udev, zstd, OpenSSL.\n\
+- Installed dev libraries: SDL2, Vulkan, shaderc, glslang, SPIRV-Tools, OpenGL/Mesa, X11, Wayland, ALSA, udev, zstd, OpenSSL.\n\
 - NOT available (cannot build): Visual Studio (VS2019/VS2022), MSVC / cl.exe / clang-cl / MSBuild / devenv, Windows SDK / WinRT / UWP / WinUI, Microsoft WebView2 SDK, DirectX SDK, Xbox GDK, macOS / Xcode.";
 
 pub fn build_candidate_evaluation_prompt(
