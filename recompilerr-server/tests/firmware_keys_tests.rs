@@ -95,6 +95,12 @@ fn other_ways_to_write_the_same_are_accepted() {
     let keys = keys_up_to(0x0a);
     assert_eq!(check(&[("0A.NCA", &nca)], &keys.to_uppercase()), Match);
     assert_eq!(check(&[("0a.nca", &nca)], &keys.replace(" = ", "=").replace('\n', "\r\n")), Match);
+    // The build gets these without the comment, so they count
+    assert_eq!(check(&[("0a.nca", &nca)], &keys.replace('\n', " ; made up = 1\n")), Match);
+    assert_eq!(check(&[("0a.nca", &nca)], &keys.replace(" = ", " , ").replace('\n', "# made up\n")), Match);
+    // But not a value that is wrong also without it
+    let odd = keys_up_to(9) + &format!("master_key_0a = {}0f ; made up\n", master_key(1));
+    assert_eq!(check(&[("0a.nca", &nca)], &odd), Mismatch);
     // A folder with the parts of the file, and what macOS adds
     let parts: [(&str, &[u8]); 3] =
         [("0a.nca/00", &nca), ("0a.nca/01", b"part"), ("__MACOSX/._0a.nca", b"x")];

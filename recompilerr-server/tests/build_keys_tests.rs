@@ -52,7 +52,6 @@ fn only_the_lines_that_no_tool_can_use_are_left_out() {
         format!("encrypted_keyblob_00 = {}", value(352)),
         format!("beta_nca0_exponent = {}", value(512)),
         format!("{} = {}", value(32), value(32)),
-        format!("master_key_01 = {} ; a comment", value(32)),
         // Not known, so nothing says how long they are
         format!("made_up_modulus_00 = {}", value(512)),
         format!("made_up_key = {}", value(34)),
@@ -87,6 +86,28 @@ fn only_the_lines_that_no_tool_can_use_are_left_out() {
         expected_names.sort();
         assert_eq!(names, expected_names);
     }
+}
+
+/// hactool takes the comment as a part of the value and stops, but the key is good.
+#[test]
+fn a_comment_after_a_good_value_is_left_out_and_the_key_stays() {
+    for end in ["", "\n", "\r\n"] {
+        for name in ["header_key".to_string(), "Master_Key_01".to_string(), value(32)] {
+            let digits = if name == "header_key" { 64 } else { 32 };
+            for comment in [" ; made up", "# 1 = 2", "\t;\u{f1}", ";"] {
+                let good = format!(" {name} = {}", value(digits));
+                let (copy, names) =
+                    copy_of(ConsoleId::Switch, "prod.keys", format!("{good}{comment}{end}").as_bytes());
+                assert_eq!(String::from_utf8(copy).unwrap(), format!("{good}{end}"));
+                assert!(names.is_empty());
+            }
+        }
+    }
+    let odd = format!("master_key_01 = {} ; made up\n", value(34));
+    let expected = (Vec::new(), vec!["master_key_01".to_string()]);
+    assert_eq!(copy_of(ConsoleId::Switch, "prod.keys", odd.as_bytes()), expected);
+    let unknown = format!("made_up_key = {} ; made up\n", value(32));
+    assert_eq!(copy_of(ConsoleId::Switch, "prod.keys", unknown.as_bytes()).0, unknown.as_bytes());
 }
 
 #[test]
