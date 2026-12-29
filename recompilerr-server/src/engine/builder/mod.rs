@@ -10,5 +10,6 @@ pub mod docker_containers;
 pub mod output_level;
 pub mod portable_packager;
 pub mod staged_files;
+pub mod system_libraries;
 pub mod work_cleaner;
 pub mod process_tree;

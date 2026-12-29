@@ -1876,6 +1876,7 @@ impl RecompScheduler {
                             let note = format!("[Packager/{}] {}", target_os.short_label(), note);
                             game.log("warn", note);
                         }
+                        log_library_notes(&mut game, &packaged, target_os);
                         let build = new_build(&packaged, String::new());
                         job.set_package(Some(build.id.clone()));
                         if let Err(err) = self.keep_package(&packaged.file_path, &build, &game).await {
@@ -1950,6 +1951,8 @@ impl RecompScheduler {
                         format!("[Packager/{}] {}", target_os.short_label(), note),
                     );
                 }
+
+                log_library_notes(&mut game, &packaged, target_os);
 
                 let artifact = new_build(&packaged, packaged.file_path.to_string_lossy().to_string());
 
@@ -2631,6 +2634,12 @@ async fn package_in_background(
     })
     .await
     .unwrap_or_else(|e| Err(format!("packaging task failed: {}", e)))
+}
+
+fn log_library_notes(game: &mut JobGame, packaged: &PackagedArtifact, target_os: TargetOs) {
+    for (level, note) in &packaged.library_notes {
+        game.log(level, format!("[Packager/{}] {}", target_os.short_label(), note));
+    }
 }
 
 /// `kind` says where its file is, if it is not on the server.

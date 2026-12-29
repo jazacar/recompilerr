@@ -102,6 +102,7 @@ recompilerr-server/
 │   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
 │   │   │   ├── build_refusal.rs      # Prefixes with which the build agent refuses a project, and their prompt rule
 │   │   │   ├── staged_files.rs       # Safe reading of the output folder of a build
+│   │   │   ├── system_libraries.rs   # Libraries of a Linux package that the system loads too (use-libraries.sh: chooses the copy when the game starts)
 │   │   │   └── portable_packager.rs  # Streaming .zip packaging + recompilerr-saves/ protection
 │   │   ├── console/
 │   │   │   ├── console_adapter.rs    # ConsoleAdapter trait (ROM inspection and key validation)
@@ -212,6 +213,7 @@ recompilerr-server/
     ├── webdav_connection_tests.rs    # WebDAV as a provider over HTTP: connection test, saved connections, storages and browsing
     ├── webdav_rom_tests.rs           # ROMs in WebDAV over HTTP: uploads, encryption, ZIP password, and what a failure or a restart leaves
     ├── webdav_build_tests.rs         # Builds of games in WebDAV: ROM, packages, downloads, old builds and restarts
+    ├── system_libraries_tests.rs     # Libraries of Linux packages: where they go, and which copy a real program gets
     ├── nup_header_tests.rs           # Header of .nup files, also hostile ones and inside a .zip
     ├── rom_intake_tests.rs           # Console of each upload and import, and archives without a game
     ├── webdav_import_tests.rs        # Imports from WebDAV over HTTP: copy or download, long ones, and what a failure or a restart leaves
@@ -301,6 +303,12 @@ recompilerr-server/
   - `portable_packager.rs` **always excludes any `recompilerr-saves/` file or folder** when creating the `.zip` (streaming `std::io::copy` + `.large_file(true)`), guaranteeing that extracting an update on top never overwrites the user's saves.
   - The files of a build get mode 0755 if executable (by their bit or their content) and 0644 otherwise. Never copy their mode into the `.zip`: it depends on the umask of the server and of the build.
   - Read the output folder of a build (`staged-*`) only through `staged_files.rs`. A link is packaged as the content it leads to, and one that leads outside the folder fails the build. Links to missing files, loops, pipes and other special files are left out with a line in the job log.
+- **Libraries of Linux packages (`system_libraries.rs`):** the graphics drivers of the system run inside the process of the game, which has only one library with each name. So an old `libstdc++` in the package breaks every driver of a newer distribution, with `LD_LIBRARY_PATH` and with an RPATH.
+  - While packaging, for Linux and Steam Deck, the libraries that the system loads too (`SHARED_WITH_SYSTEM`) go to `recompilerr-fallback/<library>/`, and the start script gets a line that reads `use-libraries.sh`. It asks the loader of the system, and adds a copy of the package only if the system has none or an older one than the game needs. Never leave these libraries out, and never put them back in `lib/`.
+  - Add to that list only libraries that keep their interface between versions: a changed copy, which only works with its game, must stay in `lib/`.
+  - The C library is always the one of the system, unless the package starts with its own loader.
+  - This repairs the package and never fails the build. Nothing changes in `staged-*`, so a check that starts the game from that folder does not test it.
+  - `use-libraries.sh` runs on the computer of the user: only POSIX `sh`, and an error must let the game start.
 
 ### 4.4 Automatic Cover Art (`src/engine/cover/`)
 - Cascading download without API keys: **official Nintendo Europe** (preferring vertical `500×809` packshots, then official `500×500` art) → **Wikipedia REST API**.

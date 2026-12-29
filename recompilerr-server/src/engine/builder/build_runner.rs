@@ -940,6 +940,13 @@ pub fn detect_deterministic_fallback_command(repo_dir: &Path, target_os: TargetO
     )
 }
 
+/// What `system_libraries.rs` needs from a Linux package.
+const SYSTEM_LIBRARIES_RULE: &str = "Include `libstdc++.so.6`, `libgcc_s.so.1`, `libX11*`, `libwayland*` and `libdrm*` if the game needs them. \
+After the build, Recompilerr moves the libraries that graphics drivers also load to another folder, and adds a line to the root launcher \
+that uses each of them only if the system has no copy or an older one than the game needs. \
+So the root launcher must be a `sh` or `bash` script that keeps the previous value of `LD_LIBRARY_PATH`, as in the example below. \
+Never start the game with a copied `ld-linux*`.";
+
 /// Shared by the build prompts of every platform.
 const PROJECT_BUILD_FLAGS_RULE: &str = "PROJECT BUILD FLAGS: Follow the project's own build recommendations. \
 Use the compiler, optimization level, LTO setting and other flags from its Makefile, CMake files/presets, Cargo profiles, \
@@ -1002,7 +1009,7 @@ pub fn build_opencode_target_prompt(
              2. Verify whether this repository actually matches the user's {console_name} game dump (check required game version/Switch 1 vs Switch 2 compatibility via `unzip -l \"$RECOMPILERR_ROM_ZIP\"`).\n\
              3. Compile natively for **generic x86_64 Linux** using a dedicated build directory (`build-linux` for CMake or `--target-dir target-linux` for Cargo) so objects never clash with Windows or Steam Deck builds. The binary must run on any 64-bit Linux PC, so NEVER tune it for this server's CPU: if the project uses `-march=native` or `target-cpu=native`, replace only that flag with the generic x86-64 one and report it as described below. Run the project's asset extraction / decompilation / recompilation pipeline against the user's ROM & keys. Reuse existing build artifacts for this target on retries.\n\
                 {flags_rule}\n\
-             4. SELF-CONTAINED PORTABILITY: Inspect dynamic dependencies of the compiled ELF binary with `ldd`. Copy all non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`) into `$RECOMPILERR_OUT_DIR/lib/`, and run `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` on the ELF binary so it runs cleanly across Ubuntu, Fedora, Arch, Mint, etc. without missing-library errors.\n\
+             4. SELF-CONTAINED PORTABILITY: Inspect dynamic dependencies of the compiled ELF binary with `ldd`. Copy all non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`) into `$RECOMPILERR_OUT_DIR/lib/`. {libraries_rule} Run `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` on the ELF binary so it runs cleanly across Ubuntu, Fedora, Arch, Mint, etc. without missing-library errors.\n\
              5. PORTABLE SAVE STANDARD (`recompilerr-saves/`): Patch save/config resolution in source code (`SDL_GetPrefPath`, `XDG_DATA_HOME`, `HOME`, `dirs::data_dir`, etc.) so ALL saves & config live in `<exe_dir>/recompilerr-saves` (or `<root>/recompilerr-saves` relative to the executable, auto-created if missing). Also create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}.sh` that creates `\"$SCRIPT_DIR/recompilerr-saves\"`, exports `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` to it and sets `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"` before `exec`ing the real ELF binary. NEVER bundle save files inside `recompilerr-saves/`.\n\
              6. Place the final runnable ELF binary (e.g. inside `bin/` or root), `lib/`, assets/data, executable `{slug}.sh` in the root, and a concise English `README.txt` explaining how to unzip and launch `./{slug}.sh` (and that saves live in `recompilerr-saves/`) directly into `$RECOMPILERR_OUT_DIR`.\n\
              7. STRICT HONESTY RULE: NEVER create fake/dummy ELF files. A repository that is Windows-only (e.g. Direct3D11/Win32-only without Linux support) cannot be built for this platform. {refusal_rule}",
@@ -1017,6 +1024,7 @@ pub fn build_opencode_target_prompt(
             out = staged_dir.display(),
             cores = req.cpu_cores.max(1),
             flags_rule = PROJECT_BUILD_FLAGS_RULE,
+            libraries_rule = SYSTEM_LIBRARIES_RULE,
             slug = slug,
         ),
         TargetOs::Steamdeck => format!(
@@ -1037,7 +1045,7 @@ pub fn build_opencode_target_prompt(
                 - You may add `-march=znver2 -mtune=znver2` (Rust: `-C target-cpu=znver2`) to the project's flags, but only if that does not conflict with what the project recommends. If the project uses `-march=native` or `target-cpu=native`, replace only that flag with the Zen 2 one.\n\
                 - Prefer Vulkan (RADV) backend when the project offers graphics backend options.\n\
                 Run the project's asset extraction / decompilation / recompilation pipeline against the user's ROM & keys. Reuse existing Steam Deck build artifacts on retries.\n\
-             4. STEAMOS SELF-CONTAINED PORTABILITY: SteamOS is Arch-based and immutable, whereas this build container is Debian-based. Inspect the compiled ELF binary with `ldd`, copy ALL non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`, `libX11*`, `libwayland*`, `libdrm*`, `libstdc++.so*`, `libgcc_s.so*` — bundle `libstdc++` ONLY if newer symbols are needed, or prefer static linking of non-system libs!) into `$RECOMPILERR_OUT_DIR/lib/`, and patch RPATH with `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` so it runs zero-dependency on SteamOS 3.x.\n\
+             4. STEAMOS SELF-CONTAINED PORTABILITY: SteamOS is Arch-based and immutable, whereas this build container is Debian-based. Inspect the compiled ELF binary with `ldd`, copy ALL non-core shared libraries (everything except `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `ld-linux*`, `libGL*`, `libvulkan.so*`, `libEGL*`) into `$RECOMPILERR_OUT_DIR/lib/`. {libraries_rule} Patch RPATH with `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib'` so it runs zero-dependency on SteamOS 3.x.\n\
              5. STEAM DECK HANDHELD UX & PORTABLE SAVES (`recompilerr-saves/`):\n\
                 - Patch save/config paths to `<root>/recompilerr-saves` when possible, and create an executable (`chmod +x`) root launcher `$RECOMPILERR_OUT_DIR/{slug}-SteamDeck.sh`.\n\
                 - In `{slug}-SteamDeck.sh`, create `\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, set `XDG_DATA_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CONFIG_HOME=\"$SCRIPT_DIR/recompilerr-saves\"`, `XDG_CACHE_HOME=\"$SCRIPT_DIR/recompilerr-saves/shaders\"`, `LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${{LD_LIBRARY_PATH:-}}\"`, and `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0` (Switch/Xbox controller ergonomics) while PRESERVING Steam/Gamescope variables (`STEAM_*`, `SDL_GAMECONTROLLERCONFIG`, `GAMESCOPE_*`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`). If the game accepts resolution/fullscreen/Vulkan config or CLI flags, pre-configure 1280x800 fullscreen/borderless + Vulkan + gamepad enabled by default.\n\
@@ -1055,6 +1063,7 @@ pub fn build_opencode_target_prompt(
             out = staged_dir.display(),
             cores = req.cpu_cores.max(1),
             flags_rule = PROJECT_BUILD_FLAGS_RULE,
+            libraries_rule = SYSTEM_LIBRARIES_RULE,
             slug = slug,
         ),
         TargetOs::Macos => format!(
