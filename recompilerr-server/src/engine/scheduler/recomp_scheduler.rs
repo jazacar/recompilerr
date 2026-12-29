@@ -47,6 +47,7 @@ use crate::engine::builder::work_cleaner;
 use crate::engine::cloud::cloud_path::{is_cloud_uri, parse_cloud_uri};
 use crate::engine::cloud::cloud_storage_registry::CloudStorageRegistry;
 use crate::engine::console::console_registry::ConsoleRegistry;
+use crate::engine::scheduler::build_keys_copy::left_out_note;
 use crate::engine::scheduler::build_progress_writer::BuildProgressWriter;
 use crate::engine::scheduler::candidate_fallback::{replace_refused_project, BlockedTarget};
 use crate::engine::scheduler::job_game::JobGame;
@@ -1473,6 +1474,23 @@ impl RecompScheduler {
         let full_log = self.start_full_log(job, &settings, resolved_ai.api_key.as_deref());
         self.save_build_state(&mut game).await;
 
+        // Next to the ROM, so that it is deleted with it
+        let build_keys = match self.copy_keys(&game, &job_rom_dir).await {
+            Ok(None) => None,
+            Ok(Some((dir, left_out))) => {
+                if let Some(note) = left_out_note(&left_out) {
+                    full_log.write("info", &note).await;
+                    game.log("info", note);
+                    self.save_build_state(&mut game).await;
+                }
+                Some(dir)
+            }
+            Err(err) => {
+                self.mark_job_failed(&mut game, err).await;
+                return;
+            }
+        };
+
         let total_targets = target_oses.len();
         // The platforms that share the projects of the game, also the ones that this job skips
         let mut platforms = settings.target_os.enabled_targets();
@@ -1612,7 +1630,6 @@ impl RecompScheduler {
                     self.save_build_state(&mut game).await;
                 }
 
-                let keys_dir = self.config.keys_dir().join(game.console_id.as_str());
                 let (store, console_id) = (self.config.firmware(), game.console_id);
                 let (firmware, firmware_keys) = tokio::task::spawn_blocking(move || {
                     let adapter = ConsoleRegistry::new_default().get(console_id)?;
@@ -1721,7 +1738,7 @@ impl RecompScheduler {
                     version: version.clone(),
                     strategy: target_strategy.clone(),
                     rom_path: resolved_rom_for_build.clone(),
-                    keys_dir: keys_dir.exists().then_some(keys_dir),
+                    keys_dir: build_keys.clone(),
                     firmware_path: firmware.as_ref().map(|(path, _)| path.clone()),
                     work_dir: self.config.work_dir.clone(),
                     opencode_home: ai_cfg.agent_home_dir,

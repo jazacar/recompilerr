@@ -60,6 +60,11 @@ pub trait ConsoleAdapter: Send + Sync {
     fn is_firmware_file(&self, _name: &str) -> bool {
         false
     }
+    /// The name of the key in a line of a `.keys` file that no tool can use. Builds get the keys without
+    /// it. `None` for a line that is right or that the server does not know.
+    fn unusable_key_name(&self, _line: &str) -> Option<String> {
+        None
+    }
     /// Whether the keys in a folder open a firmware archive. It is unknown for a format that the server
     /// does not know.
     fn check_firmware_keys(&self, _firmware: &Path, _keys_dir: &Path) -> FirmwareKeysCheck {
