@@ -65,8 +65,21 @@ FROM debian:bookworm-slim AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Core native Linux, Steam Deck (Zen 2) & Windows x64 cross-compilation toolchains + runtime libs
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
+# Core native Linux, Steam Deck (Zen 2) & Windows x64 cross-compilation toolchains + runtime libs,
+# and a virtual display that draws on the CPU, to start the finished games (tools/try-start.py). Its Mesa
+# comes from the backports of Debian 12, which use the same glibc: the usual one is of 2022 and lacks
+# Vulkan 1.4. The "-dev" packages keep the version of their libraries
+RUN echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/backports.list \
+    && apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
+    mesa-vulkan-drivers/bookworm-backports \
+    libgl1-mesa-dri/bookworm-backports \
+    libglx-mesa0/bookworm-backports \
+    libegl-mesa0/bookworm-backports \
+    libgbm-dev/bookworm-backports \
+    libdrm-dev/bookworm-backports \
+    libegl1 \
+    libgles2 \
+    xvfb \
     build-essential \
     clang \
     lld \
@@ -162,6 +175,8 @@ RUN install -d -o 10002 -g 10002 -m 755 /run/recompilerr-egress
 
 # Ship built-in translation dictionaries for /api/v1/i18n/*
 COPY i18n /app/i18n
+
+COPY --chmod=755 tools/try-start.py /usr/local/bin/recompilerr-try-start
 
 # Keep this as the last step that changes files: with --link, the layers above are reused without downloading them
 COPY --link --from=builder /app/target/release/recompilerr-server /usr/local/bin/recompilerr-server

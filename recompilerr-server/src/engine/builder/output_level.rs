@@ -1,4 +1,6 @@
-use crate::engine::builder::build_output_reader::SYSTEM_DATA_MISSING_MARKER;
+use crate::engine::builder::build_output_reader::{
+    START_NOT_CHECKED_MARKER, SYSTEM_DATA_MISSING_MARKER,
+};
 
 /// Level of a line printed by a build tool or by the agent. It only looks at the text: most tools
 /// write their normal output to stderr. A line is a warning or an error only when it has the form
@@ -27,8 +29,13 @@ fn known_message(line: &str) -> Option<&'static str> {
         "WRONG_DUMP:",
         "ninja: build stopped",
     ];
-    const WARNINGS: [&str; 4] =
-        ["CMake Warning", "CMake Deprecation Warning", "npm warn ", SYSTEM_DATA_MISSING_MARKER];
+    const WARNINGS: [&str; 5] = [
+        "CMake Warning",
+        "CMake Deprecation Warning",
+        "npm warn ",
+        SYSTEM_DATA_MISSING_MARKER,
+        START_NOT_CHECKED_MARKER,
+    ];
 
     let is_make_failure = (line.starts_with("make") || line.starts_with("gmake"))
         && line.contains(": *** ");

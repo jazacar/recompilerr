@@ -8,3 +8,4 @@ all:
 	glslc -c shaders/shadow.vert -o "$$TMPDIR/shadow.spv" && spirv-val "$$TMPDIR/shadow.spv"
 	cmake -S shaders -B "$$TMPDIR/shaders" -G Ninja && cmake --build "$$TMPDIR/shaders"
 	"$$TMPDIR/shaders/static_shaderc" shaders/shadow.vert && "$$TMPDIR/shaders/shared_shaderc" shaders/shadow.vert
+	sh start/check.sh
