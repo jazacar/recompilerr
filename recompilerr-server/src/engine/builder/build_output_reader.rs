@@ -9,14 +9,13 @@ use crate::engine::builder::build_log::BuildLog;
 use crate::engine::builder::build_phase::BuildPhase;
 use crate::engine::builder::build_runner::BuildProgress;
 use crate::engine::builder::output_level::output_level;
+use crate::engine::builder::system_data_check::system_data_line;
 use crate::engine::worker::message_io::cut_line;
 use crate::util::terminal_text::strip_ansi_codes;
 
 const MAX_CAPTURED_LINES: usize = 400;
 /// The agent prints it when it does not follow the build flags of the project (see its prompt)
 const FLAGS_CHANGED_MARKER: &str = "BUILD_FLAGS_CHANGED:";
-/// The agent prints it when the game works without some data of the console, but not completely
-pub const SYSTEM_DATA_MISSING_MARKER: &str = "SYSTEM_DATA_MISSING:";
 /// The agent prints it when it could not find out whether the finished game starts
 pub const START_NOT_CHECKED_MARKER: &str = "START_NOT_CHECKED:";
 const MAX_LINE_CHARS: usize = 400;
@@ -68,7 +67,9 @@ impl BuildOutputReader {
             }
             let event = self.event_for(line).await;
             if collected.len() >= MAX_CAPTURED_LINES {
-                collected.pop_front();
+                // The main steps stay: the end of the build looks for the answers of the agent
+                let oldest = collected.iter().position(|log: &JobLog| log.detail).unwrap_or(0);
+                collected.remove(oldest);
             }
             collected.extend(event.log.clone());
             if forwarding {
@@ -94,10 +95,13 @@ impl BuildOutputReader {
             step.indeterminate = false;
             JobLog::now("info", format!("[Build] {}", phase.label()))
         } else {
+            let answer = system_data_line(line);
+            let line = answer.unwrap_or(line);
             let level = output_level(line);
-            let is_step = [FLAGS_CHANGED_MARKER, SYSTEM_DATA_MISSING_MARKER, START_NOT_CHECKED_MARKER]
-                .iter()
-                .any(|marker| line.starts_with(marker));
+            let is_step = answer.is_some()
+                || [FLAGS_CHANGED_MARKER, START_NOT_CHECKED_MARKER]
+                    .iter()
+                    .any(|marker| line.starts_with(marker));
             // Without secrets before anything else, so that a cut cannot leave half of one
             let line = if is_step {
                 self.full_log.redact(line) // the scheduler writes the main steps

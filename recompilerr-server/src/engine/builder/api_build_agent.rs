@@ -21,6 +21,8 @@ use crate::engine::builder::build_refusal::BuildRefusal;
 use crate::engine::builder::build_runner::{
     apply_build_env, wrap_cpu_limited_command, BuildProgress, BuildRequest, BUILD_CANCELLED,
 };
+use crate::engine::builder::output_level::output_level;
+use crate::engine::builder::system_data_check::system_data_line;
 
 const MAX_AGENT_TURNS: usize = 20;
 const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
@@ -321,16 +323,24 @@ async fn run_api_build_agent_inner(
                 ),
             );
             req.full_log.write("info", &entry.msg).await;
-            logs.push(entry.clone());
-            let _ = progress_tx
-                .send(BuildProgress {
-                    progress: (40 + (turn as u8 * 2)).min(88),
-                    phase_index: 3,
-                    label: format!("{} API building...", req.ai_provider.display_name()),
-                    indeterminate: true,
-                    log: Some(entry),
-                })
-                .await;
+            // In lines of their own: the text above can be cut before them. Only what the agent says
+            // counts, and not what its tools print
+            let answers = assistant_text.lines().filter_map(system_data_line).map(|line| {
+                let text = req.full_log.redact(line).chars().take(400).collect::<String>();
+                JobLog::now(output_level(line), text)
+            });
+            for log in std::iter::once(entry).chain(answers) {
+                logs.push(log.clone());
+                let _ = progress_tx
+                    .send(BuildProgress {
+                        progress: (40 + (turn as u8 * 2)).min(88),
+                        phase_index: 3,
+                        label: format!("{} API building...", req.ai_provider.display_name()),
+                        indeterminate: true,
+                        log: Some(log),
+                    })
+                    .await;
+            }
 
             for line in assistant_text.lines() {
                 let t = line.trim();

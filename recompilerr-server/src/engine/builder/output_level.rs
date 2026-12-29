@@ -1,6 +1,5 @@
-use crate::engine::builder::build_output_reader::{
-    START_NOT_CHECKED_MARKER, SYSTEM_DATA_MISSING_MARKER,
-};
+use crate::engine::builder::build_output_reader::START_NOT_CHECKED_MARKER;
+use crate::engine::builder::system_data_check::SYSTEM_DATA_MISSING_MARKER;
 
 /// Level of a line printed by a build tool or by the agent. It only looks at the text: most tools
 /// write their normal output to stderr. A line is a warning or an error only when it has the form

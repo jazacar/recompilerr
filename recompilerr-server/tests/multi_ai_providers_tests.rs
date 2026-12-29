@@ -23,6 +23,7 @@ use recompilerr_server::engine::builder::api_build_agent::{
 };
 use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::BuildRequest;
+use recompilerr_server::engine::builder::system_data_check::SystemDataCheck;
 use recompilerr_server::util::secret_redactor::SecretRedactor;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -546,6 +547,71 @@ async fn the_logs_of_the_direct_api_agent_have_no_key_values() {
     for text in [format!("{logs:?}"), format!("{steps:?}")] {
         assert!(text.contains("[REDACTED]"), "{text}");
         assert!(!text.to_lowercase().contains(&KEY[..8]), "{text}");
+    }
+}
+
+/// Only what the agent says counts: its tools can print a file with the same text.
+#[tokio::test]
+async fn the_direct_api_agent_answers_what_is_missing_in_the_finished_game() {
+    let check = SystemDataCheck::default();
+    let prompt = check.prompt();
+    let code = prompt.split("SYSTEM_DATA_NONE: ").nth(1).unwrap().split('`').next().unwrap();
+    let nothing_missing = format!("SYSTEM_DATA_NONE: {code}");
+    let missing = "SYSTEM_DATA_MISSING: the characters have no face";
+    let long_text = "x ".repeat(400); // the log cuts it
+    for (file, text, expected) in [
+        ("notes", format!("{long_text}\n{nothing_missing}\nBye."), ("info", "needs no more data")),
+        (missing, "Done.".to_string(), ("warn", "did not say")),
+        (nothing_missing.as_str(), "Done.".to_string(), ("warn", "did not say")),
+        ("notes", format!("{long_text}\n**{missing}**"), ("warn", missing)),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let work_cwd = tmp.path().join("repo");
+        let staged_dir = tmp.path().join("staged");
+        std::fs::create_dir_all(&work_cwd).unwrap();
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        std::fs::write(work_cwd.join("notes.txt"), file).unwrap();
+        let turns = Arc::new(Mutex::new(0));
+        let app = Router::new().route(
+            "/messages",
+            post(move || async move {
+                *turns.lock().unwrap() += 1;
+                Json(if *turns.lock().unwrap() == 1 {
+                    json!({ "content": [
+                        { "type": "tool_use", "id": "t1", "name": "read_file", "input": { "path": "notes.txt" } },
+                    ] })
+                } else {
+                    json!({ "content": [{ "type": "text", "text": text }] })
+                })
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut req =
+            make_agent_build_request(&tmp, AiProviderId::Claude, "claude-sonnet-4-5", "made-up-key");
+        req.full_log = Default::default();
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut logs = Vec::new();
+        run_api_build_agent_with_base_url(
+            &req, &work_cwd, &staged_dir, &prompt, &tx, &mut logs, Some(&base_url),
+        )
+        .await
+        .unwrap();
+        server.abort();
+        drop(tx);
+        let mut shown = Vec::new();
+        while let Some(step) = rx.recv().await {
+            shown.extend(step.log);
+        }
+        shown.extend(check.report(&logs, true, false));
+        let warnings = shown.iter().filter(|log| log.level == "warn").count();
+        assert_eq!(warnings, usize::from(expected.0 == "warn"), "{shown:?}");
+        let last = shown.last().unwrap();
+        assert_eq!(last.level, expected.0, "{shown:?}");
+        assert!(last.msg.contains(expected.1), "{shown:?}");
     }
 }
 
