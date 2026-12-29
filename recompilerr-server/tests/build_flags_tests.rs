@@ -121,3 +121,15 @@ fn test_fallback_commands_only_ask_for_a_release_build() {
         }
     }
 }
+
+#[test]
+fn test_linux_prompts_ask_for_what_the_packager_needs() {
+    let tmp = TempDir::new().unwrap();
+    for target in [TargetOs::Linux, TargetOs::Steamdeck] {
+        let prompt =
+            build_opencode_target_prompt(&request(target, tmp.path()), "rom.zip", "keys", tmp.path());
+        assert!(prompt.contains("Include `libstdc++.so.6`, `libgcc_s.so.1`, `libX11*`"), "{prompt}");
+        assert!(prompt.contains("keeps the previous value of `LD_LIBRARY_PATH`"), "{prompt}");
+        assert!(prompt.contains("LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${LD_LIBRARY_PATH:-}\""), "{prompt}");
+    }
+}
