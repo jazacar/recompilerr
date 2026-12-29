@@ -110,6 +110,41 @@ fn a_comment_after_a_good_value_is_left_out_and_the_key_stays() {
     assert_eq!(copy_of(ConsoleId::Switch, "prod.keys", unknown.as_bytes()).0, unknown.as_bytes());
 }
 
+/// hactool ignores the other revisions, whatever their value is.
+#[test]
+fn only_the_revisions_that_hactool_reads_are_left_out() {
+    let kinds = [
+        ("keyblob_", 0x00, 0x05),
+        ("keyblob_key_", 0x00, 0x05),
+        ("keyblob_key_source_", 0x00, 0x05),
+        ("keyblob_mac_key_", 0x00, 0x05),
+        ("encrypted_keyblob_", 0x00, 0x05),
+        ("mariko_aes_class_key_", 0x00, 0x0b),
+        ("tsec_auth_signature_", 0x00, 0x19),
+        ("tsec_root_key_", 0x00, 0x19),
+        ("master_kek_source_", 0x06, 0x1f),
+        ("package1_mac_key_", 0x06, 0x1f),
+        ("mariko_master_kek_source_", 0x00, 0x1f),
+        ("master_kek_", 0x00, 0x1f),
+        ("master_key_", 0x00, 0x1f),
+        ("package1_key_", 0x00, 0x1f),
+        ("package2_key_", 0x00, 0x1f),
+        ("titlekek_", 0x00, 0x1f),
+        ("key_area_key_application_", 0x00, 0x1f),
+        ("key_area_key_ocean_", 0x00, 0x1f),
+        ("key_area_key_system_", 0x00, 0x1f),
+    ];
+    for (kind, first, last) in kinds {
+        let line = |revision: u32| format!("{kind}{revision:02x} = {}\n", value(34));
+        let all: String = (0..=0xff).map(line).collect();
+        let stay: String = (0..=0xff).filter(|n| !(first..=last).contains(n)).map(line).collect();
+        let (copy, names) = copy_of(ConsoleId::Switch, "prod.keys", all.as_bytes());
+        assert_eq!(String::from_utf8(copy).unwrap(), stay, "{kind}");
+        let left_out: Vec<_> = (first..=last).map(|n| format!("{kind}{n:02x}")).collect();
+        assert_eq!(names, left_out);
+    }
+}
+
 #[test]
 fn everything_else_stays_byte_for_byte() {
     let bad = format!("master_key_00 = {}\n", value(34));
