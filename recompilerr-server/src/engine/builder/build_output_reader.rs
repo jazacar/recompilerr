@@ -17,6 +17,8 @@ const MAX_CAPTURED_LINES: usize = 400;
 const FLAGS_CHANGED_MARKER: &str = "BUILD_FLAGS_CHANGED:";
 /// The agent prints it when the game works without some data of the console, but not completely
 pub const SYSTEM_DATA_MISSING_MARKER: &str = "SYSTEM_DATA_MISSING:";
+/// The agent prints it when it could not find out whether the finished game starts
+pub const START_NOT_CHECKED_MARKER: &str = "START_NOT_CHECKED:";
 const MAX_LINE_CHARS: usize = 400;
 
 /// Turns the output of a build command into progress events. Cloned for stdout and stderr, which
@@ -93,7 +95,7 @@ impl BuildOutputReader {
             JobLog::now("info", format!("[Build] {}", phase.label()))
         } else {
             let level = output_level(line);
-            let is_step = [FLAGS_CHANGED_MARKER, SYSTEM_DATA_MISSING_MARKER]
+            let is_step = [FLAGS_CHANGED_MARKER, SYSTEM_DATA_MISSING_MARKER, START_NOT_CHECKED_MARKER]
                 .iter()
                 .any(|marker| line.starts_with(marker));
             // Without secrets before anything else, so that a cut cannot leave half of one

@@ -4,6 +4,8 @@
 pub const BUILD_BLOCKED_PREFIX: &str = "BUILD_BLOCKED:";
 /// After `BUILD_BLOCKED:`. The user can solve it, so the project is right and stays.
 const SYSTEM_DATA_PREFIX: &str = "SYSTEM_DATA:";
+/// After `BUILD_BLOCKED:`. The game was built, but it cannot work on any computer.
+const DOES_NOT_START_PREFIX: &str = "DOES_NOT_START:";
 pub const WRONG_PROJECT_PREFIX: &str = "INCOMPATIBLE:";
 pub const WRONG_DUMP_PREFIX: &str = "WRONG_DUMP:";
 
@@ -22,6 +24,8 @@ pub enum BuildRefusal {
     /// The game cannot start without data of the console that is missing or cannot be read. An
     /// administrator can upload it.
     MissingSystemData(String),
+    /// The finished game has a fault that the agent could not correct. Another project may work.
+    DoesNotStart(String),
     /// The project is for another game or console. Another project may work.
     WrongProject(String),
     /// The project needs another version of the dump, and so may any other project.
@@ -43,6 +47,12 @@ impl BuildRefusal {
                 reason.unwrap_or("It needs the firmware of the console.").to_string(),
             ));
         }
+        if let Some(reason) = blocked.strip_prefix(DOES_NOT_START_PREFIX) {
+            let reason = Some(reason.trim()).filter(|reason| !reason.is_empty());
+            return Some(Self::DoesNotStart(
+                reason.unwrap_or("The finished game does not start.").to_string(),
+            ));
+        }
         reason_after(BUILD_BLOCKED_PREFIX, "Build blocked in this server container.")
             .map(Self::Blocked)
             .or_else(|| {
@@ -59,6 +69,7 @@ impl BuildRefusal {
         match self {
             Self::Blocked(reason)
             | Self::MissingSystemData(reason)
+            | Self::DoesNotStart(reason)
             | Self::WrongProject(reason)
             | Self::WrongDump(reason) => reason,
         }
@@ -66,7 +77,12 @@ impl BuildRefusal {
 
     /// The same project would be refused for every platform.
     pub fn is_for_every_platform(&self) -> bool {
-        !matches!(self, Self::Blocked(_))
+        !matches!(self, Self::Blocked(_) | Self::DoesNotStart(_))
+    }
+
+    /// Says that the game does not work, which counts more than a package that looks right.
+    pub fn is_about_the_finished_game(&self) -> bool {
+        matches!(self, Self::MissingSystemData(_) | Self::DoesNotStart(_))
     }
 }
 

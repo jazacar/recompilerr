@@ -768,6 +768,23 @@ pub fn system_data_prompt(req: &BuildRequest) -> String {
     )
 }
 
+/// The faults that only appear when the game runs. Only what the agent is sure of may fail the build:
+/// this container has no graphics card, so a good game can also fail here.
+pub fn start_check_prompt(target_os: TargetOs) -> &'static str {
+    match target_os {
+        TargetOs::Linux | TargetOs::Steamdeck => "\n\nSTART CHECK (mandatory, once the package is complete):\n\
+             - A package can look right and still have a missing library or show only a black screen. Start its launcher with `recompilerr-try-start --seconds 60 <launcher>`, and give that command 60 seconds more than its own limit. It runs the game in a virtual display, ends all its processes, says how it ended and whether the screen was empty, and leaves `log.txt` and `screen.png` in `$RECOMPILERR_TMP_DIR/try-start/`. Never start the game in any other way.\n\
+             - Read the whole log. Look for missing libraries, shaders that do not compile, draws that are skipped, missing data and crashes. Correct their cause in the project or in the package, and start the finished package again. Never hide a message or change what the game does only to pass this check.\n\
+             - The display has no graphics card: Vulkan (lavapipe) and OpenGL (llvmpipe) run on the CPU. There is no sound, controller or network either. A game that does not accept that device, asks for a feature that it lacks, is too slow (try up to `--seconds 300`) or waits for the player has NO fault. An empty screen alone is not proof of one.\n\
+             - If you cannot find out whether the game works, for one of those reasons or because the command does not exist, print a line `START_NOT_CHECKED: <reason>` and finish the build normally.\n\
+             - ONLY for a clear fault that would happen on every computer and that you cannot correct (for example, every shader fails to compile, or a library or a data file is missing): as your last step, print ONE line `BUILD_BLOCKED: DOES_NOT_START: <reason>` and exit with non-zero status (`exit 1`). If the reason is missing data of the console, follow CONSOLE SYSTEM DATA instead.",
+        TargetOs::Windows => "\n\nFINAL CHECK (mandatory, once the package is complete):\n\
+             - This container cannot start Windows programs, so check what can be seen without that. List what each `.exe` and `.dll` of the package imports with `x86_64-w64-mingw32-objdump -p <file> | grep 'DLL Name'`. Every DLL must be part of Windows or be in the package next to the `.exe`: the ones of MinGW (`libstdc++-6.dll`, `libgcc_s_seh-1.dll`, `libwinpthread-1.dll`) and SDL are not part of Windows.\n\
+             - If the game compiles GLSL shaders while it runs, check that the shader compiler that it includes knows the extensions that they use. An old one leaves a black screen. `glslc` in this container is a current one.",
+        TargetOs::Macos => "",
+    }
+}
+
 /// Must not set compiler flags: the project decides them.
 pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path) {
     let cores = req.cpu_cores.max(1);
@@ -820,10 +837,10 @@ fn verify_finished_build(
     logs: &[JobLog],
 ) -> Result<usize, String> {
     let blocker = extract_explicit_blocker(logs);
-    let is_missing_data = |reason: &String| {
-        matches!(BuildRefusal::from_error(reason), Some(BuildRefusal::MissingSystemData(_)))
+    let is_about_the_game = |reason: &String| {
+        BuildRefusal::from_error(reason).is_some_and(|refusal| refusal.is_about_the_finished_game())
     };
-    if let Some(reason) = blocker.clone().filter(is_missing_data) {
+    if let Some(reason) = blocker.clone().filter(is_about_the_game) {
         return Err(reason);
     }
     verify_staged_portable_output(staged_dir, target_os).map_err(|err| blocker.unwrap_or(err))
@@ -1331,7 +1348,8 @@ impl LocalSubprocessRunner {
             .unwrap_or_else(|| "(none)".to_string());
         let agent_prompt = build_opencode_target_prompt(&req, &rom_info, &keys_info, &staged_dir)
             + &work_folders_prompt(&staged_dir)
-            + &system_data_prompt(&req);
+            + &system_data_prompt(&req)
+            + start_check_prompt(req.target_os);
 
         if req.ai_transport == AiTransportMode::Api && has_api_key {
             if let Err(err) = run_api_build_agent(

@@ -153,7 +153,7 @@ python3 tests/webdav/run.py
 
 ## Docker (End-user guide)
 
-The image is **self-contained**: it includes the Rust binary, SQLite, **OpenCode CLI v2**, a Rust toolchain with `x86_64-pc-windows-gnu` cross-compilation, and C/C++ compilers (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), and current shader tools (shaderc, glslang, SPIRV-Tools). No external database is needed.
+The image is **self-contained**: it includes the Rust binary, SQLite, **OpenCode CLI v2**, a Rust toolchain with `x86_64-pc-windows-gnu` cross-compilation, and C/C++ compilers (`clang`, `lld`, `cmake`, `ninja`, `mingw-w64`), and current shader tools (shaderc, glslang, SPIRV-Tools). It also has a virtual display, in which the build agent starts each finished Linux and Steam Deck game to find faults before the game is ready. No external database is needed.
 
 ### Option 1 — Full deployment with Docker Compose (recommended)
 

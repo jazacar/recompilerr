@@ -28,7 +28,7 @@ use recompilerr_server::engine::ai::opencode_provider::OpenCodeProvider;
 use recompilerr_server::engine::ai::upstream_enrichment::UpstreamEnrichmentService;
 use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::{
-    system_data_prompt, BuildOutput, BuildRequest, LocalSubprocessRunner,
+    start_check_prompt, system_data_prompt, BuildOutput, BuildRequest, LocalSubprocessRunner,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -580,6 +580,43 @@ async fn a_package_that_cannot_start_without_system_data_is_not_ready() {
     let (result, firmware, _) = build_that_says(refusal).await;
     assert_eq!(result.unwrap_err(), refusal);
     assert_eq!(firmware, "/saved/firmware.zip");
+}
+
+/// The agent saw it fail in the virtual display and could not correct it.
+#[tokio::test]
+async fn a_game_that_cannot_work_on_any_computer_is_not_ready() {
+    let refusal = "BUILD_BLOCKED: DOES_NOT_START: no shader compiles";
+    assert_eq!(build_that_says(refusal).await.0.unwrap_err(), refusal);
+}
+
+/// Some games do not accept a device without a graphics card, and that is not a fault.
+#[tokio::test]
+async fn a_game_that_could_not_be_checked_is_ready_and_says_why() {
+    let warning = "START_NOT_CHECKED: it does not accept a CPU device";
+    let (result, _, logs) = build_that_says(warning).await;
+    assert!(result.is_ok(), "{result:?}");
+    let log = logs.iter().find(|log| log.msg.contains(warning)).unwrap();
+    assert_eq!((log.level.as_str(), log.detail), ("warn", false));
+}
+
+/// The agent can print its own prompt, which must not count as a refusal.
+#[tokio::test]
+async fn the_prompt_says_how_to_start_the_finished_game() {
+    for target in [TargetOs::Linux, TargetOs::Steamdeck] {
+        let prompt = start_check_prompt(target);
+        for text in [
+            "recompilerr-try-start --seconds",
+            "START_NOT_CHECKED:",
+            "BUILD_BLOCKED: DOES_NOT_START:",
+            "NO fault",
+        ] {
+            assert!(prompt.contains(text), "{target:?}: {text}");
+        }
+    }
+    let windows = start_check_prompt(TargetOs::Windows);
+    assert!(windows.contains("DLL Name") && !windows.contains("try-start"), "{windows}");
+    let (result, ..) = build_that_says(&start_check_prompt(TargetOs::Linux).replace('\'', "")).await;
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[tokio::test]

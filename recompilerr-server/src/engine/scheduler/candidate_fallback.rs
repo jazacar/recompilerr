@@ -29,7 +29,7 @@ impl BlockedTarget {
         refusal: &BuildRefusal,
     ) -> Option<Self> {
         let is_wrong_project = match refusal {
-            BuildRefusal::Blocked(_) => false,
+            BuildRefusal::Blocked(_) | BuildRefusal::DoesNotStart(_) => false,
             BuildRefusal::WrongProject(_) => true,
             BuildRefusal::WrongDump(_) | BuildRefusal::MissingSystemData(_) => return None,
         };

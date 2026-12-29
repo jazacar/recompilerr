@@ -1640,6 +1640,14 @@ fn test_build_refusals_and_candidate_work_reset() {
         Some(BuildRefusal::MissingSystemData(reason)) if !reason.is_empty()
     ));
     assert_eq!(
+        refusal("BUILD_BLOCKED: DOES_NOT_START: no shader compiles"),
+        Some(BuildRefusal::DoesNotStart("no shader compiles".to_string()))
+    );
+    assert!(matches!(
+        refusal("BUILD_BLOCKED:DOES_NOT_START:"),
+        Some(BuildRefusal::DoesNotStart(reason)) if !reason.is_empty()
+    ));
+    assert_eq!(
         refusal("WRONG_DUMP: needs update 1.2.0"),
         Some(BuildRefusal::WrongDump("needs update 1.2.0".to_string()))
     );

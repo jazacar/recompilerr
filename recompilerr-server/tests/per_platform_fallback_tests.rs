@@ -286,6 +286,22 @@ async fn a_blocked_project_of_one_platform_is_replaced_while_the_other_keeps_its
     assert!(checkout.exists(), "{checkout:?}");
 }
 
+/// The game was built, but no computer can play it.
+#[tokio::test]
+async fn a_project_whose_game_does_not_start_is_replaced_only_for_that_platform() {
+    let both = [Windows, Linux];
+    let broken = "BUILD_BLOCKED: DOES_NOT_START: no shader compiles";
+    let runner = PlatformRunner::failing(&[(Linux, "a", broken)]);
+    let game = game_with("a", "a", vec![candidate("a", &both), candidate("b", &both)]);
+    let game = Lab::new(game, runner).await.build().await;
+
+    assert_eq!(game.status, GameStatus::Ready);
+    assert_eq!((project_of(&game, Windows), project_of(&game, Linux)), ("owner/a", "owner/b"));
+    let verdict = verdict_of(&game, "a", Linux);
+    let reason = verdict.discarded_reason.unwrap_or_default();
+    assert!(reason.contains("no shader compiles"), "{reason}");
+}
+
 #[tokio::test]
 async fn platforms_that_share_a_blocked_project_get_one_that_each_can_build() {
     let game = game_with(
