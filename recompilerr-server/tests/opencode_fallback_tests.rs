@@ -13,6 +13,8 @@ use axum::{Json, Router};
 use recompilerr_server::config::ServerConfig;
 use recompilerr_server::data::model::app_settings::AppSettings;
 use recompilerr_server::data::model::console_id::ConsoleId;
+use recompilerr_server::data::model::firmware_keys_check::FirmwareKeysCheck;
+use recompilerr_server::data::model::firmware_keys_status::FirmwareKeysStatus;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::job_log::JobLog;
 use recompilerr_server::data::model::project_candidate::ProjectCandidate;
@@ -811,6 +813,52 @@ fn the_prompt_says_what_to_do_with_system_data() {
             assert!(prompt.contains(text), "{text}");
         }
     }
+}
+
+fn keys_check(status: FirmwareKeysStatus) -> FirmwareKeysCheck {
+    let is_mismatch = status == FirmwareKeysStatus::Mismatch;
+    let name = |name: &str| is_mismatch.then(|| name.to_string());
+    FirmwareKeysCheck { status, needed_key: name("master_key_16"), newest_key: name("master_key_15") }
+}
+
+/// Without this, an agent can believe a tool that fails and tell the user to replace good keys.
+#[tokio::test]
+async fn the_agent_and_the_log_know_what_the_server_found_out_about_the_keys() {
+    use FirmwareKeysStatus::{Match, Mismatch, Unknown};
+    const TOOL: &str = "the likely cause is the tool";
+    const NOT_VALUES: &str = "but not that their values are right";
+    const DO_NOT_REPLACE: &str = "never tell the user to replace the keys only because a tool failed";
+    const PART: &str = "`master_key_16` is missing, so a part of this firmware cannot be opened";
+    const VERSIONS: &str = "must be of matching versions";
+    const MISSING: &str = "The keys do not open it (`master_key_16` is missing)";
+    let all = [TOOL, NOT_VALUES, DO_NOT_REPLACE, PART, VERSIONS, MISSING];
+    for (status, expected, risk) in [
+        (Match, &[TOOL, NOT_VALUES, DO_NOT_REPLACE][..], "No key of the configured firmware is missing"),
+        (Mismatch, &[PART, VERSIONS, MISSING], "do not open the configured firmware (master_key_16 is missing)"),
+        (Unknown, &[VERSIONS], "If the keys do not open the configured firmware"),
+    ] {
+        let saved = TempDir::new().unwrap();
+        let copy = saved.path().join("prompt.txt");
+        let commands = format!("cp \"$PROMPT\" '{}'", copy.display());
+        let (result, _, logs) = build_that_runs(&commands, |req| {
+            req.firmware_path = Some(PathBuf::from("/saved/firmware.zip"));
+            req.firmware_keys = keys_check(status);
+        })
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        let prompt = std::fs::read_to_string(&copy).unwrap();
+        for text in all {
+            assert_eq!(prompt.contains(text), expected.contains(&text), "{status:?}: {text}");
+        }
+        let steps = system_data_steps(&logs);
+        assert!(matches!(steps[..], [("warn", msg)] if msg.contains(risk)), "{status:?}: {steps:?}");
+        // Only with this text is it a doubt
+        assert_eq!(steps[0].1.contains("If the keys do not open"), status == Unknown);
+    }
+    // Without a firmware there is nothing to say about its keys
+    let mut req = build_request(Path::new("/work"), "opencode/big-pickle", "none");
+    req.firmware_keys = keys_check(Match);
+    assert!(!system_data_prompt(&req).contains(TOOL));
 }
 
 /// The agent forgets a rule in the middle of the prompt, so what the user must know is asked for at

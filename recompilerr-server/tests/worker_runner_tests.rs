@@ -10,11 +10,14 @@ use std::time::Duration;
 
 use recompilerr_server::data::model::job_log::JobLog;
 use recompilerr_server::data::model::console_id::ConsoleId;
+use recompilerr_server::data::model::firmware_keys_check::FirmwareKeysCheck;
+use recompilerr_server::data::model::firmware_keys_status::FirmwareKeysStatus;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::engine::builder::build_log::BuildLog;
 use recompilerr_server::engine::builder::build_runner::{
     create_build_runner, BuildOutput, BuildProgress, BuildRequest, BuildRunner, BUILD_CANCELLED,
 };
+use recompilerr_server::engine::worker::worker_build::WorkerBuild;
 use recompilerr_server::engine::worker::worker_event::WorkerEvent;
 use recompilerr_server::engine::worker::worker_layout::WorkerLayout;
 use recompilerr_server::engine::worker::worker_message::WorkerMessage;

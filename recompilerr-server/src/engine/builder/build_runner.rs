@@ -751,7 +751,7 @@ pub fn system_data_prompt(req: &BuildRequest) -> String {
     let console = req.console_id.display_name();
     let keys = match (req.firmware_keys.status, &req.firmware_keys.needed_key) {
         (FirmwareKeysStatus::Match, _) => {
-            "\n- The server checked that the keys file has every key that this firmware needs, but not that their values are right. If a tool or a script says that the keys are wrong, or extracts nothing, the likely cause is the tool or how it is used: look for it there, and try another version or another tool.".to_string()
+            "\n- The server checked that the keys file has every key that this firmware needs, but not that their values are right. If a tool or a script says that the keys are wrong, or extracts nothing, the likely cause is the tool, how it is used or a line of the file that it does not accept, not the version of the keys. Look for it there, and try another version or another tool.".to_string()
         }
         (FirmwareKeysStatus::Mismatch, Some(key)) => format!(
             "\n- The server checked the keys file: `{key}` is missing, so a part of this firmware cannot be opened. Use what the other keys open."

@@ -44,7 +44,7 @@ impl SystemDataCheck {
     pub fn prompt(&self, firmware: Option<&FirmwareKeysCheck>) -> String {
         let (task, reason) = if let Some(keys) = firmware {
             let keys_reason = if keys.status == FirmwareKeysStatus::Match {
-                "You could not extract it: what failed. Never tell the user to replace the keys only because a tool failed: none is missing.".to_string()
+                "You could not extract it: what failed. No key is missing, so never tell the user to replace the keys only because a tool failed.".to_string()
             } else {
                 let missing = keys.needed_key.as_ref().map(|key| format!(" (`{key}` is missing)"));
                 format!(

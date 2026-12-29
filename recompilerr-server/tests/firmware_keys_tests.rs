@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::firmware_keys_check::FirmwareKeysCheck;
 use recompilerr_server::data::model::firmware_keys_status::FirmwareKeysStatus::{self, *};
+use recompilerr_server::data::model::game_status::GameStatus;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::settings_repository::SettingsRepository;
 use recompilerr_server::engine::console::console_registry::ConsoleRegistry;
@@ -215,6 +216,30 @@ async fn a_build_warns_once_that_the_keys_do_not_open_the_firmware() {
     }
     let log = server.lab.log_of("older").await;
     assert!(log.contains("it needs master_key_16, and the newest key is master_key_15"), "{log}");
+}
+
+#[tokio::test]
+async fn all_the_builds_of_a_job_know_the_same_about_the_keys() {
+    let server = FirmwareLab::new(200 * GB).await;
+    let lab = &server.lab;
+    let mut settings = lab.settings.get_settings().await.unwrap();
+    settings.target_os.linux = true;
+    settings.target_os.windows = true;
+    lab.settings.save_settings(&settings).await.unwrap();
+    server.upload(&firmware_of(0x17), None).await;
+    server.upload_keys("prod.keys", &keys_up_to(0x15)).await;
+    lab.add_game("game").await;
+    lab.enqueue("game").await;
+    lab.wait_until_started(1).await;
+    server.upload_keys("prod.keys", &keys_up_to(0x16)).await;
+    lab.runner.permits.add_permits(2);
+    lab.wait_for_status("game", GameStatus::Ready).await;
+    lab.runner.permits.add_permits(1);
+    server.build("next").await;
+    let known: Vec<_> = lab.runner.firmware_keys.lock().unwrap().iter().map(|k| k.status).collect();
+    assert_eq!(known, [Mismatch, Mismatch, Match, Match]);
+    let first = lab.runner.firmware_keys.lock().unwrap()[0].clone();
+    assert_eq!(first.needed_key.as_deref(), Some("master_key_16"));
 }
 
 #[test]

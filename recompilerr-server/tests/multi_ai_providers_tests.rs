@@ -555,7 +555,7 @@ async fn the_logs_of_the_direct_api_agent_have_no_key_values() {
 #[tokio::test]
 async fn the_direct_api_agent_answers_what_is_missing_in_the_finished_game() {
     let check = SystemDataCheck::default();
-    let prompt = check.prompt(false);
+    let prompt = check.prompt(None);
     let code = prompt.split("SYSTEM_DATA_NONE: ").nth(1).unwrap().split('`').next().unwrap();
     let nothing_missing = format!("SYSTEM_DATA_NONE: {code}");
     let missing = "SYSTEM_DATA_MISSING: the characters have no face";
