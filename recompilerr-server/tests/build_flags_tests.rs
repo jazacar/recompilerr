@@ -41,6 +41,7 @@ fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
         ai_transport: Default::default(),
         target_os,
         cpu_cores: 2,
+        memory_limit_mb: None,
         simulate: false,
         cancel: Default::default(),
         full_log: Default::default(),
@@ -132,5 +133,37 @@ fn test_linux_prompts_ask_for_what_the_packager_needs() {
         assert!(prompt.contains("Include `libstdc++.so.6`, `libgcc_s.so.1`, `libX11*`"), "{prompt}");
         assert!(prompt.contains("keeps the previous value of `LD_LIBRARY_PATH`"), "{prompt}");
         assert!(prompt.contains("LD_LIBRARY_PATH=\"$SCRIPT_DIR/lib:${LD_LIBRARY_PATH:-}\""), "{prompt}");
+    }
+}
+
+#[test]
+fn test_the_agent_and_the_tools_know_the_memory_limit() {
+    let tmp = TempDir::new().unwrap();
+    for target in [TargetOs::Windows, TargetOs::Linux, TargetOs::Steamdeck] {
+        let mut req = request(target, tmp.path());
+        let read = |req: &BuildRequest| {
+            let mut cmd = Command::new("true");
+            apply_build_env(&mut cmd, req, tmp.path());
+            let env = |name: &str| {
+                let found = cmd.as_std().get_envs().find(|(key, _)| *key == name);
+                found.and_then(|(_, value)| value).map(|v| v.to_string_lossy().to_string())
+            };
+            let prompt = build_opencode_target_prompt(req, "rom.zip", "keys", tmp.path());
+            assert_eq!(env("CARGO_BUILD_JOBS").as_deref(), Some("2"));
+            assert_eq!(env("CMAKE_BUILD_PARALLEL_LEVEL").as_deref(), Some("2"));
+            (env("RECOMPILERR_MEMORY_LIMIT_MB"), prompt)
+        };
+
+        let (limit, prompt) = read(&req);
+        assert_eq!(limit, None);
+        assert!(!prompt.contains("MEMORY") && !prompt.contains("{memory_limit}"), "{:?}", target);
+
+        req.memory_limit_mb = Some(12288);
+        let (limit, prompt) = read(&req);
+        assert_eq!(limit.as_deref(), Some("12288"));
+        let line = prompt.lines().find(|line| line.starts_with("MEMORY LIMIT: 12288 MB")).unwrap();
+        for text in ["$RECOMPILERR_MEMORY_LIMIT_MB", "no swap", "137", "fewer jobs"] {
+            assert!(line.contains(text), "{:?} lacks {}", target, text);
+        }
     }
 }

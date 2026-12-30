@@ -5,7 +5,7 @@ import shutil
 import subprocess
 
 ROOT = "/tmp/git"
-for name in ("hostile", "hanging", "normal"):
+for name in ("hostile", "hanging", "normal", "deadlocked", "recovers"):
     repo = f"{ROOT}/{name}"
     shutil.copytree(f"/probe/{name}", repo)
     # The real addresses of the server, for the hostile project to attack them

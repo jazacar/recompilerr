@@ -41,6 +41,7 @@ use recompilerr_server::engine::ai::ai_provider::{AiConnectionTest, AiProvider, 
 use recompilerr_server::engine::ai::opencode_provider::{
     assess_candidate_feasibility, rank_candidates, CandidateMeta,
 };
+use recompilerr_server::engine::builder::out_of_memory::out_of_memory_stall;
 use recompilerr_server::engine::builder::build_runner::{
     BuildOutput, BuildProgress, BuildRequest, BuildRunner, BUILD_CANCELLED,
 };
@@ -945,4 +946,42 @@ async fn api_candidate_selection_rbac_redaction_openapi_and_sqlite_migration_010
                 .contains("Selected project candidate owner/cand-2")),
         "admin candidate switch must be logged"
     );
+}
+
+#[tokio::test]
+async fn a_build_stopped_for_lack_of_memory_shows_its_error_and_does_not_start_again() {
+    let tmp = TempDir::new().unwrap();
+    let config = Arc::new(ServerConfig::for_temp_dir(tmp.path(), false).unwrap());
+    let game_repo = Arc::new(FakeGameRepository::new());
+    let c1 = make_candidate("owner/cand-1", "1111111", "v1.0.0", "CMake", true, None);
+    let c2 = make_candidate("owner/cand-2", "2222222", "v1.0.0", "Rust", true, None);
+    let error = out_of_memory_stall(Some(12 << 30), std::time::Duration::from_secs(600));
+    let outcomes = HashMap::from([(c1.repo.url.clone(), Err(error.clone()))]);
+    let runner = Arc::new(PerRepoBuildRunner::new(outcomes));
+    let settings = AppSettings { auto_recompile: true, ..Default::default() };
+    let state = AppState::from_parts(
+        Arc::clone(&config),
+        Arc::new(FakeUserRepository::new()),
+        Arc::clone(&game_repo) as Arc<dyn GameRepository>,
+        Arc::new(FakeArtifactRepository::new()),
+        Arc::new(FakeSettingsRepository::new(settings)),
+        Arc::new(ConsoleRegistry::new_default()),
+        Arc::new(ScriptedAiProvider { candidates: vec![] }),
+        Arc::clone(&runner) as Arc<dyn BuildRunner>,
+    );
+    let mut game = sample_game("no-memory");
+    game.repo = Some(c1.repo.clone());
+    game.strategy = c1.strategy.clone();
+    game.candidates = vec![c1.clone(), c2];
+    game_repo.upsert(&game).await.unwrap();
+
+    state.scheduler.execute_build_job("no-memory".to_string()).await;
+    state.scheduler.run_periodic_check(0).await;
+
+    let failed = game_repo.find_by_id("no-memory").await.unwrap().unwrap();
+    assert_eq!(failed.status, GameStatus::Failed);
+    // Whole, and not what the AI makes of it
+    let diagnosis = failed.error_diagnosis.unwrap_or_default();
+    assert!(diagnosis.contains(&error), "{diagnosis}");
+    assert_eq!(runner.attempted(), [c1.repo.url]);
 }

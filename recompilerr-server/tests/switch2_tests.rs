@@ -147,6 +147,7 @@ fn test_console_aware_discovery_and_build_prompt_for_switch2() {
         ai_transport: Default::default(),
         target_os: TargetOs::Windows,
         cpu_cores: 2,
+        memory_limit_mb: None,
         simulate: false,
         cancel: Default::default(),
         full_log: Default::default(),

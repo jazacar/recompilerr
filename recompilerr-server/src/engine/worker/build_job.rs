@@ -25,6 +25,7 @@ use crate::engine::worker::socket_bridge::bridge_to_socket;
 use crate::engine::worker::worker_build::WorkerBuild;
 use crate::engine::worker::worker_event::WorkerEvent;
 use crate::engine::worker::worker_layout::WorkerLayout;
+use crate::util::memory_usage::read_memory_limit;
 
 /// OpenCode needs a key, and the gateway replaces it with the real token.
 const PLACEHOLDER_TOKEN: &str = "added-by-the-server";
@@ -107,6 +108,7 @@ fn run_build(
         ai_transport: AiTransportMode::Cli,
         target_os: build.target_os,
         cpu_cores: build.cpu_cores,
+        memory_limit_mb: read_memory_limit().map(|bytes| bytes / (1024 * 1024)),
         simulate: false,
         cancel: Default::default(),
         full_log: Arc::new(BuildLog::forwarding(raw_tx)),

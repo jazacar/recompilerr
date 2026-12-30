@@ -16,6 +16,10 @@ use tokio::net::UnixStream;
 use tokio::process::ChildStdout;
 use tokio::sync::mpsc;
 
+use crate::engine::builder::out_of_memory::{
+    killed_build, out_of_memory_stall, out_of_memory_warning, with_out_of_memory_cause,
+};
+use crate::engine::worker::memory_watch::{MemoryAction, MemoryWatch};
 use crate::engine::worker::message_io::{read_message, write_message};
 use crate::engine::worker::server_message::ServerMessage;
 use crate::engine::worker::worker_event::WorkerEvent;
@@ -24,6 +28,7 @@ use crate::engine::worker::worker_message::{WorkerMessage, PROTOCOL_VERSION};
 use crate::util::cpu_usage::{
     compute_cpu_cores_used, cores_to_milli_cores, read_container_cpu_usage_usec,
 };
+use crate::util::memory_usage::{read_memory_limit, read_oom_kills};
 
 pub const JOB_COMMAND: &str = "build-job";
 const RETRY: Duration = Duration::from_millis(500);
@@ -126,8 +131,14 @@ async fn run_job(
     server: &mut OwnedWriteHalf,
     inbox: &mut Inbox,
     exits: &mut Exits,
-    sample_cpu: bool,
+    is_build: bool,
 ) -> Result<Option<String>, String> {
+    let stall_secs = std::env::var("RECOMPILERR_OOM_STALL_SECS").ok();
+    let mut memory = MemoryWatch::new(
+        read_oom_kills().filter(|_| is_build),
+        MemoryWatch::parse_window(stall_secs.as_deref()),
+        Instant::now(),
+    );
     let error = |e: std::io::Error| format!("cannot start the job: {}", e);
     let program = std::env::current_exe().map_err(error)?;
     // Not a tokio command: `collect_exits` is what waits for the processes here
@@ -155,24 +166,28 @@ async fn run_job(
 
     let mut metrics_interval = tokio::time::interval(METRICS_INTERVAL);
     metrics_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut prev_cpu = if sample_cpu {
+    let mut prev_cpu = if is_build {
         read_container_cpu_usage_usec().map(|usec| (usec, Instant::now()))
     } else {
         None
     };
-    if sample_cpu {
+    if is_build {
         // Consume the immediate first tick so the first metric is emitted after METRICS_INTERVAL.
         metrics_interval.tick().await;
     }
 
     let mut result = None;
     let mut stopped = false;
+    let mut stalled = false;
     let mut events_open = true;
     let status = loop {
         tokio::select! {
             event = events.recv(), if events_open => match event {
                 Some(WorkerEvent::Result { error }) => result = Some(error),
-                Some(event) => send(server, &WorkerMessage::Event(event)).await?,
+                Some(event) => {
+                    memory.saw_event(Instant::now());
+                    send(server, &WorkerMessage::Event(event)).await?;
+                }
                 None => events_open = false,
             },
             message = inbox.recv() => match message {
@@ -184,7 +199,8 @@ async fn run_job(
                 Some(_) => {}
                 None => return Err("the connection with the server was closed".to_string()),
             },
-            _ = metrics_interval.tick(), if sample_cpu && !stopped => {
+            _ = metrics_interval.tick(), if is_build && !stopped && !stalled => {
+                let mut used_cores = None;
                 if let Some(curr_usec) = read_container_cpu_usage_usec() {
                     let now = Instant::now();
                     if let Some((prev_usec, prev_at)) = prev_cpu {
@@ -192,8 +208,18 @@ async fn run_job(
                         let cores = compute_cpu_cores_used(prev_usec, curr_usec, elapsed);
                         let cpu_milli_cores = cores_to_milli_cores(cores);
                         send(server, &WorkerMessage::Metrics { cpu_milli_cores }).await?;
+                        // Zero also stands for a sample that is not valid
+                        used_cores = (curr_usec >= prev_usec && elapsed > 0.0).then_some(cores);
                     }
                     prev_cpu = Some((curr_usec, now));
+                }
+                match memory.check(read_oom_kills(), used_cores, Instant::now()) {
+                    MemoryAction::Nothing => {}
+                    MemoryAction::Warn(kills) => warn_out_of_memory(server, kills).await?,
+                    MemoryAction::Stop => {
+                        stalled = true;
+                        stop_processes(false).await?;
+                    }
                 }
             }
             Some((ended, status)) = exits.recv() => if ended == pid {
@@ -209,14 +235,56 @@ async fn run_job(
             event => send(server, &WorkerMessage::Event(event)).await?,
         }
     }
-    Ok(match result {
-        _ if stopped => Some("build stopped".to_string()),
-        Some(error) => error,
-        None if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL => {
-            Some("The build was killed, probably because it used all the memory of the build worker.".to_string())
-        }
-        None => Some("The process of the build ended unexpectedly.".to_string()),
-    })
+    // A kill of the last seconds was not seen yet
+    if let Some(kills) = memory.finish(read_oom_kills()).filter(|_| !stopped) {
+        warn_out_of_memory(server, kills).await?;
+    }
+    Ok(job_error(JobEnd {
+        result,
+        stopped,
+        stalled: stalled.then(|| memory.window()),
+        was_killed: libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL,
+        lost_a_process: memory.has_kills(),
+        memory_limit: read_memory_limit(),
+    }))
+}
+
+/// As a line of the build, which does not change its progress.
+async fn warn_out_of_memory(server: &mut OwnedWriteHalf, kills: u64) -> Result<(), String> {
+    let line = out_of_memory_warning(kills, read_memory_limit());
+    println!("{}", line);
+    send(server, &WorkerMessage::Event(WorkerEvent::Output(line))).await
+}
+
+/// How a job ended
+#[derive(Debug, Clone, Default)]
+pub struct JobEnd {
+    /// What the job said at its end, if it could: nothing, or its error
+    pub result: Option<Option<String>>,
+    /// Because the server asked for it
+    pub stopped: bool,
+    /// It lost a process and then did nothing for this time, so it was stopped
+    pub stalled: Option<Duration>,
+    /// Its main process ended with SIGKILL
+    pub was_killed: bool,
+    /// The system killed some of its processes for lack of memory
+    pub lost_a_process: bool,
+    /// In bytes
+    pub memory_limit: Option<u64>,
+}
+
+/// Why the job failed, or `None` if it ended well.
+pub fn job_error(end: JobEnd) -> Option<String> {
+    let limit = end.memory_limit;
+    let error = match (end.result, end.stalled) {
+        _ if end.stopped => return Some("build stopped".to_string()),
+        (Some(None), _) => return None,
+        (_, Some(window)) => return Some(out_of_memory_stall(limit, window)),
+        (Some(Some(error)), None) => error,
+        (None, None) if end.was_killed => return Some(killed_build(limit)),
+        (None, None) => "The process of the build ended unexpectedly.".to_string(),
+    };
+    Some(if end.lost_a_process { with_out_of_memory_cause(&error, limit) } else { error })
 }
 
 fn read_events(stdout: ChildStdout) -> mpsc::Receiver<WorkerEvent> {

@@ -272,7 +272,7 @@ impl WorkerRunner {
                     }
                     Some(WorkerMessage::Ended { error: None }) => return Ok(logs),
                     Some(WorkerMessage::Ended { error: Some(error) }) => {
-                        return Err(clean_text(&req.full_log.redact(&error)));
+                        return Err(clean_error(&req.full_log.redact(&error)));
                     }
                     Some(_) => {}
                     None => {
@@ -467,6 +467,19 @@ fn checked_step(step: BuildProgress, redact: impl Fn(&str) -> String) -> BuildPr
 
 fn clean_text(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(MAX_TEXT_CHARS).collect()
+}
+
+/// Keeps both ends of a long error, because the worker adds the cause and what to do at its end.
+fn clean_error(text: &str) -> String {
+    const START: usize = 1200;
+    const END: usize = 600;
+    let chars: Vec<char> = text.chars().filter(|c| !c.is_control()).collect();
+    if chars.len() <= START + END {
+        return chars.into_iter().collect();
+    }
+    let start: String = chars[..START].iter().collect();
+    let end: String = chars[chars.len() - END..].iter().collect();
+    format!("{} [...] {}", start, end)
 }
 
 fn check_output_size(staged_dir: &Path) -> Result<(), String> {

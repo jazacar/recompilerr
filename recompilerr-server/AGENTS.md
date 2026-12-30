@@ -103,6 +103,7 @@ recompilerr-server/
 │   │   │   ├── container_cpu_sampler.rs # CPU use of a DockerRunner container, from `docker stats`
 │   │   │   ├── work_cleaner.rs       # Cleanup of work folders after each job and on startup
 │   │   │   ├── build_refusal.rs      # Prefixes with which the build agent refuses a project, and their prompt rule
+│   │   │   ├── out_of_memory.rs      # What the user reads when the system kills a process of a build
 │   │   │   ├── system_data_check.rs  # Last answer of the build agent: which data of the console is missing in the finished game
 │   │   │   ├── staged_files.rs       # Safe reading of the output folder of a build
 │   │   │   ├── system_libraries.rs   # Libraries of a Linux package that the system loads too (use-libraries.sh: chooses the copy when the game starts)
@@ -132,6 +133,7 @@ recompilerr-server/
 │   │   │   ├── model_gateway.rs      # Adds the OpenCode token to the requests of a build
 │   │   │   ├── gateway_usage.rs      # Count of those requests, logged when the job ends
 │   │   │   ├── supervisor.rs         # `build-worker` command: PID 1 of the worker container
+│   │   │   ├── memory_watch.rs       # Whether a build that lost a process for lack of memory is stopped (pure)
 │   │   │   ├── build_job.rs          # `build-job` command: a build, as a child of the supervisor
 │   │   │   ├── egress_proxy.rs       # `egress-proxy` command: only way out to the internet
 │   │   │   ├── public_address.rs     # Which addresses the proxy accepts
@@ -191,6 +193,7 @@ recompilerr-server/
 │       ├── clock.rs                  # Clock trait for tests (system_clock.rs: real implementation)
 │       ├── cpu_count.rs              # CpuCountProvider trait for dynamic host/cgroup CPU core detection
 │       ├── cpu_usage.rs              # CPU time of a cgroup or of processes, `docker stats` parser and core math
+│       ├── memory_usage.rs           # Memory limit and out-of-memory kills of a cgroup
 │       ├── secret.rs                 # Secret: a token or password that Debug does not show
 │       ├── nup_header.rs             # Title IDs in the header of a .nup file
 │       ├── nca_header.rs             # Which key opens an NCA, from its encrypted header
@@ -207,6 +210,7 @@ recompilerr-server/
 └── tests/
     ├── fakes/                        # In-memory implementations of repositories, AiProvider and BuildRunner
     ├── isolation/                    # Hostile projects against the real docker-compose.yml (run.py, needs Docker)
+    ├── out_of_memory_tests.rs        # Builds that lose a process for lack of memory: warning, stop and errors
     ├── cloud_credentials_tests.rs    # Connections stored by earlier versions, providers without OAuth, and secrets in errors and Debug
     ├── cloud_deletion_tests.rs       # Files of the cloud that are deleted, that wait after a failure, and that are never deleted
     ├── cpu_cores_tests.rs            # Dynamic CPU core refresh, clamping (REST + MCP), SSE and taskset clamping tests
@@ -290,7 +294,10 @@ recompilerr-server/
 - **Credentials:** builds run third-party code. Never pass the GitHub token or `RECOMPILERR_JWT_SECRET` to them (see `apply_build_env` and [`SECURITY.md`](../SECURITY.md)).
 - **Project build flags:** builds follow the project's own compiler, optimization level and LTO settings on every platform. Never force them from prompts, environment variables or fallback commands. The agent lowers the level only for a single file that fails or takes too long, and logs a `BUILD_FLAGS_CHANGED:` line with the reason.
 - **No fixed build timeout:** static recompilation can take hours. `configured_build_timeout()` returns `None` by default (a cap only applies if `RECOMPILERR_BUILD_TIMEOUT_SECS > 0`).
-- **Stalled builds:** a build without output for `RECOMPILERR_BUILD_STALL_WARNING_SECS` (15 min by default) sets `stalled_since` in the game and logs a warning. It is never stopped automatically.
+- **Stalled builds:** a build without output for `RECOMPILERR_BUILD_STALL_WARNING_SECS` (15 min by default) sets `stalled_since` in the game and logs a warning. It is never stopped automatically, except after an out-of-memory kill in the build worker (see below).
+- **Out of memory (`memory_watch.rs`):** the kernel kills one process of a build, and the others can wait for it for ever. The supervisor compares `oom_kill` of the cgroup with its value at the start of the job, and adds a warning to the log. It stops the build only after `RECOMPILERR_OOM_STALL_SECS` (10 min by default) without any output and almost no CPU use (an average below 0.05 cores over 60 s: an idle agent has short bursts, so never judge one sample), because the agent can recover with fewer jobs. Never stop it for silence alone, or if the CPU use is not known.
+  - The error of such a build is shown as it is, without a diagnosis of the AI. Any other error keeps its text, with the memory cause at its end: `clean_error` keeps both ends.
+  - The agent and the tools get the limit (`BuildRequest::memory_limit_mb`), which only `build_job.rs` knows.
 - **Build output:** `output_level.rs` sets the level from the text, never from the stream. The agent prints phase markers (`build_phase.rs`) that set the progress; without them the progress is `indeterminate`. The progress of a target never goes back. Tool output is stored as `detail` (`JobLog::output`) and is the first thing dropped from the 500 lines of a game; use `JobLog::now` for the main steps.
 - **CPU telemetry (`build_metrics`):** a runner sends `BuildMetrics` through `BuildRequest::metrics_tx`, about every 2 s, and the scheduler forwards it as the SSE event `build_metrics`, only to administrators. It is never stored, and it does not count as build output (see stalled builds). Create it with `BuildMetrics::from_cores` or `from_milli_cores`, which clamp it to the assigned cores, and send it with `try_send`: telemetry never blocks or fails a build, and its sampler ends with its command. Sample where the build runs: `LocalSubprocessRunner` reads the process tree of each command (Linux only), `WorkerRunner` receives the cgroup use that the supervisor measures (untrusted: clamped and rate-limited), `DockerRunner` asks `docker stats` for its container (never sample the `docker` client), and the simulated pipeline makes up values.
 - **Complete build log (`build_log.rs`, `build_log_store.rs`):** `<DATA_DIR>/logs/builds/<game>/<log>/`, one per job, at most 24 MiB (its start and its end are kept) and 10 per game. It is removed with the game and with the builds of its job. Only administrators can read it. All tool output goes through `BuildLog::write`, which removes the known tokens and keys; add any new secret to `start_full_log`. Hide before you cut: half of a key looks like something else. A runner that does not write through it must use `BuildLog::redact` for its live log and its errors, and the worker sends whole lines because only the server knows the values.

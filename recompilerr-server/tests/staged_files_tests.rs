@@ -313,6 +313,7 @@ fn request(dir: &Path) -> BuildRequest {
         ai_transport: Default::default(),
         target_os: TargetOs::Linux,
         cpu_cores: 1,
+        memory_limit_mb: None,
         simulate: false,
         cancel: CancellationToken::new(),
         full_log: Default::default(),

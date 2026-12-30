@@ -7,6 +7,7 @@ pub mod build_refusal;
 pub mod build_runner;
 pub mod container_cpu_sampler;
 pub mod docker_containers;
+pub mod out_of_memory;
 pub mod output_level;
 pub mod portable_packager;
 pub mod staged_files;

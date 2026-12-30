@@ -4,7 +4,7 @@
 //! unit-tested cleanly on any OS.
 
 #[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::path::Path;
 
 /// Parsed CPU tick counters and process relationships from `/proc/<pid>/stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,27 +130,29 @@ pub fn cores_to_milli_cores(cores: f32) -> u32 {
     }
 }
 
+/// Reads a file of the cgroup v2 of this process, such as `cpu.stat`. A container usually sees its own
+/// cgroup as the root one, so that is the second place to look.
+#[cfg(target_os = "linux")]
+pub fn read_cgroup_v2<T>(file: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let root = Path::new("/sys/fs/cgroup");
+    let own = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|content| parse_proc_self_cgroup_v2_rel_path(&content).map(|rel| root.join(rel)));
+    own.into_iter()
+        .chain([root.to_path_buf()])
+        .find_map(|dir| parse(&std::fs::read_to_string(dir.join(file)).ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_cgroup_v2<T>(_file: &str, _parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    None
+}
+
 /// Reads cumulative CPU usage in microseconds from the current container's cgroup (v2 or v1).
 #[cfg(target_os = "linux")]
 pub fn read_cgroup_cpu_usage_usec() -> Option<u64> {
-    if let Ok(proc_cgroup) = std::fs::read_to_string("/proc/self/cgroup") {
-        if let Some(rel) = parse_proc_self_cgroup_v2_rel_path(&proc_cgroup) {
-            let mut path = PathBuf::from("/sys/fs/cgroup");
-            if !rel.is_empty() {
-                path.push(rel);
-            }
-            path.push("cpu.stat");
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Some(usec) = parse_cgroup_v2_cpu_stat(&content) {
-                    return Some(usec);
-                }
-            }
-        }
-    }
-    if let Ok(content) = std::fs::read_to_string("/sys/fs/cgroup/cpu.stat") {
-        if let Some(usec) = parse_cgroup_v2_cpu_stat(&content) {
-            return Some(usec);
-        }
+    if let Some(usec) = read_cgroup_v2("cpu.stat", parse_cgroup_v2_cpu_stat) {
+        return Some(usec);
     }
     for path in [
         "/sys/fs/cgroup/cpuacct/cpuacct.usage",

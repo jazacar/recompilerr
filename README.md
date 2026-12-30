@@ -306,6 +306,8 @@ services:
     user: "10001:10001"
     network_mode: none
     stop_signal: SIGKILL
+    environment:
+      - RECOMPILERR_OOM_STALL_SECS=${RECOMPILERR_OOM_STALL_SECS:-600}
     mem_limit: ${RECOMPILERR_WORKER_MEMORY:-12g}
     pids_limit: 4096
     tmpfs:
@@ -439,7 +441,8 @@ All runtime variables below apply to `recompilerr-server` (verified against [`re
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `RECOMPILERR_WORKER_MEMORY` | `12g` | Memory limit of each build. Large C++ projects need a lot of it to link |
+| `RECOMPILERR_WORKER_MEMORY` | `12g` | Memory limit of each build, shared by all its processes. Large C++ projects need a lot of it to link. The build agent knows the limit. If the system kills a process of a build for lack of memory, the log of the game says so: raise this value, add RAM or swap to the server, or assign fewer CPU cores |
+| `RECOMPILERR_OOM_STALL_SECS` | `600` | After such a kill, stop the build if it prints nothing and uses almost no CPU for this many seconds (short bursts do not count), because it may wait for ever for the killed process. A value that is not valid, or `0`, is the default |
 | `RECOMPILERR_WORKER_TMP` | `2g` | Size of `/tmp` in the build worker. It counts as memory. Builds have a temporary folder on disk too |
 | `RECOMPILERR_EGRESS_EXTRA_PORTS` | — | More ports that builds can reach on the internet, separated by commas. Only 80 and 443 by default |
 
