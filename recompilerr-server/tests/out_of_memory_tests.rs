@@ -36,6 +36,14 @@ impl Lab {
         self.watch.check(oom_kills, cpu, self.now)
     }
 
+    /// Checks every 2 s, as the worker does, with the CPU use of each second since the start. Returns
+    /// when the build is stopped, if it is before `limit`.
+    fn stopped_after(&mut self, limit: u64, cpu_at: impl Fn(u64) -> f32) -> Option<u64> {
+        (2..=limit)
+            .step_by(2)
+            .find(|secs| self.after(2, Some(1), Some(cpu_at(*secs))) == MemoryAction::Stop)
+    }
+
     fn event_after(&mut self, secs: u64) {
         self.now += Duration::from_secs(secs);
         self.watch.saw_event(self.now);
@@ -99,6 +107,42 @@ fn output_cpu_use_and_new_kills_start_the_window_again() {
     assert_eq!(lab.after(50, Some(2), IDLE), MemoryAction::Warn(2));
     assert_eq!(lab.after(599, Some(2), IDLE), MemoryAction::Nothing);
     assert_eq!(lab.after(1, Some(2), IDLE), MemoryAction::Stop);
+}
+
+#[test]
+fn short_bursts_of_an_idle_build_do_not_keep_it_alive() {
+    let burst = |secs: u64| if secs % 300 == 0 { 0.5 } else { 0.003 };
+    let stopped = Lab::new(Some(0)).stopped_after(7200, burst);
+    assert!(stopped.is_some_and(|secs| (600..=660).contains(&secs)), "{:?}", stopped);
+}
+
+#[test]
+fn a_build_that_works_is_never_stopped() {
+    for cores in [0.1, 1.0, 4.0] {
+        assert_eq!(Lab::new(Some(0)).stopped_after(7200, |_| cores), None, "{cores} cores");
+    }
+    // Work that waits for the disk half of the time
+    let uneven = |secs: u64| if secs % 4 == 0 { 0.2 } else { 0.0 };
+    assert_eq!(Lab::new(Some(0)).stopped_after(7200, uneven), None);
+}
+
+#[test]
+fn work_after_an_idle_time_starts_the_window_again() {
+    // It works between 580 s and 700 s
+    let cpu = |secs: u64| if (580..=700).contains(&secs) { 1.0 } else { 0.003 };
+    let stopped = Lab::new(Some(0)).stopped_after(7200, cpu);
+    // Without a delay for the work that is still in the average
+    assert_eq!(stopped, Some(1300));
+}
+
+#[test]
+fn a_short_window_has_a_short_average() {
+    let new = || {
+        let now = Instant::now();
+        Lab { watch: MemoryWatch::new(Some(0), Duration::from_secs(6), now), now }
+    };
+    assert_eq!(new().stopped_after(60, |secs| if secs <= 4 { 1.0 } else { 0.003 }), Some(10));
+    assert_eq!(new().stopped_after(600, |_| 0.1), None);
 }
 
 #[test]

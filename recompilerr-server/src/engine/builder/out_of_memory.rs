@@ -32,7 +32,7 @@ pub fn out_of_memory_stall(limit: Option<u64>, window: Duration) -> String {
         secs => format!("{} seconds", secs),
     };
     format!(
-        "{}: no output and no CPU use for {}{}. {}",
+        "{}: no output and almost no CPU use for {}{}. {}",
         STALL_ERROR,
         idle,
         limit_note(limit),
