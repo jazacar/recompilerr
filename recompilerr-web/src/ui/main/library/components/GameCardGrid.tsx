@@ -1,5 +1,6 @@
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
+import { formatBuildTarget } from '../../../../util/formatBuildTarget';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { osLabelKey } from '../../../../util/osLabelKey';
@@ -43,13 +44,7 @@ export function GameCardGrid({
   const activeTarget =
     game.status === 'recompiling' ? (game.build_activity?.target_os ?? null) : null;
   const activeTargetLabel = activeTarget
-    ? `${t(osLabelKey(activeTarget))}${
-        game.build_activity?.target_total &&
-        game.build_activity.target_total > 1 &&
-        game.build_activity.target_index
-          ? ` (${game.build_activity.target_index}/${game.build_activity.target_total})`
-          : ''
-      }`
+    ? formatBuildTarget(t(osLabelKey(activeTarget)), game.build_activity)
     : null;
   const liveLabel = activeTargetLabel
     ? hasProgress

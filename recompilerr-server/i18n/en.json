@@ -283,6 +283,7 @@
   "main_library_compiling_pct": "Compiling · {{progress}}%",
   "main_library_compiling_target": "{{os}} · {{progress}}%",
   "main_library_compiling_target_indeterminate": "Compiling {{os}}...",
+  "main_library_building_target": "Building for {{os}}",
   "main_library_no_cover": "No cover art assigned",
   "main_library_delete_confirm_title": "Delete {{title}}?",
   "main_library_delete_confirm_desc": "This will permanently remove the uploaded dump and associated portable builds.",

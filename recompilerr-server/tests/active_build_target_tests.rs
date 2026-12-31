@@ -184,8 +184,7 @@ async fn test_multi_platform_build_updates_active_target_and_clears_on_finish() 
     let mut act = BuildActivity::starting_now();
     act.set_target(TargetOs::Linux, 2, 3);
     active.build_activity = Some(act);
-    active.redact_for_user();
-    let redacted = active.build_activity.unwrap();
+    let redacted = active.redact_for_user().build_activity.unwrap();
     assert_eq!(redacted.target_os, Some(TargetOs::Linux));
     assert_eq!(redacted.target_index, Some(2));
     assert_eq!(redacted.target_total, Some(3));

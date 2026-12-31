@@ -1,5 +1,6 @@
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
+import { formatBuildTarget } from '../../../../util/formatBuildTarget';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
 import { osLabelKey } from '../../../../util/osLabelKey';
@@ -46,13 +47,7 @@ export function GameRowList({
   const activeTarget =
     game.status === 'recompiling' ? (game.build_activity?.target_os ?? null) : null;
   const activeTargetLabel = activeTarget
-    ? `${t(osLabelKey(activeTarget))}${
-        game.build_activity?.target_total &&
-        game.build_activity.target_total > 1 &&
-        game.build_activity.target_index
-          ? ` (${game.build_activity.target_index}/${game.build_activity.target_total})`
-          : ''
-      }`
+    ? formatBuildTarget(t(osLabelKey(activeTarget)), game.build_activity)
     : null;
   const metaLabel = game.latest_build_at
     ? `${game.repo?.version ? `${game.repo.version} · ` : ''}${FormatHelper.formatDateTime(game.latest_build_at, lang)}`
@@ -95,7 +90,7 @@ export function GameRowList({
                 style={{ '--od-gap': '4px', marginBottom: '2px' } as React.CSSProperties}
               >
                 <AppIcon name={activeTarget} size="12px" />
-                <span>{t('main_game_detail_build_target', { os: activeTargetLabel })}</span>
+                <span>{t('main_library_building_target', { os: activeTargetLabel })}</span>
               </span>
             ) : null}
             <ProgressBar

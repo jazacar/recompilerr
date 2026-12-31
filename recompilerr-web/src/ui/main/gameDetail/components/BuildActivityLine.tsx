@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BuildActivity } from '../../../../data/model/BuildActivity';
 import { useI18n } from '../../../../i18n/useI18n';
+import { formatBuildTarget } from '../../../../util/formatBuildTarget';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { osLabelKey } from '../../../../util/osLabelKey';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
@@ -23,13 +24,6 @@ export function BuildActivityLine({
   }, []);
 
   const targetOs = activity.target_os ?? null;
-  const targetCounter =
-    targetOs &&
-    activity.target_total &&
-    activity.target_total > 1 &&
-    activity.target_index
-      ? ` (${activity.target_index}/${activity.target_total})`
-      : '';
 
   return (
     <p className="t-caption" data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_ACTIVITY}>
@@ -42,8 +36,9 @@ export function BuildActivityLine({
           >
             <AppIcon name={targetOs} size="13px" />
             <span>
-              {t('main_game_detail_build_target', { os: t(osLabelKey(targetOs)) })}
-              {targetCounter}
+              {t('main_game_detail_build_target', {
+                os: formatBuildTarget(t(osLabelKey(targetOs)), activity),
+              })}
             </span>
           </span>
           {' · '}

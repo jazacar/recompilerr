@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Game } from '../../src/data/model/Game';
 import type { User } from '../../src/data/model/User';
@@ -171,6 +172,9 @@ describe('Activity of a running build', () => {
       lang: 'en',
     });
     expect(await screen.findByText('Steam Deck (2/2) · 40%')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_LIBRARY_VIEW_LIST_BTN));
+    expect(await screen.findByText('Building for Steam Deck (2/2)')).toBeInTheDocument();
     unmount();
 
     const indeterminateGame: Game = {
