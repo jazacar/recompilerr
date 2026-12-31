@@ -30,9 +30,17 @@ use crate::fakes::fake_settings_repository::FakeSettingsRepository;
 use crate::fakes::fake_user_repository::FakeUserRepository;
 use crate::fakes::sample_game::sample_game;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetSnapshot {
+    requested: TargetOs,
+    target_os: Option<TargetOs>,
+    target_index: Option<u32>,
+    target_total: Option<u32>,
+}
+
 #[derive(Default)]
 struct ObservedBuild {
-    snapshots: Mutex<Vec<(TargetOs, Option<TargetOs>, Option<u32>, Option<u32>)>>,
+    snapshots: Mutex<Vec<TargetSnapshot>>,
 }
 
 struct InspectingBuildRunner {
@@ -58,12 +66,12 @@ impl BuildRunner for InspectingBuildRunner {
             .unwrap()
             .unwrap();
         let activity = stored.build_activity.expect("expected build_activity during build");
-        self.observed.snapshots.lock().unwrap().push((
-            req.target_os,
-            activity.target_os,
-            activity.target_index,
-            activity.target_total,
-        ));
+        self.observed.snapshots.lock().unwrap().push(TargetSnapshot {
+            requested: req.target_os,
+            target_os: activity.target_os,
+            target_index: activity.target_index,
+            target_total: activity.target_total,
+        });
         // Produce a valid minimal staged artifact for each target so the scheduler advances.
         let staged = req
             .work_dir
@@ -167,9 +175,24 @@ async fn test_multi_platform_build_updates_active_target_and_clears_on_finish() 
     assert_eq!(
         snapshots,
         vec![
-            (TargetOs::Windows, Some(TargetOs::Windows), Some(1), Some(3)),
-            (TargetOs::Linux, Some(TargetOs::Linux), Some(2), Some(3)),
-            (TargetOs::Steamdeck, Some(TargetOs::Steamdeck), Some(3), Some(3)),
+            TargetSnapshot {
+                requested: TargetOs::Windows,
+                target_os: Some(TargetOs::Windows),
+                target_index: Some(1),
+                target_total: Some(3),
+            },
+            TargetSnapshot {
+                requested: TargetOs::Linux,
+                target_os: Some(TargetOs::Linux),
+                target_index: Some(2),
+                target_total: Some(3),
+            },
+            TargetSnapshot {
+                requested: TargetOs::Steamdeck,
+                target_os: Some(TargetOs::Steamdeck),
+                target_index: Some(3),
+                target_total: Some(3),
+            },
         ]
     );
     assert!(sse_targets.contains(&(TargetOs::Windows, Some(1), Some(3))));
