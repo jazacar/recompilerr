@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Game } from '../../src/data/model/Game';
 import type { User } from '../../src/data/model/User';
@@ -97,5 +98,105 @@ describe('Activity of a running build', () => {
     const now = Date.parse('2026-12-24T07:59:00Z');
     expect(FormatHelper.formatElapsed('2026-12-24T08:00:00Z', now)).toBe('0s');
     expect(FormatHelper.formatElapsed('2026-12-24T05:55:00Z', now)).toBe('2h 4m');
+  });
+
+  it('shows the active target platform and position in Game Detail for both ADMIN and USER', async () => {
+    const multiGame: Game = {
+      ...BUILDING_GAME,
+      build_activity: {
+        ...BUILDING_GAME.build_activity!,
+        indeterminate: false,
+        target_os: 'linux',
+        target_index: 2,
+        target_total: 3,
+      },
+    };
+    const standardUser: User = {
+      id: 'u-2',
+      username: 'user',
+      display_name: 'Standard User',
+      initials: 'SU',
+      role: 'USER',
+      active: true,
+    };
+
+    const { unmount } = renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: ADMIN }),
+        gameRepository: new FakeGameRepository({ games: [multiGame] }),
+        settingsRepository: new FakeSettingsRepository(),
+        userRepository: new FakeUserRepository([ADMIN]),
+      },
+      initialEntries: [`/games/${multiGame.id}`],
+      lang: 'en',
+    });
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_TARGET),
+    ).toHaveTextContent('Building for Linux (2/3)');
+    unmount();
+
+    renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: standardUser }),
+        gameRepository: new FakeGameRepository({ games: [multiGame] }),
+        settingsRepository: new FakeSettingsRepository(),
+        userRepository: new FakeUserRepository([standardUser]),
+      },
+      initialEntries: [`/games/${multiGame.id}`],
+      lang: 'es',
+    });
+    expect(
+      await screen.findByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BUILD_TARGET),
+    ).toHaveTextContent('Compilando para Linux (2/3)');
+  });
+
+  it('shows the active target platform in the Library grid and list views', async () => {
+    const multiGame: Game = {
+      ...BUILDING_GAME,
+      build_activity: {
+        ...BUILDING_GAME.build_activity!,
+        indeterminate: false,
+        target_os: 'steamdeck',
+        target_index: 2,
+        target_total: 2,
+      },
+    };
+    const { unmount } = renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: ADMIN }),
+        gameRepository: new FakeGameRepository({ games: [multiGame] }),
+        settingsRepository: new FakeSettingsRepository(),
+        userRepository: new FakeUserRepository([ADMIN]),
+      },
+      initialEntries: ['/library'],
+      lang: 'en',
+    });
+    expect(await screen.findByText('Steam Deck (2/2) · 40%')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_LIBRARY_VIEW_LIST_BTN));
+    expect(await screen.findByText('Building for Steam Deck (2/2)')).toBeInTheDocument();
+    unmount();
+
+    const indeterminateGame: Game = {
+      ...BUILDING_GAME,
+      build_activity: {
+        ...BUILDING_GAME.build_activity!,
+        indeterminate: true,
+        target_os: 'windows',
+        target_index: 1,
+        target_total: 1,
+      },
+    };
+    renderWithProviders({
+      container: {
+        authRepository: new FakeAuthRepository({ initialUser: ADMIN }),
+        gameRepository: new FakeGameRepository({ games: [indeterminateGame] }),
+        settingsRepository: new FakeSettingsRepository(),
+        userRepository: new FakeUserRepository([ADMIN]),
+      },
+      initialEntries: ['/library'],
+      lang: 'en',
+    });
+    expect(await screen.findByText('Compiling Windows...')).toBeInTheDocument();
   });
 });

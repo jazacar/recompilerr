@@ -1,7 +1,9 @@
 import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
+import { formatBuildTarget } from '../../../../util/formatBuildTarget';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
+import { osLabelKey } from '../../../../util/osLabelKey';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { statusLabelKey } from '../../../../util/statusLabelKey';
 import { CoverVisual } from '../../../components/CoverVisual';
@@ -39,8 +41,16 @@ export function GameCardGrid({
   const { t, lang } = useI18n();
   const hasProgress = game.status === 'recompiling' && !game.build_activity?.indeterminate;
   const isWorking = ['recompiling', 'searching', 'preparing'].includes(game.status);
-  const liveLabel =
-    hasProgress
+  const activeTarget =
+    game.status === 'recompiling' ? (game.build_activity?.target_os ?? null) : null;
+  const activeTargetLabel = activeTarget
+    ? formatBuildTarget(t(osLabelKey(activeTarget)), game.build_activity)
+    : null;
+  const liveLabel = activeTargetLabel
+    ? hasProgress
+      ? t('main_library_compiling_target', { os: activeTargetLabel, progress: game.progress })
+      : t('main_library_compiling_target_indeterminate', { os: activeTargetLabel })
+    : hasProgress
       ? t('main_library_compiling_pct', { progress: game.progress })
       : `${t(`common_status_${game.status}`)}...`;
   const metaLabel = game.latest_build_at
