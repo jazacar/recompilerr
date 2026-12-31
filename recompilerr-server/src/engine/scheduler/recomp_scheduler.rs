@@ -1620,6 +1620,9 @@ impl RecompScheduler {
                         ),
                     )
                     .await;
+                if let Some(activity) = &mut game.build_activity {
+                    activity.set_target(target_os, target_idx + 1, total_targets);
+                }
                 if total_targets > 1 {
                     game.log(
                         "info",
@@ -1630,8 +1633,8 @@ impl RecompScheduler {
                             target_os.display_name()
                         ),
                     );
-                    self.save_build_state(&mut game).await;
                 }
+                self.save_build_state(&mut game).await;
 
                 let (store, console_id) = (self.config.firmware(), game.console_id);
                 let is_first_check = firmware_keys.is_none();

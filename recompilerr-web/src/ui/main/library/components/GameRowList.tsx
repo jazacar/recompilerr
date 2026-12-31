@@ -2,8 +2,10 @@ import type { Game } from '../../../../data/model/Game';
 import { useI18n } from '../../../../i18n/useI18n';
 import { FormatHelper } from '../../../../util/FormatHelper';
 import { isWaitingForUpload } from '../../../../util/isWaitingForUpload';
+import { osLabelKey } from '../../../../util/osLabelKey';
 import { RecompilerrTestTags } from '../../../../util/RecompilerrTestTags';
 import { statusLabelKey } from '../../../../util/statusLabelKey';
+import { AppIcon } from '../../../components/AppIcon';
 import { CoverVisual } from '../../../components/CoverVisual';
 import { OsBadge } from '../../../components/OsBadge';
 import { ProgressBar } from '../../../components/ProgressBar';
@@ -41,6 +43,17 @@ export function GameRowList({
   const { t, lang } = useI18n();
   const hasProgress = game.status === 'recompiling' && !game.build_activity?.indeterminate;
   const isWorking = ['recompiling', 'searching', 'preparing'].includes(game.status);
+  const activeTarget =
+    game.status === 'recompiling' ? (game.build_activity?.target_os ?? null) : null;
+  const activeTargetLabel = activeTarget
+    ? `${t(osLabelKey(activeTarget))}${
+        game.build_activity?.target_total &&
+        game.build_activity.target_total > 1 &&
+        game.build_activity.target_index
+          ? ` (${game.build_activity.target_index}/${game.build_activity.target_total})`
+          : ''
+      }`
+    : null;
   const metaLabel = game.latest_build_at
     ? `${game.repo?.version ? `${game.repo.version} · ` : ''}${FormatHelper.formatDateTime(game.latest_build_at, lang)}`
     : t(statusLabelKey(game));
@@ -76,6 +89,15 @@ export function GameRowList({
         </span>
         {isWorking ? (
           <div style={{ maxWidth: '220px', marginTop: '4px' }}>
+            {activeTarget && activeTargetLabel ? (
+              <span
+                className="t-caption od-row"
+                style={{ '--od-gap': '4px', marginBottom: '2px' } as React.CSSProperties}
+              >
+                <AppIcon name={activeTarget} size="12px" />
+                <span>{t('main_game_detail_build_target', { os: activeTargetLabel })}</span>
+              </span>
+            ) : null}
             <ProgressBar
               value={game.progress}
               indeterminate={!hasProgress}
