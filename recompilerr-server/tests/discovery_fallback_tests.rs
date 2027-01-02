@@ -288,6 +288,7 @@ fn make_ready_game(id: &str, repo_name: &str, repo_commit: &str, build_commit: &
         version: version.to_string(),
         commit_hash: build_commit.to_string(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         file_name: "sample-win64.zip".to_string(),
         file_path: "/tmp/sample-win64.zip".to_string(),
         size_bytes: 1024,

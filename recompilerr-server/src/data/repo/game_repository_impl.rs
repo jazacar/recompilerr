@@ -9,6 +9,7 @@ use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::project_candidate::ProjectCandidate;
@@ -250,7 +251,7 @@ impl GameRepositoryImpl {
         game_id: &str,
     ) -> Result<Vec<BuildArtifact>, RepoError> {
         let rows = sqlx::query(
-            "SELECT id, game_id, version, commit_hash, target_os, file_name, file_path, size_bytes, sha256, is_current, created_at, is_encrypted, repo_name, repo_url
+            "SELECT id, game_id, version, commit_hash, target_os, gpu_vendor, file_name, file_path, size_bytes, sha256, is_current, created_at, is_encrypted, repo_name, repo_url
              FROM build_artifacts
              WHERE game_id = ?
              ORDER BY is_current DESC, created_at DESC",
@@ -421,24 +422,27 @@ impl GameRepository for GameRepositoryImpl {
         change: &mut GameChange<'_>,
     ) -> Result<Option<Game>, RepoError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let target_os: Option<String> =
-            sqlx::query_scalar("DELETE FROM build_artifacts WHERE id = ? AND game_id = ? RETURNING target_os")
-                .bind(build_id)
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some(target_os) = target_os else {
+        let deleted: Option<(String, Option<String>)> = sqlx::query_as(
+            "DELETE FROM build_artifacts WHERE id = ? AND game_id = ? RETURNING target_os, gpu_vendor",
+        )
+        .bind(build_id)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((target_os, gpu_vendor)) = deleted else {
             return Ok(None);
         };
         sqlx::query(
             "UPDATE build_artifacts SET is_current = 1
              WHERE id = (
-                 SELECT id FROM build_artifacts WHERE game_id = ?1 AND target_os = ?2
+                 SELECT id FROM build_artifacts
+                 WHERE game_id = ?1 AND target_os = ?2 AND gpu_vendor IS ?3
                  ORDER BY is_current DESC, created_at DESC LIMIT 1
              )",
         )
         .bind(id)
         .bind(&target_os)
+        .bind(&gpu_vendor)
         .execute(&mut *tx)
         .await?;
         Self::change_game(tx, id, change).await
@@ -524,7 +528,7 @@ impl GameRepository for GameRepositoryImpl {
 
     async fn list_jobs(&self) -> Result<Vec<RecompJob>, RepoError> {
         let rows = sqlx::query(
-            "SELECT game_id, force, targets, starts, requested_by_user_id FROM recomp_jobs ORDER BY id",
+            "SELECT game_id, force, targets, gpu_vendor, starts, requested_by_user_id FROM recomp_jobs ORDER BY id",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -533,11 +537,13 @@ impl GameRepository for GameRepositoryImpl {
             .map(|row| {
                 let force: i64 = row.get("force");
                 let targets: Option<String> = row.get("targets");
+                let gpu_vendor_raw: Option<String> = row.get("gpu_vendor");
                 let starts: i64 = row.get("starts");
                 RecompJob {
                     game_id: row.get("game_id"),
                     force: force != 0,
                     targets: targets.and_then(|t| serde_json::from_str(&t).ok()),
+                    gpu_vendor: gpu_vendor_raw.as_deref().and_then(GpuVendor::from_storage_value),
                     starts: starts.max(0) as u32,
                     requested_by_user_id: row.get("requested_by_user_id"),
                 }
@@ -550,20 +556,23 @@ impl GameRepository for GameRepositoryImpl {
         game_id: &str,
         force: bool,
         targets: Option<&[TargetOs]>,
+        gpu_vendor: Option<GpuVendor>,
         requested_by_user_id: Option<&str>,
     ) -> Result<(), RepoError> {
         let targets_json = targets.and_then(|t| serde_json::to_string(t).ok());
         sqlx::query(
-            "INSERT INTO recomp_jobs (game_id, force, targets, requested_by_user_id) VALUES (?, ?, ?, ?)
+            "INSERT INTO recomp_jobs (game_id, force, targets, gpu_vendor, requested_by_user_id) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(game_id) DO UPDATE SET
                 force = excluded.force,
                 targets = excluded.targets,
+                gpu_vendor = excluded.gpu_vendor,
                 requested_by_user_id = COALESCE(recomp_jobs.requested_by_user_id, excluded.requested_by_user_id),
                 starts = 0",
         )
         .bind(game_id)
         .bind(if force { 1i64 } else { 0i64 })
         .bind(targets_json)
+        .bind(gpu_vendor.map(GpuVendor::as_str))
         .bind(requested_by_user_id)
         .execute(&self.pool)
         .await?;

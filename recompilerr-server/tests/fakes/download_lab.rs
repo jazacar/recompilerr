@@ -55,6 +55,7 @@ impl DownloadLab {
                     version: "v1.0.0".to_string(),
                     commit_hash: "abc1234".to_string(),
                     target_os,
+                    gpu_vendor: None,
                     file_path: file.to_string_lossy().into_owned(),
                     sha256: "00".to_string(),
                     is_current: true,

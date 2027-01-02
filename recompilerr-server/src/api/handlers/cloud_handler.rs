@@ -33,6 +33,7 @@ use crate::data::model::console_choice::ConsoleChoice;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::storage_backend_mode::StorageBackendMode;
 use crate::data::model::target_os::TargetOs;
@@ -163,6 +164,7 @@ pub struct CloudImportRomRequest {
 #[derive(Debug, Deserialize, Default, ToSchema)]
 pub struct CloudExportBuildRequest {
     pub os: Option<String>,
+    pub gpu: Option<String>,
     pub artifact_id: Option<String>,
     /// Only for WebDAV. Answers 202 at once, and `GET /api/v1/cloud/exports` tells the rest
     pub background: Option<bool>,
@@ -965,16 +967,41 @@ pub async fn export_build_to_cloud(
             .as_deref()
             .map(TargetOs::from_storage_value)
             .unwrap_or(TargetOs::Windows);
-        state
-            .artifact_repo
-            .find_current_for_game_os(&id, target_os)
-            .await?
-            .ok_or_else(|| {
-                ApiError::new(
-                    ErrorCode::BuildNotFound,
-                    format!("there is no compiled build for {} in '{}'", target_os.as_str(), id),
-                )
-            })?
+        let gpu_vendor = match req
+            .gpu
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => None,
+            Some(raw) => match GpuVendor::from_storage_value(raw) {
+                Some(v) => Some(v),
+                None => {
+                    let allowed = GpuVendor::ALL.map(|v| v.as_str()).join(", ");
+                    return Err(ApiError::invalid_request(format!(
+                        "Unknown gpu '{}'. Allowed values: {}",
+                        raw, allowed
+                    )));
+                }
+            },
+        };
+        let found = if gpu_vendor.is_some() {
+            state
+                .artifact_repo
+                .find_current_for_game_os_gpu(&id, target_os, gpu_vendor)
+                .await?
+        } else {
+            state
+                .artifact_repo
+                .find_current_for_game_os(&id, target_os)
+                .await?
+        };
+        found.ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::BuildNotFound,
+                format!("there is no compiled build for {} in '{}'", target_os.as_str(), id),
+            )
+        })?
     };
 
     // An administrator cannot delete it until the export ends, and can have done it just now

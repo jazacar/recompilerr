@@ -134,6 +134,7 @@ impl Lab {
                 version: format!("v{i}"),
                 commit_hash: "abc1234".to_string(),
                 target_os: TargetOs::Windows,
+                gpu_vendor: None,
                 file_name: "build.zip".to_string(),
                 file_path: file.to_string(),
                 size_bytes: 5,

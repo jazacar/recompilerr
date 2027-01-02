@@ -198,6 +198,7 @@ fn old_artifact(id: &str, path: &Path, is_current: bool, created_at: &str) -> Bu
         version: "v1.0.0".to_string(),
         commit_hash: "abc1234".to_string(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         file_name: "metroid-dread-Portable-Win64-abc1234.zip".to_string(),
         file_path: path.to_string_lossy().to_string(),
         size_bytes: 3,

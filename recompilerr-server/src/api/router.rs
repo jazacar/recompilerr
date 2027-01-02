@@ -61,6 +61,7 @@ use crate::data::model::error_param::ErrorParam;
 use crate::data::model::game::Game;
 use crate::data::model::game_repo_info::GameRepoInfo;
 use crate::data::model::game_status::GameStatus;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::language_bundle::LanguageBundle;
 use crate::data::model::language_info::LanguageInfo;
@@ -189,6 +190,7 @@ use crate::engine::ai::ai_provider::AiConnectionTest;
         FirmwareKeysStatus,
         GameStatus,
         TargetOs,
+        GpuVendor,
         TargetOsFlags,
         BuildArtifact,
         GameRepoInfo,

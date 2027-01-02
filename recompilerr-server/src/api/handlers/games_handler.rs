@@ -18,6 +18,7 @@ use crate::data::model::console_id::ConsoleId;
 use crate::data::model::error_code::ErrorCode;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::platform_repo_assignment::PlatformRepoAssignment;
 use crate::data::model::platform_repo_status::PlatformRepoStatus;
@@ -66,6 +67,8 @@ pub struct RecompileRequest {
     pub targets: Option<Vec<TargetOs>>,
     /// Without `targets`: build only the enabled platforms that the game does not have yet.
     pub only_missing: Option<bool>,
+    /// Target GPU vendor for hardware-specific compilation optimizations.
+    pub gpu_vendor: Option<GpuVendor>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -688,18 +691,19 @@ pub async fn recompile_game(
     .await?;
 
     let force = req.force.unwrap_or(false);
+    let gpu_vendor = req.gpu_vendor;
     let targets = requested_targets(&state, &id, &req).await?;
     let updated = match targets {
         Some(targets) => {
             state
                 .scheduler
-                .enqueue_targets_for_user(id, force, targets, Some(user.id.clone()))
+                .enqueue_targets_for_user(id, force, targets, gpu_vendor, Some(user.id.clone()))
                 .await
         }
         None => {
             state
                 .scheduler
-                .enqueue_recompile_for_user(id, force, Some(user.id.clone()))
+                .enqueue_recompile_for_user(id, force, gpu_vendor, Some(user.id.clone()))
                 .await
         }
     }?;

@@ -26,6 +26,7 @@ use recompilerr_server::data::model::build_progress_update::BuildProgressUpdate;
 use recompilerr_server::data::model::cloud_config::CloudConfig;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
+use recompilerr_server::data::model::gpu_vendor::GpuVendor;
 use recompilerr_server::data::model::recomp_job::RecompJob;
 use recompilerr_server::data::model::storage_backend_mode::StorageBackendMode;
 use recompilerr_server::data::model::target_os::TargetOs;
@@ -231,10 +232,11 @@ impl GameRepository for InterceptingGameRepo {
         game_id: &str,
         force: bool,
         targets: Option<&[TargetOs]>,
+        gpu_vendor: Option<GpuVendor>,
         requested_by_user_id: Option<&str>,
     ) -> Result<(), RepoError> {
         self.inner
-            .save_job(game_id, force, targets, requested_by_user_id)
+            .save_job(game_id, force, targets, gpu_vendor, requested_by_user_id)
             .await
     }
 

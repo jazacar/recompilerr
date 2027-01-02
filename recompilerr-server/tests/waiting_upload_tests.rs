@@ -139,7 +139,7 @@ async fn test_a_restart_during_the_first_upload_does_not_build_again() {
     let server = FakeWebdavServer::start(Flavor::Nextcloud).await;
     let mut lab = new_game(&server).await;
     server.fail_next("PUT", Fault::AnswerLate(Duration::from_secs(3)));
-    lab.state.game_repo.save_job(GAME, true, None, None).await.unwrap();
+    lab.state.game_repo.save_job(GAME, true, None, None, None).await.unwrap();
     let scheduler = lab.state.scheduler.clone();
     let job = tokio::spawn(async move { scheduler.execute_build_job(GAME.to_string()).await });
     wait_until("the upload", async || !lab.waiting_files().await.is_empty()).await;
@@ -426,7 +426,7 @@ async fn test_a_restart_at_the_end_of_a_job_shows_its_stored_build() {
     let (game, ()) = tokio::join!(build(&lab), stop);
     assert_eq!((game.status, game.has_build, builds(&lab).await.len()), (GameStatus::Recompiling, false, 1));
     sqlx::query("DROP TRIGGER stays").execute(&lab.pool).await.unwrap();
-    lab.state.game_repo.save_job(GAME, true, Some(&[]), None).await.unwrap();
+    lab.state.game_repo.save_job(GAME, true, Some(&[]), None, None).await.unwrap();
 
     lab.restart_after_a_crash().await;
     lab.state.scheduler.clean_leftovers().await;

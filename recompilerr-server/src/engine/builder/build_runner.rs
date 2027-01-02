@@ -20,6 +20,7 @@ use crate::data::model::console_id::ConsoleId;
 use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
 use crate::data::model::firmware_keys_status::FirmwareKeysStatus;
 use crate::data::model::game::Game;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::target_os::TargetOs;
 use crate::engine::ai::ai_provider_registry::{apply_isolated_cli_env, AiProviderRegistry};
@@ -70,6 +71,7 @@ pub struct BuildRequest {
     pub ai_provider: AiProviderId,
     pub ai_transport: AiTransportMode,
     pub target_os: TargetOs,
+    pub gpu_vendor: Option<GpuVendor>,
     pub cpu_cores: u32,
     /// Of all the processes of the build together. Only known in the build worker.
     pub memory_limit_mb: Option<u64>,
@@ -814,6 +816,9 @@ pub fn apply_build_env(cmd: &mut Command, req: &BuildRequest, staged_dir: &Path)
     cmd.env("RECOMPILERR_TMP_DIR", tmp_dir)
         .env("RECOMPILERR_CACHE_DIR", cache_dir);
 
+    if let Some(vendor) = req.gpu_vendor {
+        cmd.env("RECOMPILERR_GPU_VENDOR", vendor.as_str());
+    }
     if let Some(limit) = req.memory_limit_mb {
         cmd.env("RECOMPILERR_MEMORY_LIMIT_MB", limit.to_string());
     }
@@ -1008,11 +1013,21 @@ pub fn build_opencode_target_prompt(
     let console_name = req.console_id.display_name();
     let console_id = req.console_id.as_str();
     let memory_limit = memory_limit_line(req);
+    let gpu_line = match req.gpu_vendor {
+        Some(vendor) => format!(
+            "GPU TARGET: {} ({}, also in $RECOMPILERR_GPU_VENDOR) — {}\n",
+            vendor.display_name(),
+            vendor.as_str(),
+            vendor.prompt_guidance()
+        ),
+        None => String::new(),
+    };
     match req.target_os {
         TargetOs::Windows => format!(
             "You are building a real plug-and-play {target} portable game package inside a Linux server container.\n\
              CONSOLE: {console_name} ({console_id}, also in $RECOMPILERR_CONSOLE_ID)\n\
              GAME: {title} (TitleID: {title_id})\n\
+             {gpu_line}\
              USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
              FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
@@ -1042,6 +1057,7 @@ pub fn build_opencode_target_prompt(
             "You are building a real plug-and-play {target} portable game package inside a Linux x86_64 server container.\n\
              CONSOLE: {console_name} ({console_id}, also in $RECOMPILERR_CONSOLE_ID)\n\
              GAME: {title} (TitleID: {title_id})\n\
+             {gpu_line}\
              USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
              FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
@@ -1074,6 +1090,7 @@ pub fn build_opencode_target_prompt(
             "You are building a real plug-and-play {target} portable game package specifically for Valve Steam Deck (SteamOS / Arch-based immutable Linux, AMD Custom APU Van Gogh Zen 2 + RDNA 2 / RADV Vulkan, 1280x800 16:10 handheld screen, Gamescope).\n\
              CONSOLE: {console_name} ({console_id}, also in $RECOMPILERR_CONSOLE_ID)\n\
              GAME: {title} (TitleID: {title_id})\n\
+             {gpu_line}\
              USER ROM ZIP: {rom} (also in $RECOMPILERR_ROM_ZIP)\n\
              CONSOLE KEYS DIR: {keys} (also in $RECOMPILERR_KEYS_DIR)\n\
              FINAL PORTABLE OUTPUT DIR: {out} (also in $RECOMPILERR_OUT_DIR)\n\
@@ -1775,39 +1792,53 @@ impl BuildRunner for DockerRunner {
         }
 
         let container = format!("recompilerr-build-{}", Uuid::new_v4().simple());
-        let create_args = [
+        let label = self.server_id.as_deref().map_or("recompilerr.server".to_string(), container_label);
+        let cores_str = cores.to_string();
+        let volume_arg = format!("{}:/work", job_dir.display());
+        let cmake_env = format!("CMAKE_BUILD_PARALLEL_LEVEL={}", cores);
+        let make_env = format!("MAKEFLAGS=-j{}", cores);
+        let cargo_env = format!("CARGO_BUILD_JOBS={}", cores);
+        let target_os_env = format!("RECOMPILERR_TARGET_OS={}", req.target_os.as_str());
+        let out_dir_env = format!("RECOMPILERR_OUT_DIR=/work/{}", staged_sub);
+        let tmp_dir_env = format!("RECOMPILERR_TMP_DIR=/work/{}", TMP_DIR);
+        let cache_dir_env = format!("RECOMPILERR_CACHE_DIR=/work/{}", CACHE_DIR);
+        let gpu_vendor_env = req
+            .gpu_vendor
+            .map(|vendor| format!("RECOMPILERR_GPU_VENDOR={}", vendor.as_str()));
+        let mut create_args: Vec<&str> = vec![
             "--rm",
             "--pull",
             "never",
             "--name",
             &container,
             "--label",
-            &self.server_id.as_deref().map_or("recompilerr.server".to_string(), container_label),
+            &label,
             "--cpus",
-            &cores.to_string(),
+            &cores_str,
             "-v",
-            &format!("{}:/work", job_dir.display()),
+            &volume_arg,
             "-w",
             "/work",
             "-e",
-            &format!("CMAKE_BUILD_PARALLEL_LEVEL={}", cores),
+            &cmake_env,
             "-e",
-            &format!("MAKEFLAGS=-j{}", cores),
+            &make_env,
             "-e",
-            &format!("CARGO_BUILD_JOBS={}", cores),
+            &cargo_env,
             "-e",
-            &format!("RECOMPILERR_TARGET_OS={}", req.target_os.as_str()),
+            &target_os_env,
             "-e",
-            &format!("RECOMPILERR_OUT_DIR=/work/{}", staged_sub),
+            &out_dir_env,
             "-e",
-            &format!("RECOMPILERR_TMP_DIR=/work/{}", TMP_DIR),
+            &tmp_dir_env,
             "-e",
-            &format!("RECOMPILERR_CACHE_DIR=/work/{}", CACHE_DIR),
-            &self.image,
-            "sh",
-            "-c",
-            &build_command,
+            &cache_dir_env,
         ];
+        if let Some(ref gpu_env) = gpu_vendor_env {
+            create_args.push("-e");
+            create_args.push(gpu_env);
+        }
+        create_args.extend([&self.image, "sh", "-c", &build_command]);
         if let Err(err) = create_container(&self.docker, &create_args).await {
             // It may exist anyway, for example if the daemon answered too late
             remove_container(&self.docker, &container).await;

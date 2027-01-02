@@ -51,6 +51,7 @@ pub mod game;
 pub mod game_disk_usage;
 pub mod game_repo_info;
 pub mod game_status;
+pub mod gpu_vendor;
 pub mod job_log;
 pub mod language_bundle;
 pub mod language_info;

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use recompilerr_server::data::model::build_artifact::BuildArtifact;
+use recompilerr_server::data::model::gpu_vendor::GpuVendor;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::artifact_repository::ArtifactRepository;
 use recompilerr_server::data::repo::repo_error::RepoError;
@@ -73,6 +74,26 @@ impl ArtifactRepository for FakeArtifactRepository {
             .cloned())
     }
 
+    async fn find_current_for_game_os_gpu(
+        &self,
+        game_id: &str,
+        target_os: TargetOs,
+        gpu_vendor: Option<GpuVendor>,
+    ) -> Result<Option<BuildArtifact>, RepoError> {
+        Ok(self
+            .artifacts
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|a| {
+                a.game_id == game_id
+                    && a.target_os == target_os
+                    && a.gpu_vendor == gpu_vendor
+                    && a.is_current
+            })
+            .cloned())
+    }
+
     async fn insert_and_mark_current(
         &self,
         artifact: &BuildArtifact,
@@ -87,7 +108,10 @@ impl ArtifactRepository for FakeArtifactRepository {
         }
         let mut list = self.artifacts.lock().unwrap();
         for existing in list.iter_mut() {
-            if existing.game_id == artifact.game_id && existing.target_os == artifact.target_os {
+            if existing.game_id == artifact.game_id
+                && existing.target_os == artifact.target_os
+                && existing.gpu_vendor == artifact.gpu_vendor
+            {
                 existing.is_current = false;
             }
         }
@@ -128,11 +152,11 @@ impl ArtifactRepository for FakeArtifactRepository {
                 .then_with(|| list[b].created_at.cmp(&list[a].created_at))
         });
 
-        let mut per_os_counts: HashMap<TargetOs, usize> = HashMap::new();
+        let mut per_slot_counts: HashMap<(TargetOs, Option<GpuVendor>), usize> = HashMap::new();
         let mut to_remove: Vec<usize> = Vec::new();
         for idx in matching_indices {
-            let os = list[idx].target_os;
-            let count = per_os_counts.entry(os).or_insert(0);
+            let slot = (list[idx].target_os, list[idx].gpu_vendor);
+            let count = per_slot_counts.entry(slot).or_insert(0);
             *count += 1;
             if *count > keep {
                 to_remove.push(idx);

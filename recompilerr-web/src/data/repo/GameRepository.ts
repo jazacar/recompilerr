@@ -48,7 +48,12 @@ export interface GameRepository {
   getBuildLogs(id: string): Promise<BuildLogInfo[]>;
   /** These two return an address that expires soon: open it at once. */
   createBuildLogUrl(gameId: string, logId: string): Promise<string>;
-  createDownloadUrl(gameId: string, os?: string, artifactId?: string): Promise<string>;
+  createDownloadUrl(
+    gameId: string,
+    os?: string,
+    artifactId?: string,
+    gpu?: string,
+  ): Promise<string>;
   createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession>;
   uploadChunk(
     uploadId: string,
@@ -70,6 +75,7 @@ export interface GameRepository {
     os?: string,
     artifactId?: string,
     background?: boolean,
+    gpu?: string,
   ): Promise<CloudExportResult | CloudExport>;
   listCloudExports(options?: RequestOptions): Promise<CloudExport[]>;
   subscribeEvents(onEvent: (event: ServerEvent) => void): () => void;

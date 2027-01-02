@@ -181,6 +181,7 @@ fn built_game(id: &str, commit: &str) -> Game {
         version: "v1.0.0".to_string(),
         commit_hash: commit.to_string(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         file_name: "sample.zip".to_string(),
         file_path: "sample.zip".to_string(),
         size_bytes: 1,
@@ -509,7 +510,7 @@ async fn a_restart_keeps_a_game_without_a_project_in_the_periodic_check() {
         })
         .await;
         if has_job {
-            lab.games.save_job("g", true, None, None).await.unwrap();
+            lab.games.save_job("g", true, None, None, None).await.unwrap();
         }
 
         let scheduler = &lab.state.scheduler;
@@ -896,7 +897,7 @@ async fn restart_recovers_games_in_every_working_status() {
         ("queued", GameStatus::Queued),
     ] {
         lab.add(working_game(id, status, None)).await;
-        lab.games.save_job(id, false, None, None).await.unwrap();
+        lab.games.save_job(id, false, None, None, None).await.unwrap();
     }
     // Without one, only builds do: they come from a version without stored jobs
     lab.add(working_game("old-queued-unknown", GameStatus::Queued, None))
@@ -919,7 +920,7 @@ async fn restart_recovers_games_in_every_working_status() {
     lab.add(found).await;
     // A job that ended just before the server stopped
     lab.add(built_game("done", LATEST)).await;
-    lab.games.save_job("done", false, None, None).await.unwrap();
+    lab.games.save_job("done", false, None, None, None).await.unwrap();
 
     lab.state.scheduler.recover_interrupted_jobs().await.unwrap();
 
@@ -1079,11 +1080,11 @@ async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
             game.status = GameStatus::Recompiling;
         }
         before.game_repo.upsert(&game).await.unwrap();
-        before.game_repo.save_job(id, false, None, None).await.unwrap();
+        before.game_repo.save_job(id, false, None, None, None).await.unwrap();
     }
     let forced = working_game("forced", GameStatus::Queued, None);
     before.game_repo.upsert(&forced).await.unwrap();
-    before.game_repo.save_job("forced", true, None, None).await.unwrap();
+    before.game_repo.save_job("forced", true, None, None, None).await.unwrap();
     before.game_repo.mark_job_started("b").await.unwrap();
     for _ in 0..MAX_JOB_INTERRUPTIONS {
         before.game_repo.mark_job_started("crasher").await.unwrap();
@@ -1096,7 +1097,7 @@ async fn restart_with_sqlite_keeps_the_order_and_respects_quiet_hours() {
         before.game_repo.upsert(&game).await.unwrap();
     }
     // Asking again keeps the place in the queue
-    before.game_repo.save_job("a", false, None, None).await.unwrap();
+    before.game_repo.save_job("a", false, None, None, None).await.unwrap();
     before.game_repo.delete("deleted").await.unwrap();
     drop(before);
 

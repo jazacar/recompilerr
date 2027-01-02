@@ -107,6 +107,7 @@ fn run_build(
         ai_provider: AiProviderId::Opencode,
         ai_transport: AiTransportMode::Cli,
         target_os: build.target_os,
+        gpu_vendor: build.gpu_vendor,
         cpu_cores: build.cpu_cores,
         memory_limit_mb: read_memory_limit().map(|bytes| bytes / (1024 * 1024)),
         simulate: false,

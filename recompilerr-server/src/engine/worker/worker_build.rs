@@ -6,6 +6,7 @@ use crate::data::model::app_settings::DEFAULT_OPENCODE_FALLBACK_MODEL;
 use crate::data::model::build_strategy::BuildStrategy;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::target_os::TargetOs;
 
 fn default_opencode_fallback_model() -> String {
@@ -36,6 +37,8 @@ pub struct WorkerBuild {
     #[serde(default = "default_opencode_fallback_model")]
     pub opencode_fallback_model: String,
     pub target_os: TargetOs,
+    #[serde(default)]
+    pub gpu_vendor: Option<GpuVendor>,
     pub cpu_cores: u32,
     /// The first build of the job removes what an interrupted one may have left.
     pub is_first: bool,

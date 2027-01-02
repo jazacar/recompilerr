@@ -24,7 +24,13 @@ export class FakeGameRepository implements GameRepository {
   consoles: ConsoleInfo[];
   games: Game[];
   buildLogs: BuildLogInfo[] = [];
-  exportedCloudCalls: { gameId: string; os: string; artifactId?: string; background: boolean }[] = [];
+  exportedCloudCalls: {
+    gameId: string;
+    os: string;
+    artifactId?: string;
+    background: boolean;
+    gpu?: string;
+  }[] = [];
   importedCloudRequests: CloudImportRomRequest[] = [];
   /** Error of the next imports from the cloud. */
   importError: Error | null = null;
@@ -335,9 +341,17 @@ export class FakeGameRepository implements GameRepository {
     return `/api/v1/games/${gameId}/build-logs/${logId}`;
   }
 
-  async createDownloadUrl(gameId: string, os = 'windows', artifactId?: string): Promise<string> {
+  async createDownloadUrl(
+    gameId: string,
+    os = 'windows',
+    artifactId?: string,
+    gpu?: string,
+  ): Promise<string> {
     if (this.downloadError) throw this.downloadError;
-    return `/api/v1/games/${gameId}/download?os=${os}${artifactId ? `&artifact_id=${artifactId}` : ''}`;
+    const params = new URLSearchParams({ os });
+    if (artifactId) params.set('artifact_id', artifactId);
+    if (gpu) params.set('gpu', gpu);
+    return `/api/v1/games/${gameId}/download?${params.toString()}`;
   }
 
   async createUploadSession(req: UploadSessionInitRequest): Promise<UploadSession> {
@@ -450,8 +464,9 @@ export class FakeGameRepository implements GameRepository {
     os = 'windows',
     artifactId?: string,
     background = false,
+    gpu?: string,
   ): Promise<CloudExportResult | CloudExport> {
-    this.exportedCloudCalls.push({ gameId, os, artifactId, background });
+    this.exportedCloudCalls.push({ gameId, os, artifactId, background, ...(gpu ? { gpu } : {}) });
     if (this.exportError) throw this.exportError;
     const file_name = `${gameId}-${os}-portable.zip`;
     if (this.exportsInBackground && background) {

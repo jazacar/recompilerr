@@ -102,11 +102,11 @@ export function CloudExportsProvider({ children }: { children: ReactNode }) {
   });
 
   const start = useCallback(
-    async (gameId: string, os?: string, artifactId?: string): Promise<boolean> => {
-      AppLogger.debug(TAG, `start - gameId=${gameId} os=${os} artifactId=${artifactId ?? 'latest'}`);
+    async (gameId: string, os?: string, artifactId?: string, gpu?: string): Promise<boolean> => {
+      AppLogger.debug(TAG, `start - gameId=${gameId} os=${os} artifactId=${artifactId ?? 'latest'} gpu=${gpu ?? 'any'}`);
       const asked = ownerRef.current;
       try {
-        const res = await gameRepository.exportBuildToCloud(gameId, os, artifactId, isWebdav);
+        const res = await gameRepository.exportBuildToCloud(gameId, os, artifactId, isWebdav, gpu);
         if (!('status' in res)) {
           showSaved(res);
           return true;
@@ -129,8 +129,8 @@ export function CloudExportsProvider({ children }: { children: ReactNode }) {
   );
 
   const exportBuild = useCallback(
-    async (gameId: string, os?: string, artifactId?: string) => {
-      await start(gameId, os, artifactId);
+    async (gameId: string, os?: string, artifactId?: string, gpu?: string) => {
+      await start(gameId, os, artifactId, gpu);
     },
     [start],
   );

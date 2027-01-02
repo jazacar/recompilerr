@@ -162,6 +162,7 @@ fn windows_build() -> BuildArtifact {
         id: "build".to_string(),
         game_id: "game".to_string(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         version: "v0.9.0".to_string(),
         commit_hash: "0000000".to_string(),
         file_name: "sample-win.zip".to_string(),

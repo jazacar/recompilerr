@@ -40,6 +40,7 @@ fn request(target_os: TargetOs, work_dir: &Path) -> BuildRequest {
         ai_provider: Default::default(),
         ai_transport: Default::default(),
         target_os,
+        gpu_vendor: None,
         cpu_cores: 2,
         memory_limit_mb: None,
         simulate: false,

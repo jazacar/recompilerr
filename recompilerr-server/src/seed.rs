@@ -651,6 +651,7 @@ pub async fn maybe_seed_demo_data(state: &AppState) -> Result<(), String> {
                 version: b.version.to_string(),
                 commit_hash: b.commit.to_string(),
                 target_os: TargetOs::Windows,
+                gpu_vendor: None,
                 file_name: pkg.file_name,
                 file_path: pkg.file_path.to_string_lossy().to_string(),
                 size_bytes: pkg.size_bytes,

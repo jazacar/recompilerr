@@ -21,6 +21,7 @@ use crate::api::error::ApiError;
 use crate::data::model::build_artifact::BuildArtifact;
 use crate::data::model::download_link::DownloadLink;
 use crate::data::model::error_code::ErrorCode;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::target_os::TargetOs;
 use crate::data::model::user::User;
 use crate::di::app_state::AppState;
@@ -29,9 +30,11 @@ use crate::util::app_logger;
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct DownloadQuery {
     pub os: Option<String>,
+    /// Optional GPU vendor filter (`nvidia`, `amd_dedicated`, `amd_integrated`, `intel`).
+    pub gpu: Option<String>,
     pub artifact_id: Option<String>,
     pub token: Option<String>,
-    /// From a download link. It decides the file, so `os` and `artifact_id` are ignored.
+    /// From a download link. It decides the file, so `os`, `gpu`, and `artifact_id` are ignored.
     pub ticket: Option<String>,
 }
 
@@ -231,20 +234,49 @@ async fn find_artifact(
             .as_deref()
             .map(TargetOs::from_storage_value)
             .unwrap_or(TargetOs::Windows);
-        state
-            .artifact_repo
-            .find_current_for_game_os(id, target_os)
-            .await?
-            .ok_or_else(|| {
-                ApiError::new(
-                    ErrorCode::BuildNotFound,
-                    format!(
-                        "no compiled {} build available for game '{}'",
-                        target_os.as_str(),
-                        id
-                    ),
-                )
-            })?
+        let gpu_vendor = match query
+            .gpu
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => None,
+            Some(raw) => match GpuVendor::from_storage_value(raw) {
+                Some(v) => Some(v),
+                None => {
+                    let allowed = GpuVendor::ALL.map(|v| v.as_str()).join(", ");
+                    return Err(ApiError::invalid_request(format!(
+                        "Unknown gpu '{}'. Allowed values: {}",
+                        raw, allowed
+                    )));
+                }
+            },
+        };
+        let found = if gpu_vendor.is_some() {
+            state
+                .artifact_repo
+                .find_current_for_game_os_gpu(id, target_os, gpu_vendor)
+                .await?
+        } else {
+            state
+                .artifact_repo
+                .find_current_for_game_os(id, target_os)
+                .await?
+        };
+        found.ok_or_else(|| {
+            let gpu_suffix = gpu_vendor
+                .map(|v| format!(" ({})", v.as_str()))
+                .unwrap_or_default();
+            ApiError::new(
+                ErrorCode::BuildNotFound,
+                format!(
+                    "no compiled {}{} build available for game '{}'",
+                    target_os.as_str(),
+                    gpu_suffix,
+                    id
+                ),
+            )
+        })?
     };
     Ok(artifact)
 }

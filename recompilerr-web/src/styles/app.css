@@ -369,8 +369,19 @@
 .download-hero-box__row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-3);
+}
+.download-hero-box__selectors {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+.segmented--compact .segmented__btn {
+  padding: 5px 10px;
+  font-size: 12px;
 }
 
 .detail-sections {
@@ -1050,6 +1061,9 @@
   .download-hero-box .app-btn {
     max-width: 100%;
     padding-inline: var(--space-4);
+  }
+  .download-hero-box__selectors {
+    width: 100%;
   }
   .download-hero-box .segmented,
   .setting-row .segmented {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Game } from '../../../data/model/Game';
 import type { GameBuildArtifact } from '../../../data/model/GameBuildArtifact';
+import type { GpuVendor } from '../../../data/model/GpuVendor';
 import type { RecompileRequest } from '../../../data/model/RecompileRequest';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { ApiError } from '../../../data/remote/ApiError';
@@ -142,15 +143,17 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   }, [gameId, isAdmin, loadGame, onDeleted, subscribeEvents]);
 
   const downloadBuild = useCallback(
-    async (artifactId?: string, targetOs?: TargetOsId) => {
+    async (artifactId?: string, targetOs?: TargetOsId, gpuVendor?: GpuVendor) => {
       if (!state.game) return;
       const resolvedOs = targetOs ?? ClientOsHelper.resolvePreferredOs(state.game);
       AppLogger.debug(
         TAG,
-        `downloadBuild - gameId=${state.game.id} os=${resolvedOs} artifactId=${artifactId ?? 'latest'}`,
+        `downloadBuild - gameId=${state.game.id} os=${resolvedOs} gpu=${gpuVendor ?? 'any'} artifactId=${artifactId ?? 'latest'}`,
       );
       try {
-        openDownload(await gameRepository.createDownloadUrl(state.game.id, resolvedOs, artifactId));
+        openDownload(
+          await gameRepository.createDownloadUrl(state.game.id, resolvedOs, artifactId, gpuVendor),
+        );
         showToast(t('main_library_toast_download_started', { title: state.game.title }), 'success');
       } catch (err) {
         AppLogger.error(TAG, 'downloadBuild - failed', err);
@@ -161,14 +164,14 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
   );
 
   const exportToCloud = useCallback(
-    async (artifactId?: string, targetOs?: TargetOsId) => {
+    async (artifactId?: string, targetOs?: TargetOsId, gpuVendor?: GpuVendor) => {
       if (!state.game) return;
       const resolvedOs = targetOs ?? ClientOsHelper.resolvePreferredOs(state.game);
       AppLogger.debug(
         TAG,
-        `exportToCloud - gameId=${state.game.id} os=${resolvedOs} artifactId=${artifactId ?? 'latest'}`,
+        `exportToCloud - gameId=${state.game.id} os=${resolvedOs} gpu=${gpuVendor ?? 'any'} artifactId=${artifactId ?? 'latest'}`,
       );
-      await exportBuild(state.game.id, resolvedOs, artifactId);
+      await exportBuild(state.game.id, resolvedOs, artifactId, gpuVendor);
     },
     [exportBuild, state.game],
   );
@@ -482,12 +485,14 @@ export function useGameDetailViewModel(gameId: string, onDeleted: () => void) {
     isOpeningFullLog: pendingAction('full-log') !== undefined,
     isRefreshingProjects: pendingAction('upstream-refresh') !== undefined,
     reload: loadGame,
-    downloadBuild: (artifactId?: string, targetOs?: TargetOsId) =>
+    downloadBuild: (artifactId?: string, targetOs?: TargetOsId, gpuVendor?: GpuVendor) =>
       run(`download:${artifactId ?? 'latest'}`, 'download', () =>
-        downloadBuild(artifactId, targetOs),
+        downloadBuild(artifactId, targetOs, gpuVendor),
       ),
-    exportToCloud: (artifactId?: string, targetOs?: TargetOsId) =>
-      run(`export:${artifactId ?? 'latest'}`, 'export', () => exportToCloud(artifactId, targetOs)),
+    exportToCloud: (artifactId?: string, targetOs?: TargetOsId, gpuVendor?: GpuVendor) =>
+      run(`export:${artifactId ?? 'latest'}`, 'export', () =>
+        exportToCloud(artifactId, targetOs, gpuVendor),
+      ),
     triggerSearch: () => run('build', 'search' satisfies GameBuildAction, triggerSearch),
     refreshProjects: () => run('upstream-refresh', 'refresh', refreshProjects),
     triggerRecompile: (request: Omit<RecompileRequest, 'force'> = {}) => {

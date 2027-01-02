@@ -55,6 +55,7 @@ fn build_request(work_dir: &Path, provider: AiProviderId) -> BuildRequest {
         ai_provider: provider,
         ai_transport: AiTransportMode::Cli,
         target_os: TargetOs::Linux,
+        gpu_vendor: None,
         cpu_cores: 1,
         memory_limit_mb: None,
         simulate: false,
