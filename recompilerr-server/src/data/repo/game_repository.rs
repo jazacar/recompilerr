@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use crate::data::model::build_progress_update::BuildProgressUpdate;
 use crate::data::model::console_id::ConsoleId;
 use crate::data::model::game::Game;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::recomp_job::RecompJob;
 use crate::data::model::target_os::TargetOs;
 use crate::data::repo::repo_error::RepoError;
@@ -68,6 +69,7 @@ pub trait GameRepository: Send + Sync {
         game_id: &str,
         force: bool,
         targets: Option<&[TargetOs]>,
+        gpu_vendor: Option<GpuVendor>,
         requested_by_user_id: Option<&str>,
     ) -> Result<(), RepoError>;
     async fn mark_job_started(&self, game_id: &str) -> Result<(), RepoError>;

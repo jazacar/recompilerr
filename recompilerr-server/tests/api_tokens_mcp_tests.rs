@@ -601,6 +601,7 @@ async fn test_mcp_delete_game_cleans_artifacts_and_strict_validation() {
         id: "art-mcp-1".to_string(),
         game_id: game_id.to_string(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         version: "1.0.0".to_string(),
         commit_hash: "abcdef1".to_string(),
         file_name: "game-win.zip".to_string(),

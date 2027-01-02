@@ -266,6 +266,7 @@ async fn test_a_connection_of_an_earlier_version_keeps_working() {
                 version: "v1".to_string(),
                 commit_hash: "abc1234".to_string(),
                 target_os: TargetOs::Windows,
+                gpu_vendor: None,
                 file_name: "build.zip".to_string(),
                 file_path: uri.to_string(),
                 size_bytes: BUILD.len() as u64,

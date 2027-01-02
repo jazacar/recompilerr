@@ -23,6 +23,7 @@ use crate::data::model::firmware_keys_check::FirmwareKeysCheck;
 use crate::data::model::firmware_keys_status::FirmwareKeysStatus;
 use crate::data::model::game::Game;
 use crate::data::model::game_status::GameStatus;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::job_log::JobLog;
 use crate::data::model::project_candidate::ProjectCandidate;
 use crate::data::model::recomp_job::merge_targets;
@@ -87,6 +88,8 @@ pub(super) struct QueuedJob {
     pub(super) force: bool,
     /// `None` is every enabled platform.
     pub(super) targets: Option<Vec<TargetOs>>,
+    /// Optional target GPU vendor for hardware-specific compilation.
+    pub(super) gpu_vendor: Option<GpuVendor>,
     /// User who requested the job (`None` for scheduled/system jobs using the global AI config).
     pub(super) requested_by_user_id: Option<String>,
     /// Set by the queue, and changed by every request that the job joins. So whoever lets go of the
@@ -99,9 +102,10 @@ impl QueuedJob {
         game_id: String,
         force: bool,
         targets: Option<Vec<TargetOs>>,
+        gpu_vendor: Option<GpuVendor>,
         requested_by_user_id: Option<String>,
     ) -> Self {
-        Self { game_id, force, targets, requested_by_user_id, revision: 0 }
+        Self { game_id, force, targets, gpu_vendor, requested_by_user_id, revision: 0 }
     }
 
     /// False for the ones that the periodic check queues.
@@ -113,6 +117,9 @@ impl QueuedJob {
         self.revision = other.revision;
         self.force |= other.force;
         self.targets = merge_targets(self.targets.take(), other.targets.clone());
+        if let Some(vendor) = other.gpu_vendor {
+            self.gpu_vendor = Some(vendor);
+        }
         // Preserve the first requester so later requests join without changing who pays for the job.
         if self.requested_by_user_id.is_none() {
             self.requested_by_user_id = other.requested_by_user_id.clone();
@@ -503,7 +510,7 @@ impl RecompScheduler {
         };
         if auto_compile_after {
             // A restart during the discovery must not forget that a build was requested
-            let job = QueuedJob::new(game_id.clone(), true, None, requested_by_user_id.clone());
+            let job = QueuedJob::new(game_id.clone(), true, None, None, requested_by_user_id.clone());
             self.persist_job(&job).await;
         }
         let work = entry.start_work();
@@ -543,7 +550,7 @@ impl RecompScheduler {
         targets: Option<Vec<TargetOs>>,
         requested_by_user_id: Option<String>,
     ) {
-        let job = QueuedJob::new(game_id.clone(), force, targets, requested_by_user_id);
+        let job = QueuedJob::new(game_id.clone(), force, targets, None, requested_by_user_id);
         if let Err(err) = self.push_job(job, JobOrigin::Search).await {
             app_logger::error(
                 "RecompScheduler::enqueue_after_discovery",
@@ -589,6 +596,7 @@ impl RecompScheduler {
                 game_id,
                 job.force,
                 job.targets.as_deref(),
+                job.gpu_vendor,
                 job.requested_by_user_id.as_deref(),
             )
             .await
@@ -670,6 +678,7 @@ impl RecompScheduler {
                     job.game_id,
                     job.force,
                     job.targets,
+                    job.gpu_vendor,
                     job.requested_by_user_id,
                 );
                 self.requeue_interrupted(queued, note).await;
@@ -685,7 +694,7 @@ impl RecompScheduler {
         });
         for game in games {
             if matches!(game.status, GameStatus::Queued | GameStatus::Recompiling) {
-                let job = QueuedJob::new(game.id, false, None, None);
+                let job = QueuedJob::new(game.id, false, None, None, None);
                 self.persist_job(&job).await;
                 let note = "[Scheduler] A server restart interrupted this job. Trying again.";
                 self.requeue_interrupted(job, note.to_string()).await;
@@ -746,16 +755,18 @@ impl RecompScheduler {
         game_id: String,
         force: bool,
     ) -> Result<Game, CodedError> {
-        self.enqueue_recompile_for_user(game_id, force, None).await
+        self.enqueue_recompile_for_user(game_id, force, None, None)
+            .await
     }
 
     pub async fn enqueue_recompile_for_user(
         self: &Arc<Self>,
         game_id: String,
         force: bool,
+        gpu_vendor: Option<GpuVendor>,
         requested_by_user_id: Option<String>,
     ) -> Result<Game, CodedError> {
-        let job = QueuedJob::new(game_id, force, None, requested_by_user_id);
+        let job = QueuedJob::new(game_id, force, None, gpu_vendor, requested_by_user_id);
         self.push_job(job, JobOrigin::Request).await
     }
 
@@ -766,7 +777,7 @@ impl RecompScheduler {
         force: bool,
         targets: Vec<TargetOs>,
     ) -> Result<Game, CodedError> {
-        self.enqueue_targets_for_user(game_id, force, targets, None)
+        self.enqueue_targets_for_user(game_id, force, targets, None, None)
             .await
     }
 
@@ -775,9 +786,10 @@ impl RecompScheduler {
         game_id: String,
         force: bool,
         targets: Vec<TargetOs>,
+        gpu_vendor: Option<GpuVendor>,
         requested_by_user_id: Option<String>,
     ) -> Result<Game, CodedError> {
-        let job = QueuedJob::new(game_id, force, Some(targets), requested_by_user_id);
+        let job = QueuedJob::new(game_id, force, Some(targets), gpu_vendor, requested_by_user_id);
         self.push_job(job, JobOrigin::Request).await
     }
 
@@ -1112,7 +1124,7 @@ impl RecompScheduler {
         requested_by_user_id: Option<String>,
     ) {
         let using_folder = self.work_locks.lock(&game_id).await;
-        let job = QueuedJob::new(game_id.clone(), true, None, requested_by_user_id);
+        let job = QueuedJob::new(game_id.clone(), true, None, None, requested_by_user_id);
         let space = self.reserve_space(&job, &using_folder, &HashSet::new()).await;
         self.register_job(job, space.map_err(|refused| refused.refusal.build_failure()));
         self.run_and_clean(&game_id, &using_folder).await;
@@ -1620,8 +1632,14 @@ impl RecompScheduler {
                         ),
                     )
                     .await;
+                // Steam Deck always uses an integrated AMD APU (RDNA 2 / RADV).
+                let effective_gpu = if target_os == TargetOs::Steamdeck {
+                    Some(job.request.gpu_vendor.unwrap_or(GpuVendor::AmdIntegrated))
+                } else {
+                    job.request.gpu_vendor
+                };
                 if let Some(activity) = &mut game.build_activity {
-                    activity.set_target(target_os, target_idx + 1, total_targets);
+                    activity.set_target(target_os, effective_gpu, target_idx + 1, total_targets);
                 }
                 if total_targets > 1 {
                     game.log(
@@ -1759,6 +1777,7 @@ impl RecompScheduler {
                     ai_provider: ai_cfg.provider,
                     ai_transport: ai_cfg.transport,
                     target_os,
+                    gpu_vendor: effective_gpu,
                     cpu_cores,
                     memory_limit_mb: None,
                     simulate: self.config.simulate_pipeline,
@@ -1857,6 +1876,7 @@ impl RecompScheduler {
                     version: version.clone(),
                     commit_hash: commit_hash.clone(),
                     target_os,
+                    gpu_vendor: effective_gpu,
                     file_name: packaged.file_name.clone(),
                     file_path,
                     size_bytes: packaged.size_bytes,

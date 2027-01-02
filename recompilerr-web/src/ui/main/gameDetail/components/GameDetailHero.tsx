@@ -1,4 +1,5 @@
 import type { Game } from '../../../../data/model/Game';
+import type { GpuVendor } from '../../../../data/model/GpuVendor';
 import type { TargetOsConfig } from '../../../../data/model/TargetOsConfig';
 import type { TargetOsId } from '../../../../data/model/TargetOsId';
 import { useI18n } from '../../../../i18n/useI18n';
@@ -23,6 +24,8 @@ export function GameDetailHero({
   enabledOs,
   selectedOs,
   onSelectOs,
+  selectedGpu,
+  onSelectGpu,
   onScrollToShowcase,
   onBack,
   onDownload,
@@ -43,13 +46,15 @@ export function GameDetailHero({
   enabledOs?: TargetOsConfig;
   selectedOs?: TargetOsId;
   onSelectOs?: (os: TargetOsId) => void;
+  selectedGpu?: GpuVendor;
+  onSelectGpu?: (gpu: GpuVendor) => void;
   onScrollToShowcase?: () => void;
   onBack: () => void;
-  onDownload: (targetOs: TargetOsId) => void;
-  onExportCloud: (targetOs: TargetOsId) => void;
-  onRecompile: () => void;
-  onCompileTarget: (targetOs: TargetOsId) => void;
-  onCompileMissing: () => void;
+  onDownload: (targetOs: TargetOsId, gpuVendor?: GpuVendor) => void;
+  onExportCloud: (targetOs: TargetOsId, gpuVendor?: GpuVendor) => void;
+  onRecompile: (gpuVendor?: GpuVendor) => void;
+  onCompileTarget: (targetOs: TargetOsId, gpuVendor?: GpuVendor) => void;
+  onCompileMissing: (gpuVendor?: GpuVendor) => void;
   onSearch: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -94,7 +99,7 @@ export function GameDetailHero({
                 loading={buildAction === 'recompile'}
                 disabled={buildAction !== undefined}
                 data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_RECOMPILE}
-                onClick={onRecompile}
+                onClick={() => onRecompile(selectedGpu)}
               >
                 <span>{t('main_game_detail_recompile_now')}</span>
               </AppButton>
@@ -179,6 +184,8 @@ export function GameDetailHero({
               enabledOs={enabledOs}
               selectedOs={selectedOs}
               onSelectOs={onSelectOs}
+              selectedGpu={selectedGpu}
+              onSelectGpu={onSelectGpu}
               onScrollToShowcase={onScrollToShowcase}
               onDownload={onDownload}
               onExportCloud={onExportCloud}

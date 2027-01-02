@@ -1,3 +1,4 @@
+import type { GpuVendor } from './GpuVendor';
 import type { TargetOsId } from './TargetOsId';
 
 export interface BuildActivity {
@@ -7,6 +8,8 @@ export interface BuildActivity {
   indeterminate: boolean;
   /** Target platform currently being compiled */
   target_os?: TargetOsId | null;
+  /** Target GPU vendor for the platform currently being compiled */
+  gpu_vendor?: GpuVendor | null;
   /** 1-based position of the current platform in a multi-platform job */
   target_index?: number | null;
   /** Total number of platforms requested in the current job */

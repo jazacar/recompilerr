@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::gpu_vendor::GpuVendor;
 use super::target_os::TargetOs;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -10,6 +11,8 @@ pub struct BuildArtifact {
     pub version: String,
     pub commit_hash: String,
     pub target_os: TargetOs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_vendor: Option<GpuVendor>,
     pub file_name: String,
     #[serde(skip_serializing, default)]
     #[schema(ignore)]

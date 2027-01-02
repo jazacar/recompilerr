@@ -86,7 +86,12 @@ describe('GameDetailScreen: compiling platforms that a game does not have', () =
 
     await waitFor(() => {
       expect(gameRepository.recompileCalls).toEqual([
-        { id: 'sample', targets: [os], force: true },
+        {
+          id: 'sample',
+          targets: [os],
+          gpu_vendor: os === 'steamdeck' ? 'amd_integrated' : 'nvidia',
+          force: true,
+        },
       ]);
     });
     // The game is being built now, so it cannot be asked for twice
@@ -102,7 +107,7 @@ describe('GameDetailScreen: compiling platforms that a game does not have', () =
     await user.click(screen.getByTestId(COMPILE_MISSING));
     await waitFor(() => {
       expect(gameRepository.recompileCalls).toEqual([
-        { id: 'sample', only_missing: true, force: true },
+        { id: 'sample', only_missing: true, gpu_vendor: 'nvidia', force: true },
       ]);
     });
   });
@@ -127,7 +132,9 @@ describe('GameDetailScreen: compiling platforms that a game does not have', () =
     const gameRepository = await renderDetail();
     await user.click(screen.getByTestId(RecompilerrTestTags.MAIN_GAME_DETAIL_BTN_RECOMPILE));
     await waitFor(() => {
-      expect(gameRepository.recompileCalls).toEqual([{ id: 'sample', force: true }]);
+      expect(gameRepository.recompileCalls).toEqual([
+        { id: 'sample', gpu_vendor: 'nvidia', force: true },
+      ]);
     });
   });
 
@@ -186,7 +193,7 @@ describe('GameDetailScreen: compiling platforms that a game does not have', () =
 
     await waitFor(() => {
       expect(gameRepository.recompileCalls).toEqual([
-        { id: 'sample', targets: ['linux'], force: true },
+        { id: 'sample', targets: ['linux'], gpu_vendor: 'nvidia', force: true },
       ]);
     });
     await waitFor(() => expect(screen.getByTestId(COMPILE_TARGET)).toBeDisabled());
@@ -235,7 +242,9 @@ describe('GameDetailScreen: compiling platforms that a game does not have', () =
     await user.click(recompileAllBtn!);
 
     await waitFor(() => {
-      expect(gameRepository.recompileCalls).toEqual([{ id: 'sample', force: true }]);
+      expect(gameRepository.recompileCalls).toEqual([
+        { id: 'sample', gpu_vendor: 'nvidia', force: true },
+      ]);
     });
   });
 

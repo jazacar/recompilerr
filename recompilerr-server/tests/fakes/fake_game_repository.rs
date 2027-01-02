@@ -8,6 +8,7 @@ use recompilerr_server::data::model::build_progress_update::BuildProgressUpdate;
 use recompilerr_server::data::model::console_id::ConsoleId;
 use recompilerr_server::data::model::game::Game;
 use recompilerr_server::data::model::game_status::GameStatus;
+use recompilerr_server::data::model::gpu_vendor::GpuVendor;
 use recompilerr_server::data::model::recomp_job::RecompJob;
 use recompilerr_server::data::model::target_os::TargetOs;
 use recompilerr_server::data::repo::game_repository::{GameChange, GameRepository};
@@ -202,7 +203,9 @@ impl GameRepository for FakeGameRepository {
             return Ok(None);
         };
         let deleted = game.builds.remove(index);
-        let others = game.builds.iter_mut().filter(|build| build.target_os == deleted.target_os);
+        let others = game.builds.iter_mut().filter(|build| {
+            build.target_os == deleted.target_os && build.gpu_vendor == deleted.gpu_vendor
+        });
         if let Some(newest) =
             others.max_by(|a, b| (a.is_current, &a.created_at).cmp(&(b.is_current, &b.created_at)))
         {
@@ -263,6 +266,7 @@ impl GameRepository for FakeGameRepository {
         game_id: &str,
         force: bool,
         targets: Option<&[TargetOs]>,
+        gpu_vendor: Option<GpuVendor>,
         requested_by_user_id: Option<&str>,
     ) -> Result<(), RepoError> {
         let targets = targets.map(<[TargetOs]>::to_vec);
@@ -270,6 +274,7 @@ impl GameRepository for FakeGameRepository {
         if let Some(job) = jobs.iter_mut().find(|j| j.game_id == game_id) {
             job.force = force;
             job.targets = targets;
+            job.gpu_vendor = gpu_vendor;
             if job.requested_by_user_id.is_none() {
                 job.requested_by_user_id = requested_by_user_id.map(String::from);
             }
@@ -279,6 +284,7 @@ impl GameRepository for FakeGameRepository {
                 game_id: game_id.to_string(),
                 force,
                 targets,
+                gpu_vendor,
                 starts: 0,
                 requested_by_user_id: requested_by_user_id.map(String::from),
             });

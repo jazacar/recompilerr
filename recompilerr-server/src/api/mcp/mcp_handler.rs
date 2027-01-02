@@ -736,6 +736,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                             id.to_string(),
                             force,
                             parsed,
+                            None,
                             Some(admin_user_id.to_string()),
                         )
                         .await
@@ -746,6 +747,7 @@ async fn execute_tool(state: &AppState, admin_user_id: &str, name: &str, args: &
                         .enqueue_recompile_for_user(
                             id.to_string(),
                             force,
+                            None,
                             Some(admin_user_id.to_string()),
                         )
                         .await

@@ -115,6 +115,7 @@ fn linux_artifact(game_id: &str) -> BuildArtifact {
         version: "v1.0.0".to_string(),
         commit_hash: COMMIT.to_string(),
         target_os: TargetOs::Linux,
+        gpu_vendor: None,
         file_name: "linux.zip".to_string(),
         file_path: "/nonexistent/linux.zip".to_string(),
         size_bytes: 42,

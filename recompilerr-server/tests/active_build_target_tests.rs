@@ -205,7 +205,7 @@ async fn test_multi_platform_build_updates_active_target_and_clears_on_finish() 
     let mut active = sample_game("user-visible");
     active.status = GameStatus::Recompiling;
     let mut act = BuildActivity::starting_now();
-    act.set_target(TargetOs::Linux, 2, 3);
+    act.set_target(TargetOs::Linux, None, 2, 3);
     active.build_activity = Some(act);
     let redacted = active.redact_for_user().build_activity.unwrap();
     assert_eq!(redacted.target_os, Some(TargetOs::Linux));

@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 
 use crate::data::model::build_artifact::BuildArtifact;
+use crate::data::model::gpu_vendor::GpuVendor;
 use crate::data::model::target_os::TargetOs;
 use crate::data::repo::repo_error::RepoError;
 
@@ -13,6 +14,15 @@ pub trait ArtifactRepository: Send + Sync {
         game_id: &str,
         target_os: TargetOs,
     ) -> Result<Option<BuildArtifact>, RepoError>;
+    async fn find_current_for_game_os_gpu(
+        &self,
+        game_id: &str,
+        target_os: TargetOs,
+        gpu_vendor: Option<GpuVendor>,
+    ) -> Result<Option<BuildArtifact>, RepoError> {
+        let _ = gpu_vendor;
+        self.find_current_for_game_os(game_id, target_os).await
+    }
     async fn insert_and_mark_current(
         &self,
         artifact: &BuildArtifact,

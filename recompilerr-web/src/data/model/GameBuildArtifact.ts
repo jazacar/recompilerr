@@ -1,9 +1,12 @@
+import type { GpuVendor } from './GpuVendor';
+
 export interface GameBuildArtifact {
   id: string;
   game_id?: string;
   version: string;
   commit_hash: string;
   target_os: string;
+  gpu_vendor?: GpuVendor | null;
   file_name?: string;
   size_bytes?: number;
   sha256?: string;

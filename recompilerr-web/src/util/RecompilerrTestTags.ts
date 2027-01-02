@@ -76,6 +76,8 @@ export const RecompilerrTestTags = {
   MAIN_GAME_DETAIL_BTN_DOWNLOAD: 'main_game_detail_btn_download',
   MAIN_GAME_DETAIL_BTN_EXPORT_CLOUD: 'main_game_detail_btn_export_cloud',
   MAIN_GAME_DETAIL_OS_PREFIX: 'main_game_detail_os_',
+  MAIN_GAME_DETAIL_GPU_SELECTOR: 'main_game_detail_gpu_selector',
+  MAIN_GAME_DETAIL_GPU_PREFIX: 'main_game_detail_gpu_',
   MAIN_GAME_DETAIL_BTN_COMPILE_TARGET: 'main_game_detail_btn_compile_target',
   MAIN_GAME_DETAIL_BTN_COMPILE_MISSING: 'main_game_detail_btn_compile_missing',
   MAIN_GAME_DETAIL_PARTIAL_FAILURE: 'main_game_detail_partial_failure',

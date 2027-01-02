@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { Game } from '../../../data/model/Game';
 import type { GameBuildArtifact } from '../../../data/model/GameBuildArtifact';
+import type { GpuVendor } from '../../../data/model/GpuVendor';
 import type { PendingUpload } from '../../../data/model/PendingUpload';
 import type { TargetOsId } from '../../../data/model/TargetOsId';
 import { useI18n } from '../../../i18n/useI18n';
@@ -77,6 +78,7 @@ export function GameDetailScreen() {
     hadBuild: boolean;
     os: TargetOsId;
   } | null>(null);
+  const [manualGpuSelection, setManualGpuSelection] = useState<Record<string, GpuVendor>>({});
 
   const handleSelectOs = useCallback(
     (os: TargetOsId) => {
@@ -87,6 +89,15 @@ export function GameDetailScreen() {
         hadBuild: currentGame.has_build,
         os,
       });
+    },
+    [vm.state.game],
+  );
+
+  const handleSelectGpu = useCallback(
+    (os: TargetOsId, gpu: GpuVendor) => {
+      const currentGame = vm.state.game;
+      if (!currentGame) return;
+      setManualGpuSelection((prev) => ({ ...prev, [`${currentGame.id}:${os}`]: gpu }));
     },
     [vm.state.game],
   );
@@ -124,6 +135,12 @@ export function GameDetailScreen() {
     (manualOsSelection.hadBuild || !game.has_build)
       ? manualOsSelection.os
       : resolveDefaultDetailOs(game);
+  const selectedGpu: GpuVendor =
+    selectedOs === 'steamdeck'
+      ? 'amd_integrated'
+      : (manualGpuSelection[`${game.id}:${selectedOs}`] ??
+        game.builds?.find((b) => b.target_os === selectedOs && b.is_current && b.gpu_vendor)?.gpu_vendor ??
+        'nvidia');
 
   return (
     <div data-testid={RecompilerrTestTags.MAIN_GAME_DETAIL_SCREEN}>
@@ -158,13 +175,25 @@ export function GameDetailScreen() {
         enabledOs={sessionState.serverStatus?.target_os}
         selectedOs={selectedOs}
         onSelectOs={handleSelectOs}
+        selectedGpu={selectedGpu}
+        onSelectGpu={(gpu) => handleSelectGpu(selectedOs, gpu)}
         onScrollToShowcase={scrollToShowcase}
         onBack={handleBackToLibrary}
-        onDownload={(targetOs) => void vm.downloadBuild(undefined, targetOs)}
-        onExportCloud={(targetOs) => void vm.exportToCloud(undefined, targetOs)}
-        onRecompile={() => void vm.triggerRecompile()}
-        onCompileTarget={(targetOs) => void vm.triggerRecompile({ targets: [targetOs] })}
-        onCompileMissing={() => void vm.triggerRecompile({ only_missing: true })}
+        onDownload={(targetOs, gpuVendor) => void vm.downloadBuild(undefined, targetOs, gpuVendor)}
+        onExportCloud={(targetOs, gpuVendor) => void vm.exportToCloud(undefined, targetOs, gpuVendor)}
+        onRecompile={(gpuVendor) => void vm.triggerRecompile(gpuVendor ? { gpu_vendor: gpuVendor } : {})}
+        onCompileTarget={(targetOs, gpuVendor) =>
+          void vm.triggerRecompile({
+            targets: [targetOs],
+            ...(gpuVendor ? { gpu_vendor: gpuVendor } : {}),
+          })
+        }
+        onCompileMissing={(gpuVendor) =>
+          void vm.triggerRecompile({
+            only_missing: true,
+            ...(gpuVendor ? { gpu_vendor: gpuVendor } : {}),
+          })
+        }
         onSearch={() => void vm.triggerSearch()}
         onEdit={vm.openEditModal}
         onDelete={vm.openDeleteConfirm}

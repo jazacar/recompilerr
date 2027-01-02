@@ -388,6 +388,7 @@ async fn test_scheduler_pipeline_with_fakes_success_and_failure() {
         version: "v0.1.0".to_string(),
         commit_hash: "0000001".to_string(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         file_name: "old.zip".to_string(),
         file_path: tmp.path().join("old.zip").to_string_lossy().to_string(),
         size_bytes: 10,

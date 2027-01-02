@@ -200,10 +200,16 @@ export class GameRepositoryImpl implements GameRepository {
     );
   }
 
-  async createDownloadUrl(gameId: string, os = 'windows', artifactId?: string): Promise<string> {
-    AppLogger.debug(TAG, `createDownloadUrl - gameId=${gameId} os=${os}`);
+  async createDownloadUrl(
+    gameId: string,
+    os = 'windows',
+    artifactId?: string,
+    gpu?: string,
+  ): Promise<string> {
+    AppLogger.debug(TAG, `createDownloadUrl - gameId=${gameId} os=${os} gpu=${gpu ?? 'any'}`);
     const params = new URLSearchParams({ os });
     if (artifactId) params.set('artifact_id', artifactId);
+    if (gpu) params.set('gpu', gpu);
     return this.apiClient.createDownloadUrl(
       `/api/v1/games/${encodeURIComponent(gameId)}/download?${params.toString()}`,
     );
@@ -266,10 +272,12 @@ export class GameRepositoryImpl implements GameRepository {
     os = 'windows',
     artifactId?: string,
     background = false,
+    gpu?: string,
   ): Promise<CloudExportResult | CloudExport> {
-    AppLogger.debug(TAG, `exportBuildToCloud - gameId=${gameId} os=${os}`);
+    AppLogger.debug(TAG, `exportBuildToCloud - gameId=${gameId} os=${os} gpu=${gpu ?? 'any'}`);
     const body: Record<string, string | boolean> = { os };
     if (artifactId) body.artifact_id = artifactId;
+    if (gpu) body.gpu = gpu;
     if (background) body.background = true;
     return this.apiClient.requestJson<CloudExportResult | CloudExport>(
       `/api/v1/games/${encodeURIComponent(gameId)}/export-cloud`,

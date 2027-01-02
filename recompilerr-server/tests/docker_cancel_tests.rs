@@ -92,6 +92,7 @@ fn request(dir: &Path) -> BuildRequest {
         ai_provider: Default::default(),
         ai_transport: Default::default(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         cpu_cores: 1,
         memory_limit_mb: None,
         simulate: false,

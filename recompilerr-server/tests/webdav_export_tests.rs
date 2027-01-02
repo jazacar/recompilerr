@@ -497,6 +497,7 @@ fn sample_build() -> BuildArtifact {
         version: "v1.0.0".to_string(),
         commit_hash: "abc1234".to_string(),
         target_os: TargetOs::Windows,
+        gpu_vendor: None,
         file_name: "sample.zip".to_string(),
         file_path: String::new(),
         size_bytes: 3,

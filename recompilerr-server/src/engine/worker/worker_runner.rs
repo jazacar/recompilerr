@@ -182,6 +182,7 @@ impl WorkerRunner {
             opencode_model: req.opencode_model.clone(),
             opencode_fallback_model: req.opencode_fallback_model.clone(),
             target_os: req.target_os,
+            gpu_vendor: req.gpu_vendor,
             cpu_cores: req.cpu_cores,
             is_first: !job.has_built,
         };

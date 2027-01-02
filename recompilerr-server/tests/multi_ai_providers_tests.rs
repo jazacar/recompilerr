@@ -357,6 +357,7 @@ fn make_agent_build_request(
         ai_provider: provider,
         ai_transport: AiTransportMode::Api,
         target_os: TargetOs::Linux,
+        gpu_vendor: None,
         cpu_cores: 2,
         memory_limit_mb: None,
         simulate: false,
